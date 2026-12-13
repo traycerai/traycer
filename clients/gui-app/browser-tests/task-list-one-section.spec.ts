@@ -202,6 +202,22 @@ test.describe("desktop 1280", () => {
       belowBox.x + belowBox.width - (plusBox.x + plusBox.width),
     ).toBeLessThan(1);
   });
+
+  test("lone computer's group while connecting: shows Connecting over its rows with no heading", async ({
+    page,
+  }, testInfo) => {
+    await openStrip(page, "host=1&listing=1&ticked=computer-connecting", 0);
+    await expect(sections(page)).toHaveCount(1);
+    await expect(headings(page)).toHaveCount(0);
+    await expect(page.getByTestId("task-list-section-host-word")).toHaveText(
+      "Connecting",
+    );
+
+    await testInfo.attach("pr2-one-section-computer-connecting-1280-dark", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+  });
 });
 
 test.describe("phone drawer 390", () => {
@@ -278,6 +294,27 @@ test.describe("phone drawer 390", () => {
     await expectRows(page);
 
     await testInfo.attach("pr2-two-sections-rows-390-dark", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+  });
+
+  test("lone computer's group while connecting: shows Connecting over its rows with no heading", async ({
+    page,
+  }, testInfo) => {
+    await openDrawer(
+      page,
+      MODES[0],
+      "tasks=none&listing=1&ticked=computer-connecting",
+    );
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+    await expect(sections(page)).toHaveCount(1);
+    await expect(headings(page)).toHaveCount(0);
+    await expect(page.getByTestId("task-list-section-host-word")).toHaveText(
+      "Connecting",
+    );
+
+    await testInfo.attach("pr2-one-section-computer-connecting-390-dark", {
       body: await page.screenshot(),
       contentType: "image/png",
     });

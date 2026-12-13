@@ -36,6 +36,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { setMobileApp } from "@/lib/mobile-app";
@@ -124,6 +125,14 @@ if (TICKED === "personal") {
 } else if (TICKED === "pair") {
   useSideTabStripStore.setState({
     excludedEnvironmentIds: ["local:fixture-host-workstation"],
+  });
+} else if (TICKED === "computer-connecting") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: [
+      "personal",
+      "env-acme",
+      "local:fixture-host-workstation",
+    ],
   });
 }
 
@@ -279,6 +288,26 @@ function seedTasks(): void {
     useEpicCanvasStore.getState().seedEpic(id, { tabId: id, name }, []);
     return { kind: "epic", id };
   });
+  if (TICKED === "computer-connecting") {
+    const remoteHostId = REMOTE_HOSTS[0]?.hostId ?? "fixture-host-laptop";
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("fixture-computer-draft", null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      environment: {
+        id: `local:${remoteHostId}`,
+        bucket: "local",
+        ownerId: null,
+        hostId: remoteHostId,
+      },
+      badgeColor: null,
+      openedAt: 1,
+      accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+      hostId: remoteHostId,
+    });
+    refs.unshift({ kind: "draft", id: draftId });
+  }
   const items: StripItem[] = refs.map((ref) => ({
     kind: "tab",
     id: tabItemId(ref),
@@ -299,7 +328,7 @@ function seedTasks(): void {
   useTabsStore.setState({
     version: 2,
     items,
-    activeItemId: tabItemId({ kind: "epic", id: taskId(0) }),
+    activeItemId: items[0]?.id ?? null,
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
     groups: GROUPED

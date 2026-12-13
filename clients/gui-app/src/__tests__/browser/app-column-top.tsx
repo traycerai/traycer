@@ -9,6 +9,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
@@ -38,6 +39,7 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { seedPersonalTasks } from "./personal-tasks-seed";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -97,15 +99,29 @@ const LOCAL_HOST: LocalHostSnapshot = {
   availability: "available",
 };
 
+const REMOTE_CONNECTING_HOST: HostDirectoryEntry = {
+  hostId: "fixture-host-laptop",
+  label: "Studio laptop",
+  kind: "remote",
+  websocketUrl: "ws://127.0.0.1:9/fixture-host-laptop",
+  version: "2.0.0",
+  transportDialability: "dialable",
+};
+
+const TICKED = search.get("ticked");
+const REMOTE_HOSTS: readonly HostDirectoryEntry[] =
+  TICKED === "computer-connecting" ? [REMOTE_CONNECTING_HOST] : [];
+
 // `?host=1` makes this computer the app's host, which the listing below is read
 // from; with `?listing=1`, `openTabs` makes the tabs Personal's tasks and
-// answers the environment directory. `?ticked=personal` ticks Personal alone
-// and `?ticked=pair` Personal and the team "acme".
+// answers the environment directory. `?ticked=personal` ticks Personal alone,
+// `?ticked=pair` Personal and the team "acme", and `?ticked=computer-connecting`
+// ticks only a remote computer whose lease stays connecting.
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: search.get("host") === "1" ? LOCAL_HOST : null,
-  hosts: [],
+  hosts: REMOTE_HOSTS,
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
   traycerCli: undefined,
@@ -191,7 +207,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
-const TICKED = search.get("ticked");
 if (TICKED === "personal") {
   useSideTabStripStore.setState({
     excludedEnvironmentIds: ["local:fixture-host-workstation", "env-acme"],
@@ -199,6 +214,14 @@ if (TICKED === "personal") {
 } else if (TICKED === "pair") {
   useSideTabStripStore.setState({
     excludedEnvironmentIds: ["local:fixture-host-workstation"],
+  });
+} else if (TICKED === "computer-connecting") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: [
+      "personal",
+      "env-acme",
+      "local:fixture-host-workstation",
+    ],
   });
 }
 
@@ -211,6 +234,25 @@ window.__appColumnTopProbe = {
   },
   openTabs: (count) => {
     const refs: TabRef[] = [];
+    if (TICKED === "computer-connecting") {
+      const draftId = useLandingDraftStore
+        .getState()
+        .createDraftWithId("fixture-computer-draft", null);
+      useLandingDraftStore.getState().setDraftIntro(draftId, {
+        kind: "task",
+        environment: {
+          id: `local:${REMOTE_CONNECTING_HOST.hostId}`,
+          bucket: "local",
+          ownerId: null,
+          hostId: REMOTE_CONNECTING_HOST.hostId,
+        },
+        badgeColor: null,
+        openedAt: 1,
+        accountId: "fixture-user",
+        hostId: REMOTE_CONNECTING_HOST.hostId,
+      });
+      refs.push({ kind: "draft", id: draftId });
+    }
     for (let index = 0; index < count; index += 1) {
       const id = `fixture-tab-${String(index)}`;
       useEpicCanvasStore
@@ -274,7 +316,7 @@ function buildRouter() {
             invalidator={null}
             requestId={null}
             remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: [] })
+              Promise.resolve({ kind: "hosts", entries: REMOTE_HOSTS })
             }
             fallback={<div data-fixture-runtime-fallback />}
           >

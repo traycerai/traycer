@@ -4,6 +4,7 @@
  */
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,6 +14,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -78,9 +80,6 @@ vi.mock("@/hooks/auth/use-host-ownership", async (importOriginal) => ({
     return { data: owner === undefined ? undefined : { owner } };
   },
 }));
-vi.mock("@/hooks/host/use-host-lease", () => ({
-  useHostLease: () => null,
-}));
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   navigateToTabIntent: () => {
@@ -108,20 +107,22 @@ function Mount(): ReactNode {
         <NotificationFeedModeContext.Provider value="cloud">
           <StrictMode>
             <NewTaskActionHost />
-            <SideStripTopBlock
-              edge="left"
-              variant="expanded"
-              ownsTitleBar={false}
-              dragClass={undefined}
-              homeTabDrawn={false}
-              homeIsActive={false}
-              onHomeTab={vi.fn()}
-              onNewTab={vi.fn()}
-              onToggleCollapsed={vi.fn()}
-              taskCount={0}
-              openTabRows={false}
-            />
-            <TaskList controller={controller()} edge="left" />
+            <div data-testid="side-tab-strip">
+              <SideStripTopBlock
+                edge="left"
+                variant="expanded"
+                ownsTitleBar={false}
+                dragClass={undefined}
+                homeTabDrawn={false}
+                homeIsActive={false}
+                onHomeTab={vi.fn()}
+                onNewTab={vi.fn()}
+                onToggleCollapsed={vi.fn()}
+                taskCount={0}
+                openTabRows={false}
+              />
+              <TaskList controller={controller()} edge="left" />
+            </div>
           </StrictMode>
         </NotificationFeedModeContext.Provider>
       </QueryClientProvider>
@@ -382,6 +383,240 @@ describe("rows as a second section comes and goes", () => {
 
     unmount();
     expect(useTaskListLoneSectionStore.getState().section).toBeNull();
+  });
+});
+
+describe("the + menu when another environment becomes the only section", () => {
+  it.each([
+    { item: "New task", kind: "task" },
+    { item: "New factory", kind: "factory" },
+  ] as const)(
+    "closes an open menu instead of acting on the new environment, and starts $item in the new one only when reopened",
+    async ({ item, kind }) => {
+      // Personal is excluded, but while the directory only knows Personal the
+      // empty-selection fallback shows Personal alone.
+      world.environments = taskListEnvironments([PERSONAL], []);
+      useSideTabStripStore.setState({
+        excludedEnvironmentIds: ["personal"],
+      });
+      openTabs([], [], null);
+      const rerender = await renderStrip();
+
+      expect(sectionKeys()).toEqual(["personal"]);
+      openMenu(
+        within(rowNew()!).getByRole("button", { name: "New in Personal" }),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "New task" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("menuitem", { name: "New factory" }),
+      ).toBeTruthy();
+
+      // The directory answers with the team, which is now the only ticked one.
+      world.environments = taskListEnvironments([PERSONAL, TEAM], []);
+      rerender();
+
+      expect(sectionKeys()).toEqual([TEAM.environmentId]);
+      expect(screen.queryByRole("menuitem", { name: "New task" })).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "New factory" }),
+      ).toBeNull();
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+      openMenu(within(rowNew()!).getByRole("button", { name: "New in acme" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+      expect(
+        useLandingDraftStore.getState().drafts.at(-1)?.intro,
+      ).toMatchObject({
+        kind,
+        environment: { id: TEAM.environmentId, bucket: "team" },
+      });
+    },
+  );
+});
+
+describe("keyboard focus as sections come and go", () => {
+  it("moves focus from the lone + to that section's heading + when a second section appears", async () => {
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: [TEAM.environmentId],
+    });
+    openTabs([epicTab("a")], [mine("a")], "a");
+    await renderStrip();
+
+    const lonePlus = within(rowNew()!).getByRole("button", {
+      name: "New in Personal",
+    });
+    lonePlus.focus();
+    expect(document.activeElement).toBe(lonePlus);
+
+    act(() => {
+      useSideTabStripStore.setState({ excludedEnvironmentIds: [] });
+    });
+    await screen.findByRole("button", { name: "acme, 0 open" });
+
+    const headingPlus = within(sectionOf("personal")).getByRole("button", {
+      name: "New in Personal",
+    });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(headingPlus);
+    });
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("moves focus from the retained section's fold to the + beside the switcher when the second section goes", async () => {
+    openTabs([epicTab("a")], [mine("a")], "a");
+    await renderStrip();
+
+    const fold = screen.getByRole("button", { name: "Personal, 1 open" });
+    fold.focus();
+    expect(document.activeElement).toBe(fold);
+
+    act(() => {
+      useSideTabStripStore.setState({
+        excludedEnvironmentIds: [TEAM.environmentId],
+      });
+    });
+    await waitForLone("personal");
+
+    const lonePlus = within(rowNew()!).getByRole("button", {
+      name: "New in Personal",
+    });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(lonePlus);
+    });
+  });
+
+  it("moves focus from Shared with me's fold to the switcher when it becomes the only section", async () => {
+    world.environments = taskListEnvironments([PERSONAL], []);
+    openTabs(
+      [epicTab("a"), epicTab("s")],
+      [mine("a"), sharedWithMe("s")],
+      "s",
+    );
+    const rerender = await renderStrip();
+
+    const sharedFold = screen.getByRole("button", {
+      name: "Shared with me, 1 open",
+    });
+    sharedFold.focus();
+    expect(document.activeElement).toBe(sharedFold);
+
+    world.environments = [];
+    openTabs([epicTab("s")], [sharedWithMe("s")], "s");
+    rerender();
+    await waitForLone("shared");
+
+    const switcher = screen.getByTestId("task-list-environment-switcher");
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(switcher);
+    });
+  });
+
+  it("moves focus from a newly hidden inactive row to its section's fold button when a stored fold applies again", async () => {
+    useSideTabStripStore.setState({
+      foldedSectionKeys: ["personal"],
+      excludedEnvironmentIds: [TEAM.environmentId],
+    });
+    openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
+    await renderStrip();
+
+    const inactiveRow = within(sectionOf("personal")).getByTestId("tab-epic-b");
+    inactiveRow.focus();
+    expect(document.activeElement).toBe(inactiveRow);
+
+    act(() => {
+      useSideTabStripStore.setState({ excludedEnvironmentIds: [] });
+    });
+    await screen.findByRole("button", { name: "acme, 0 open" });
+    expect(rowsOf("personal").map(([, id]) => id)).toEqual(["tab-epic-a"]);
+
+    const fold = screen.getByRole("button", { name: "Personal, 2 open" });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(fold);
+    });
+  });
+
+  it("leaves focus in the environment switcher's open menu when sections change", async () => {
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: [TEAM.environmentId],
+    });
+    openTabs([epicTab("a")], [mine("a")], "a");
+    await renderStrip();
+
+    const switcher = screen.getByTestId("task-list-environment-switcher");
+    openMenu(switcher);
+    const teamItem = await screen.findByRole("menuitemcheckbox", {
+      name: /acme/,
+    });
+    teamItem.focus();
+    expect(document.activeElement).toBe(teamItem);
+
+    act(() => {
+      useSideTabStripStore.setState({ excludedEnvironmentIds: [] });
+    });
+    await screen.findByRole("button", { name: "acme, 0 open", hidden: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(teamItem);
+
+    act(() => {
+      useSideTabStripStore.setState({
+        excludedEnvironmentIds: [TEAM.environmentId],
+      });
+    });
+    await waitForLone("personal");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(teamItem);
+  });
+});
+
+describe("a lone computer's group connection warning", () => {
+  it("shows Connecting while pending, Unavailable while down, and nothing once connected, with no heading", async () => {
+    const fixture = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: HOST_A,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      pool: "disabled",
+    });
+    world.environments = ALL;
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: ["personal", TEAM.environmentId],
+    });
+    openTabs([], [], null);
+    await renderStrip();
+
+    expect(sectionKeys()).toEqual([`local:${HOST_A}`]);
+    expect(headingToggles()).toEqual([]);
+    expect(
+      within(sectionOf(`local:${HOST_A}`)).getByTestId(
+        "task-list-section-host-word",
+      ).textContent,
+    ).toBe("Connecting");
+
+    act(() => {
+      fixture.goCold(HOST_A);
+    });
+    expect(headingToggles()).toEqual([]);
+    expect(
+      within(sectionOf(`local:${HOST_A}`)).getByTestId(
+        "task-list-section-host-word",
+      ).textContent,
+    ).toBe("Unavailable");
+
+    act(() => {
+      fixture.connectComputer(HOST_A);
+    });
+    expect(headingToggles()).toEqual([]);
+    expect(screen.queryByTestId("task-list-section-host-word")).toBeNull();
   });
 });
 
