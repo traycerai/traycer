@@ -672,6 +672,80 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     ]);
   });
 
+  const LEGACY_OWN_GROUPS = [
+    ["artifacts"],
+    ["terminals"],
+    ["browsers"],
+    ["git-diff"],
+    ["pull-requests"],
+    ["file-tree"],
+    ["sharing"],
+    ["comments"],
+  ];
+
+  it.each([
+    {
+      shape: "flat",
+      groups: [["chats"], ...LEGACY_OWN_GROUPS],
+      stacks: [],
+    },
+    {
+      shape: "with the Workers panel moved to the end",
+      groups: [...LEGACY_OWN_GROUPS, ["chats"]],
+      stacks: [],
+    },
+    {
+      shape: "with only Git Diff and Pull Requests grouped",
+      groups: [
+        ["chats"],
+        ["artifacts"],
+        ["terminals"],
+        ["browsers"],
+        ["git-diff", "pull-requests"],
+        ["file-tree"],
+        ["sharing"],
+        ["comments"],
+      ],
+      stacks: [{ kind: "stack", id: "stack:railGitDiff+railPullRequests" }],
+    },
+  ])(
+    "keeps a carried sidebar rail $shape that names the Workers panel, and drops only that panel",
+    async ({ groups, stacks }) => {
+      writeLeftPanelRecord({
+        panelGroups: groups.map((panelIds) => ({ panelIds })),
+      });
+
+      const { state } = await relaunchStore();
+      const loaded = state().arrangement.rail;
+
+      expect(loaded).not.toEqual(DEFAULT_RAIL);
+      expect(
+        everyRailPanelId(loaded).filter((id) => groups.flat().includes(id)),
+      ).toEqual(groups.flat().filter((id) => id !== "chats"));
+      expect(everyRailPanelId(loaded)).not.toContain("chats");
+      expect(railStacks(loaded)).toEqual(stacks);
+    },
+  );
+
+  it("moves a carried sidebar rail that is the one an earlier build shipped to today's default", async () => {
+    writeLeftPanelRecord({
+      panelGroups: [
+        ["chats", "artifacts"],
+        ["terminals"],
+        ["browsers"],
+        ["git-diff"],
+        ["pull-requests"],
+        ["file-tree"],
+        ["sharing"],
+        ["comments"],
+      ].map((panelIds) => ({ panelIds })),
+    });
+
+    const { state } = await relaunchStore();
+
+    expect(state().arrangement.rail).toEqual(DEFAULT_RAIL);
+  });
+
   it("carries nothing but File Tree from legacy records sitting on the earlier defaults", async () => {
     // Every user hits this migration on the first launch after it lands, not
     // only users who changed something. A value equal to the Default the
@@ -1452,6 +1526,97 @@ describe("the defaults that changed for a new install only", () => {
     expect(storedLayoutVersion()).toBe(11);
   });
 
+  /**
+   * A rail someone arranged around the Workers panel, as an earlier build
+   * stored it: each shape is one the shipped rails are not, so it keeps its
+   * own order and stacks and loses only the Workers panel.
+   */
+  const OWN_PANELS: ReadonlyArray<StoredRailEntry> = [
+    { kind: "panel", id: "railArtifacts" },
+    { kind: "panel", id: "railTerminals" },
+    { kind: "panel", id: "railBrowsers" },
+    { kind: "panel", id: "railSimulators" },
+    { kind: "panel", id: "railGitDiff" },
+    { kind: "panel", id: "railPullRequests" },
+    { kind: "panel", id: "railFileTree" },
+    { kind: "panel", id: "railSharing" },
+    { kind: "panel", id: "railComments" },
+  ];
+  const WORKERS: StoredRailEntry = { kind: "panel", id: "railAgents" };
+  const OWN_PANEL_IDS = [
+    "artifacts",
+    "terminals",
+    "browsers",
+    "simulators",
+    "git-diff",
+    "pull-requests",
+    "file-tree",
+    "sharing",
+    "comments",
+  ];
+  const GIT_DIFF_PULL_REQUESTS_STACK: StoredRailEntry = {
+    kind: "stack",
+    id: railStackId(["railGitDiff", "railPullRequests"]),
+  };
+  const CUSTOMISED_RAILS = [
+    {
+      shape: "flat",
+      rail: [WORKERS, ...OWN_PANELS],
+      stacks: [],
+    },
+    {
+      shape: "with Agents moved to the end",
+      rail: [...OWN_PANELS, WORKERS],
+      stacks: [],
+    },
+    {
+      shape: "with only Git Diff and Pull Requests stacked",
+      rail: [
+        WORKERS,
+        ...OWN_PANELS.flatMap((entry) =>
+          entry.id === "railGitDiff"
+            ? [entry, GIT_DIFF_PULL_REQUESTS_STACK]
+            : [entry],
+        ),
+      ],
+      stacks: [GIT_DIFF_PULL_REQUESTS_STACK],
+    },
+  ];
+
+  it.each(
+    [7, 8, 9, 10].flatMap((version) =>
+      CUSTOMISED_RAILS.map((customised) => ({ version, ...customised })),
+    ),
+  )(
+    "keeps a version-$version rail $shape that names the Workers panel, and drops only that panel",
+    async ({ version, rail, stacks }) => {
+      const arrangement = { ...DEFAULT_ARRANGEMENT, rail };
+      const stored = {
+        7: v15Arrangement({ rail: rail as never }),
+        8: v8Arrangement({ rail: rail as never }),
+        9: arrangement,
+        10: arrangement,
+      }[version];
+      writeLayoutRecordAtVersion(
+        { basePreset: "default", overrides: {}, arrangement: stored },
+        version,
+      );
+
+      const { state } = await relaunchStore();
+      const loaded = state().arrangement.rail;
+
+      expect(loaded).not.toEqual(DEFAULT_RAIL);
+      expect(
+        everyRailPanelId(loaded).filter((id) => OWN_PANEL_IDS.includes(id)),
+      ).toEqual(OWN_PANEL_IDS);
+      expect(everyRailPanelId(loaded)).not.toContain("chats");
+      expect(everyRailPanelId(loaded)).toEqual(
+        expect.arrayContaining(["bots", "threads", "skills"]),
+      );
+      expect(railStacks(loaded)).toEqual(stacks);
+    },
+  );
+
   describe("the context usage style a stored record carries into the gauge Default", () => {
     function styleAfterRelaunch(state: LayoutSnapshot): unknown {
       return effectiveLayoutValues(state.basePreset, state.overrides)
@@ -1767,7 +1932,7 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toEqual(DEFAULT_ARRANGEMENT);
   });
 
-  it("keeps a version-7 record's own picks: a vertical strip at the right, the panels in its own order and unstacked", async () => {
+  it("keeps a version-7 record's own picks: a vertical strip at the right listing its agents, the pair unstacked", async () => {
     writeLayoutRecordAtVersion(
       {
         basePreset: "default",
@@ -1775,11 +1940,9 @@ describe("the defaults that changed for a new install only", () => {
         arrangement: v15Arrangement({
           tabStripPlacement: "right",
           sideStripView: "activity",
-          // Reversed, so it is not the unstacked form of a rail a release
-          // shipped, which reads as the default and takes its stacks.
-          rail: DEFAULT_ARRANGEMENT.rail
-            .filter((entry) => entry.kind === "panel")
-            .reverse(),
+          rail: DEFAULT_ARRANGEMENT.rail.filter(
+            (entry) => entry.kind === "panel",
+          ),
         }),
       },
       7,
