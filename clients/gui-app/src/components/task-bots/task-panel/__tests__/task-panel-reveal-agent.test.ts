@@ -68,6 +68,22 @@ function warm(): void {
       userId: ME,
       createdAt: 8,
     }),
+    // Threads lists no thread with neither a title nor an anchor message.
+    chatProjection("thread-blank", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      title: "",
+      createdAt: 10,
+    }),
+    chatProjection("thread-anchored", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      title: "",
+      anchorMessageId: "message-1",
+      createdAt: 11,
+    }),
     chatProjection("agent-1", {
       chatKind: "agent",
       parentId: "bot-1",
@@ -90,6 +106,8 @@ function warm(): void {
       [chatRecordKey(ME, "thread-1")]: ME,
       [chatRecordKey(OTHER, "thread-not-started")]: OTHER,
       [chatRecordKey(ME, "thread-started-by-other")]: OTHER,
+      [chatRecordKey(ME, "thread-blank")]: ME,
+      [chatRecordKey(ME, "thread-anchored")]: ME,
     },
   });
 }
@@ -211,15 +229,36 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
   });
 
-  it("opens Bots for a thread while Threads is switched off, and reveals its row there", () => {
-    switchOff("railThreads");
+  it.each(["thread-1", "thread-not-started", "thread-started-by-other"])(
+    "makes no request for %s while Threads is switched off, which leaves no row to land on",
+    (chatId) => {
+      switchOff("railThreads");
 
-    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+      revealChatInTaskPanel(handleOf(), TAB, chatId);
 
-    expect(activePanel()).toBe("bots");
+      expect(activePanel()).toBe("artifacts");
+      expect(
+        useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+      ).toBeUndefined();
+    },
+  );
+
+  it("makes no request for a thread nobody has written in or branched from a message", () => {
+    revealChatInTaskPanel(handleOf(), TAB, "thread-blank");
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  });
+
+  it("reveals a thread with no title that branched from a message", () => {
+    revealChatInTaskPanel(handleOf(), TAB, "thread-anchored");
+
+    expect(activePanel()).toBe("threads");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
-    ).toBe("thread-1");
+    ).toBe("thread-anchored");
   });
 
   it.each(["agent-1", "agent-archived", "no-such-chat"])(
@@ -312,6 +351,28 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
       ).toBeUndefined();
     },
   );
+
+  it("reveals a thread while Threads is switched off, since the drawer lists every panel", () => {
+    switchOff("railThreads");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+
+    expect(activePanel()).toBe("threads");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-1");
+  });
+
+  it("makes no request for a thread nobody has written in", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-blank");
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  });
 
   it("shows Bots for a bot and Threads for a thread", () => {
     revealChatInTaskPanel(handleOf(), TAB, "bot-1");

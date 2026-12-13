@@ -3932,6 +3932,121 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
+  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a live local bot's", () => {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
+      makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId: CHAT.id,
+        ownerUserId: "teammate-user",
+        ownerHostId: "host-B",
+        name: "Teammate's chat",
+        hostId: "host-A",
+      }),
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a thread nobody has written in or branched from a message", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          title: "",
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toBeUndefined();
+  });
+
+  it("offers Reveal in Sidebar for an untitled thread that branched from a message", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          title: "",
+          anchorMessageId: "message-1",
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).not.toBeNull();
+  });
+
+  describe("with Threads switched off", () => {
+    beforeEach(() => {
+      useLayoutStore.getState().setRegionValues("railThreads", {
+        shown: "hidden",
+      });
+    });
+
+    it.each([
+      { whose: "the person's own thread", userId: "user-1" },
+      { whose: "a thread someone else started", userId: "teammate-user" },
+    ])("offers no Reveal in Sidebar for $whose on desktop", ({ userId }) => {
+      renderTabMenu(
+        [
+          BOT,
+          chatProjection(CHAT.id, {
+            chatKind: "thread",
+            threadOf: BOT.id,
+            userId,
+          }),
+        ],
+        CHAT,
+      );
+
+      expect(revealItem()).toBeNull();
+    });
+
+    it("still offers Reveal in Sidebar for a bot on desktop", () => {
+      renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+
+      expect(revealItem()).not.toBeNull();
+    });
+
+    it("still offers Reveal in Sidebar for a thread on a phone, whose drawer lists every panel", () => {
+      const realMatchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string): MediaQueryList =>
+          Object.defineProperty(realMatchMedia(query), "matches", {
+            configurable: true,
+            value: true,
+          }),
+      );
+      try {
+        renderTabMenu(
+          [
+            BOT,
+            chatProjection(CHAT.id, {
+              chatKind: "thread",
+              threadOf: BOT.id,
+              userId: "user-1",
+            }),
+          ],
+          CHAT,
+        );
+
+        expect(revealItem()).not.toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
   it("still reveals a bot's tab on its row when a stored layout hides Bots, since Bots is always shown", () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
