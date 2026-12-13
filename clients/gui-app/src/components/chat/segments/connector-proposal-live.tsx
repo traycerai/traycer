@@ -33,6 +33,7 @@ import {
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -199,13 +200,14 @@ function useTranscriptPlacement(
   return proposalPlacementRead(asked, placement);
 }
 
+/** `hostCanDismiss`: the session's host is reachable and has the method. */
 function proposalDismissDisabled(
   busy: boolean,
   session: ChatTileSessionValue | null,
   dismiss: ((request: ChatConnectorProposalRequest) => void) | undefined,
-  client: object | null,
+  hostCanDismiss: boolean,
 ): boolean {
-  return busy || session === null || (dismiss === undefined && client === null);
+  return busy || session === null || (dismiss === undefined && !hostCanDismiss);
 }
 
 function proposalConnectDisabled(
@@ -383,6 +385,11 @@ export function ConnectorProposalLive(props: {
     connectReady: connect !== null,
   });
 
+  // A host without the method is offered no Dismiss.
+  const dismissSupported = useHostSupportsMethod(
+    sessionHostId,
+    "chat.connectorProposal",
+  );
   const dismissMutation = useHostMutation({
     client,
     method: "chat.connectorProposal",
@@ -402,7 +409,7 @@ export function ConnectorProposalLive(props: {
     busy,
     session,
     props.dismiss,
-    client,
+    client !== null && dismissSupported,
   );
   const connectDisabled = proposalConnectDisabled(busy, view);
 

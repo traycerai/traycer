@@ -657,6 +657,35 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
+  it("offers no Dismiss on a host without the dismiss method, and offers it once the host has it", async () => {
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: undefined,
+    });
+
+    await waitFor(() => {
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY);
+    });
+    await settleResolver(gate, { kind: "unavailable" });
+
+    expect(
+      screen.getByRole("button", { name: "Dismiss" }).hasAttribute("disabled"),
+    ).toBe(true);
+    act(() => {
+      recordNegotiatedHostMethods(HOST_ID, ["chat.connectorProposal"]);
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Dismiss" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+  });
+
   it("does not read services when origin sign-in is false", async () => {
     endOriginSignIn();
     const gate = deferred<ProposalEnvironmentAnswer>();

@@ -24,6 +24,7 @@ import {
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostClient } from "@/lib/host";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
@@ -77,6 +78,9 @@ function AllowedList(): ReactNode {
   }, [note]);
   const taskTitles = useChatSearchTaskTitles();
   const hostId = useRequesterHostId(useHostClient());
+  // A host that lists its allows without the method to take one back offers
+  // no Remove.
+  const removable = useHostSupportsMethod(hostId, "permissionAllows.remove");
   const effectiveHostId = useEffectiveHostId();
   const navigate = useNavigate();
   const { close } = useSystemTabModalActions();
@@ -181,6 +185,7 @@ function AllowedList(): ReactNode {
               taskTitle={taskTitles.get(allow.taskId) ?? null}
               onOpen={openChat}
               onNote={setNote}
+              removable={removable}
             />
           ))}
         </div>
@@ -232,6 +237,8 @@ function AllowedRow(props: {
   /** `null` while the host's id is not known: the title is not a link then. */
   readonly onOpen: ((allow: PermissionAllow) => void) | null;
   readonly onNote: (note: string | null) => void;
+  /** Whether the host can take an allow back. */
+  readonly removable: boolean;
 }): ReactNode {
   const { allow, onOpen, onNote } = props;
   const remove = usePermissionAllowRemoveMutation();
@@ -311,7 +318,7 @@ function AllowedRow(props: {
           type="button"
           variant="muted-outline"
           size="xs"
-          disabled={remove.isPending}
+          disabled={remove.isPending || !props.removable}
           aria-label={`Remove: ${text.length > 0 ? text : label}`}
           onClick={() => {
             onNote(null);
