@@ -5,7 +5,7 @@ import {
   type DragMoveEvent,
 } from "@dnd-kit/core";
 import type {
-  DragStep,
+  DragStepInput,
   DragStepResult,
 } from "../../../browser-tests/support/chat-tree-drag-globals";
 import { QueryClient } from "@tanstack/react-query";
@@ -323,13 +323,6 @@ function scrollerGeometry(scroller: HTMLElement): ScrollerGeometry {
   return geometry;
 }
 
-function sameScrollerGeometry(
-  a: ScrollerGeometry,
-  b: ScrollerGeometry,
-): boolean {
-  return a.generation === b.generation && a.scrollTop === b.scrollTop;
-}
-
 document.addEventListener(
   "scroll",
   (event) => {
@@ -351,7 +344,8 @@ window.addEventListener("pointermove", (event) => {
 interface StepWatch {
   readonly result: Promise<DragStepResult>;
   readonly finishInput: () => void;
-  readonly didCommit: () => void;
+  readonly didCommit: (dnd: CommittedDrag) => void;
+  readonly didProcessMove: () => void;
   readonly stop: () => void;
 }
 let stepWatch: StepWatch | null = null;
@@ -379,7 +373,7 @@ let dragStartOffset = 0;
 function matchesProcessedInput(
   step: ProcessedStep,
   input: {
-    readonly kind: DragStep;
+    readonly kind: DragStepInput["kind"];
     readonly expectedY: number | null;
     readonly afterSerial: number;
     readonly scrollTop: number;
@@ -468,7 +462,7 @@ function observeProcessedMove(event: DragMoveEvent): void {
     collisionTop: translated.top,
     over,
   };
-  queueMicrotask(() => stepWatch?.didCommit());
+  queueMicrotask(() => stepWatch?.didProcessMove());
 }
 
 function treeScroller(): HTMLElement | undefined {
@@ -477,13 +471,14 @@ function treeScroller(): HTMLElement | undefined {
     .at(-1);
 }
 
-function armStep(kind: DragStep, expectedY: number | null): void {
+function armStep(input: DragStepInput): void {
   if (stepWatch !== null) throw new Error("drag step is already armed");
   const selectedScroller = treeScroller();
   if (selectedScroller === undefined) throw new Error("no sidebar scroller");
   const scroller = selectedScroller;
-  const before = scrollerGeometry(scroller);
-  let pointerInput: ScrollerGeometry | null = null;
+  const { kind, pointerY: expectedY } = input;
+  let pointerInputSeen = false;
+  let committedGeometry: ScrollerGeometry | null = null;
   const { promise, resolve } = Promise.withResolvers<DragStepResult>();
   let inputDone = false;
   let afterSerial = moveSerial;
@@ -495,17 +490,18 @@ function armStep(kind: DragStep, expectedY: number | null): void {
     dnd: CommittedDrag,
     move: ProcessedStep,
     geometry: ScrollerGeometry,
+    scrollPast: number,
   ): void {
     const position = {
       scrollTop: geometry.scrollTop,
       scrollGeneration: geometry.generation,
     };
-    if (geometry.scrollTop !== before.scrollTop) {
+    const hasScroller = dnd.scrollableAncestors.includes(scroller);
+    if (hasScroller && geometry.scrollTop > scrollPast) {
       resolve({ outcome: "advanced", ...position, keyboardScroll: null });
     } else if (
-      pointerInput !== null &&
-      sameScrollerGeometry(pointerInput, geometry) &&
-      !dnd.scrollableAncestors.includes(scroller) &&
+      !hasScroller &&
+      committedGeometry === geometry &&
       (move.over === null ||
         String(move.over).startsWith("sidebar-reparent-panel:"))
     ) {
@@ -519,7 +515,7 @@ function armStep(kind: DragStep, expectedY: number | null): void {
     if (
       !inputDone ||
       !keyboardInputSeen ||
-      (kind !== "keyboard" && pointerInput === null) ||
+      (kind !== "keyboard" && !pointerInputSeen) ||
       dnd === null ||
       move === null ||
       !matchesCommittedStep(dnd, move)
@@ -539,8 +535,8 @@ function armStep(kind: DragStep, expectedY: number | null): void {
     ) {
       return;
     }
-    if (kind === "edge") {
-      resolveEdge(dnd, move, geometry);
+    if (input.kind === "edge") {
+      resolveEdge(dnd, move, geometry, input.scrollPast);
       return;
     }
     let keyboardScroll: DragStepResult["keyboardScroll"] = null;
@@ -560,13 +556,10 @@ function armStep(kind: DragStep, expectedY: number | null): void {
       keyboardInputSeen = true;
     }
   };
-  // The panel's committed ancestor list omits the scroller. Capture the
-  // geometry before the sensor handles the trusted point, then require it
-  // to survive through the matching commit before reporting a panel gap.
   const pointerMove = (event: PointerEvent): void => {
     if (event.isTrusted && event.clientY === expectedY) {
       afterSerial = moveSerial;
-      pointerInput = scrollerGeometry(scroller);
+      pointerInputSeen = true;
     }
   };
   const scrollEnd = (): void => {
@@ -621,7 +614,15 @@ function armStep(kind: DragStep, expectedY: number | null): void {
       inputDone = true;
       check();
     },
-    didCommit: check,
+    didCommit: (dnd) => {
+      // A panel gap can commit after scrolling has started. Match the live
+      // offset to that commit, since subsequent scroll may put a row back.
+      if (kind === "edge" && !dnd.scrollableAncestors.includes(scroller)) {
+        committedGeometry = scrollerGeometry(scroller);
+      }
+      queueMicrotask(check);
+    },
+    didProcessMove: check,
     stop: () => {
       scroller.removeEventListener("scroll", check);
       scroller.removeEventListener("scrollend", scrollEnd);
@@ -733,7 +734,7 @@ function FrameProbe(): null {
       scrollableAncestors: dnd.scrollableAncestors,
       hasOverlayRect: dnd.dragOverlay.rect !== null,
     };
-    queueMicrotask(() => stepWatch?.didCommit());
+    stepWatch?.didCommit(committedDrag);
   });
   useDndMonitor({
     onDragStart: () => {
