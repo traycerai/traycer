@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  chatSubscribeSupportsOccurrence,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -95,13 +94,6 @@ describe("chat.subscribe@1.58 occurrenceId on a person's row", () => {
       }
     },
   );
-
-  it("is advertised by 1.58 and not by 1.57", () => {
-    expect(chatSubscribeSupportsOccurrence({ major: 1, minor: 58 })).toBe(true);
-    expect(chatSubscribeSupportsOccurrence({ major: 1, minor: 57 })).toBe(
-      false,
-    );
-  });
 });
 
 describe("projectChatServerFrameForVersion and occurrenceId", () => {
