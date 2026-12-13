@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   editClearsLaterMessages,
@@ -32,6 +33,29 @@ function sentBy(userId: string, messageId: string, at: number): OpenMessage {
     message: { kind: "user", content: CONTENT, browserAnnotations: [] },
     timestamp: at,
     sessionAnchor: null,
+  };
+}
+
+function reactionBy(
+  userId: string,
+  messageId: string,
+  at: number,
+  emoji: "👍" | null,
+): OpenMessage {
+  const message = sentBy(userId, messageId, at);
+  if (message.role !== "user" || message.message.kind !== "user") {
+    throw new Error("expected a typed person row");
+  }
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: personReactionContent({
+        onMessageId: "answer",
+        onBlockId: "block-1",
+        emoji,
+      }),
+    },
   };
 }
 
@@ -136,6 +160,43 @@ describe("which of a person's messages they may edit", () => {
     expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
       new Set(["after-1", "after-2"]),
     );
+  });
+
+  it.each([
+    ["a teammate's reaction", "teammate", "👍"],
+    ["a teammate clearing theirs", "teammate", null],
+  ] as const)(
+    "keeps a message editable below which stands %s",
+    (_name, userId, emoji) => {
+      const messages = [
+        sentBy("me", "mine", 1),
+        reply("answer", 2),
+        reactionBy(userId, "reaction", 3, emoji),
+      ];
+      expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
+        new Set(["mine"]),
+      );
+    },
+  );
+
+  it("keeps a message editable below the viewer's own reaction, and does not offer the reaction", () => {
+    const messages = [
+      sentBy("me", "mine", 1),
+      reply("answer", 2),
+      reactionBy("me", "reaction", 3, "👍"),
+    ];
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
+      new Set(["mine"]),
+    );
+  });
+
+  it("does not offer a message above a teammate's typed words", () => {
+    const messages = [
+      sentBy("me", "mine", 1),
+      reply("answer", 2),
+      sentBy("teammate", "words", 3),
+    ];
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(new Set());
   });
 
   it("never offers a teammate's own message", () => {

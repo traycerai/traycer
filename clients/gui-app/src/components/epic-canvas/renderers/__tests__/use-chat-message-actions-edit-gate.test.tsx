@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -220,6 +221,33 @@ describe("a message with a row below it that names no sender", () => {
   it("still offers Edit and Delete", () => {
     const input = inputWith({
       messages: [sentBy("me", "mine", 1), sentBy("", "unnamed", 2)],
+    });
+    expect(onEditOf(input, "mine")).toBeInstanceOf(Function);
+    expect(onDeleteRequestOf(input, "mine")).toBeInstanceOf(Function);
+  });
+});
+
+describe("a message with a teammate's reaction below it", () => {
+  it("still offers Edit and Delete", () => {
+    const reaction = sentBy("teammate", "reaction", 2);
+    if (reaction.role !== "user" || reaction.message.kind !== "user") {
+      throw new Error("expected a typed person row");
+    }
+    const input = inputWith({
+      messages: [
+        sentBy("me", "mine", 1),
+        {
+          ...reaction,
+          message: {
+            ...reaction.message,
+            content: personReactionContent({
+              onMessageId: "answer",
+              onBlockId: "block-1",
+              emoji: "👍",
+            }),
+          },
+        },
+      ],
     });
     expect(onEditOf(input, "mine")).toBeInstanceOf(Function);
     expect(onDeleteRequestOf(input, "mine")).toBeInstanceOf(Function);
