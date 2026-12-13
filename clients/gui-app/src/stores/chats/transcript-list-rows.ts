@@ -1648,6 +1648,8 @@ function unfoldedTranscriptListRows(
 interface UnplacedRenderedRows {
   /** Held pre-split units by the unsplit turn's former ordinal. */
   readonly heldByOrdinal: ReadonlyMap<number, readonly ChatMessageModel[]>;
+  /** Sends whose former seats lie past the replacement end. */
+  readonly displaced: readonly ChatMessageModel[];
   /** The live tail, in rendered order. */
   readonly unplaced: readonly ChatMessageModel[];
   /** Every row id either of the above draws. */
@@ -1705,6 +1707,7 @@ function unplacedRenderedRows(input: {
   const { window } = input;
   const isStaleBacked = staleBackingLookup(window);
   const heldByOrdinal = new Map<number, ChatMessageModel[]>();
+  const displaced: ChatMessageModel[] = [];
   const unplaced: ChatMessageModel[] = [];
   const rowIds = new Set<string>();
   for (const model of input.rendered) {
@@ -1717,7 +1720,12 @@ function unplacedRenderedRows(input: {
       continue;
     }
     let heldOrdinal = input.heldPreSplitRows.get(model.id);
-    if (isStaleBacked(model) && !isDisplacedSend(window, model)) {
+    if (heldOrdinal === undefined && isDisplacedSend(window, model)) {
+      displaced.push(model);
+      rowIds.add(model.id);
+      continue;
+    }
+    if (isStaleBacked(model)) {
       // A new tail can take a send's old seat before the index names its
       // replacement. Keep it immediately before the new occupant until the
       // index can place it or confirm deletion. It never joins the live tail.
@@ -1739,7 +1747,7 @@ function unplacedRenderedRows(input: {
     }
     unplaced.push(model);
   }
-  return { heldByOrdinal, unplaced, rowIds };
+  return { heldByOrdinal, displaced, unplaced, rowIds };
 }
 
 /**
@@ -1788,7 +1796,7 @@ function appendUnplacedRenderedRows(
       mergedIndex += 1;
     }
   }
-  for (const model of tail.unplaced) {
+  const appendWithoutOrdinal = (model: ChatMessageModel): void => {
     rows.push({
       kind: "hydrated",
       key: model.id,
@@ -1796,7 +1804,27 @@ function appendUnplacedRenderedRows(
       model,
       part: null,
     });
+  };
+  // A shorter index can already have supplied a newer suffix. Keep an
+  // older displaced send before it, without assigning a hydration ordinal.
+  if (tail.displaced.length > 0) {
+    const seated = rows.splice(0);
+    let next = 0;
+    for (const row of seated) {
+      if (row.kind === "hydrated") {
+        while (
+          next < tail.displaced.length &&
+          tail.displaced[next].createdAt < row.model.createdAt
+        ) {
+          appendWithoutOrdinal(tail.displaced[next++]);
+        }
+      }
+      rows.push(row);
+    }
+    while (next < tail.displaced.length)
+      appendWithoutOrdinal(tail.displaced[next++]);
   }
+  for (const model of tail.unplaced) appendWithoutOrdinal(model);
 }
 
 /**

@@ -327,6 +327,16 @@ describe("the bots view during a void", () => {
     expect(shown[1].ordinal).toBe(2);
   });
 
+  it("keeps a send accepted before its append through a nonempty reindex only", () => {
+    const accepted = appendLiveRecords(chatWithLiveTail(), {
+      messages: [personMsg("accepted", "Awaiting the index", 3000)],
+      events: [],
+    });
+    const voided = reindexedAt(accepted, 2, 6);
+    expect(plan(botsRows(voided, true)).at(-1)).toBe("hydrated:accepted");
+    expect(botsRows(reindexedAt(voided, 3, 0), true)).toEqual([]);
+  });
+
   it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
     const voided = reindexedAt(chatWithLiveTail(), 2, 2);
     const oldSend = (win: TranscriptWindow) =>
@@ -360,14 +370,14 @@ describe("the bots view during a void", () => {
   });
 
   it.each([
-    { voidFirst: true, retained: true },
-    { voidFirst: true, retained: false },
-    { voidFirst: false, retained: true },
-    { voidFirst: false, retained: false },
+    { voidFirst: true, retained: true, rowCount: 3 },
+    { voidFirst: true, retained: false, rowCount: 3 },
+    { voidFirst: false, retained: true, rowCount: 3 },
+    { voidFirst: false, retained: false, rowCount: 3 },
+    { voidFirst: true, retained: true, rowCount: 2 },
   ])(
-    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained)",
-    ({ voidFirst, retained }) => {
-      const rowCount = 3;
+    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained, rows $rowCount)",
+    ({ voidFirst, retained, rowCount }) => {
       const initial = chatWithLiveTail();
       const later = personMsg("v", "Later message", 4000);
       let win = applyWindowedSnapshot(
@@ -402,7 +412,9 @@ describe("the bots view during a void", () => {
             "Newest message",
             128,
           ),
-          skelUser("cold", 3000, "Unloaded message", 128),
+          ...(rowCount === 3
+            ? [skelUser("cold", 3000, "Unloaded message", 128)]
+            : []),
           skelUser("v", 4000, "Later message", 128),
         ],
         isFinal: true,
@@ -417,7 +429,7 @@ describe("the bots view during a void", () => {
         ).toBe(true);
         expect(plan(rows)).toEqual([
           "hydrated:u-new",
-          "placeholder:cold",
+          ...(rowCount === 3 ? ["placeholder:cold"] : []),
           "hydrated:v",
         ]);
         expect(rows[0].ordinal).toBe(0);

@@ -3670,6 +3670,41 @@ export function recordSharingOrdinals(
 }
 
 /**
+ * Across a hole the contiguous turn walk can miss a shared record. Compare
+ * the served rows with the rewritten anchors, including entries delivered
+ * since the change. An unnamed row can still carry a shared assistant body,
+ * but an ordinary user-only read outside the rewrite stays usable.
+ */
+export function rangeSharesPartialRewrite(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  rewrites: ReadonlySet<number>,
+): boolean {
+  const anchors = new Set<number>();
+  const turns = new Set<string>();
+  for (const ordinal of rewrites) {
+    const entry = window.skeleton[ordinal];
+    if (entry === undefined) return true;
+    if (entry.role === "system") continue;
+    anchors.add(entry.createdAt);
+    const key = assistantRowTurnKey(entry.rowId);
+    if (key !== null) turns.add(key);
+  }
+  let unnamed = false;
+  for (const [offset, rowId] of response.rowIds.entries()) {
+    const entry = window.skeleton[response.fromOrdinal + offset];
+    const key = assistantRowTurnKey(rowId);
+    if (key !== null && (turns.has(key) || entry === undefined)) return true;
+    if (entry === undefined) unnamed = true;
+    else if (entry.role !== "system" && anchors.has(entry.createdAt))
+      return true;
+  }
+  return (
+    unnamed && response.messages.some((message) => message.role === "assistant")
+  );
+}
+
+/**
  * What a rebase or void carries into {@link TranscriptWindow.staleSpans}.
  *
  * The freshly discarded spans plus whatever was already stale (a second rebase
@@ -4115,9 +4150,8 @@ function voidedTranscriptWindow(
   const liveMessages = window.liveMessages.filter(
     (message) =>
       input.rowCount > 0 &&
-      ((message.role === "user" && input.epoch === window.epoch) ||
-        (message.role === "assistant" &&
-          isTransientLiveAssistantMessageId(message.messageId))),
+      (message.role === "user" ||
+        isTransientLiveAssistantMessageId(message.messageId)),
   );
   const carriedStaleSpans = input.rowCount > 0 ? staleCarrySpans(window) : [];
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);

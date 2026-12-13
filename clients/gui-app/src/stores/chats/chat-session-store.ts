@@ -179,6 +179,7 @@ import {
   rangeRecordsInstalled,
   rangeSeatsActiveTurn,
   recordSharingOrdinals,
+  rangeSharesPartialRewrite,
   refreshSeatedRows,
   skeletonOrdinalByRowId,
   streamWindowMessage,
@@ -6610,6 +6611,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     interface HydrationRequestMark {
       readonly write: number;
       readonly completeIndex: boolean;
+      partialRewrites: Set<number> | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
 
@@ -7192,6 +7194,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       const requestMark = {
         write: activeTurnWriteMark,
         completeIndex: transcriptWindow.skeletonComplete,
+        partialRewrites: null,
       };
       hydrationRequestMarks.set(requestId, requestMark);
       if (repairs) {
@@ -7311,13 +7314,22 @@ export function createChatSessionStoreWithNotificationDependencies(
       // `updated` accumulates its ordinals per intersecting entry (exclusive
       // at the range top, matching the wire's inclusive-bound conversion).
       const before = get().transcriptWindow;
-      // A missing entry can hide the link between a changed sibling and
-      // any in-flight copy of the same records. Replan outstanding reads
-      // on a body rewrite during a partial index. Appends, active streaming
-      // echoes and ordinary skeleton delivery do not invalidate these reads.
+      // A missing steer can hide the connection between two slices. Keep
+      // the affected ordinals with the existing open requests so we can
+      // check the records actually served, even if the index fills in later.
+      if (
+        !before.skeletonComplete &&
+        bodyInvalidated !== "all" &&
+        bodyInvalidated.length > 0
+      ) {
+        for (const mark of hydrationRequestMarks.values()) {
+          mark.partialRewrites ??= new Set();
+          for (const ordinal of bodyInvalidated)
+            mark.partialRewrites.add(ordinal);
+        }
+      }
       const invalidated =
-        bodyInvalidated === "all" ||
-        (!before.skeletonComplete && bodyInvalidated.length > 0)
+        bodyInvalidated === "all"
           ? "all"
           : recordSharingOrdinals(before, bodyInvalidated);
       recovery.markRangesSuperseded({ epoch: input.epoch, invalidated });
@@ -7343,12 +7355,21 @@ export function createChatSessionStoreWithNotificationDependencies(
      * question is what happened to the ordinals THIS request asked for, and
      * the request that replaced it in the slot cannot answer that.
      */
-    const rangeResponseIsStale = (response: OpenChatRangeResponse): boolean =>
-      recovery.rangeAnswerIsStale({
-        requestId: response.requestId,
-        fromOrdinal: response.fromOrdinal,
-        servedCount: response.rowIds.length,
-      });
+    const rangeResponseIsStale = (response: OpenChatRangeResponse): boolean => {
+      const rewrites = hydrationRequestMarks.get(
+        response.requestId,
+      )?.partialRewrites;
+      return (
+        recovery.rangeAnswerIsStale({
+          requestId: response.requestId,
+          fromOrdinal: response.fromOrdinal,
+          servedCount: response.rowIds.length,
+        }) ||
+        (rewrites !== undefined &&
+          rewrites !== null &&
+          rangeSharesPartialRewrite(get().transcriptWindow, response, rewrites))
+      );
+    };
 
     /**
      * What every log line about a range answer names.
