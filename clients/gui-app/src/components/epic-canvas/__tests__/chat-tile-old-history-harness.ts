@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { expect } from "vitest";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatQueuedItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatOldHistory,
@@ -180,6 +181,29 @@ export function snapshotWithEdits(
       },
       "owner",
       queueItems,
+    );
+  });
+}
+
+/** The chat's snapshot again, holding exactly `messages`. */
+export function emitMessages(messages: ReadonlyArray<Message>): void {
+  const callbacks = chatHarness.callbacks();
+  act(() => {
+    emitChatSnapshot(
+      {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat: { ...frame.snapshot.chat, messages: [...messages] },
+            },
+          });
+        },
+      },
+      "owner",
+      [],
     );
   });
 }

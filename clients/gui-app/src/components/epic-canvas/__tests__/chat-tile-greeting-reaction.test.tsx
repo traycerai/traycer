@@ -5,7 +5,7 @@
  */
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
@@ -14,13 +14,11 @@ import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-s
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   CHAT_ARTIFACT,
-  chatHarness,
   cleanUpQueueEditTileTest,
-  emitChatSnapshot,
   hostState,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
-import { openTile, PLAIN } from "./chat-tile-old-history-harness";
+import { emitMessages, openTile, PLAIN } from "./chat-tile-old-history-harness";
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -157,29 +155,6 @@ function typedReply(): Message {
     timestamp: 9,
     sessionAnchor: null,
   };
-}
-
-/** The chat's snapshot again, holding exactly `messages`. */
-function emitMessages(messages: ReadonlyArray<Message>): void {
-  const callbacks = chatHarness.callbacks();
-  act(() => {
-    emitChatSnapshot(
-      {
-        ...callbacks,
-        onSnapshot: (frame) => {
-          callbacks.onSnapshot({
-            ...frame,
-            snapshot: {
-              ...frame.snapshot,
-              chat: { ...frame.snapshot.chat, messages: [...messages] },
-            },
-          });
-        },
-      },
-      "owner",
-      [],
-    );
-  });
 }
 
 /** A successful welcome, the person's reaction to it, a separate failed turn, then a typed message. */
