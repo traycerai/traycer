@@ -1,18 +1,10 @@
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-// No host-GATED element carries an anchor (SETTINGS.md § Search); a tab trigger
-// is not gated. The page's tab triggers render for every host in every
-// state - connecting, restarting, unreachable, stopped - because the header and
-// the tab bar sit outside anything that withholds a body, and each tab body
-// decides for itself what it can show. A tab that is on every host anchors on
-// its trigger (on a phone, on the section Select, which carries the active
-// tab's anchor), and a search that lands there opens the tab. Secrets and
-// Costs are drawn only for a sandbox, so they fold into the page. An anchor
-// on either would outrank the Secrets page on a computer, where that tab is
-// not drawn. The page's own vocabulary is split across the tabs; the words
-// about the header (the host itself, its name, its connection, Restart) stay
-// on the page, since the header is on every tab.
+// Only tabs present on every host have search anchors (SETTINGS.md § Search).
+// The anchor sits on the trigger, or on the Section select on a phone.
+// Secrets and Costs depend on the host, so their results open Overview.
+// Header actions also open the page because the header stays on every tab.
 //
 // Everything INSIDE a tab body still folds into the page: its cards come and go
 // with the host's state, so none of them is a stable destination. In the two
@@ -56,10 +48,11 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     kind: "group",
     search: { contributesTo: "page" },
     label: "Secrets",
-    description: "Grants, readiness, and network events for this sandbox.",
+    description:
+      "Environment secrets and variables, plus grants and network events on sandboxes.",
     breadcrumb: "Overview",
     availableWhen: alwaysAvailable,
-    keywords: ["sandbox", "secrets", "grants", "network"],
+    keywords: ["sandbox", "secrets", "variables", "grants", "network"],
   },
   costsTab: {
     kind: "group",
@@ -471,9 +464,8 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
 });
 
 /**
- * The page's tabs, in order. The page opens on Installation. Secrets and Costs
- * are drawn only for a sandbox host. The open intent's `tab` names one of
- * these (or a retired name, below); any other name is ignored.
+ * The page's tabs, in order. The page opens on Installation.
+ * An open intent can also name a retired tab with a replacement below.
  */
 export const HOST_OVERVIEW_TABS = [
   "installation",

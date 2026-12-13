@@ -6773,15 +6773,25 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  Tabs follow immediately: **Installation · Updates · Data · Ports**, then **Secrets** and **Costs** only when the host is a
-  sandbox, then **Mobile simulators**. A sandbox
-  host's Installation opens with a titled **Sandbox** group (size, region
+  **Installation · Updates · Data · Ports** come first. **Secrets** appears
+  for sandboxes and for connected computers with a confirmed environment.
+  **Costs** appears only for sandboxes. **Mobile simulators** comes last.
+  A sandbox host's Installation opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
   and, on a team sandbox, created by, plus the team pod's
-  room line). Secrets holds the grants, readiness and network events, and
-  **Manage** opens that environment's Secrets page. Costs holds the awake
-  rate and the storage rate, and, for a personal sandbox, today's charge
+  room line). On a sandbox, Secrets keeps grants, readiness and network
+  events, and **Manage** opens that environment's Secrets page.
+  On first visit to Secrets, the signed-in viewer's host list confirms the
+  selected host belongs to the environment reported by its status and binding.
+  An owner, viewer or binding generation change hides the old inventory.
+  A fresh binding and membership answer must agree before a new names read.
+  A cancelled read cannot restore access from the cache.
+  The read-only list shows live secret names and their declared variables,
+  excluding provider keys and removals. Applied variables come from that
+  host's report in the same environment. Neither list shows values or grants
+  access. Costs holds the awake rate and the storage rate and, for a
+  personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
@@ -6792,8 +6802,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     changes or the page closes; unvisited bodies do not mount.
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
-    stopped, not installed, update required. Secrets and Costs are drawn
-    only for a sandbox host. The header, the strip and
+    stopped, not installed, update required. Sandboxes keep Secrets and
+    Costs in every state. A computer needs a current environment binding
+    to show Secrets. The header, the strip and
     the bar sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
@@ -6807,8 +6818,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     host but Traycer installed (`LocalRecoveryDangerZone`).
   - **Tab state.** Every host opens on Installation
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes, except Secrets and Costs fall back to Installation for a
-    non-sandbox host.
+    changes. While the selected tab is unavailable, the page shows Installation.
     `OpenSettingsModalOpts.tab` opens the named tab (read through
     `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the

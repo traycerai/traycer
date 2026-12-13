@@ -56,6 +56,88 @@ vi.mock("sonner", () => ({
   },
 }));
 
+interface EnvironmentAnswer {
+  hosts: EnvironmentHostRecordV12[];
+  secrets: EnvironmentSecretV12[];
+  removed: EnvironmentSecretsListResponseV12["removed"];
+}
+const cloudReads = vi.hoisted(() => ({
+  viewerId: "owner-a",
+  requests: [] as string[],
+  authorized: true,
+  environments: {} as Record<string, EnvironmentAnswer>,
+  park: null as {
+    gate: Promise<void>;
+    entered: PromiseWithResolvers<void>;
+  } | null,
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => cloudReads.viewerId,
+}));
+vi.mock(
+  "@/hooks/environment/use-environment-secrets-calls",
+  async (importOriginal) => {
+    const { useQuery } = await import("@tanstack/react-query");
+    const { environmentCloudQuery } =
+      await import("@/hooks/environment/use-environment-cloud");
+    return {
+      ...(await importOriginal<
+        typeof import("@/hooks/environment/use-environment-secrets-calls")
+      >()),
+      useSecretsRead: (call: {
+        readonly method: "environment.secrets.list";
+        readonly params: { readonly environmentId: string };
+        readonly enabled: boolean;
+      }) =>
+        useQuery({
+          queryKey: environmentCloudQuery(
+            call.method,
+            call.params,
+            cloudReads.viewerId,
+            [],
+          ).queryKey,
+          queryFn: () => {
+            cloudReads.requests.push(call.params.environmentId);
+            const { secrets, removed } =
+              cloudReads.environments[call.params.environmentId];
+            return { secrets, removed };
+          },
+          enabled: call.enabled,
+          gcTime: Infinity,
+        }),
+    };
+  },
+);
+vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
+  const { useQuery } = await import("@tanstack/react-query");
+  const { environmentCloudQuery } =
+    await import("@/hooks/environment/use-environment-cloud");
+  return {
+    useConfigurationHostListQuery: (call: {
+      readonly environmentId: string;
+      readonly enabled: boolean;
+    }) =>
+      useQuery({
+        queryKey: environmentCloudQuery(
+          "environment.host.list",
+          { environmentId: call.environmentId },
+          cloudReads.viewerId,
+          [],
+        ).queryKey,
+        queryFn: async () => {
+          cloudReads.park?.entered.resolve();
+          await cloudReads.park?.gate;
+          return { hosts: cloudReads.environments[call.environmentId].hosts };
+        },
+        enabled: call.enabled && cloudReads.authorized,
+        gcTime: Infinity,
+      }),
+  };
+});
+
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/host/use-host-directory-entry")
@@ -76,6 +158,17 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { secretRowFixture } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import type {
+  EnvironmentSecretsListResponseV12,
+  EnvironmentSecretV12,
+} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
+import { hostQueryKeys } from "@/lib/query-keys";
 import type { ArtifactVersionSettingsGetResponse } from "@traycer/protocol/host/epic/artifact-versions";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -87,7 +180,10 @@ import {
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -259,7 +355,10 @@ function renderPanel(): RenderResult {
  * fresh element per call: React skips a subtree handed the SAME element twice,
  * so a reused one would never call `useHostScope()` again.
  */
-function renderPanelPersistent(): { rerender: () => void } {
+function renderPanelPersistent(): {
+  rerender: () => void;
+  queryClient: QueryClient;
+} {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -272,7 +371,28 @@ function renderPanelPersistent(): { rerender: () => void } {
     </QueryClientProvider>
   );
   const { rerender } = render(buildTree());
-  return { rerender: () => rerender(buildTree()) };
+  return { rerender: () => rerender(buildTree()), queryClient };
+}
+
+function membershipKey(environmentId: string): readonly unknown[] {
+  return environmentCloudQuery(
+    "environment.host.list",
+    { environmentId },
+    cloudReads.viewerId,
+    [],
+  ).queryKey;
+}
+
+async function refetchCloud(
+  client: QueryClient,
+  environmentId: string,
+): Promise<void> {
+  await act(async () => {
+    await client.refetchQueries({
+      queryKey: membershipKey(environmentId),
+      exact: true,
+    });
+  });
 }
 
 /** The test id of whichever desktop tab trigger currently reads `data-state="active"`. */
@@ -295,6 +415,10 @@ afterEach(() => {
   scopeOverrides.current = {};
   hostBindingMock.current = null;
   window.innerWidth = initialInnerWidth;
+  cloudReads.requests = [];
+  cloudReads.authorized = true;
+  cloudReads.environments = {};
+  cloudReads.park = null;
 });
 
 describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
@@ -452,7 +576,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBeNull();
   });
 
-  it("keeps Secrets and Costs off a computer", () => {
+  it("keeps Secrets and Costs off a computer that reports no environment binding", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -735,7 +859,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
   });
 
-  it("keeps Secrets selected only while the host is a sandbox", async () => {
+  it("falls back to Installation when a sandbox gives way to an unbound computer, and reselects Secrets on return", async () => {
     const fixtureA = buildFixture("host-a");
     const fixtureB = buildFixture("host-b");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
@@ -949,3 +1073,386 @@ async function renderLongNamedHost(): Promise<void> {
     ).toBe(false);
   });
 }
+
+interface Binding {
+  readonly readHostId: string;
+  readonly environmentId: string;
+  readonly ownerId: string;
+  readonly generation: number;
+  readonly owner: "user" | "organization";
+  readonly explicit: boolean;
+  readonly principal: ResponseOfMethod<
+    HostRpcRegistry,
+    "environment.status"
+  >["principal"];
+  readonly reachability: string;
+}
+const PERSONAL: Binding = {
+  readHostId: "host-a",
+  environmentId: "env-personal",
+  ownerId: "owner-a",
+  generation: 1,
+  owner: "user",
+  explicit: false,
+  principal: { kind: "personal" },
+  reachability: "connected",
+};
+const TEAM: Binding = {
+  ...PERSONAL,
+  environmentId: "env-team",
+  ownerId: "team-a",
+  owner: "organization",
+  explicit: true,
+  principal: { kind: "team", teamName: "Acme" },
+};
+const TRANSFERRED: Binding = {
+  ...TEAM,
+  environmentId: "env-team-b",
+  ownerId: "team-b",
+  generation: 2,
+  principal: { kind: "team", teamName: "Beta" },
+};
+
+function teamOwner(binding: Binding): HostOwnerPrincipal {
+  return { kind: "team", id: binding.ownerId, name: "Team" };
+}
+/** The registry's view of the host: it carries its owner, which must agree. */
+function viewOwnedBy(owner: HostOwnerPrincipal): void {
+  scopeOverrides.current = {
+    ...scopeOverrides.current,
+    host: hostScopeOptionFixture({
+      hostId: "host-a",
+      kind: "machine",
+      item: {
+        ...sandboxHostListItemFixture("host-a", null, false),
+        kind: "machine",
+        owner,
+      },
+    }),
+  };
+}
+
+function mountBound(hostId: string, binding: Binding) {
+  let current = binding;
+  let hold = Promise.resolve();
+  let entered = Promise.withResolvers<void>();
+  const fixture = buildOverviewHostFixture({
+    hostId,
+    isLocalMachine: true,
+    overrideHandlers: {
+      "environment.host.read": async () => {
+        entered.resolve();
+        await hold;
+        return {
+          hostId: current.readHostId,
+          environment: {
+            environmentId: current.environmentId,
+            ownerKind: current.owner,
+            ownerId: current.ownerId,
+            roomId: "room-a",
+            label: "Environment",
+          },
+          explicit: current.explicit,
+          enrolledByUserId: null,
+          canUnbind: false,
+          sharingGeneration: current.generation,
+        };
+      },
+      "environment.status": () =>
+        environmentStatusFixture({
+          principal: current.principal,
+          reachability: current.reachability,
+          bindingGeneration: current.generation,
+        }),
+    },
+  });
+  recordNegotiatedHostMethods(hostId, ALL_OVERVIEW_METHODS);
+  recordNegotiatedHostManifest(hostId, {
+    "environment.status": { major: 1, minor: 1 },
+    "environment.host.read": { major: 1, minor: 0 },
+  });
+  hostBindingMock.current = bindingWith(fixture.client);
+  scopeOverrides.current = scopeFrom(hostId, fixture);
+  return {
+    /** Status answers `next` at once; the binding read parks until `until`. */
+    change: (next: Binding, until: Promise<void>): Promise<void> => {
+      current = next;
+      hold = until;
+      entered = Promise.withResolvers<void>();
+      return entered.promise;
+    },
+  };
+}
+
+function hostRow(
+  hostId: string,
+  appliedVariable: string,
+): EnvironmentHostRecordV12 {
+  return {
+    ...reachableHost,
+    hostId,
+    applied: [
+      {
+        itemKey: `variable:${appliedVariable}`,
+        state: "applied",
+        reason: null,
+        at: 1,
+      },
+      {
+        itemKey: "variable:PENDING_VAR",
+        state: "received",
+        reason: null,
+        at: 1,
+      },
+    ],
+  };
+}
+
+function named(secret: string, variable: string): EnvironmentAnswer {
+  return {
+    hosts: [hostRow("host-a", variable)],
+    secrets: [secretRowFixture({ secretId: `id-${secret}`, name: secret })],
+    removed: [],
+  };
+}
+
+describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () => {
+  it("lists a Personal computer's live names on a visit, and shows none once its host row is gone", async () => {
+    const personal: EnvironmentAnswer = {
+      hosts: [hostRow("host-a", "LOG_LEVEL")],
+      secrets: [
+        secretRowFixture({
+          secretId: "id-live",
+          name: "LIVE_KEY",
+          variables: ["LIVE_VAR"],
+        }),
+        secretRowFixture({
+          secretId: "id-revoked",
+          name: "REVOKED_KEY",
+          revoked: true,
+          variables: ["REVOKED_VAR"],
+        }),
+        secretRowFixture({
+          secretId: "id-provider",
+          name: "PROVIDER_KEY",
+          kind: "provider",
+          variables: ["PROVIDER_VAR"],
+        }),
+        secretRowFixture({
+          secretId: "id-removed",
+          name: "REMOVED_KEY",
+          variables: ["REMOVED_VAR"],
+        }),
+      ],
+      removed: [
+        {
+          id: "id-removed",
+          name: "REMOVED_KEY",
+          removal: {
+            outcome: "destroyed",
+            revokedAt: 1,
+            destroyedAt: 2,
+            targets: [],
+          },
+        },
+      ],
+    };
+    cloudReads.environments["env-personal"] = personal;
+    mountBound("host-a", PERSONAL);
+    const view = renderPanelPersistent();
+    await screen.findByTestId("host-overview-tab-secrets");
+    expect(cloudReads.requests).toEqual([]);
+
+    await selectHostOverviewTab("secrets");
+    const pane = screen.getByTestId("host-overview-tab-panel-secrets");
+    await within(pane).findByText("LIVE_KEY");
+    expect(within(pane).queryByRole("button")).toBeNull();
+    for (const shown of [
+      "Environment secrets",
+      "Applied variables",
+      "LOG_LEVEL",
+      "LIVE_VAR",
+    ]) {
+      expect(pane.textContent).toContain(shown);
+    }
+    for (const hidden of [
+      "REVOKED_KEY",
+      "REVOKED_VAR",
+      "PROVIDER_KEY",
+      "PROVIDER_VAR",
+      "REMOVED_KEY",
+      "REMOVED_VAR",
+      "PENDING_VAR",
+    ]) {
+      expect(pane.textContent).not.toContain(hidden);
+    }
+    expect(new Set(cloudReads.requests)).toEqual(new Set(["env-personal"]));
+
+    cloudReads.environments["env-personal"] = { ...personal, hosts: [] };
+    await refetchCloud(view.queryClient, "env-personal");
+    const body = screen.getByTestId("host-overview-tab-body");
+    await within(body).findByText(
+      "Environment details are unavailable for this host.",
+    );
+    for (const gone of ["LIVE_KEY", "LIVE_VAR", "LOG_LEVEL"]) {
+      expect(body.textContent).not.toContain(gone);
+    }
+
+    cloudReads.environments["env-personal"] = personal;
+    await refetchCloud(view.queryClient, "env-personal");
+    await within(body).findByText("LIVE_KEY");
+    cloudReads.authorized = false;
+    view.rerender();
+    expect(body.textContent).not.toContain("LIVE_KEY");
+    expect(body.textContent).not.toContain("LOG_LEVEL");
+  });
+
+  it("reads a team computer's own environment, and drops Secrets when the page moves to an unbound host", async () => {
+    cloudReads.environments["env-team"] = named("TEAM_KEY", "TEAM_VAR");
+    mountBound("host-a", TEAM);
+    const view = renderPanelPersistent();
+    await screen.findByTestId("host-overview-tab-secrets");
+    await selectHostOverviewTab("secrets");
+    const pane = screen.getByTestId("host-overview-tab-panel-secrets");
+    await within(pane).findByText("TEAM_KEY");
+    expect(pane.textContent).toContain("TEAM_VAR");
+
+    mountBound("host-b", {
+      ...PERSONAL,
+      readHostId: "host-b",
+      principal: null,
+    });
+    view.rerender();
+    await screen.findByTestId("host-settings-source");
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+  });
+
+  describe("after the same computer's environment changes", () => {
+    async function visitTeam() {
+      cloudReads.environments = {
+        "env-team": named("TEAM_KEY", "TEAM_VAR"),
+        "env-team-b": named("BETA_KEY", "BETA_VAR"),
+      };
+      const bound = mountBound("host-a", TEAM);
+      viewOwnedBy(teamOwner(TEAM));
+      const view = renderPanelPersistent();
+      await screen.findByTestId("host-overview-tab-secrets");
+      await selectHostOverviewTab("secrets");
+      const body = screen.getByTestId("host-overview-tab-body");
+      await within(body).findByText("TEAM_KEY");
+      return { bound, view, body, seen: cloudReads.requests.length };
+    }
+
+    function expectOldNamesWithheld(body: HTMLElement, seen: number): void {
+      for (const old of ["TEAM_KEY", "TEAM_VAR"]) {
+        expect(body.textContent).not.toContain(old);
+      }
+      expect(cloudReads.requests.slice(seen)).not.toContain("env-team");
+    }
+
+    it("withholds the old names through a held binding read, then shows the new environment's", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const arrival = Promise.withResolvers<void>();
+      const entered = bound.change(TRANSFERRED, arrival.promise);
+      viewOwnedBy(teamOwner(TRANSFERRED));
+      view.rerender();
+      await entered;
+      expectOldNamesWithheld(body, seen);
+
+      arrival.resolve();
+      await within(body).findByText("BETA_KEY");
+      expect(body.textContent).toContain("BETA_VAR");
+      expect(body.textContent).not.toContain("TEAM_KEY");
+    });
+
+    it("withholds the names when only the binding generation moves, until a fresh binding read answers", async () => {
+      const { bound, view, body } = await visitTeam();
+      const arrival = Promise.withResolvers<void>();
+      const entered = bound.change({ ...TEAM, generation: 2 }, arrival.promise);
+      act(() => {
+        void view.queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+            "host-a",
+            "environment.status",
+            {},
+          ),
+        });
+      });
+      await entered;
+      expect(body.textContent).not.toContain("TEAM_KEY");
+
+      arrival.resolve();
+      await within(body).findByText("TEAM_KEY");
+    });
+
+    it("rejects a fresh binding that still names the previous owner", async () => {
+      const { view, body, seen, bound } = await visitTeam();
+      const entered = bound.change(TEAM, Promise.resolve());
+      viewOwnedBy(teamOwner(TRANSFERRED));
+      view.rerender();
+      await entered;
+      await waitFor(() => {
+        expect(
+          view.queryClient.getQueryState(
+            hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId),
+          )?.fetchStatus,
+        ).toBe("idle");
+      });
+      expectOldNamesWithheld(body, seen);
+    });
+
+    it("keeps the old names away when the binding read is cancelled", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const entered = bound.change(
+        TRANSFERRED,
+        new Promise<void>(() => undefined),
+      );
+      viewOwnedBy(teamOwner(TRANSFERRED));
+      view.rerender();
+      await entered;
+      await act(() =>
+        view.queryClient.cancelQueries({
+          queryKey: hostEnvironmentBindingQueryKey(
+            "host-a",
+            cloudReads.viewerId,
+          ),
+        }),
+      );
+      expectOldNamesWithheld(body, seen);
+    });
+
+    it("withholds the names while a refresh of the cached membership is parked or cancelled", async () => {
+      const { view, body } = await visitTeam();
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      cloudReads.park = { gate: gate.promise, entered };
+      const key = membershipKey("env-team");
+      act(() => {
+        void view.queryClient.invalidateQueries({ queryKey: key });
+      });
+      await entered.promise;
+      expect(body.textContent).not.toContain("TEAM_KEY");
+
+      await act(() => view.queryClient.cancelQueries({ queryKey: key }));
+      expect(body.textContent).not.toContain("TEAM_KEY");
+    });
+  });
+
+  it.each([
+    ["a Personal host with no principal", { ...PERSONAL, principal: null }],
+    ["a read for another host", { ...PERSONAL, readHostId: "host-other" }],
+    ["a team binding that is not explicit", { ...TEAM, explicit: false }],
+    ["a reconnecting binding", { ...PERSONAL, reachability: "reconnecting" }],
+  ] satisfies ReadonlyArray<readonly [string, Binding]>)(
+    "keeps Secrets and Costs off for %s",
+    async (_name, binding) => {
+      mountBound("host-a", binding);
+      renderPanel();
+      // This row replaces the loading skeleton once both reads have answered.
+      await screen.findByTestId("host-settings-source");
+      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+      expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
+    },
+  );
+});
