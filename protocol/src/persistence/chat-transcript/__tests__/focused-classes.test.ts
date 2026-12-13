@@ -464,8 +464,9 @@ describe("focusedRowClasses", () => {
       expect(turns.get("t-slices")).toBe("unknown");
     });
 
-    it("classes the remaining slice as full when an earlier chunk is skipped", () => {
+    it("keeps the remaining slice's whole-row class when an earlier chunk is omitted", () => {
       const { messages, rows } = twoSliceTurn();
+      const wholeById = classesByRowId(rows, messages, []);
       const withoutFirstSlice = rows.filter(
         (row) =>
           !(
@@ -478,11 +479,17 @@ describe("focusedRowClasses", () => {
         messages,
         [],
       );
-      const sliceClasses = withoutFirstSlice.flatMap((row, index) =>
-        row.source.kind === "assistant-slice" ? [classes[index]] : [],
+      const remainingSlice = withoutFirstSlice.find(
+        (row) => row.source.kind === "assistant-slice",
       );
-      expect(sliceClasses).toEqual(["full"]);
-      expect(turns.get("t-slices")).toBe("unknown");
+      const remainingIndex = withoutFirstSlice.findIndex(
+        (row) => row.source.kind === "assistant-slice",
+      );
+      expect(remainingSlice).toBeDefined();
+      expect(classes[remainingIndex]).toBe(
+        wholeById.get(remainingSlice?.rowId ?? ""),
+      );
+      expect(turns.get("t-slices")).not.toBe("unknown");
     });
 
     it("keeps normal non-full classes for the untouched two-slice turn", () => {
@@ -568,17 +575,20 @@ describe("focusedRowClasses", () => {
       return { agentSteer, turn, messages, rows };
     }
 
-    it("classes every remaining row of T as full when part 1's descriptor is dropped", () => {
+    it("keeps part 0 drawn when part 1's descriptor is omitted from the requested rows", () => {
       const { messages, rows } = homedBaseTurn([]);
+      const wholeById = classesByRowId(rows, messages, []);
       const withoutPart1 = rows.filter(
         (row) =>
           !(
             row.source.kind === "assistant-slice" && row.source.chunkIndex === 1
           ),
       );
-      const { classes, turns } = focusedRowClasses(withoutPart1, messages, []);
-      expect(classes).toEqual(["full", "full"]);
-      expect(turns.get("t-base")).toBe("unknown");
+      const subsetById = classesByRowId(withoutPart1, messages, []);
+      expect(subsetById.get("assistant:t-base:part:0")).toBe("drawn");
+      expect(subsetById.get("assistant:t-base:part:0")).toBe(
+        wholeById.get("assistant:t-base:part:0"),
+      );
     });
 
     it("classes all of T's rows as full when part 1 is given empty blockIds", () => {
@@ -760,6 +770,97 @@ describe("focusedRowClasses", () => {
       );
       expect(onlyResult.classes).toEqual(["drawn"]);
       expect(onlyResult.turns.get("t-person-steers-only")).toEqual(new Map());
+    });
+
+    it("classes every row as full when an extra assistant record of the same turn key is supplied", () => {
+      const { agentSteer, turn, rows } = homedBaseTurn([]);
+      const recordB = messageSchema.parse({
+        ...assistantTurn([sendToPerson({ blockId: "send-extra" })], "t-base"),
+        messageId: "m-t-base-b",
+        timestamp: 20,
+      });
+
+      const withExtra = focusedRowClasses(
+        rows,
+        [agentSteer, turn, recordB],
+        [],
+      );
+      expect(withExtra.classes).toEqual(["full", "full", "full"]);
+      expect(withExtra.turns.get("t-base")).toBe("unknown");
+
+      const control = classesByRowId(rows, [agentSteer, turn], []);
+      expect(control.get("assistant:t-base:part:0")).toBe("drawn");
+    });
+
+    it("classes a turn as full when extra decorating events are supplied that were not in the projected row", () => {
+      const baseTurn = assistantTurn(
+        [
+          sendToPerson({ blockId: "send-r" }),
+          errorBlock({
+            blockId: "retry-r",
+            parentBlockId: "send-r",
+            code: RETRY_IN_PROGRESS_ERROR_CODE,
+            message: "Reconnecting 1/3",
+          }),
+        ],
+        "t-codex-replay",
+      );
+      const codexTurn = messageSchema.parse({
+        ...baseTurn,
+        sender: { ...AGENT_SENDER, harnessId: "codex" },
+      });
+      const started = eventOf("turn.started", {
+        eventId: "e-start-r",
+        turnId: "t-codex-replay",
+        timestamp: 1,
+      });
+      const completed = eventOf("turn.completed", {
+        eventId: "e-done-r",
+        turnId: "t-codex-replay",
+        timestamp: 2,
+      });
+
+      const rows = projectTranscriptRows(chat([codexTurn], [started]));
+
+      const replayed = focusedRowClasses(
+        rows,
+        [codexTurn],
+        [started, completed],
+      );
+      expect(replayed.classes).toEqual(["full"]);
+      expect(replayed.turns.get("t-codex-replay")).toBe("unknown");
+
+      const control = focusedRowClasses(rows, [codexTurn], [started]);
+      expect(control.classes).toEqual(["none"]);
+    });
+
+    it("classes a notification-anchor row as full when its event is duplicated or not a valid anchor, and drawn when valid", () => {
+      const validAnchor = eventOf("send.failed", {
+        eventId: "e-anchor-check",
+        timestamp: 2,
+        message: "delivery failed",
+        metadata: { notificationAnchor: true, code: "SEND_FAILED" },
+      });
+      const nonAnchorSameId = eventOf("send.failed", {
+        eventId: "e-anchor-check",
+        timestamp: 2,
+        message: "delivery failed",
+        metadata: { code: "SEND_FAILED" },
+      });
+      const rows = projectTranscriptRows(chat([], [validAnchor]));
+      expect(rows.map((row) => row.source.kind)).toEqual([
+        "notification-anchor",
+      ]);
+
+      expect(
+        focusedRowClasses(rows, [], [validAnchor, validAnchor]).classes,
+      ).toEqual(["full"]);
+      expect(focusedRowClasses(rows, [], [nonAnchorSameId]).classes).toEqual([
+        "full",
+      ]);
+      expect(focusedRowClasses(rows, [], [validAnchor]).classes).toEqual([
+        "drawn",
+      ]);
     });
   });
 });
