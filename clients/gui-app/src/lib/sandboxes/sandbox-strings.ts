@@ -744,6 +744,7 @@ export function stepApplyingSettings(configuration: string): string {
   return `Applying ${configuration}'s settings`;
 }
 export const STEP_DELIVERING = "Delivering your message";
+export const STEP_OPENING_TERMINAL = "Opening your terminal";
 
 /**
  * The taking-longer detail: `Last step: Booting, reported 3:50 ago · …`.
@@ -753,8 +754,10 @@ export function takingLongerDetail(
   step: string,
   age: string,
   awake: boolean,
+  terminalOnly: boolean,
 ): string {
-  return `Last step: ${step}, reported ${age} ago · your message waits · ${awake ? "compute is charged while it is awake" : "nothing is billed until it is awake"}`;
+  const waits = terminalOnly ? "" : " · your message waits";
+  return `Last step: ${step}, reported ${age} ago${waits} · ${awake ? "compute is charged while it is awake" : "nothing is billed until it is awake"}`;
 }
 
 export const KEEP_WAITING = "Keep waiting";

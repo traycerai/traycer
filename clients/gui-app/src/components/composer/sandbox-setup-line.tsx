@@ -41,6 +41,7 @@ import {
   STEP_BOOTING,
   STEP_CREATING,
   STEP_DELIVERING,
+  STEP_OPENING_TERMINAL,
   STEP_RESUMING,
   STOP,
   configurationLabel,
@@ -731,9 +732,14 @@ function ProgressDetail(props: {
           stepAt={stage.stepAt}
           resuming={resuming}
           configuration={configuration}
+          terminalOnly={!stage.sendTaken}
         />
       ) : null}
-      <FailureSentence failure={failure} resuming={resuming} />
+      <FailureSentence
+        failure={failure}
+        resuming={resuming}
+        terminalOnly={!stage.sendTaken}
+      />
       {failure?.kind === "settings" ? (
         <>
           <p className="m-0">
@@ -754,6 +760,7 @@ function ProgressDetail(props: {
         failure={failure}
         resuming={resuming}
         configuration={configuration}
+        terminalOnly={!stage.sendTaken}
         onOpenTerminal={failure === null ? props.actions.onOpenTerminal : null}
       />
       <div className="flex flex-wrap gap-2">
@@ -804,9 +811,15 @@ function CopySupportReference(props: {
 function FailureSentence(props: {
   readonly failure: StagedSandboxFailure | null;
   readonly resuming: boolean;
+  readonly terminalOnly: boolean;
 }): ReactNode {
   if (props.failure?.kind === "failed") {
-    if (props.resuming || stepAfterWake(props.failure.step)) return null;
+    if (
+      props.terminalOnly ||
+      props.resuming ||
+      stepAfterWake(props.failure.step)
+    )
+      return null;
     return <p className="m-0">{MESSAGE_STILL_PENDING}</p>;
   }
   return null;
@@ -981,6 +994,7 @@ function stepLabel(
   step: StagedSandboxStep,
   resuming: boolean,
   configuration: string,
+  terminalOnly: boolean,
 ): string {
   switch (step) {
     case "creating":
@@ -990,7 +1004,7 @@ function stepLabel(
     case "applying":
       return stepApplyingSettings(configuration);
     case "delivering":
-      return STEP_DELIVERING;
+      return terminalOnly ? STEP_OPENING_TERMINAL : STEP_DELIVERING;
   }
 }
 
@@ -999,14 +1013,21 @@ function TakingLongerDetail(props: {
   readonly stepAt: number;
   readonly resuming: boolean;
   readonly configuration: string;
+  readonly terminalOnly: boolean;
 }): ReactNode {
   const age = useElapsedSeconds(props.stepAt, 0, null);
   return (
     <p className="m-0">
       {takingLongerDetail(
-        stepLabel(props.step, props.resuming, props.configuration),
+        stepLabel(
+          props.step,
+          props.resuming,
+          props.configuration,
+          props.terminalOnly,
+        ),
         formatStopwatch(age),
         stepAfterWake(props.step),
+        props.terminalOnly,
       )}
     </p>
   );
@@ -1029,6 +1050,7 @@ function SetupSteps(props: {
   readonly failure: StagedSandboxFailure | null;
   readonly resuming: boolean;
   readonly configuration: string;
+  readonly terminalOnly: boolean;
   readonly onOpenTerminal: (() => void) | null;
 }): ReactNode {
   // A wake has no create step.
@@ -1074,7 +1096,12 @@ function SetupSteps(props: {
             {!done && !failed && !active ? (
               <span aria-hidden className="size-3.5 shrink-0" />
             ) : null}
-            {stepLabel(step, props.resuming, props.configuration)}
+            {stepLabel(
+              step,
+              props.resuming,
+              props.configuration,
+              props.terminalOnly,
+            )}
             {step === "booting" && props.onOpenTerminal !== null ? (
               <LineButton
                 label={OPEN_TERMINAL}

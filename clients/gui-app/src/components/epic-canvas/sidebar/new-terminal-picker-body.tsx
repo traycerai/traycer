@@ -68,6 +68,12 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
 
+/** A host that predates folderless workspaces has no default folder to open in. */
+const EMPTY_FOLDERS_NO_DEFAULT =
+  "No folders available. Add a folder to this task first.";
+const EMPTY_FOLDERS_DEFAULT_OPENS =
+  "No folders in this task. The terminal opens in this computer's default folder.";
+
 export interface NewTerminalPickerBodyProps {
   readonly epicId: string;
   readonly surfaceKey: string;
@@ -243,7 +249,11 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
             secondaryLabel={(row) => row.runningDir}
             onSelect={setExplicitRow}
             autoFocusSearch={autoFocusSearch}
-            emptyMessage="No folders available. Add a folder to this task first."
+            emptyMessage={
+              folderlessCwd === null
+                ? EMPTY_FOLDERS_NO_DEFAULT
+                : EMPTY_FOLDERS_DEFAULT_OPENS
+            }
           />
         ) : (
           <div className="flex flex-col gap-2 p-2.5">

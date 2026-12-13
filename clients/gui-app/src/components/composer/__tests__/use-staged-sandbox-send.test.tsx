@@ -1196,6 +1196,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
   it("says compute is charged while it is awake once the resume is ticked, in the taking-longer line", () => {
     stageExisting();
     useStagedSandboxStore.getState().report(SURFACE, {
+      sendTaken: true,
       startedAt: Date.now() - 200_000,
       step: "delivering",
       stepAt: Date.now() - 156_500,
@@ -1210,6 +1211,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
   it("still says nothing is billed until it is awake while the wake has not happened", () => {
     stageExisting();
     useStagedSandboxStore.getState().report(SURFACE, {
+      sendTaken: true,
       startedAt: Date.now() - 200_000,
       step: "booting",
       stepAt: Date.now() - 156_500,
@@ -1258,11 +1260,43 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
       code: "PROVIDER_CREATE_FAILED",
       step: "creating",
     });
+    useStagedSandboxStore.getState().report(SURFACE, { sendTaken: true });
     mount(vi.fn());
 
     const text = shownDetail();
     expect(text).toContain("Your message is still pending.");
     expectNoFailureCostSentence(text);
+  });
+
+  describe("a start that only opens a terminal sends no message", () => {
+    it("names the last step as opening the terminal, and does not say a message waits", () => {
+      stageExisting();
+      useStagedSandboxStore.getState().report(SURFACE, {
+        startedAt: Date.now() - 200_000,
+        step: "delivering",
+        stepAt: Date.now() - 156_500,
+      });
+      mount(vi.fn());
+
+      expect(
+        screen.getByTestId("sandbox-setup-step-delivering").textContent,
+      ).toContain("Opening your terminal");
+      expect(shownDetail()).toContain(
+        "Last step: Opening your terminal, reported 2:36 ago · compute is charged while it is awake",
+      );
+      expect(shownDetail()).not.toContain("your message waits");
+    });
+
+    it("does not say a message is still pending when the create failed before it woke", () => {
+      stageCreated("creating", {
+        kind: "failed",
+        code: "PROVIDER_CREATE_FAILED",
+        step: "creating",
+      });
+      mount(vi.fn());
+
+      expect(shownDetail()).not.toContain("Your message is still pending.");
+    });
   });
 
   it("never prints the id of a region the catalogue does not list in the shape refusal", () => {

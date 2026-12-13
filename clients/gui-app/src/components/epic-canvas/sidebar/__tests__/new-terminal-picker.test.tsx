@@ -1349,7 +1349,7 @@ describe("<NewTerminalPicker />", () => {
 
     expect(
       screen.getByText(
-        "No folders available. Add a folder to this task first.",
+        "No folders in this task. The terminal opens in this computer's default folder.",
       ),
     ).toBeDefined();
     expect(
@@ -1399,6 +1399,7 @@ describe("<NewTerminalPicker />", () => {
     expect(
       screen.getByTestId("new-terminal-folderless-cwd-error"),
     ).toBeDefined();
+    expect(screen.queryByText(/default folder/)).toBeNull();
     expect(
       screen.getByRole("button", { name: "Launch" }).hasAttribute("disabled"),
     ).toBe(true);
