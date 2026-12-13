@@ -4867,9 +4867,10 @@ describe("useLandingComposerActions", () => {
         (call) => call.method === "epic.create",
       );
       expect(createDispatches).toHaveLength(2);
-      expect(
-        createDispatches.map((call) => call.options.idempotencyKey),
-      ).toEqual([epicId, epicId]);
+      expect(createDispatches.map((call) => call.options)).toEqual([
+        expect.objectContaining({ idempotencyKey: epicId }),
+        expect.objectContaining({ idempotencyKey: epicId }),
+      ]);
       const createPayloads = landingMocks.request.mock.calls
         .filter((call) => call[0] === "epic.create")
         .map((call) => call[1]);

@@ -98,10 +98,10 @@ export function createQueuedEpicRequesterForIdentity(input: {
     hostAttestationWindowMs: 0,
     evidence: NO_TRANSPORT_EVIDENCE,
   });
-  const messenger =
+  const messenger: IHostMessenger<HostRpcRegistry> =
     input.retryPolicy === null
       ? transport
-      : createRetryingMessenger(transport, input.retryPolicy);
+      : createRetryingMessenger<HostRpcRegistry>(transport, input.retryPolicy);
   const requestCompletions: QueuedEpicRequest[] = [];
   const requestListeners = new Set<(request: QueuedEpicRequest) => void>();
   const requestWaiters: Array<{ readonly method: string; readonly resolve: (request: QueuedEpicRequest) => void }> = [];
