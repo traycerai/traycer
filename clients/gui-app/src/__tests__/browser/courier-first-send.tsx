@@ -1,0 +1,627 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { LazyMotion, domAnimation } from "motion/react";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  guiAgentModelOptionSchema,
+  guiHarnessOptionSchema,
+} from "@traycer/protocol/host/agent/gui/unary-schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * A BOT CHAT'S FIRST SEND, in real Chrome.
+ *
+ * Mounts the real `ChatTile` over the real chat session store and task store;
+ * only the stream and host RPCs are fakes.
+ *
+ * Query params:
+ * - `?order=record-first` (default): bot record is applied before mount.
+ * - `?order=chat-first`: no record at mount, `markInitialChatLanded` is called
+ *   before mount, and `listBot()` applies the bot record later.
+ * - `?start=send` (default): no automatic snapshot; driver pushes first
+ *   snapshot and reply lines.
+ * - `?start=reopen`: snapshot sent immediately with prompt + short reply.
+ * - `?start=full`: snapshot sent immediately with overflowing exchanges;
+ *   `appendExchange()` adds another exchange.
+ */
+
+export interface FirstSendFrameSample {
+  readonly present: boolean;
+  readonly rowTop: number | null;
+  readonly bubbleTop: number | null;
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly courier: boolean;
+}
+
+interface FirstSendProbe {
+  readonly streamConnected: () => boolean;
+  readonly deliverFirstSnapshot: () => void;
+  readonly listBot: () => void;
+  readonly replyLines: (lineCount: number) => void;
+  readonly appendExchange: () => void;
+  readonly startRecording: () => void;
+  readonly stopRecording: () => ReadonlyArray<FirstSendFrameSample>;
+  readonly sample: () => FirstSendFrameSample;
+}
+
+declare global {
+  interface Window {
+    __firstSendProbe?: FirstSendProbe;
+  }
+}
+
+const EPIC_ID = "epic-courier-first-send";
+const CHAT_ID = "chat-courier-first-send";
+const OWNER_ID = "owner-courier-first-send";
+const HOST_ID = "host-courier-first-send";
+const TILE_INSTANCE_ID = "inst-courier-first-send";
+
+const PROMPT_ID = "message-prompt";
+const PROMPT_TEXT = "Check the status of the release branch.";
+const REPLY_ID = "message-reply";
+const CREATED_AT = Date.now() + 60_000;
+const BASE_AT = CREATED_AT + 1_000;
+
+const PARAMS = new URLSearchParams(window.location.search);
+type OrderParam = "record-first" | "chat-first";
+const ORDER: OrderParam =
+  PARAMS.get("order") === "chat-first" ? "chat-first" : "record-first";
+
+type StartParam = "send" | "reopen" | "full";
+const START_RAW = PARAMS.get("start");
+const START: StartParam =
+  START_RAW === "reopen" || START_RAW === "full" ? START_RAW : "send";
+
+function userMessage(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: OWNER_ID },
+    message: {
+      kind: "user",
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      browserAnnotations: [],
+    },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
+function bubbleReply(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  return messageSchema.parse({
+    role: "assistant",
+    messageId,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "claude",
+      displayName: "Claude",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: `${messageId}-send`,
+        status: "completed",
+        timestamp,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: text,
+          responseId: null,
+          expectReply: false,
+        },
+        agentMessageReceipt: null,
+        error: null,
+      },
+    ],
+    startedAt: timestamp,
+    timestamp,
+    turnId: `${messageId}-turn`,
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  });
+}
+
+function fullExchanges(count: number): Chat["messages"] {
+  const rows: Chat["messages"] = [];
+  for (let index = 0; index < count; index += 1) {
+    rows.push(
+      userMessage(
+        `message-full-user-${String(index)}`,
+        `Question ${String(index + 1)}: check item ${String(index + 1)}.`,
+        BASE_AT + index * 20,
+      ),
+      bubbleReply(
+        `message-full-reply-${String(index)}`,
+        `Answer ${String(index + 1)}: item ${String(index + 1)} is ready.`,
+        BASE_AT + index * 20 + 10,
+      ),
+    );
+  }
+  return rows;
+}
+
+const INITIAL_FULL_EXCHANGES = 18;
+let fullExchangeCount = INITIAL_FULL_EXCHANGES;
+let transcript: Chat["messages"] =
+  START === "reopen"
+    ? [
+        userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
+        bubbleReply(REPLY_ID, "Release branch is clean.", BASE_AT + 10),
+      ]
+    : START === "full"
+      ? fullExchanges(INITIAL_FULL_EXCHANGES)
+      : [];
+
+let liveCallbacks: ChatStreamCallbacks | null = null;
+
+function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      pendingRequests: [],
+      chat: {
+        id: CHAT_ID,
+        parentId: null,
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        title: "Release bot",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        isTitleEditedByUser: false,
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "claude-sonnet-4-5",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        messages: transcript,
+        events: [],
+        archivedAt: null,
+        pinnedUserProviderHandle: null,
+        lastDeliveredRolesDigest: null,
+      },
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      queue: { status: "idle", items: [] },
+      runStatus: running ? "running" : "idle",
+      turnInProgress: running,
+      sendWouldQueue: false,
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: {
+        entries: [
+          {
+            workspacePath: "/fixture/project",
+            mode: "local",
+            worktreePath: null,
+            repoIdentifier: null,
+            branch: "main",
+            isPrimary: true,
+            isImported: false,
+            setupState: "not_required",
+            setupTerminalSessionId: null,
+            setupExitCode: null,
+            setupFailedAt: null,
+            createdAt: 1,
+            ownedSubmodules: [],
+          },
+        ],
+      },
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChanges: [],
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+    },
+  });
+}
+
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: OWNER_ID,
+    userName: "Owner",
+    email: "owner@example.com",
+  },
+  contextMetadata: { userId: OWNER_ID, username: "Owner" },
+});
+
+__setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+  liveCallbacks = callbacks;
+  if (START === "reopen" || START === "full") {
+    setTimeout(() => sendSnapshot(callbacks, false), 0);
+  }
+  return {
+    sendAction: () => undefined,
+    sameTurnSteeringProtocolSupported: () => true,
+    queuedWorktreeIntentProtocolSupported: () => true,
+    draftBlobBridgeSupported: () => false,
+    requestTranscriptRange: () => undefined,
+    requestResnapshot: () => undefined,
+    close: () => undefined,
+  };
+});
+
+const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+const SESSION = openStoreForTest({
+  epicId: EPIC_ID,
+  userId: OWNER_ID,
+  factories: {
+    streamClientFactory: noopEpicStreamClientFactory,
+    laneSelection: null,
+  },
+  writeCommand: null,
+});
+handleHostIds.set(SESSION, HOST_ID);
+getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
+
+function applyBotRecord(): void {
+  SESSION.store.getState().applyChatRecords(
+    [
+      {
+        chatId: CHAT_ID,
+        ownerUserId: OWNER_ID,
+        originHostId: HOST_ID,
+        title: "Release bot",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision: 1,
+        visibility: "private",
+        origin: "own",
+        docResident: false,
+        head: null,
+        evicted: false,
+        pendingMove: false,
+        chatKind: "bot",
+      },
+    ],
+    null,
+  );
+}
+
+if (ORDER === "record-first") {
+  applyBotRecord();
+} else {
+  markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ID);
+}
+
+recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
+useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+const HARNESS = guiHarnessOptionSchema.parse({
+  id: "claude",
+  label: "Claude",
+  available: true,
+  error: null,
+  modes: ["gui"],
+  requiresApiKey: false,
+});
+
+const MODEL = guiAgentModelOptionSchema.parse({
+  harnessId: "claude",
+  slug: "claude-sonnet-4-5",
+  label: "Sonnet",
+  description: null,
+  contextWindow: null,
+  maxOutputTokens: null,
+  defaultReasoningEffort: null,
+  supportedReasoningEfforts: [],
+  defaultServiceTier: null,
+  supportedServiceTiers: [],
+  metadata: {},
+});
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+queryClient.setQueryData(
+  hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
+  { harnesses: [HARNESS] },
+);
+queryClient.setQueryData(
+  hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
+  { providers: [], native: null },
+);
+queryClient.setQueryData(
+  hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
+    harnessId: "claude",
+    workingDirectory: null,
+  }),
+  { harnessId: "claude", models: [MODEL] },
+);
+
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/rpc",
+    version: "0.0.0-fixture",
+    pid: 1,
+    systemHostName: "fixture",
+    displayName: "This computer",
+    availability: "available",
+  },
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: true,
+  traycerCli: undefined,
+});
+
+let requestCounter = 0;
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => `courier-first-send-${String(++requestCounter)}`,
+    handlers: {},
+  });
+
+function RequestContext(props: { readonly children: ReactNode }): ReactNode {
+  const binding = useHostBinding();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready || binding === null) return;
+    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+    return unsubscribe;
+  }, [binding, ready]);
+  return ready ? props.children : null;
+}
+
+function readSample(): FirstSendFrameSample {
+  const scroller = document.querySelector<HTMLElement>(
+    '[data-testid="chat-messages-scroll"]',
+  );
+  const row = document.querySelector<HTMLElement>(
+    `[data-message-id="${PROMPT_ID}"][data-row-key]`,
+  );
+  const bubble =
+    row?.querySelector<HTMLElement>("[data-user-message-display]") ?? null;
+  const courier =
+    document.querySelector(
+      '[data-testid="courier-detailed-view-toggle"][aria-label="Detailed view"]',
+    ) !== null;
+  if (scroller === null) {
+    return {
+      present: false,
+      rowTop: null,
+      bubbleTop: null,
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+      courier,
+    };
+  }
+  const scrollerRect = scroller.getBoundingClientRect();
+  const rowRect = row?.getBoundingClientRect() ?? null;
+  const bubbleRect = bubble?.getBoundingClientRect() ?? null;
+  const present =
+    rowRect !== null &&
+    rowRect.height > 0 &&
+    bubbleRect !== null &&
+    bubbleRect.height > 0;
+  return {
+    present,
+    rowTop: present ? rowRect.top - scrollerRect.top : null,
+    bubbleTop: present ? bubbleRect.top - scrollerRect.top : null,
+    scrollTop: scroller.scrollTop,
+    scrollHeight: scroller.scrollHeight,
+    clientHeight: scroller.clientHeight,
+    courier,
+  };
+}
+
+let recording = false;
+let rafId: number | null = null;
+let recordedFrames: FirstSendFrameSample[] = [];
+
+function recordTick(): void {
+  if (!recording) return;
+  recordedFrames.push(readSample());
+  rafId = requestAnimationFrame(recordTick);
+}
+
+const container = document.querySelector("#root");
+if (container === null) throw new Error("probe root missing");
+
+const rootRoute = createRootRoute({
+  component: () => (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={messengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          fallback={<div data-fixture-runtime-fallback />}
+        >
+          <ThemeProvider>
+            <RequestContext>
+              <LazyMotion features={domAnimation}>
+                <TooltipProvider>
+                  <EpicSessionContext value={SESSION}>
+                    <TabHostProvider hostId={HOST_ID}>
+                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                        <ChatTile
+                          node={{
+                            id: CHAT_ID,
+                            instanceId: TILE_INSTANCE_ID,
+                            type: "chat",
+                            name: "Release bot",
+                            hostId: HOST_ID,
+                          }}
+                          viewTabId="tab-courier-first-send"
+                          tileId="pane-courier-first-send"
+                          isActive
+                        />
+                      </div>
+                      <Toaster />
+                    </TabHostProvider>
+                  </EpicSessionContext>
+                </TooltipProvider>
+              </LazyMotion>
+            </RequestContext>
+          </ThemeProvider>
+        </HostRuntimeProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  ),
+});
+
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: () => null,
+});
+
+const router = createRouter({
+  routeTree: rootRoute.addChildren([indexRoute]),
+  history: createMemoryHistory({ initialEntries: ["/"] }),
+});
+
+createRoot(container).render(<RouterProvider router={router} />);
+
+window.__firstSendProbe = {
+  streamConnected: () => liveCallbacks !== null,
+  deliverFirstSnapshot: () => {
+    transcript = [userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT)];
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, true);
+  },
+  listBot: () => {
+    applyBotRecord();
+  },
+  replyLines: (lineCount) => {
+    const lines = Array.from(
+      { length: lineCount },
+      (_unused, index) => `Reply line ${String(index + 1)}`,
+    ).join("\n");
+    transcript = [
+      userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
+      bubbleReply(REPLY_ID, lines, BASE_AT + 10),
+    ];
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, lineCount < 3);
+  },
+  appendExchange: () => {
+    const index = fullExchangeCount;
+    fullExchangeCount += 1;
+    transcript = [
+      ...transcript,
+      userMessage(
+        `message-full-user-${String(index)}`,
+        `Question ${String(index + 1)}: check item ${String(index + 1)}.`,
+        BASE_AT + index * 20,
+      ),
+      bubbleReply(
+        `message-full-reply-${String(index)}`,
+        `Answer ${String(index + 1)}: item ${String(index + 1)} is ready.`,
+        BASE_AT + index * 20 + 10,
+      ),
+    ];
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, false);
+  },
+  startRecording: () => {
+    recordedFrames = [];
+    recording = true;
+    recordedFrames.push(readSample());
+    rafId = requestAnimationFrame(recordTick);
+  },
+  stopRecording: () => {
+    recording = false;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    recordedFrames.push(readSample());
+    return [...recordedFrames];
+  },
+  sample: () => readSample(),
+};
