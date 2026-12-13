@@ -2,6 +2,7 @@ import type {
   OpenMessage,
   OpenUserMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import { otherPersonSenderId } from "@/lib/chat/sender-display";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
@@ -17,8 +18,9 @@ import {
  * An edit clears the message and everything after it, so a message with
  * another person's message below it is not the viewer's to rewrite, and
  * neither is a message another person wrote. Agents' messages are not a
- * person's and do not count. A Slack post is its author's, whatever sender
- * its row carries, and is never editable here.
+ * person's and do not count, and neither does a person's reaction to a bot's
+ * send. A Slack post is its author's, whatever sender its row carries, and is
+ * never editable here.
  *
  * Only loaded rows are read. Nobody but the viewer can write into a chat the
  * viewer can change, so another person's row is one carried in (a clone, a
@@ -34,6 +36,14 @@ export function ownEditableMessageIds(input: {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message.role !== "user" || message.sender.type !== "user") continue;
+    // A reaction, or its clearing, is no one's writing: it neither blocks the
+    // messages above it nor is a message to edit.
+    if (
+      message.message.kind === "user" &&
+      personReactionOfContent(message.message.content) !== null
+    ) {
+      continue;
+    }
     if (writtenByAnotherPerson(message, profile)) break;
     if (message.message.kind !== "user") continue;
     editable.add(message.messageId);
