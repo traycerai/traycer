@@ -307,10 +307,8 @@ async function rowOf(task: string): Promise<HTMLElement> {
 
 /** The marks a row shows, left to right, by what each is. */
 function marksOf(row: HTMLElement): ReadonlyArray<string> {
-  const box = within(row).queryByTestId("task-row-marks");
-  if (box === null) return [];
   const found: string[] = [];
-  const walker = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT);
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_ELEMENT);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     if (!(node instanceof HTMLElement)) continue;
     const id = node.dataset["testid"];

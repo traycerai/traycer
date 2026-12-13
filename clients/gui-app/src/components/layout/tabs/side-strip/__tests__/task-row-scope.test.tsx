@@ -18,7 +18,7 @@ describe("marks the task row's meter does not replace", () => {
         icon={null}
         identity={null}
         titleGenerationPending={false}
-        activityStatus="running"
+        activityStatus="turn"
         indicatorState={EMPTY_NOTIFICATION_INDICATOR_STATE}
         tabId="tab-x"
       />,
