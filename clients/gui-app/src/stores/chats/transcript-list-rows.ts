@@ -23,6 +23,7 @@ import {
   isPersonReactionEntry,
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
+import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   isOldHistoryRow,
@@ -1258,6 +1259,7 @@ function invalidatedTranscriptListRows(
     window,
     (rowId) => staleSeatedRowIds.has(rowId) || tailRowIds.has(rowId),
   );
+  const greetingEndRowId = courierGreetingEndRowId(window.skeleton);
   const rows: TranscriptListRow[] = [];
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = staleByOrdinal.get(ordinal);
@@ -1269,7 +1271,7 @@ function invalidatedTranscriptListRows(
     // here as in the settled list: the refresh keeps the settled list's
     // length rather than adding a spacer, and a target, the settled list
     // never draws.
-    if (skeletonEntryIsPersonReaction(window, ordinal)) continue;
+    if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
     rows.push(placeholderAt(ordinal));
   }
   for (const model of unplacedRendered) {
@@ -1578,6 +1580,7 @@ function unfoldedTranscriptListRows(
   );
 
   const rows: TranscriptListRow[] = [];
+  const greetingEndRowId = courierGreetingEndRowId(window.skeleton);
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = modelByOrdinal.get(ordinal);
     if (model !== undefined) {
@@ -1594,8 +1597,8 @@ function unfoldedTranscriptListRows(
     // anything the carry still describes at its stale ordinals.
     if (suppressedOrdinals.has(ordinal)) continue;
     // A person's reaction is a mark under a bot's bubble, never a row: held,
-    // `rowPaintsNothing` withholds it; cold, its entry says so.
-    if (skeletonEntryIsPersonReaction(window, ordinal)) continue;
+    // the view withholds it after its projection; cold, its entry says so.
+    if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
     rows.push(placeholderAt(ordinal));
   }
   appendUnplacedRenderedRows(tail, rows);
@@ -1612,6 +1615,22 @@ function skeletonEntryIsPersonReaction(
 ): boolean {
   const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
   return entry !== undefined && isPersonReactionEntry(entry);
+}
+
+/**
+ * Whether the list leaves out the placeholder at `ordinal`: a person's
+ * reaction, never drawn - unless it is the row that ends a new bot's greeting
+ * turn (`greetingEndRowId`), which must load for the bots view's projection to
+ * read that boundary, and leaves the list only once loaded.
+ */
+function omitsReactionPlaceholder(
+  window: TranscriptWindow,
+  ordinal: number,
+  greetingEndRowId: string | null,
+): boolean {
+  if (!skeletonEntryIsPersonReaction(window, ordinal)) return false;
+  const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
+  return entry?.rowId !== greetingEndRowId;
 }
 
 /** What {@link unplacedRenderedRows} decided, for the merge after the loop. */

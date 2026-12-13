@@ -54,7 +54,8 @@ export function rowPaintsNothing(message: ChatMessageModel): boolean {
 }
 
 /**
- * The rendered rows minus those that paint nothing - the renderer-policy
+ * The rendered rows minus those that paint nothing, but a person's reaction,
+ * which leaves later ({@link withholdPersonReactionRows}) - the renderer-policy
  * withholding `transcript-list-rows.ts` already honours for the pinned-todo
  * pass ("A hydrated row the renderer withheld is OMITTED, not placeholder'd").
  *
@@ -70,6 +71,24 @@ export function rowPaintsNothing(message: ChatMessageModel): boolean {
 export function withholdUnpaintedRows(
   messages: ReadonlyArray<ChatMessageModel>,
 ): ReadonlyArray<ChatMessageModel> {
-  if (!messages.some(rowPaintsNothing)) return messages;
-  return messages.filter((message) => !rowPaintsNothing(message));
+  const withheld = (message: ChatMessageModel): boolean =>
+    rowPaintsNothing(message) && personReactionOfRow(message) === null;
+  if (!messages.some(withheld)) return messages;
+  return messages.filter((message) => !withheld(message));
+}
+
+/**
+ * The rows a view draws minus every person's reaction. Applied after the bots
+ * view's projection, not with {@link withholdUnpaintedRows}: a reaction paints
+ * nothing, but it is still a person's row, so the projection reads it as the
+ * end of the turn before it (a greeting's, for one) before it leaves. Returns
+ * `messages` itself when it holds no reaction.
+ */
+export function withholdPersonReactionRows(
+  messages: ReadonlyArray<ChatMessageModel>,
+): ReadonlyArray<ChatMessageModel> {
+  const isReaction = (message: ChatMessageModel): boolean =>
+    personReactionOfRow(message) !== null;
+  if (!messages.some(isReaction)) return messages;
+  return messages.filter((message) => !isReaction(message));
 }

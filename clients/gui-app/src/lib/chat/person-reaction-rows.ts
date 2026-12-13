@@ -17,9 +17,16 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
  * A person's reaction to one of a bot's messages is a row sent by a PERSON
  * (sender type `user`) whose payload is a typed message (`kind: "user"`)
  * holding exactly one `personReaction` node (`personReactionOfContent`). Such
- * a row is a mark under the bot's bubble it names, never a message: no
- * bubble, no queue row, no find hit, no placeholder or minimap target, no
- * count of messages, and no message for the edit gate.
+ * a row is a mark under the bot's bubble it names, never a message.
+ *
+ * Not drawn, not counted, not a target; still a boundary. It is no bubble, no
+ * queue row, no find hit, no placeholder or minimap target, no count of
+ * messages and no message for the edit gate. But it is still a person's row
+ * between two turns: whatever reads turn boundaries (the end of a new bot's
+ * greeting, a background-event stretch, the pinned to-dos) reads it as one,
+ * so the view withholds it only after its projection has read it
+ * (`withholdPersonReactionRows`), and the row that ends a greeting still loads
+ * when it is one.
  *
  * The rule is the same for every shape a row takes, so every place that
  * draws, counts or targets rows asks it through one of these. A row an agent

@@ -4734,8 +4734,9 @@ function useChatTileSessionViewModel(
     return [...renderedMessages, activeInlineEdit.originalMessage];
   }, [activeInlineEdit, renderedMessages]);
   // Renderer policy, like the pinned-todo pass below: a row that paints
-  // nothing (`rowPaintsNothing`, today the legacy auto-mode judge notice)
-  // leaves the list here, so `transcriptListRows` omits its ordinal instead of
+  // nothing (`rowPaintsNothing`: the legacy auto-mode judge notice; a person's
+  // reaction leaves later, after the bots view's projection reads it as a
+  // turn boundary) leaves the list here, so `transcriptListRows` omits its ordinal instead of
   // the timeline framing an empty row. `useRenderedMessages` still enumerates
   // it, because that list is held to the host's projection row for row.
   const unfoldedPaintedMessages = useMemo(
