@@ -45,8 +45,12 @@ interface MarkedPendingDriverProof {
   readonly returnIntent: (reason: MarkedReturnReason, returnedRaw: string) => "recorded" | "held" | "uncertain";
   /** The person's Stop of this unclaimed record's sandbox: its durable intent. */
   readonly stop: () => "recorded" | "held" | "uncertain";
-  /** A wake or create boundary strictly after the last; main stamps it. */
-  readonly boundary: () => { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
+  /**
+   * An observation boundary main stamps: `strict` (a dispatch-phase wake)
+   * strictly after the last, otherwise the legacy stage-run boundary, which
+   * keeps the last one within its millisecond and holds a clock gone back.
+   */
+  readonly boundary: (strict: boolean) => { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
   /** The created sandbox a stage run names, and whether a list read showed it. */
   readonly presence: (sandboxId: string, rowSeen: boolean) => "recorded" | "held" | "uncertain";
   readonly release: () => void;
@@ -256,8 +260,8 @@ function captureMarkedPendingDriverProof(
       try { return write(owned); }
       finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
     };
-    const boundary = (): { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain" => {
-      const result = stageWrite((owned) => port.observeDriver(send.id, owned, true));
+    const boundary = (strict: boolean): { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain" => {
+      const result = stageWrite((owned) => port.observeDriver(send.id, owned, strict));
       return typeof result !== "string" && !authority() ? "uncertain" : result;
     };
     const presence = (sandboxId: string, rowSeen: boolean): "recorded" | "held" | "uncertain" => {

@@ -389,16 +389,21 @@ export class PendingLandingReturnMain {
     let attempted = false;
     try {
       const evidence = this.slots.read(document, frame, request.pendingId, request.token);
-      if (evidence?.kind !== "driver" || evidence.state !== "claimed" ||
+      // A claim's dispatch boundary, or an unclaimed record's stage-run
+      // boundary (legacy `holdObservation`), taken on an unissued proof.
+      if (evidence?.kind !== "driver" || !CLAIMED_OR_UNISSUED(evidence) ||
+          evidence.stageRaw === UNDELIVERED_SEND_TOMBSTONE ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
       const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
-        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
-      if (original?.state !== "claimed") return "held";
-      // The claim wrote the first boundary. A clock that went back holds, so
-      // older host evidence never qualifies; the same millisecond keeps it.
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision, evidence.unissued);
+      if (original?.state !== evidence.state) return "held";
+      // The claim wrote a claim's first boundary. A clock that went back
+      // holds, so older host evidence never qualifies; the same millisecond
+      // keeps it.
       const at = Date.now();
       const prior = original.raw.observationRequestedAt;
-      if (typeof prior !== "number" || at < prior) return "held";
+      if ((evidence.state === "claimed" && typeof prior !== "number") ||
+          (prior !== undefined && (typeof prior !== "number" || at < prior))) return "held";
       const raw = JSON.stringify({ ...original.raw, observationRequestedAt: at });
       const notify = this.captureNotify(windowId);
       if (!this.driverCurrent(document, frame, windowId, evidence) ||

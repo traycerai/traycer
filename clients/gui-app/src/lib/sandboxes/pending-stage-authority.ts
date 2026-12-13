@@ -73,14 +73,19 @@ export function pendingSandboxStageRunAllowed(surfaceKey: string): boolean {
 export function holdMarkedPendingObservation(send: PendingSandboxSend, plan: PendingSendTransition): number | null {
   if (!plan.effects.some((effect) =>
     effect === "wake" || effect === "run-stage" || effect === "dispatch" || effect === "retry")) return null;
-  return holdMarkedWakeBoundary(send);
+  return holdMarkedBoundary(send, false);
 }
 
 /**
- * The boundary itself, for a caller whose own decision asked for the wake:
- * the person's Retry of a resting claim, after main recorded that Retry.
+ * The dispatch-phase wake's boundary, strictly after the last, for a caller
+ * whose own decision asked for the wake: the person's Retry of a resting
+ * claim, after main recorded that Retry.
  */
 export function holdMarkedWakeBoundary(send: PendingSandboxSend): number | null {
+  return holdMarkedBoundary(send, true);
+}
+
+function holdMarkedBoundary(send: PendingSandboxSend, strict: boolean): number | null {
   try {
     if (send.returnRequested !== undefined || pendingDispatchInFlight(send.id)) return null;
     const facts = markedPendingSendFacts(send.id, UNKNOWN_PENDING_SEND_FACTS, "served");
@@ -90,7 +95,7 @@ export function holdMarkedWakeBoundary(send: PendingSandboxSend): number | null 
     const proof = captureMarkedStageProof(send, reservation);
     if (proof === null) return null;
     let observed: ReturnType<typeof proof.boundary>;
-    try { observed = proof.boundary(); } finally { proof.release(); }
+    try { observed = proof.boundary(strict); } finally { proof.release(); }
     // A held boundary wrote nothing; reloading for it could only ask again.
     if (observed === "held") return null;
     void usePendingSandboxSendStore.persist.rehydrate();
