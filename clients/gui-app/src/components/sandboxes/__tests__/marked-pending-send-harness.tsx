@@ -7,8 +7,8 @@
  * The bridge is installed before the fixture is imported: the pending stores
  * choose their desktop storage when they load.
  */
-import { afterEach, beforeEach, vi } from "vitest";
-import { cleanup, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import { v4 as uuidv4 } from "uuid";
 import {
   PENDING_SEND_SURFACE_PREFIX,
@@ -40,6 +40,7 @@ import {
 } from "@/lib/persist/keys";
 import type { PreferenceAdmission } from "@/lib/persist/preference-storage";
 import type { PendingSandboxSendDispatch } from "@/stores/sandboxes/pending-sandbox-send-store";
+import type { StoppedSandboxSendReceipt } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
 /** The desktop account seam: who the window is signed in as, and its clear. */
 const seam = vi.hoisted(() => ({
@@ -810,10 +811,7 @@ export const { pendingDispatchInFlight } = dispatchModule;
 export const { AGENT_CHAT_NOTICE } = chatSurfaces;
 export const { toast } = sonner;
 
-const receiptsSeen = new Map<
-  string,
-  ReturnType<typeof receiptStore.useStoppedSandboxSendReceiptStore.getState>["receipts"][string]
->();
+const receiptsSeen = new Map<string, StoppedSandboxSendReceipt>();
 // A receipt may be dismissed as soon as it is shown: keep what was recorded.
 receiptStore.useStoppedSandboxSendReceiptStore.subscribe((state) => {
   for (const [id, receipt] of Object.entries(state.receipts))
@@ -946,9 +944,9 @@ export async function seedMarkedClaim(
   main.setRaw(row.pendingKey, sendStore.pendingSandboxSendRecordText(send));
   await usePendingSandboxSendStore.persist.rehydrate();
   await useStagedSandboxStore.persist.rehydrate();
-  const served = usePendingSandboxSendStore.getState().sends[id];
+  const served = sendStore.readPendingSandboxSend(id);
   if (
-    served === undefined ||
+    served === null ||
     sendStore.pendingSandboxSendRecordText(served) !== main.raw(row.pendingKey)
   )
     throw new Error("the window does not hold the bytes main serves");
@@ -999,6 +997,24 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
   await usePendingSandboxSendStore.persist.rehydrate();
   await useStagedSandboxStore.persist.rehydrate();
   main.clearCalls();
+  return row;
+}
+
+/** A marked claim whose create the host refused: main recorded it, and the line offers its exits. */
+export async function seedRefusedMarkedRow(): Promise<MarkedRow> {
+  publishAccountBinding();
+  const row = await seedMarkedClaim("sending", false);
+  mocks.createChatRefusal = {
+    kind: "local-store-unavailable",
+    message: "The local store is busy.",
+    remedy: "Try again after the other window closes.",
+  };
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  mount();
+  await screen.findByTestId("sandbox-refusal-line");
+  await Promise.all(runs.marked);
+  expect(syncCount("refuse-driver")).toBe(1);
+  expect(createChatCalls()).toHaveLength(1);
   return row;
 }
 

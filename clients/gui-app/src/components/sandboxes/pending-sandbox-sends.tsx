@@ -3629,20 +3629,14 @@ function whenStartPagePicker(surfaceKey: string): void {
 }
 
 /**
- * A marked send's line actions that give its message back, as legacy's do,
- * to its Start-page draft through main: Change shape keeps the sandbox it
- * asked for and opens the shape sheet on it; Choose another host keeps no
- * sandbox; Choose model keeps the sandbox as Cancel would and opens the
- * picker. Each opens the draft, where legacy opens the task composer.
- */
-/**
  * A staged row's withdrawals. A marked send's go back to its Start-page draft
  * through main, wherever legacy offers its own.
  */
 function stagedSendGiveBacks(input: {
   readonly send: PendingSandboxSend;
   readonly withdrawal: { readonly legacy: boolean; readonly marked: boolean };
-  readonly markedActions: MarkedGiveBackActions | null;
+  /** A marked send's own actions, built only for a marked send. */
+  readonly markedActions: () => MarkedGiveBackActions;
   readonly chooseModel: (() => void) | null;
   readonly backToComposer: (restage: boolean, pick: ReturnedSandboxPick | null) => ReturnedPendingSandboxSend;
 }): {
@@ -3651,8 +3645,8 @@ function stagedSendGiveBacks(input: {
   readonly onChooseAnotherHost: () => void;
   readonly onChangeShape: () => void;
 } {
-  const { send, withdrawal, markedActions, backToComposer } = input;
-  if (markedActions === null) {
+  const { send, withdrawal, backToComposer } = input;
+  if (!Object.hasOwn(send, "landingSource")) {
     return {
       canWithdraw: withdrawal.legacy,
       onChooseModel: input.chooseModel,
@@ -3660,6 +3654,7 @@ function stagedSendGiveBacks(input: {
       onChangeShape: () => backToComposer(true, null),
     };
   }
+  const markedActions = input.markedActions();
   // As legacy's model recovery: a confirmed chat this window may withdraw.
   const modelRecovery = withdrawal.marked && send.epicConfirmed && send.ended !== true;
   return {
@@ -3676,6 +3671,13 @@ interface MarkedGiveBackActions {
   readonly onChooseModel: () => void;
 }
 
+/**
+ * A marked send's line actions that give its message back, as legacy's do,
+ * to its Start-page draft through main: Change shape keeps the sandbox it
+ * asked for and opens the shape sheet on it; Choose another host keeps no
+ * sandbox; Choose model keeps the sandbox as Cancel would and opens the
+ * picker. Each opens the draft, where legacy opens the task composer.
+ */
 function markedGiveBackActions(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
@@ -4354,7 +4356,7 @@ function PendingStagedSendItem(props: {
   const giveBacks = stagedSendGiveBacks({
     send,
     withdrawal,
-    markedActions: marked ? markedGiveBackActions({ send, stage, rowState, router, startPageKey }) : null,
+    markedActions: () => markedGiveBackActions({ send, stage, rowState, router, startPageKey }),
     chooseModel,
     backToComposer,
   });

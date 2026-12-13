@@ -19,6 +19,7 @@ import {
   reloadFromMain,
   seedUnconfirmedMarked,
   seedMarkedClaim,
+  seedRefusedMarkedRow,
   servedPending,
   stageRetryKeyOf,
   subsequencePrefix,
@@ -27,29 +28,10 @@ import {
   useStagedSandboxStore,
   waitForCreateChats,
   writesTo,
-  type MarkedRow,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
-
-/** A marked claim whose create the host refused: main recorded it, Cancel is offered. */
-async function refusedRow(): Promise<MarkedRow> {
-  publishAccountBinding();
-  const row = await seedMarkedClaim("sending", false);
-  mocks.createChatRefusal = {
-    kind: "local-store-unavailable",
-    message: "The local store is busy.",
-    remedy: "Try again after the other window closes.",
-  };
-  answerHost(SANDBOX_HOST, CODEX_READY);
-  mount();
-  await screen.findByTestId("sandbox-refusal-line");
-  await Promise.all(markedRuns());
-  expect(syncCount("refuse-driver")).toBe(1);
-  expect(createChatCalls()).toHaveLength(1);
-  return row;
-}
 
 function pendingLandingPrepares(): number {
   return main.calls.filter((call) => call.channel === "prepare").length;
@@ -57,7 +39,7 @@ function pendingLandingPrepares(): number {
 
 describe("a marked row's Cancel, recorded by main and given back to its Start-page draft", () => {
   it("returns a refused row once, to its recovery draft, with a cancelled receipt", async () => {
-    const row = await refusedRow();
+    const row = await seedRefusedMarkedRow();
     const draftId = recoveryDraftIdOf(row.id);
 
     const cancel = await screen.findByTestId("sandbox-refusal-cancel");
@@ -104,7 +86,7 @@ describe("a marked row's Cancel, recorded by main and given back to its Start-pa
   });
 
   it("refuses a send-again asked after Cancel, and the row still returns", async () => {
-    const row = await refusedRow();
+    const row = await seedRefusedMarkedRow();
     const release = main.gatePrepares();
 
     fireEvent.click(await screen.findByTestId("sandbox-refusal-cancel"));
@@ -127,7 +109,7 @@ describe("a marked row's Cancel, recorded by main and given back to its Start-pa
   });
 
   it("returns a row whose send-again was published first, and never consumes that request", async () => {
-    const row = await refusedRow();
+    const row = await seedRefusedMarkedRow();
 
     fireEvent.click(await screen.findByTestId("sandbox-refusal-send-again"));
     await waitFor(() => {
@@ -145,7 +127,7 @@ describe("a marked row's Cancel, recorded by main and given back to its Start-pa
   });
 
   it("finishes a recorded return once on remount, when the window went before the give-back", async () => {
-    const row = await refusedRow();
+    const row = await seedRefusedMarkedRow();
     main.holdPrepares(Number.POSITIVE_INFINITY);
 
     fireEvent.click(await screen.findByTestId("sandbox-refusal-cancel"));
