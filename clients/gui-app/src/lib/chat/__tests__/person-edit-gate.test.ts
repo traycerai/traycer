@@ -162,6 +162,21 @@ describe("which of a person's messages they may edit", () => {
   });
 
   it.each([
+    ["an empty sender id", "", true],
+    ["the system", "system", true],
+    ["the viewer", "me", true],
+    ["another person", "teammate", false],
+  ] as const)(
+    "a message above a row from %s is %s",
+    (_name, senderId, offered) => {
+      const messages = [sentBy("me", "mine", 1), sentBy(senderId, "below", 2)];
+      expect(ownEditableMessageIds({ messages, profile: ME }).has("mine")).toBe(
+        offered,
+      );
+    },
+  );
+
+  it.each([
     ["another person's account", "teammate"],
     ["no Traycer account", null],
   ] as const)(

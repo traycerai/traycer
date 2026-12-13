@@ -216,6 +216,74 @@ describe("which messages offer Delete from here, as the chat's message actions g
   });
 });
 
+describe("a message with a row below it that names no sender", () => {
+  it("still offers Edit and Delete", () => {
+    const input = inputWith({
+      messages: [sentBy("me", "mine", 1), sentBy("", "unnamed", 2)],
+    });
+    expect(onEditOf(input, "mine")).toBeInstanceOf(Function);
+    expect(onDeleteRequestOf(input, "mine")).toBeInstanceOf(Function);
+  });
+});
+
+describe("a Delete armed on a message that loses its gate", () => {
+  const MINE: ReadonlyArray<OpenMessage> = [sentBy("me", "mine", 1)];
+  const WITH_TEAMMATE: ReadonlyArray<OpenMessage> = [
+    ...MINE,
+    sentBy("teammate", "theirs", 2),
+  ];
+
+  function arm(canModifyMessages: boolean) {
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const deleteMessageSuffix = vi.fn<ChatActions["deleteMessageSuffix"]>(
+      () => null,
+    );
+    const inputFor = (
+      messages: ReadonlyArray<OpenMessage>,
+    ): ChatMessageActionsInput =>
+      inputWith({
+        messages,
+        dispatchUi,
+        canModifyMessages,
+        confirmingDeleteMessageId: "mine",
+        chatActions: {
+          ...fakeChatActions(() => null),
+          deleteMessageSuffix,
+        },
+      });
+    const { result, rerender } = renderHook(
+      (props: { readonly input: ChatMessageActionsInput }) =>
+        useChatMessageActions(props.input),
+      { wrapper, initialProps: { input: inputFor(MINE) } },
+    );
+    rerender({ input: inputFor(WITH_TEAMMATE) });
+    return { dispatchUi, deleteMessageSuffix, result };
+  }
+
+  const DISARM = {
+    type: "setConfirmingDeleteMessageId",
+    confirmingDeleteMessageId: null,
+  } as const;
+
+  it("is disarmed, and a confirm that outlived the gate deletes nothing", () => {
+    const { dispatchUi, deleteMessageSuffix, result } = arm(true);
+
+    expect(dispatchUi).toHaveBeenCalledWith(DISARM);
+    const actions = result.current.messageActionsFor(rowFor("mine"));
+    if (actions === null || actions.type !== "user") {
+      throw new Error("Expected user actions");
+    }
+    actions.onDeleteConfirm();
+    expect(deleteMessageSuffix).not.toHaveBeenCalled();
+  });
+
+  it("stays armed while nothing in the chat can be changed", () => {
+    const { dispatchUi } = arm(false);
+
+    expect(dispatchUi).not.toHaveBeenCalledWith(DISARM);
+  });
+});
+
 function editOf(messageId: string): InlineEditState {
   return {
     sessionId: "edit-session-1",
