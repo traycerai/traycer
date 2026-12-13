@@ -778,8 +778,11 @@ async function expectPillClear(
     ).toHaveCount(1);
   }
   if (bubbleCase.footer) {
-    // The footer's text is there to be cleared, not absent.
-    expect(reading.footerOverlap).toBeGreaterThan(Number.NEGATIVE_INFINITY);
+    // The footer's text is there to be cleared, not absent: the float on the
+    // edge stands over it sideways; the strip beside the bubble does not.
+    if (reading.placement === "edge") {
+      expect(reading.footerOverlap).toBeGreaterThan(Number.NEGATIVE_INFINITY);
+    }
     expect(reading.footerOverlap).toBeLessThanOrEqual(0.5);
   }
   return reading;

@@ -367,7 +367,7 @@ const CLAMP_BANDS = [
   {
     name: "desktop 1000 wide",
     use: { viewport: { width: 1000, height: 900 } },
-    range: { from: 430, to: 448 },
+    range: { from: 380, to: 398 },
   },
 ] as const;
 

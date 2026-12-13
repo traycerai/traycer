@@ -198,10 +198,32 @@ async function readStrip(subject: Subject): Promise<StripReading> {
       if ((t.textContent ?? "").trim() === "" || line.contains(t)) continue;
       const range = document.createRange();
       range.selectNodeContents(t);
-      for (const rect of Array.from(range.getClientRects())) {
+      // Text a clamp or a scroll box cuts away paints nothing, so it is no
+      // text to cover: only what an ancestor's overflow leaves in view counts.
+      const cut = (rect: DOMRect): DOMRect | null => {
+        let bottom = rect.bottom;
+        let top = rect.top;
+        for (
+          let el: Element | null = t.parentElement;
+          el !== null && el !== row;
+          el = el.parentElement
+        ) {
+          if (getComputedStyle(el).overflowY === "visible") continue;
+          const box = el.getBoundingClientRect();
+          top = Math.max(top, box.top);
+          bottom = Math.min(bottom, box.bottom);
+        }
+        return bottom - top > 0.5
+          ? new DOMRect(rect.x, top, rect.width, bottom - top)
+          : null;
+      };
+      for (const raw of Array.from(range.getClientRects())) {
+        const rect = cut(raw);
+        if (rect === null) continue;
         texts.push(rect);
-        if (meets(rect))
+        if (meets(rect)) {
           hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
+        }
       }
     }
     const times = Array.from(
