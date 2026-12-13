@@ -416,3 +416,23 @@ describe("a preset's miniature draws that PRESET's density, not the current one 
     ).not.toBeNull();
   });
 });
+
+describe("a preset's miniature of the task's side column", () => {
+  it("draws the task's name row above the row of panel icons", () => {
+    render(<PresetsBlock reveal={vi.fn()} />);
+
+    const miniature = within(cardOf("Default")).getByTestId("preset-miniature");
+    let railRow: Element | null = miniature.querySelector(
+      '[data-layout-depiction="rail"]',
+    );
+    while (
+      railRow !== null &&
+      !railRow.previousElementSibling?.textContent?.includes("Sample agent")
+    ) {
+      railRow = railRow.parentElement;
+    }
+    // The name row is the sibling just above the row of icons.
+    expect(railRow).not.toBeNull();
+    expect(miniature.contains(railRow)).toBe(true);
+  });
+});
