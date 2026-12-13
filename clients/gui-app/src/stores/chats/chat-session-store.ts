@@ -12424,7 +12424,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestTranscriptOrdinal: (ordinal: number | null) => {
         if (get().jumpTargetOrdinal === ordinal) return;
         set({ jumpTargetOrdinal: ordinal });
-        if (ordinal !== null) requestPlannedHydration();
+        if (ordinal !== null || get().heldReadOrdinals.length > 0) {
+          requestPlannedHydration();
+        }
       },
 
       /**
@@ -12438,7 +12440,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
         set({ findReadOrdinal: ordinal });
-        if (ordinal !== null) requestPlannedHydration();
+        if (ordinal !== null || get().heldReadOrdinals.length > 0) {
+          requestPlannedHydration();
+        }
       },
 
       /**

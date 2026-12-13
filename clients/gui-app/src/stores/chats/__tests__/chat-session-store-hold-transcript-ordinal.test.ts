@@ -366,6 +366,35 @@ describe("chat-session-store - held transcript ordinals", () => {
     },
   );
 
+  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+    "a held cold row asks as soon as an earlier %s for another cold row clears",
+    (request) => {
+      const harness = createHarness();
+      try {
+        primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
+        harness.handle.store.getState()[request](15);
+        expect(harness.rangeRequests).toHaveLength(1);
+        expect(harness.rangeRequests[0]).toMatchObject({
+          fromOrdinal: 15,
+          toOrdinal: 15,
+        });
+        harness.handle.store.getState().holdTranscriptOrdinal(5);
+        const before = harness.rangeRequests.length;
+
+        harness.handle.store.getState()[request](null);
+
+        expect(harness.rangeRequests).toHaveLength(before + 1);
+        expect(harness.rangeRequests.at(-1)).toMatchObject({
+          fromOrdinal: 5,
+          toOrdinal: 5,
+        });
+        expect(harness.handle.store.getState().heldReadOrdinals).toEqual([5]);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
   it("keeps a held row hydrated through a snapshot that pushes the window over budget", () => {
     const harness = createHarness();
     try {
