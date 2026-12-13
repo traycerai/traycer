@@ -53,10 +53,13 @@ export async function posixHostAncestry(
 export function forceInsideHostTreeError(
   command: "host update" | "host restart",
 ): CliError {
-  const action = command === "host update" ? "Force update…" : "Force restart…";
+  const advice =
+    command === "host update"
+      ? "Choose Force update… in the Traycer app under Settings → this host → Updates, or run the same command from a shell outside Traycer."
+      : "Run the same command from a shell outside Traycer, or restart the host in the Traycer app once its work finishes.";
   return cliError({
     code: CLI_ERROR_CODES.HOST_FORCE_INSIDE_HOST_TREE,
-    message: `Stopping the host would end this command before it finishes. Choose ${action} in the Traycer app under Settings → this host → Updates, or run the same command from a shell outside Traycer.`,
+    message: `Stopping the host would end this command before it finishes. ${advice}`,
     details: null,
     exitCode: 1,
   });

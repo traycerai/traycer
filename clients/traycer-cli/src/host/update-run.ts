@@ -1001,7 +1001,7 @@ async function recordReturnedAttempt(
 // The dispatch contract (Plan D11, D16)
 // ---------------------------------------------------------------------------
 
-function triggerFromEnvironment(
+export function triggerFromEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): HostUpdateTrigger {
   const raw = env[TRIGGER_ENV_VAR];
