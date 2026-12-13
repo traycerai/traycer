@@ -6,6 +6,7 @@ import {
   contentUnder,
   layoutOf,
   settledBubble,
+  textLinesUnder,
   type Box,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
@@ -934,6 +935,15 @@ for (const phone of PHONES) {
           .toBe("1");
         await expectStripSafe(page, strip);
         await expectTargetsHit(strip);
+        // Where there is room it is shown, and it covers no line of text: the
+        // painted middle 22px of the targets, or the whole of one beside.
+        const line = await boxOf(strip);
+        const beside =
+          (await strip.getAttribute("data-placement")) === "beside";
+        const painted = beside
+          ? line
+          : { ...line, top: line.top + 11, bottom: line.bottom - 11 };
+        expect(await textLinesUnder(page, painted)).toEqual([]);
       });
     }
 

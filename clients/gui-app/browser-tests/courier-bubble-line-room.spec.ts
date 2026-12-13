@@ -14,7 +14,6 @@ import {
   expectActionsShown,
   groupOf,
   rowBoxes,
-  textLinesUnder,
   tabUntilFocused,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
@@ -1183,14 +1182,14 @@ test.describe("phone 390x844, a clipped tight stack", () => {
   });
 });
 
-test.describe("phone 390x844, a held strip", () => {
+test.describe("phone 390x844, a message with no clear spot for its actions", () => {
   test.use({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
     isMobile: true,
   });
 
-  test("with both edges blocked a strip held in view covers no line of text, and where no spot is clear none shows", async ({
+  test("a tight stack with the bubble's upper edge clipped: the tap reaches the bubble and no strip shows", async ({
     page,
   }) => {
     await openFixture(page);
@@ -1205,17 +1204,29 @@ test.describe("phone 390x844, a held strip", () => {
       );
     await nextFrames(page, 12);
     const now = await boxOf(subject.bubble);
+    await page.evaluate(() => {
+      window.__events = [];
+      document.addEventListener(
+        "click",
+        (event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          window.__events?.push(
+            target?.closest("[data-courier-bubble-box]") === null
+              ? "elsewhere"
+              : "bubble",
+          );
+        },
+        true,
+      );
+    });
 
     await page.touchscreen.tap(now.left + 24, list.top + 40);
     await nextFrames(page, 12);
 
-    const strip = touchStrip(page);
-    if ((await strip.count()) === 0) return;
-    // Held: the painted middle 22px of the targets stands clear of every line.
-    expect(await strip.getAttribute("data-placement")).not.toBeNull();
-    const line = await boxOf(strip);
-    const painted = { ...line, top: line.top + 11, bottom: line.bottom - 11 };
-    expect(await textLinesUnder(page, painted)).toEqual([]);
+    // The tap was a tap on the bubble: the message let go because nowhere in
+    // view is clear of the cards above and below it and of their words.
+    expect(await page.evaluate(() => window.__events)).toEqual(["bubble"]);
+    await expect(touchStrip(page)).toHaveCount(0);
   });
 });
 
