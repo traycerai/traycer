@@ -941,7 +941,10 @@ import {
   epicFetchArtifactAttachmentUpgradeV10ToV11,
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
+  epicListChatRecordsUpgradeV110ToV111,
+  epicListChatRecordsV111,
   epicSetChatAppearanceV10,
+  epicSetChatDescriptionV10,
   epicGetChatMemoryV10,
   epicSetChatMemoryV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
@@ -1496,6 +1499,7 @@ import {
   hostChatRecordsSubscribeV17,
   hostChatRecordsSubscribeV18,
   hostChatRecordsSubscribeV19,
+  hostChatRecordsSubscribeV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -10532,6 +10536,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor) capability: a bot's description, owner only. An old
+  // peer answers E_HOST_UNSUPPORTED and the app leaves the field disabled.
+  "epic.setChatDescription": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicSetChatDescriptionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capabilities: a chat's memory text, owner only. An
   // old peer answers E_HOST_UNSUPPORTED for these calls alone.
   "epic.getChatMemory": {
@@ -11271,7 +11290,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unchanged.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11290,6 +11309,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV110,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
           // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
+        },
+        11: {
+          contract: epicListChatRecordsV111,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
+          // No `responseGrowthProjectionGated`: zod strips the optional description for a 1.10 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -17045,7 +17069,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // chat row, optional keys a @1.8 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17055,6 +17079,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         8: { contract: hostChatRecordsSubscribeV18 },
         9: { contract: hostChatRecordsSubscribeV19 },
+        10: { contract: hostChatRecordsSubscribeV110 },
       },
     },
   },

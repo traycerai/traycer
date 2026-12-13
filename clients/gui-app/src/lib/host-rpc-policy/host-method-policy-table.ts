@@ -1415,6 +1415,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Setting a bot's description persists it (optional host capability).
+  "epic.setChatDescription": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // No caller in the app since bot settings lost its Memory field; the row
   // stays while the protocol registry still lists the method, as this table
   // covers every method.

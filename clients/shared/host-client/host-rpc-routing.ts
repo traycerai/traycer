@@ -896,6 +896,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.revokeCollaborator": "addressed-peer",
   "epic.searchArtifacts": "target-host",
   "epic.setChatAppearance": "target-host",
+  "epic.setChatDescription": "target-host",
   "epic.getChatMemory": "target-host",
   "epic.setChatMemory": "target-host",
   "epic.setChatArchived": "target-host",

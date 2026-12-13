@@ -858,7 +858,12 @@ describe("activity token", () => {
         ],
         "caller",
       ),
-      { detail: "compact", page: null, renderRowId: undefined },
+      {
+        detail: "compact",
+        page: null,
+        renderRowId: undefined,
+        rowDescription: undefined,
+      },
     );
 
     expect(agentLine(output, "busy ")).toBe("busy gui/claude R/S");
@@ -880,6 +885,7 @@ describe("activity token", () => {
       detail: "full",
       page: { offset: 0, limit: 1 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(first).not.toContain("activity:");
 
@@ -887,6 +893,7 @@ describe("activity token", () => {
       detail: "full",
       page: { offset: 1, limit: 1 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(agentLine(second, "busy ")).toContain("activity: working");
     expect(second).toContain("activity: <state>:");
@@ -1010,6 +1017,7 @@ describe("formatAgentListPage", () => {
       detail: "compact",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(agentLine(compact, "kid ")).toBe('kid "Fix login" gui/claude R/S');
@@ -1029,6 +1037,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     for (const token of ["dir:", "model:", "session:", "owner host:"]) {
       expect(full).toContain(token);
@@ -1044,6 +1053,7 @@ describe("formatAgentListPage", () => {
       detail: "compact",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(agentLine(compact, "caller")).toBe("caller [self] gui/claude");
@@ -1065,7 +1075,12 @@ describe("formatAgentListPage", () => {
         ...listing,
         caller: { agentId: "caller", canSendMessages: false },
       },
-      { detail: "compact", page: null, renderRowId: undefined },
+      {
+        detail: "compact",
+        page: null,
+        renderRowId: undefined,
+        rowDescription: undefined,
+      },
     );
     expect(lastLine(noSend)).toBe("Sending is unavailable in this session");
     expect(noSend).toContain("\n-: the agent has no readable transcript");
@@ -1079,6 +1094,7 @@ describe("formatAgentListPage", () => {
         detail,
         page: null,
         renderRowId: undefined,
+        rowDescription: undefined,
       });
       expect(output).not.toContain("[archived]");
     }
@@ -1092,6 +1108,7 @@ describe("formatAgentListPage", () => {
         detail,
         page: null,
         renderRowId: undefined,
+        rowDescription: undefined,
       });
       expect(output).not.toContain(" [archived] ");
       expect(output).toContain(ARCHIVED_LEGEND);
@@ -1120,11 +1137,13 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: { offset: 0, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     const second = formatAgentListPage(listing, {
       detail: "full",
       page: { offset: 2, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(first).not.toContain("[archived]:");
@@ -1141,6 +1160,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(unpaged).not.toContain("Showing");
 
@@ -1149,6 +1169,7 @@ describe("formatAgentListPage", () => {
         detail: "full",
         page: { offset: 0, limit },
         renderRowId: undefined,
+        rowDescription: undefined,
       });
       expect(output).not.toContain("Showing");
       expect(output).toBe(unpaged);
@@ -1158,7 +1179,12 @@ describe("formatAgentListPage", () => {
   it("closes a cut page with a footer naming the next offset and the shrink arguments", () => {
     const output = formatAgentListPage(
       flatListing(() => ({})),
-      { detail: "full", page: { offset: 0, limit: 2 }, renderRowId: undefined },
+      {
+        detail: "full",
+        page: { offset: 0, limit: 2 },
+        renderRowId: undefined,
+        rowDescription: undefined,
+      },
     );
 
     expect(lastLine(output)).toBe(
@@ -1174,6 +1200,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: { offset: 4, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(lastLine(last)).toBe(`Showing 5-5 of 5 agents; pass ${SHRINK}`);
     expect(renderedIds(last)).toEqual(["d"]);
@@ -1183,6 +1210,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: { offset: 3, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(lastLine(exact)).toBe(`Showing 4-5 of 5 agents; pass ${SHRINK}`);
   });
@@ -1195,6 +1223,7 @@ describe("formatAgentListPage", () => {
         detail: "full",
         page: { offset, limit: 2 },
         renderRowId: undefined,
+        rowDescription: undefined,
       });
       expect(output.split("\n")[1]).toBe(
         "No agents on this page: the offset is past the end of the listing, which has 5 agents. Pass offset=0 for the first page.",
@@ -1221,6 +1250,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: { offset: 3, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     const lines = output.split("\n");
 
@@ -1233,7 +1263,12 @@ describe("formatAgentListPage", () => {
   it("prints no heading for a section with no row on the page", () => {
     const output = formatAgentListPage(
       flatListing(() => ({})),
-      { detail: "full", page: { offset: 1, limit: 2 }, renderRowId: undefined },
+      {
+        detail: "full",
+        page: { offset: 1, limit: 2 },
+        renderRowId: undefined,
+        rowDescription: undefined,
+      },
     );
 
     expect(output).not.toContain("You:");
@@ -1254,6 +1289,7 @@ describe("formatAgentListPage", () => {
           detail: "full",
           page: { offset, limit },
           renderRowId: undefined,
+          rowDescription: undefined,
         });
         collected.push(...renderedIds(output));
         if (!lastLine(output).includes("pass offset=")) break;
@@ -1280,6 +1316,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: { offset: 1, limit: 3 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(renderedIds(output)).toEqual(["par", "sib", "c1"]);
@@ -1330,6 +1367,7 @@ describe("formatAgentListPage", () => {
           detail: "full",
           page: null,
           renderRowId: undefined,
+          rowDescription: undefined,
         }),
       );
       expect(whole).toBe(
@@ -1337,6 +1375,7 @@ describe("formatAgentListPage", () => {
           detail: "full",
           page: { offset: 0, limit: 1000 },
           renderRowId: undefined,
+          rowDescription: undefined,
         }),
       );
     }
@@ -1348,6 +1387,7 @@ describe("formatAgentListPage", () => {
         detail: "full",
         page: { offset, limit: 2 },
         renderRowId: undefined,
+        rowDescription: undefined,
       });
       expect(output.split("\n")[1]).toBe("No agents found for scope 'user'.");
       expect(output).not.toContain("Showing");
@@ -1375,6 +1415,7 @@ describe("formatAgentListPage", () => {
         detail: "full",
         page: { offset, limit: 2 },
         renderRowId: undefined,
+        rowDescription: undefined,
       });
       expect(output).not.toContain("You:");
       expect(output).not.toContain("Other agents");
@@ -1435,6 +1476,7 @@ describe("formatAgentListPage", () => {
         detail: "full",
         page: { offset: 0, limit: 200 },
         renderRowId: undefined,
+        rowDescription: undefined,
       }),
     ).toBe(unpaged);
   });
@@ -1462,6 +1504,7 @@ describe("formatAgentListPage", () => {
       detail: "full",
       page: { offset: 0, limit: 1 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(page).not.toContain("Other agents (user-triggered):");
@@ -1774,6 +1817,7 @@ describe("profile and permission mode tokens", () => {
       detail: "compact",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(agentLine(compact, "done ")).toBe("done gui/claude R/S");
@@ -1784,6 +1828,7 @@ describe("profile and permission mode tokens", () => {
       detail: "full",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(agentLine(full, "done ")).toContain("profile: work mode: auto");
     expect(full).toContain(LEGEND_LINE);
@@ -1952,11 +1997,13 @@ describe("not-reachable marker (agent.list@10.2 reach)", () => {
       detail: "full",
       page: { offset: 0, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     const secondPage = formatAgentListPage(listing, {
       detail: "full",
       page: { offset: 2, limit: 2 },
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(firstPage).not.toContain(UNREACHABLE_LEGEND);
@@ -1982,7 +2029,12 @@ describe("formatAgentListPage owner token", () => {
     for (const detail of ["compact", "full"] as const) {
       const output = formatAgentListPage(
         response([caller, theirs, mine], "caller"),
-        { detail, page: null, renderRowId: undefined },
+        {
+          detail,
+          page: null,
+          renderRowId: undefined,
+          rowDescription: undefined,
+        },
       );
 
       expect(agentLine(output, "theirs ")).toContain("owner: @tanveer");
@@ -1992,7 +2044,12 @@ describe("formatAgentListPage owner token", () => {
 
     const withoutOwners = formatAgentListPage(
       response([caller, mine], "caller"),
-      { detail: "full", page: null, renderRowId: undefined },
+      {
+        detail: "full",
+        page: null,
+        renderRowId: undefined,
+        rowDescription: undefined,
+      },
     );
     expect(withoutOwners).not.toContain("owner:");
   });
@@ -2026,6 +2083,7 @@ describe("formatAgentListPage renderRowId", () => {
         detail,
         page: null,
         renderRowId: undefined,
+        rowDescription: undefined,
       });
 
       expect(
@@ -2043,6 +2101,7 @@ describe("formatAgentListPage renderRowId", () => {
       detail: "full",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     const printed = formatAgentListPage(small, {
@@ -2064,6 +2123,7 @@ describe("formatAgentListPage renderRowId", () => {
       detail: "full",
       page,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     const asked: string[] = [];
 
@@ -2097,6 +2157,7 @@ describe("formatAgentListPage renderRowId", () => {
       detail: "full",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
 
     expect(
@@ -2122,6 +2183,7 @@ describe("formatAgentListPage renderRowId", () => {
       detail: "compact",
       page: null,
       renderRowId: undefined,
+      rowDescription: undefined,
     });
     expect(renderedIds(printed)).toEqual(
       renderedIds(plain).map((id) => (id === "kid" ? id : `Pub-${id}`)),
