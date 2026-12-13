@@ -59,19 +59,19 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     resetAppearanceSettings();
   });
 
-  it("renders the Agent office default view row in the Tasks area, wired to the store", async () => {
+  it("renders the Worker office default view row in the Tasks area, wired to the store", async () => {
     renderPanel(queryClient);
     await goToArea("Tasks");
 
     const panel = activeTabPanel();
     expect(panel.getAttribute("aria-label")).toBe("Tasks");
-    expect(within(panel).getByText("Agent office default view")).toBeTruthy();
+    expect(within(panel).getByText("Worker office default view")).toBeTruthy();
     expect(
       within(panel).getByRole("switch", { name: "Color icons by type" }),
     ).toBeTruthy();
 
     const select = screen.getByRole("combobox", {
-      name: "Agent office default view",
+      name: "Worker office default view",
     });
     expect(select.textContent).toBe(
       OFFICE_VIEW_LABELS[DEFAULT_AGENT_OFFICE_VIEW],
@@ -89,17 +89,17 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(useSettingsStore.getState().agentOfficeDefaultView).toBe("floor");
   });
 
-  it("sizes the Agent office default view selector as a fluid width with a tokenized cap (Finding 16)", async () => {
+  it("sizes the Worker office default view selector as a fluid width with a tokenized cap (Finding 16)", async () => {
     // A fixed `w-[min(40vw,8rem)]` caps a new layout surface at an arbitrary
     // rem, which the GUI fluid-sizing rule forbids - `w-[40vw]` (fluid)
     // plus a tokenized `max-w-32` ceiling replaces it. Scoped to the
-    // Agent office default view trigger only: "Display zoom" carries the same
+    // Worker office default view trigger only: "Display zoom" carries the same
     // `w-[min(40vw,8rem)]` shape and is deliberately out of scope here.
     renderPanel(queryClient);
     await goToArea("Tasks");
 
     const select = screen.getByRole("combobox", {
-      name: "Agent office default view",
+      name: "Worker office default view",
     });
     expect(select.className).toContain("w-[40vw]");
     expect(select.className).toContain("max-w-32");
