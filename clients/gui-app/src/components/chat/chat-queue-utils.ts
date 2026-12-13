@@ -4,6 +4,7 @@ import type {
   OpenChatQueuedPromptItem,
   OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -45,12 +46,21 @@ export function isManagedCommandQueueItem(
 }
 
 /**
- * A person's message that has not reached its turn yet: sent while a turn
- * ran, waiting for a safe point in it or for the next turn. In a bot's or a
- * thread's chat it is drawn as a sent message with its status line, not as a
- * queue row (`splitWaitingPersonSends`). Not one that is paused (Stop, a
- * sign-out or a restart parked it; its queue row keeps Resume) nor one the
- * host has delivered.
+ * Whether an item is still parked in the queue as paused. A prompt carried
+ * across the queue-to-turn handoff (`isDrainingQueueItem`) has already left
+ * the host's queue even if its last-seen status before Resume was `"paused"`.
+ */
+function isPausedQueueItem(item: OpenChatQueuedItem): boolean {
+  return item.status === "paused" && !isDrainingQueueItem(item);
+}
+
+/**
+ * A person's message that is waiting or in transit to its turn: sent while a
+ * turn ran, waiting for a safe point or the next turn, being steered,
+ * injected before the persisted row arrives, or draining into its turn. In a
+ * bot's or a thread's chat it is drawn as a sent message in the transcript,
+ * not as a queue row (`splitWaitingPersonSends`). Not one that is paused
+ * (Stop, a sign-out or a restart parked it; its queue row keeps Resume).
  */
 export function isWaitingPersonSend(
   item: OpenChatQueuedItem,
@@ -59,36 +69,20 @@ export function isWaitingPersonSend(
     item.kind === "prompt" &&
     item.sender.type === "user" &&
     item.message.kind === "user" &&
-    item.status !== "paused" &&
-    item.status !== "injected"
+    !isPausedQueueItem(item)
   );
 }
 
 /**
- * An agent's message to this chat, or Traycer's own notice, waiting in a
- * queue that runs: the host holds every one there until it runs, an instant
- * for a chat that is free to take it. Not a paused one, nor one in a paused
- * queue: its queue row is the only place to resume it or stop it first.
- */
-function isRunningAgentDelivery(
-  queue: OpenChatQueueState,
-  item: OpenChatQueuedItem,
-): boolean {
-  return (
-    isReceivedAgentResponse(item) &&
-    item.status !== "paused" &&
-    queue.status !== "paused"
-  );
-}
-
-/**
- * In a bot's or a thread's chat shown as its conversation, the person's
- * waiting messages, which the transcript draws, apart from the rest of the
- * queue, which the queue panel keeps: commands' deliveries, and the person's
- * and agents' paused messages. Agents' messages waiting to run are in
- * neither: the conversation draws nothing of them, so they never show as a
- * queue row, not even for the moment between arriving and running. Any
- * other chat, and the Detailed view, keeps its whole queue in the panel.
+ * In a bot's or a thread's chat shown as its conversation, the queue panel
+ * draws ONLY paused items and non-person, non-draining items held by a paused
+ * queue. Nothing merely waiting or in transit ever enters `panel`, whatever
+ * its kind or status (a person's send, an agent's prompt, a Slack prompt, or
+ * a host delivery such as shell output or a port forward). The person's
+ * non-paused typed messages stay in `waiting` (even while `queue.status` is
+ * `"paused"`, such as an optimistic send before the host parks it) so the
+ * transcript keeps drawing them as sent bubbles. Any other chat, and the
+ * Detailed view, keeps its whole queue in the panel.
  */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -98,10 +92,12 @@ export function splitWaitingPersonSends(
   readonly panel: OpenChatQueueState;
 } {
   if (!steerByDefault) return { waiting: NO_WAITING_SENDS, panel: queue };
+  const queueIsPaused = queue.status === "paused";
   const waiting = queue.items.filter(isWaitingPersonSend);
-  const panelItems = queue.items.filter(
-    (item) =>
-      !isWaitingPersonSend(item) && !isRunningAgentDelivery(queue, item),
+  const panelItems = queue.items.filter((item) =>
+    queueIsPaused
+      ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
+      : isPausedQueueItem(item),
   );
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,

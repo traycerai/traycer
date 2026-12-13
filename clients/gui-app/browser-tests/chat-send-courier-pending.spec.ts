@@ -403,3 +403,114 @@ async function storeOnHost(page: Page, messageId: string): Promise<void> {
     window.__followDriver?.host.acceptNow(id);
   }, messageId);
 }
+
+// The Message queue block is drawn in a bot's chat only while the queue, or an
+// item in it, is paused: nothing merely waiting or on its way to its turn
+// mounts it, not even for one frame. A MutationObserver started before the
+// send counts every mount of the block through each state the host can send.
+test("a message sent while a turn runs never mounts the queue block, whatever the host does with it, until something is paused", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("chat-send-follow")}?courier&bot=${encodeURIComponent("Deploy bot")}`,
+  );
+  await page.waitForFunction("window.__followDriver?.ready === true");
+  await page.evaluate(() => {
+    window.__followDriver?.open("running");
+    window.__queueBlockAppearances = 0;
+    const blockSelector =
+      '[data-testid="queued-message-rows"], [data-testid="queued-message-row"]';
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (
+            node instanceof Element &&
+            (node.matches(blockSelector) ||
+              node.querySelector(blockSelector) !== null)
+          ) {
+            window.__queueBlockAppearances =
+              (window.__queueBlockAppearances ?? 0) + 1;
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+
+  await page.getByRole("textbox").click();
+  await page.keyboard.type("ship it");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => window.__followDriver?.lastMessageId() !== null,
+  );
+  const id =
+    (await page.evaluate(() => window.__followDriver?.lastMessageId())) ?? "";
+  expect(id).not.toBe("");
+  await nextFrames(page, 2);
+
+  const steps: ReadonlyArray<() => Promise<void>> = [
+    () =>
+      page.evaluate((messageId) => {
+        window.__followDriver?.host.queueAdded(messageId);
+      }, id),
+    () =>
+      page.evaluate(() => {
+        window.__followDriver?.host.shellOutputAdded("shell-1");
+      }),
+    () =>
+      page.evaluate((messageId) => {
+        window.__followDriver?.host.queueStatus(
+          messageId,
+          "steer_requested",
+          "same_turn",
+        );
+      }, id),
+    () =>
+      page.evaluate((messageId) => {
+        window.__followDriver?.host.queueStatus(
+          messageId,
+          "steering",
+          "same_turn",
+        );
+      }, id),
+    () =>
+      page.evaluate((messageId) => {
+        window.__followDriver?.host.queueStatus(
+          messageId,
+          "injected",
+          "same_turn",
+        );
+      }, id),
+    () =>
+      page.evaluate((messageId) => {
+        window.__followDriver?.host.queueStatus(
+          messageId,
+          "fallback",
+          "next_turn",
+        );
+      }, id),
+    () => dropFromHostQueue(page),
+    () => storeOnHost(page, id),
+  ];
+  for (const step of steps) {
+    await step();
+    await nextFrames(page, 2);
+  }
+
+  await expect(stampOf(page, id).locator("time")).toHaveCount(1);
+  await expect(page.getByText("ship it")).toBeVisible();
+  expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
+
+  // The observer is live: a paused item does mount the block, with Resume.
+  await page.evaluate(() => {
+    window.__followDriver?.host.queueStatus(
+      "paused-check",
+      "paused",
+      "next_turn",
+    );
+  });
+  await expect(page.getByTestId("queued-message-rows")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Resume/ })).toBeVisible();
+  expect(
+    await page.evaluate(() => window.__queueBlockAppearances),
+  ).toBeGreaterThan(0);
+});
