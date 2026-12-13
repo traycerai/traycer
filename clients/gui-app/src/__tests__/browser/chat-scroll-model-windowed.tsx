@@ -10,6 +10,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -1157,15 +1159,18 @@ class WindowedHostDouble {
    * sender is an agent. The host accepts it (`messageAccepted`, so the client
    * holds the record at once) and then republishes the append.
    */
-  appendAgentMessage(text: string): void {
-    const { messageId } = this.nextBurstId();
+  appendAgentMessage(text: string, answer: boolean): void {
+    const messageId = answer
+      ? requestAnswerMessageId("interview-1")
+      : this.nextBurstId().messageId;
+    const sender = answer ? TRAYCER_SYSTEM_SENDER_AGENT_ID : "other-agent";
     const record: UserRecord = {
       role: "user",
       messageId,
       sender: {
         type: "agent",
         harnessId: "claude",
-        agentId: "other-agent",
+        agentId: sender,
         displayName: "Other agent",
         reply: { expectsReply: false },
         inReplyTo: null,
@@ -1173,7 +1178,7 @@ class WindowedHostDouble {
       message: {
         kind: "agent",
         content: promptContent(text),
-        fromAgentId: "other-agent",
+        fromAgentId: sender,
         senderTitle: null,
         senderHarnessId: null,
         reply: { expectsReply: false },
@@ -1182,7 +1187,7 @@ class WindowedHostDouble {
       sessionAnchor: null,
     };
     this.records.push(record);
-    this.hiddenAgentRowIds.push(record.messageId);
+    if (!answer) this.hiddenAgentRowIds.push(record.messageId);
     this.note(`messageAccepted ${record.messageId} (agent)`);
     this.cb().onMessageAccepted({
       kind: "messageAccepted",
@@ -1390,6 +1395,7 @@ interface BurstStep {
   readonly atMs: number;
   readonly op:
     | "agent"
+    | "answer"
     | "tool"
     | "bot-send"
     | "person"
@@ -1403,8 +1409,9 @@ interface BurstStep {
 
 function runBurstStep(step: BurstStep): void {
   switch (step.op) {
+    case "answer":
     case "agent":
-      host.appendAgentMessage(step.text);
+      host.appendAgentMessage(step.text, step.op === "answer");
       return;
     case "tool":
       host.appendToolTurn(null);

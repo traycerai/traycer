@@ -1469,6 +1469,25 @@ describe("range response for a projected oversized split turn", () => {
     ).toEqual([{ fromOrdinal: 0, toOrdinal: turnFrom }]);
   });
 
+  it.each([
+    { mode: "active turn", authority: "turn-1" },
+    {
+      mode: "repair or incomplete index",
+      authority: { servedOnly: true as const, preferHeldTurnId: null },
+    },
+  ])("only seats the served row for a $mode", ({ authority }) => {
+    const { window, slice, turnFrom, turnIds } = fixture();
+    const seated = applyRangeResponse(window, slice, authority, null);
+    expect(
+      transcriptHydrationGaps(seated, {
+        fromOrdinal: turnFrom,
+        toOrdinal: turnFrom + turnIds.length,
+      }),
+    ).toEqual([
+      { fromOrdinal: turnFrom + 1, toOrdinal: turnFrom + turnIds.length },
+    ]);
+  });
+
   it("does not infer siblings from a steer without the decorating event", () => {
     const { window, steer, turnFrom } = fixture();
     expect(steer.events).toEqual([]);

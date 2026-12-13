@@ -1574,16 +1574,33 @@ describe("chat session viewport hydration: a range answered out of order", () =>
   });
 
   it.each([
-    { label: "queue steer and rewritten slice", persisted: false, updated: 12 },
+    {
+      label: "queue steer and rewritten slice",
+      partial: false,
+      persisted: false,
+      updated: 12,
+    },
     {
       label: "persisted agent steer and rewritten slice",
+      partial: false,
       persisted: true,
       updated: 12,
     },
-    { label: "rewritten persisted agent steer", persisted: true, updated: 11 },
+    {
+      label: "a rewrite that first names a missing sibling",
+      partial: true,
+      persisted: true,
+      updated: 12,
+    },
+    {
+      label: "rewritten persisted agent steer",
+      partial: false,
+      persisted: true,
+      updated: 11,
+    },
   ])(
     "discards an answer carrying records of a rewritten sibling: $label",
-    ({ persisted, updated }) => {
+    ({ partial, persisted, updated }) => {
       // The ordinals a request asked for are not the rows its answer can be stale
       // in. A range serves a row from its TURN's shared records, so an answer for
       // slice 0 carries the same message record slice 1 renders from - and an
@@ -1609,7 +1626,11 @@ describe("chat session viewport hydration: a range answered out of order", () =>
         );
         harness.callbacks().onSkeletonChunk({
           ...chunk,
-          chunk: { ...chunk.chunk, entries },
+          chunk: {
+            ...chunk.chunk,
+            entries: partial ? entries.slice(0, updated) : entries,
+            isFinal: !partial,
+          },
         });
         harness.handle.store
           .getState()

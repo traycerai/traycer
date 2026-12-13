@@ -768,7 +768,7 @@ function carryIndexedSends(window: TranscriptWindow): TranscriptWindow {
     const ordinal = indexed.get(id);
     if (ordinal === undefined || ordinal >= window.rowCount) return true;
     const entry = window.skeleton[ordinal];
-    if (entry?.role !== "user" || entry.sentByAgent === true) return true;
+    if (entry?.role !== "user") return true;
     if (!window.records.messages.has(id)) sends.push(message);
     spans.push({
       fromOrdinal: ordinal,
@@ -5265,6 +5265,22 @@ function sharedTurnContext(
   };
 }
 
+/** A normal read names the active turn. A repair or a read started
+ * under a partial index can only vouch for rows the host actually served. */
+type RangeAuthority =
+  | string
+  | null
+  | { readonly servedOnly: true; readonly preferHeldTurnId: string | null };
+
+function rangeSeatPolicy(authority: RangeAuthority): {
+  readonly preferHeldTurnId: string | null;
+  readonly servedOnly: boolean;
+} {
+  return authority !== null && typeof authority === "object"
+    ? authority
+    : { preferHeldTurnId: authority, servedOnly: false };
+}
+
 /**
  * Seat one `range` response {@link admitRangeResponse} let through - the
  * three ways an answer can fail to seat, and why they differ, are documented
@@ -5273,8 +5289,7 @@ function sharedTurnContext(
 export function applyRangeResponse(
   window: TranscriptWindow,
   response: OpenChatRangeResponse,
-  /** The streaming turn, if any - see {@link preferFresherHeldMessages}. */
-  activeTurnId: string | null,
+  authority: RangeAuthority,
   /**
    * The session's witness store, or `null` where none exists (the legacy
    * line). A range seat STAMPS the copies it lands - it never resets lineage;
@@ -5345,7 +5360,7 @@ export function applyRangeResponse(
             reachedStart: response.reachedStart && runStart === 0,
             reachedEnd: response.reachedEnd && index === response.rowIds.length,
           },
-          activeTurnId,
+          authority,
           witnesses,
         );
         setupRowsBeforeRun += rowIds.filter((rowId) =>
@@ -5364,6 +5379,8 @@ export function applyRangeResponse(
       conflictingRowIds,
     );
   }
+  const { servedOnly, preferHeldTurnId: activeTurnId } =
+    rangeSeatPolicy(authority);
   const completeWindow = withoutUnavailableRows(
     window,
     completeServedRowIds(response.rowIds, response.incompleteRowIds),
@@ -5403,7 +5420,9 @@ export function applyRangeResponse(
     records,
     new Set(completeWindow.unsettledByteMessageIds),
     completeWindow.spans,
-    coverSharedTurn(completeWindow, span, records, activeTurnId),
+    servedOnly
+      ? span
+      : coverSharedTurn(completeWindow, span, records, activeTurnId),
   );
   const servedRowIds = completeServedRowIds(
     response.rowIds,

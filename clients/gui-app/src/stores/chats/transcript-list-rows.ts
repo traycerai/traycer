@@ -962,6 +962,17 @@ function remappedActiveModelForSpanRow(input: {
   );
 }
 
+function carriedSendOrdinal(
+  window: TranscriptWindow,
+  model: ChatMessageModel,
+): number | undefined {
+  if (model.role !== "user" || window.skeletonComplete) return undefined;
+  const ordinal = skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id);
+  return ordinal !== undefined && ordinal < window.rowCount
+    ? ordinal
+    : undefined;
+}
+
 function seatStaleRows(input: {
   readonly isLiveBacked: (model: ChatMessageModel) => boolean;
   readonly window: TranscriptWindow;
@@ -1053,13 +1064,11 @@ function seatStaleRows(input: {
   // its old seat during a void, yielding to the replacement index as soon
   // as it names the message or takes that ordinal for another row.
   if (window.carriedSkeleton.length === 0) return;
-  const carried = skeletonOrdinalByRowId(window.carriedSkeleton);
   for (const model of input.rendered) {
-    if (model.role !== "user" || input.placedRowIds.has(model.id)) continue;
-    const ordinal = carried.get(model.id);
+    if (input.placedRowIds.has(model.id)) continue;
+    const ordinal = carriedSendOrdinal(window, model);
     if (
       ordinal === undefined ||
-      ordinal >= window.rowCount ||
       window.skeleton[ordinal] !== undefined ||
       input.skeletonOrdinals.has(model.id) ||
       input.excludedRowIds.has(model.id) ||
@@ -1690,16 +1699,21 @@ function unplacedRenderedRows(input: {
     ) {
       continue;
     }
+    let heldOrdinal = input.heldPreSplitRows.get(model.id);
     if (isStaleBacked(model)) {
+      // A new tail can take a send's old seat before the index names its
+      // replacement. Keep it immediately before the new occupant until the
+      // index can place it or confirm deletion. It never joins the live tail.
+      if (holdsPersonRecord(window, model))
+        heldOrdinal ??= carriedSendOrdinal(window, model);
       // The SAME live-backed question the invalidated merge asks, from the
       // same predicate. Asking a narrower one here - row ids only - suppresses
       // a streaming assistant, a projected setup card or a steer split whose
       // pre-rebase copy happens to sit in the stale tier, and the row vanishes
       // from the tail until replacement hydration arrives.
-      if (!input.isLiveBacked(model)) continue;
+      if (heldOrdinal === undefined && !input.isLiveBacked(model)) continue;
     }
     rowIds.add(model.id);
-    const heldOrdinal = input.heldPreSplitRows.get(model.id);
     if (heldOrdinal !== undefined) {
       const unit = heldByOrdinal.get(heldOrdinal) ?? [];
       unit.push(model);

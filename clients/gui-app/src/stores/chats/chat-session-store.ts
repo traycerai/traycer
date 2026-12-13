@@ -6573,7 +6573,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * answers one question, in one direction only, and that is the whole of what
      * is needed here:
      *
-     *   sentUnderMark === activeTurnWriteMark  =>  no write was observed
+     *   sentUnderMark.write === activeTurnWriteMark  =>  no write was observed
      *   between this request going out and its answer arriving, so what it
      *   carries plus what the client has applied since is the whole of the turn.
      *
@@ -6607,12 +6607,16 @@ export function createChatSessionStoreWithNotificationDependencies(
      * beside the ledger's own (`authorityBoundary`, `dropAll`), because a
      * request those abandon is one no answer will ever retire.
      */
-    const hydrationRequestMarks = new Map<string, number>();
+    interface HydrationRequestMark {
+      readonly write: number;
+      readonly completeIndex: boolean;
+    }
+    const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
 
     /** The mark a request was sent under, retired from the map. */
     const takeHydrationRequestMark = (
       requestId: string,
-    ): number | undefined => {
+    ): HydrationRequestMark | undefined => {
       const mark = hydrationRequestMarks.get(requestId);
       hydrationRequestMarks.delete(requestId);
       return mark;
@@ -7185,7 +7189,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       // Dated on the way out: what this answer can be missing is decided by the
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
-      hydrationRequestMarks.set(requestId, activeTurnWriteMark);
+      const requestMark = {
+        write: activeTurnWriteMark,
+        completeIndex: transcriptWindow.skeletonComplete,
+      };
+      hydrationRequestMarks.set(requestId, requestMark);
       if (repairs) {
         pendingCatchUp = null;
         if (catchUpBudget !== null) {
@@ -7249,7 +7257,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        hydrationRequestMarks.set(widerRequestId, activeTurnWriteMark);
+        hydrationRequestMarks.set(widerRequestId, requestMark);
         client.requestTranscriptRange({
           requestId: widerRequestId,
           epoch: transcriptWindow.epoch,
@@ -7289,6 +7297,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const supersedeInFlightHydration = (input: {
       readonly epoch: number;
       readonly changes: readonly ChatIndexChange[];
+      readonly after: TranscriptWindow;
     }): void => {
       if (!recovery.hasOpenRanges()) return;
       const bodyInvalidated = bodyInvalidatingOrdinals(input.changes);
@@ -7302,10 +7311,23 @@ export function createChatSessionStoreWithNotificationDependencies(
       // learned about late - voids every entry's answer outright; a same-epoch
       // `updated` accumulates its ordinals per intersecting entry (exclusive
       // at the range top, matching the wire's inclusive-bound conversion).
+      const before = get().transcriptWindow;
       const invalidated =
         bodyInvalidated === "all"
           ? bodyInvalidated
-          : recordSharingOrdinals(get().transcriptWindow, bodyInvalidated);
+          : recordSharingOrdinals(before, bodyInvalidated);
+      // A rewrite can be the first entry received for a missing sibling.
+      // In that case only the accepted frame reveals which requests share it.
+      if (
+        bodyInvalidated !== "all" &&
+        bodyInvalidated.length > 0 &&
+        !before.skeletonComplete
+      ) {
+        recovery.markRangesSuperseded({
+          epoch: input.epoch,
+          invalidated: recordSharingOrdinals(input.after, bodyInvalidated),
+        });
+      }
       recovery.markRangesSuperseded({ epoch: input.epoch, invalidated });
     };
 
@@ -7416,7 +7438,7 @@ export function createChatSessionStoreWithNotificationDependencies(
        * a request nothing recorded - a cap-evicted or boundary-abandoned id,
        * whose answer the ledger has already refused.
        */
-      sentUnderMark: number | undefined,
+      sentUnderMark: HydrationRequestMark | undefined,
     ): TranscriptWindow => {
       const activeTurnIdBeforeFlush = get().activeTurn?.turnId ?? null;
       // Forfeiting the held copy's authority is only ever worth it because a
@@ -7437,8 +7459,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // gets that case right, and is strictly better than a "was this the
       // repair" stamp would be: an authorised repair that a write DID overtake
       // is not preferred either, so the newer text on screen survives it.
-      const markIsCurrent =
-        sentUnderMark !== undefined && sentUnderMark === activeTurnWriteMark;
+      const markIsCurrent = sentUnderMark?.write === activeTurnWriteMark;
       // The rows this answer could retire, decided before the seat because the
       // forfeit below depends on it.
       const turnOrdinals = activeTurnOrdinalsOf(
@@ -7484,7 +7505,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // told. Under the settled arm the served copy seats unless the held one
         // is demonstrably ahead, which is the right default for a record the
         // client has already established is incomplete.
-        repairsUnsoundBody ? null : activeTurnId,
+        repairsUnsoundBody || !sentUnderMark?.completeIndex
+          ? {
+              servedOnly: true,
+              preferHeldTurnId: repairsUnsoundBody ? null : activeTurnId,
+            }
+          : activeTurnId,
         imageWitnesses,
       );
       if (seated === before) {
@@ -10055,6 +10081,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (!streamingEcho && window !== beforeFold) {
           supersedeInFlightHydration({
             epoch: frame.epoch,
+            after: window,
             changes: frame.changes,
           });
         }

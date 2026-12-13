@@ -27,6 +27,7 @@ interface BurstStep {
   readonly atMs: number;
   readonly op:
     | "agent"
+    | "answer"
     | "tool"
     | "bot-send"
     | "person"
@@ -679,5 +680,58 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
   expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
     "free-scrolling",
   );
+  expect(pageErrors).toEqual([]);
+});
+
+test("an accepted interview answer stays visible through a held reindex before its range arrives", async ({
+  page,
+}) => {
+  await openBots(page, "bots", QUERY);
+  const answerId = "request-answer:interview-1";
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.holdResnapshots();
+  });
+  await runBurst(page, [
+    { atMs: 0, op: "answer", text: "An answer to an earlier request" },
+  ]);
+  const answer = page.locator(`[data-row-key][data-message-id="${answerId}"]`);
+  await expect(answer).toBeInViewport();
+  await startSampling(page, answerId, false);
+  await page.evaluate(() => window.__chatScrollProbe.reindex());
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__tailFrames?.frames.some((frame) => frame.invalidated),
+      ),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  await page.evaluate(() => {
+    window.__chatScrollProbe.releaseResnapshots();
+    window.__chatScrollProbe.releaseRanges();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const probe = window.__chatScrollProbe;
+        const ordinal = probe.ordinalOf(id);
+        return (
+          ordinal !== null &&
+          probe.windowState()?.skeletonComplete &&
+          probe
+            .hydratedRange()
+            ?.spans.some(
+              (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+            )
+        );
+      }, answerId),
+    )
+    .toBe(true);
+  await expect(answer).toBeInViewport();
+  const frames = await stopSampling(page);
+  expect(
+    frames.filter((frame) => !frame.watchedVisible).map((frame) => frame.t),
+  ).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

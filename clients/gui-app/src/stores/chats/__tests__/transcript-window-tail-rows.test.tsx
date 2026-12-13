@@ -354,6 +354,12 @@ describe("the bots view during a void", () => {
         null,
         null,
       );
+      // The new tail has taken the old seat, but the replacement index
+      // has not yet told us where the send moved or whether it was deleted.
+      expect(plan(botsRows(win, true)).slice(-2)).toEqual([
+        "hydrated:u-new",
+        "hydrated:v",
+      ]);
       win = applySkeletonChunk(win, {
         epoch: 2,
         fromOrdinal: 0,
