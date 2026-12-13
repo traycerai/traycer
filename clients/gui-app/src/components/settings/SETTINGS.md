@@ -7021,11 +7021,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
     and above Auto-update. On the desktop app’s own machine, Traycer Desktop
     shows the app updater. On other machines and in the web app, the same row
     uses the selected machine’s display name and a live automatic or
-    support-floor attempt parked for work. A matching staged or installed
-    target shows “vY ready”. Otherwise it shows “vY available”. Restart opens
-    the existing force confirmation when work is running. An idle machine
-    continues the same attempt without force. Only the Updates tab shows this
-    park. Manual attempts keep their waiting notice across tabs.
+    support-floor attempt. An attempt waiting for activation already has its
+    target installed and shows “vY ready”. An attempt waiting for work shows
+    “vY ready” when the staged or installed version matches its target and
+    “vY available” otherwise. Restart activates the installed target or
+    continues the work wait. It asks before ending work and proceeds without
+    force when idle. Only the Updates tab shows these automatic parks.
+    Manual attempts keep their notices across tabs.
     - **Desktop source.** `host.isLocalMachine` and a desktop updater bridge
       (`useDesktopAppUpdates().bridge !== null`), decided in the panel. A
       remote host's page says nothing about the app in this window, and a
