@@ -121,7 +121,7 @@ describe("pendingRemovalSummary", () => {
     ).toBe("Cleanup requested · waiting for dev-box");
   });
 
-  it("says how many owed hosts are off and delete their copies when they next start", () => {
+  it("says how many owed hosts are off and delete theirs when they next start", () => {
     const owed = (name: string) => ({
       target: "host" as const,
       hostId: `id-${name}`,
@@ -144,7 +144,7 @@ describe("pendingRemovalSummary", () => {
     expect(
       pendingRemovalSummary(removalOf([owed("off-a"), owed("off-b")]), [], off),
     ).toBe(
-      "Cleanup requested · 2 that are off delete their copies when they next start",
+      "Cleanup requested · 2 that are off delete theirs when they next start",
     );
     expect(pendingRemovalSummary(removalOf([owed("off-a")]), [], off)).toBe(
       "Cleanup requested · 1 that is off deletes its copy when it next starts",

@@ -78,7 +78,7 @@ export function pendingRemovalSummary(
   const parts = [label];
   if (waiting.length > 1) parts.push(`waiting for ${waiting.length} hosts`);
   if (waiting.length === 1) parts.push(`waiting for ${nameOf(waiting[0])}`);
-  const offText = offHostsText(off, waiting.length > 0);
+  const offText = offHostsText(off);
   if (offText !== null) parts.push(offText);
   return parts.join(" · ");
 }

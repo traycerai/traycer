@@ -102,19 +102,15 @@ export function owedHosts(
 }
 
 /**
- * The part of a removal line for the owed hosts that are off: "1 that is off
- * deletes its copy when it next starts", "35 that are off delete their
- * copies when they next start", or "…delete theirs…" after a waiting part
- * that already said copies. Every removal line says it with these words.
+ * The part of a removal line for the owed hosts that are off, the same
+ * sentence everywhere: "35 that are off delete theirs when they next
+ * start", or "1 that is off deletes its copy when it next starts".
  */
-export function offHostsText(
-  off: readonly RemovalTarget[],
-  afterWaiting: boolean,
-): string | null {
+export function offHostsText(off: readonly RemovalTarget[]): string | null {
   if (off.length === 0) return null;
   if (off.length === 1)
     return "1 that is off deletes its copy when it next starts";
-  return `${off.length} that are off delete ${afterWaiting ? "theirs" : "their copies"} when they next start`;
+  return `${off.length} that are off delete theirs when they next start`;
 }
 
 /**
