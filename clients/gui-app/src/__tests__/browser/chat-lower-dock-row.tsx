@@ -90,6 +90,8 @@ import "@/index.css";
  *   The line holds each wording 600 ms, so a change shows after that;
  * - `titles`: `mixed` (only as a query parameter) gives the workers titles of
  *   20, 60 and 120 characters and three kinds of harness mark;
+ * - `root`: the text size in pixels (the app's own setting; 15 by default),
+ *   only as a query parameter;
  * - `theme`: `light` or `dark` (only as a query parameter);
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
@@ -632,6 +634,14 @@ useLayoutStore.getState().applyPreset("compact");
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (theme === "light" || theme === "dark") {
   useSettingsStore.getState().setTheme(theme);
+}
+const rootSize = Number(
+  new URLSearchParams(window.location.search).get("root"),
+);
+if (rootSize > 0) {
+  // The app's own text-size setting, which the theme provider writes to the
+  // root element: the page sizes its rems as the app does.
+  useSettingsStore.getState().setUiFontSize(rootSize);
 }
 
 const container = document.querySelector("#root");

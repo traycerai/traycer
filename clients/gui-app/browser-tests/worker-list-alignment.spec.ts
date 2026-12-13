@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -35,6 +35,12 @@ interface OpenOptions {
   readonly waiting: boolean;
   /** `11` seeds the eleven-row working list. */
   readonly rows: 6 | 11;
+  /** Every working worker has a Stop, a short title and a one-line state. */
+  readonly stops: boolean;
+  /** The page's text size in pixels; 15 is the app's default. */
+  readonly root: number;
+  /** The bot's own step, a `CourierBotDoing`. */
+  readonly doing: string;
 }
 
 async function open(page: Page, options: Partial<OpenOptions>): Promise<void> {
@@ -42,9 +48,11 @@ async function open(page: Page, options: Partial<OpenOptions>): Promise<void> {
     list: options.list ?? "working",
     theme: options.theme ?? "dark",
     tile: String(options.tile ?? 0),
-    doing: "thinking",
+    doing: options.doing ?? "thinking",
     waiting: options.waiting === true ? "1" : "0",
     rows: String(options.rows ?? 6),
+    root: String(options.root ?? 15),
+    ...(options.stops === true ? { stops: "all" } : {}),
   });
   await page.goto(`${fixture("worker-list-alignment")}?${query.toString()}`);
   await expect(
@@ -210,185 +218,252 @@ const SIZES = [
   { name: "390", viewport: { width: 390, height: 844 }, tile: 0, wide: false },
 ] as const;
 
-for (const size of SIZES) {
-  for (const list of ["working", "failed"] as const) {
-    test.describe(`${list} list at ${size.name}, mouse`, () => {
-      test.use({ viewport: size.viewport, deviceScaleFactor: 1 });
+const ROOTS = [15, 20] as const;
 
-      test("rows share one height, states one x, icons one x and size", async ({
-        page,
-      }) => {
-        await open(page, { list, tile: size.tile });
-        const rows = await readRows(page);
-        expect(rows.length).toBe(list === "working" ? 6 : 4);
+for (const root of ROOTS) {
+  for (const size of SIZES) {
+    for (const list of ["working", "failed"] as const) {
+      test.describe(`${list} list at ${size.name}, root ${String(root)}, mouse`, () => {
+        test.use({ viewport: size.viewport, deviceScaleFactor: 1 });
 
-        // 1. Every row has the same height.
-        expect(
-          spread(rows.map((r) => r.row.height)),
-          `row heights ${rows.map((r) => String(r.row.height)).join(", ")}`,
-        ).toBeLessThanOrEqual(0.5);
-
-        // 2. The state's words (a Range over the text) start at one x on
-        // every row, within 1px, and so do the dots of the working rows.
-        expect(
-          spread(rows.map((r) => r.doing.x)),
-          `state words x ${rows.map((r) => String(r.doing.x)).join(", ")}`,
-        ).toBeLessThanOrEqual(1);
-        const dots = rows.flatMap((r) => (r.dotsX === null ? [] : [r.dotsX]));
-        expect(dots.length).toBe(list === "working" ? 4 : 0);
-        if (dots.length > 0) {
-          expect(spread(dots), `dots x ${dots.join(", ")}`).toBeLessThanOrEqual(
-            1,
-          );
-        }
-
-        // 6. One left x and one 16px size for the icons, each centred in the
-        // row's first 34px.
-        expect(
-          spread(rows.map((r) => r.icon?.x ?? Number.NaN)),
-        ).toBeLessThanOrEqual(0.5);
-        for (const [index, r] of rows.entries()) {
-          if (r.icon === null) throw new Error(`row ${String(index)}: no icon`);
-          expect(r.icon.width, `row ${String(index)} icon width`).toBeCloseTo(
-            16,
-            0,
-          );
-          expect(r.icon.height, `row ${String(index)} icon height`).toBeCloseTo(
-            16,
-            0,
-          );
-          const centre = r.icon.y + r.icon.height / 2;
-          expect(
-            Math.abs(centre - (r.row.y + 17)),
-            `row ${String(index)} icon centre ${String(centre)} against ${String(r.row.y + 17)}`,
-          ).toBeLessThanOrEqual(1);
-          // The title starts at least 8px right of its icon.
-          expect(
-            r.title.x - r.icon.right,
-            `row ${String(index)} title gap`,
-          ).toBeGreaterThanOrEqual(8);
-        }
-      });
-
-      test("the 120-character title is one cut line, named in full", async ({
-        page,
-      }) => {
-        expect(LONG_TITLE.length).toBe(120);
-        await open(page, { list, tile: size.tile });
-        const rows = await readRows(page);
-        const long = rows.find((r) => r.title.text === LONG_TITLE);
-        if (long === undefined) throw new Error("the long title is not drawn");
-        const short = rows.find((r) => r.title.text.length < 5);
-        if (short === undefined)
-          throw new Error("the short title is not drawn");
-
-        // 3. One line, however much is cut.
-        for (const r of [long, short]) {
-          expect(r.title.lines, `${r.title.text} lines`).toBe(1);
-        }
-        // Cut where the room runs out. A failed row's state is one word, so
-        // on the wide page 120 characters can fit.
-        if (list === "working" || !size.wide) {
-          expect(long.title.scrollWidth).toBeGreaterThan(
-            long.title.clientWidth,
-          );
-        }
-        expect(short.title.scrollWidth).toBeLessThanOrEqual(
-          short.title.clientWidth,
-        );
-
-        const button = page.getByRole("button", {
-          name: LONG_TITLE,
-          exact: true,
-        });
-        await expect(button).toHaveCount(1);
-
-        // The tooltip, on hover and then on keyboard focus, holds the full
-        // title and says it opens the worker.
-        await button.hover();
-        const tooltip = page.getByRole("tooltip").first();
-        await expect(tooltip).toContainText(LONG_TITLE);
-        await expect(tooltip).toContainText("Open this worker");
-
-        // The keyboard half, on a fresh page: no tooltip left from the hover.
-        await open(page, { list, tile: size.tile });
-        for (let step = 0; step < 20; step += 1) {
-          await page.keyboard.press("Tab");
-          if (await button.evaluate((node) => node === document.activeElement))
-            break;
-        }
-        await expect(button).toBeFocused();
-        await expect(page.getByRole("tooltip").first()).toContainText(
-          LONG_TITLE,
-        );
-      });
-
-      test("hovering a row moves no row and no state cell", async ({
-        page,
-      }) => {
-        await open(page, { list, tile: size.tile });
-        const before = await readRows(page);
-        const target = page.locator(ROWS).nth(1);
-        const box = await target.boundingBox();
-        if (box === null) throw new Error("no row box");
-        await page.mouse.move(box.x + box.width - 2, box.y + 2);
-        if (list === "working") {
-          await expect(stopOf(page, 1)).toHaveCount(1);
-          await expect
-            .poll(() =>
-              stopOf(page, 1)
-                .locator("xpath=..")
-                .evaluate((node) => getComputedStyle(node).opacity),
-            )
-            .toBe("1");
-        }
-        const after = await readRows(page);
-        for (const [index, r] of before.entries()) {
-          const now = after[index];
-          if (now === undefined) throw new Error("a row went away");
-          expect(now.row, `row ${String(index)}`).toEqual(r.row);
-          expect(now.state, `state ${String(index)}`).toEqual(r.state);
-          expect(now.titleCell, `title ${String(index)}`).toEqual(r.titleCell);
-        }
-      });
-
-      if (list === "working") {
-        test("a 150-character doing line is one cut line and leaves the title room", async ({
+        test("rows share one height, states one x, icons one x and size", async ({
           page,
         }) => {
-          await open(page, { list, tile: size.tile });
+          await open(page, { list, tile: size.tile, root });
           const rows = await readRows(page);
-          const long = rows.find((r) => r.title.text === "Fix");
-          if (long === undefined) {
-            throw new Error("the long doing line is not drawn");
+          expect(rows.length).toBe(list === "working" ? 6 : 4);
+
+          // 1. Every row has the same height.
+          expect(
+            spread(rows.map((r) => r.row.height)),
+            `row heights ${rows.map((r) => String(r.row.height)).join(", ")}`,
+          ).toBeLessThanOrEqual(0.5);
+
+          // C. With a mouse a one-line row is 2rem tall (30px at 15, 40 at 20),
+          // and every row here is one line.
+          if (size.wide) {
+            expect(
+              rows[0]?.row.height ?? Number.NaN,
+              `row height against 2rem at root ${String(root)}`,
+            ).toBeCloseTo(2 * root, 0);
+            expect(
+              spread(rows.map((r) => r.doing.x)),
+              `state words x, waiting rows included: ${rows.map((r) => String(r.doing.x)).join(", ")}`,
+            ).toBeLessThanOrEqual(0.5);
           }
-          // 4. One line, cut.
-          expect(long.doing.lines).toBe(1);
-          expect(long.doing.scrollWidth).toBeGreaterThan(
-            long.doing.clientWidth,
-          );
-          // Where the row is wide the title column keeps 40% of it. On a phone
-          // or in a narrow tile the icon, the gaps and Stop take much of the
-          // 60% the state leaves, so there the rule is the product's own: the
-          // state column takes at most 40% of the row, and the title column
-          // is at least 72px.
+
+          // 2. The state's words (a Range over the text) start at one x on
+          // every row, within 1px, and so do the dots of the working rows.
+          expect(
+            spread(rows.map((r) => r.doing.x)),
+            `state words x ${rows.map((r) => String(r.doing.x)).join(", ")}`,
+          ).toBeLessThanOrEqual(1);
+          const dots = rows.flatMap((r) => (r.dotsX === null ? [] : [r.dotsX]));
+          expect(dots.length).toBe(list === "working" ? 4 : 0);
+          if (dots.length > 0) {
+            expect(
+              spread(dots),
+              `dots x ${dots.join(", ")}`,
+            ).toBeLessThanOrEqual(1);
+          }
+
+          // 6. One left x and one size (1rem) for the icons, each centred in the
+          // row's 2rem.
+          expect(
+            spread(rows.map((r) => r.icon?.x ?? Number.NaN)),
+          ).toBeLessThanOrEqual(0.5);
           for (const [index, r] of rows.entries()) {
-            const widths = `row ${String(index)}: row ${String(r.row.width)}, state ${String(r.state.width)}, title ${String(r.titleCell.width)}`;
-            if (size.wide) {
-              expect(r.titleCell.width, widths).toBeGreaterThanOrEqual(
-                r.row.width * 0.4 - 1,
-              );
-            } else {
-              expect(r.state.width, widths).toBeLessThanOrEqual(
-                r.row.width * 0.4 + 1,
-              );
-              expect(r.titleCell.width, widths).toBeGreaterThanOrEqual(72);
-            }
+            if (r.icon === null)
+              throw new Error(`row ${String(index)}: no icon`);
+            expect(r.icon.width, `row ${String(index)} icon width`).toBeCloseTo(
+              root,
+              0,
+            );
+            expect(
+              r.icon.height,
+              `row ${String(index)} icon height`,
+            ).toBeCloseTo(root, 0);
+            const centre = r.icon.y + r.icon.height / 2;
+            expect(
+              Math.abs(centre - (r.row.y + root)),
+              `row ${String(index)} icon centre ${String(centre)} against ${String(r.row.y + root)}`,
+            ).toBeLessThanOrEqual(1);
+            // The title starts at least 8px right of its icon.
+            expect(
+              r.title.x - r.icon.right,
+              `row ${String(index)} title gap`,
+            ).toBeGreaterThanOrEqual(8);
           }
         });
-      }
-    });
+
+        test("the 120-character title is one cut line, named in full", async ({
+          page,
+        }) => {
+          expect(LONG_TITLE.length).toBe(120);
+          await open(page, { list, tile: size.tile, root });
+          const rows = await readRows(page);
+          const long = rows.find((r) => r.title.text === LONG_TITLE);
+          if (long === undefined)
+            throw new Error("the long title is not drawn");
+          const short = rows.find((r) => r.title.text.length < 5);
+          if (short === undefined)
+            throw new Error("the short title is not drawn");
+
+          // 3. One line, however much is cut.
+          for (const r of [long, short]) {
+            expect(r.title.lines, `${r.title.text} lines`).toBe(1);
+          }
+          // Cut where the room runs out. A failed row's state is one word, so
+          // on the wide page 120 characters can fit.
+          if (list === "working" || !size.wide) {
+            expect(long.title.scrollWidth).toBeGreaterThan(
+              long.title.clientWidth,
+            );
+          }
+          expect(short.title.scrollWidth).toBeLessThanOrEqual(
+            short.title.clientWidth,
+          );
+
+          const button = page.getByRole("button", {
+            name: LONG_TITLE,
+            exact: true,
+          });
+          await expect(button).toHaveCount(1);
+
+          // The tooltip, on hover and then on keyboard focus, holds the full
+          // title and says it opens the worker.
+          await button.hover();
+          const tooltip = page.getByRole("tooltip").first();
+          await expect(tooltip).toContainText(LONG_TITLE);
+          await expect(tooltip).toContainText("Open this worker");
+
+          // The keyboard half, on a fresh page: no tooltip left from the hover.
+          await open(page, { list, tile: size.tile, root });
+          for (let step = 0; step < 20; step += 1) {
+            await page.keyboard.press("Tab");
+            if (
+              await button.evaluate((node) => node === document.activeElement)
+            )
+              break;
+          }
+          await expect(button).toBeFocused();
+          await expect(page.getByRole("tooltip").first()).toContainText(
+            LONG_TITLE,
+          );
+        });
+
+        test("hovering a row moves no row and no state cell", async ({
+          page,
+        }) => {
+          await open(page, { list, tile: size.tile, root });
+          const before = await readRows(page);
+          const target = page.locator(ROWS).nth(1);
+          const box = await target.boundingBox();
+          if (box === null) throw new Error("no row box");
+          await page.mouse.move(box.x + box.width - 2, box.y + 2);
+          if (list === "working") {
+            await expect(stopOf(page, 1)).toHaveCount(1);
+            await expect
+              .poll(() =>
+                stopOf(page, 1)
+                  .locator("xpath=..")
+                  .evaluate((node) => getComputedStyle(node).opacity),
+              )
+              .toBe("1");
+          }
+          const after = await readRows(page);
+          for (const [index, r] of before.entries()) {
+            const now = after[index];
+            if (now === undefined) throw new Error("a row went away");
+            expect(now.row, `row ${String(index)}`).toEqual(r.row);
+            expect(now.state, `state ${String(index)}`).toEqual(r.state);
+            expect(now.titleCell, `title ${String(index)}`).toEqual(
+              r.titleCell,
+            );
+          }
+        });
+
+        if (list === "working") {
+          test("a 150-character doing line is one cut line and leaves the title room", async ({
+            page,
+          }) => {
+            await open(page, { list, tile: size.tile, root });
+            const rows = await readRows(page);
+            const long = rows.find((r) => r.title.text === "Fix");
+            if (long === undefined) {
+              throw new Error("the long doing line is not drawn");
+            }
+            // 4. One line, cut.
+            expect(long.doing.lines).toBe(1);
+            expect(long.doing.scrollWidth).toBeGreaterThan(
+              long.doing.clientWidth,
+            );
+            // Where the row is wide the title column keeps 40% of it. On a phone
+            // or in a narrow tile the icon, the gaps and Stop take much of the
+            // 60% the state leaves, so there the rule is the product's own: the
+            // state column takes at most 40% of the row, and the title column
+            // has a floor (72px at root 15, a fifth of the row at a larger root).
+            for (const [index, r] of rows.entries()) {
+              const widths = `row ${String(index)}: row ${String(r.row.width)}, state ${String(r.state.width)}, title ${String(r.titleCell.width)}`;
+              if (size.wide) {
+                expect(r.titleCell.width, widths).toBeGreaterThanOrEqual(
+                  r.row.width * 0.4 - 1,
+                );
+              } else {
+                expect(r.state.width, widths).toBeLessThanOrEqual(
+                  r.row.width * 0.4 + 1,
+                );
+                // At the app's own text size the title column is at least
+                // 72px; at a larger one the icon, gaps and Stop (all in rems)
+                // take more of the row, so the floor is a fifth of it.
+                expect(r.titleCell.width, widths).toBeGreaterThanOrEqual(
+                  root === 15 ? 72 : r.row.width * 0.2,
+                );
+              }
+            }
+          });
+        }
+      });
+    }
   }
+}
+
+/**
+ * Asserts the page is in its touch layout: a coarse pointer and a first worker
+ * row of at least 44px. Called just before a touch picture, so a picture of
+ * the mouse layout cannot pass as the phone's.
+ */
+async function expectTouchLayout(page: Page): Promise<void> {
+  expect(
+    await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    "the page reads a coarse pointer",
+  ).toBe(true);
+  const first = await page.locator(ROWS).first().boundingBox();
+  if (first === null) throw new Error("no first row");
+  expect(first.height, "the first worker row's height").toBeGreaterThanOrEqual(
+    43.5,
+  );
+}
+
+/**
+ * Whether the points `dy` above and below a control's centre land on that
+ * control (or inside it), and not on whatever lies beside it: the reach of the
+ * touch slop, measured where a finger would land.
+ */
+function reachOf(
+  target: Locator,
+  dy: number,
+): Promise<{ readonly above: boolean; readonly below: boolean }> {
+  return target.evaluate((node, offset) => {
+    const box = node.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const lands = (py: number): boolean => {
+      const hit = document.elementFromPoint(x, py);
+      return hit !== null && (hit === node || node.contains(hit));
+    };
+    return { above: lands(y - offset), below: lands(y + offset) };
+  }, dy);
 }
 
 // ---------------------------------------------------------------------------
@@ -431,6 +506,53 @@ test.describe("working list on a phone, touch", () => {
       }
     }
   });
+
+  for (const root of ROOTS) {
+    test(`adjacent Stops and titles at root ${String(root)}: a tap lands on its own row, and each row is level and 44px tall`, async ({
+      page,
+    }) => {
+      await open(page, { list: "working", stops: true, root });
+      const readings = await readRows(page);
+      expect(readings.length).toBe(6);
+      const rows = page.locator(ROWS);
+      for (let index = 0; index < 6; index += 1) {
+        const r = readings[index];
+        if (r === undefined || r.icon === null) throw new Error("no row");
+        const which = `row ${String(index)} at root ${String(root)}`;
+        expect(r.row.height, `${which} height`).toBeGreaterThanOrEqual(43.5);
+
+        // Icon, the title's first line, the state's first line and Stop are
+        // level, within 1px.
+        const row = rows.nth(index);
+        const stop = row.getByRole("button", { name: "Stop" });
+        const stopBox = await stop.boundingBox();
+        if (stopBox === null) throw new Error(`${which}: no Stop`);
+        const centres = {
+          icon: r.icon.y + r.icon.height / 2,
+          title: r.title.midY,
+          state: r.doing.midY,
+          stop: stopBox.y + stopBox.height / 2,
+        };
+        expect(
+          spread(Object.values(centres)),
+          `${which} centres ${JSON.stringify(centres)}`,
+        ).toBeLessThanOrEqual(1);
+
+        // The points 20px above and below the Stop's centre, and the title's,
+        // land on that control, never on the neighbour's.
+        const stopReach = await reachOf(stop, 20);
+        expect(
+          [stopReach.above, stopReach.below],
+          `${which}: 20px above and below Stop's centre land on it`,
+        ).toEqual([true, true]);
+        const titleReach = await reachOf(row.locator("button").first(), 20);
+        expect(
+          [titleReach.above, titleReach.below],
+          `${which}: 20px above and below the title's centre land on it`,
+        ).toEqual([true, true]);
+      }
+    });
+  }
 
   test("eleven rows of mixed titles and states stay apart, level, inside the panel and scrollable", async ({
     page,
@@ -588,6 +710,7 @@ test.describe("working list on a phone, touch", () => {
       list: "working",
       doing: "thinking",
       titles: "mixed",
+      root: "15",
     });
     await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
     await page.waitForFunction("window.__lowerDock?.ready === true");
@@ -644,9 +767,9 @@ test.describe("working list on a phone, touch", () => {
       node.scrollTop = 0;
     });
     await nextFrames(page, 2);
+    await expectTouchLayout(page);
     await page.screenshot({
       path: testInfo.outputPath(`${SIDE}-working-390-eleven-dock.png`),
-      fullPage: true,
       animations: "disabled",
     });
   });
@@ -661,6 +784,7 @@ test.describe("working list on a phone, touch", () => {
         node.scrollTop = 0;
       });
     await nextFrames(page, 2);
+    await expectTouchLayout(page);
     await page.screenshot({
       path: testInfo.outputPath(`${SIDE}-working-390-eleven.png`),
       animations: "disabled",
@@ -755,7 +879,9 @@ for (const theme of ["light", "dark"] as const) {
       expect(await status.textContent()).not.toContain("…");
 
       const reading = await status.evaluate((node) => {
-        const words = node.querySelector("span.truncate");
+        const words =
+          Array.from(node.children).find((child) => child.textContent !== "") ??
+          null;
         const dots = node.lastElementChild;
         const children = Array.from(node.children);
         return {
@@ -794,7 +920,9 @@ for (const theme of ["light", "dark"] as const) {
       await expect(status).toHaveAttribute("data-waiting", /.*/);
       const reading = await status.evaluate((node) => {
         const children = Array.from(node.children);
-        const words = node.querySelector("span.truncate");
+        const words =
+          Array.from(node.children).find((child) => child.textContent !== "") ??
+          null;
         const first = children[0];
         return {
           count: children.length,
@@ -810,6 +938,255 @@ for (const theme of ["light", "dark"] as const) {
       expect(reading.firstRight).toBeLessThanOrEqual(reading.wordsLeft + 0.5);
       const colours = await readColours(page);
       expect(colours.text).toBe(colours.muted);
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// D: the line in the real dock, at a phone's width, and where it must be cut.
+// ---------------------------------------------------------------------------
+
+const DOCK_CHIPS = `[data-testid="courier-workers-chip"], [data-testid="courier-failed-workers-chip"], [data-testid="chat-dock-compact-strip"] button`;
+const DOCK_OVERLAY = "[data-chat-lower-surfaces-overlay]";
+
+async function openDock(
+  page: Page,
+  extra: Record<string, string>,
+): Promise<void> {
+  const query = new URLSearchParams({
+    working: "agents",
+    chips: "many",
+    view: "bots",
+    theme: "dark",
+    agents: "13",
+    background: "0",
+    failed: "0",
+    list: "none",
+    doing: "thinking",
+    root: "15",
+    ...extra,
+  });
+  await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
+  await page.waitForFunction("window.__lowerDock?.ready === true");
+  await expect(page.locator("[data-composer-shell]")).toBeVisible();
+  await expect(page.locator(STATUS)).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+/** The line's words (the status's first child with text) and its dots. */
+function statusParts(page: Page) {
+  return page.locator(STATUS).evaluate((node) => {
+    const words =
+      Array.from(node.children).find((child) => child.textContent !== "") ??
+      null;
+    const dots = node.lastElementChild;
+    if (words === null || dots === null) throw new Error("no words or dots");
+    const wordsBox = words.getBoundingClientRect();
+    const dotsBox = dots.getBoundingClientRect();
+    return {
+      wordsRight: wordsBox.right,
+      dotsLeft: dotsBox.left,
+      dotsRight: dotsBox.right,
+      dotsWidth: dotsBox.width,
+      dotsOpacity: Number(getComputedStyle(dots).opacity),
+      scrollWidth: words.scrollWidth,
+      clientWidth: words.clientWidth,
+      textOverflow: getComputedStyle(words).textOverflow,
+      text: node.textContent,
+    };
+  });
+}
+
+test.describe("the working line in the real dock at 390", () => {
+  test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+
+  test("its words are whole, the dots follow them, the chips may wrap and nothing overflows sideways", async ({
+    page,
+  }) => {
+    await openDock(page, {});
+    const parts = await statusParts(page);
+    expect(
+      parts.scrollWidth,
+      "the words element is not cut (scrollWidth against clientWidth)",
+    ).toBeLessThanOrEqual(parts.clientWidth);
+    expect(parts.dotsWidth).toBeGreaterThan(0);
+    expect(
+      parts.dotsLeft,
+      "the dots come after the words",
+    ).toBeGreaterThanOrEqual(parts.wordsRight - 0.5);
+    expect(parts.text).not.toContain("…");
+
+    const chips = page.locator(DOCK_CHIPS);
+    const count = await chips.count();
+    expect(count).toBeGreaterThan(2);
+    for (let index = 0; index < count; index += 1) {
+      const box = await chips.nth(index).boundingBox();
+      if (box === null) throw new Error("no chip box");
+      expect(box.x, `chip ${String(index)} x`).toBeGreaterThanOrEqual(0);
+      expect(
+        box.x + box.width,
+        `chip ${String(index)} right`,
+      ).toBeLessThanOrEqual(390);
+    }
+    const overflow = await page.evaluate((layer) => {
+      const root = document.documentElement;
+      const overlay = document.querySelector(layer);
+      return {
+        page: root.scrollWidth - root.clientWidth,
+        layer:
+          overlay === null ? -1 : overlay.scrollWidth - overlay.clientWidth,
+      };
+    }, DOCK_OVERLAY);
+    expect(overflow.page).toBeLessThanOrEqual(0);
+    expect(overflow.layer).toBeLessThanOrEqual(0);
+  });
+
+  test("the line keeps one width for every wording", async ({ page }) => {
+    await openDock(page, {});
+    const wordings: ReadonlyArray<readonly [Record<string, string>, string]> = [
+      [{ working: "agents", doing: "thinking" }, "Thinking"],
+      [{ working: "agents", doing: "runningCommand" }, "Running a command"],
+      [{ working: "agents", doing: "messagingThread" }, "Messaging a thread"],
+      [{ working: "agents", doing: "working" }, "Working"],
+      [{ working: "waiting" }, "Waiting on workers"],
+    ];
+    const widths: number[] = [];
+    for (const [patch, text] of wordings) {
+      await page.evaluate(`window.__lowerDock.set(${JSON.stringify(patch)})`);
+      // The line holds each wording 600 ms, so the text is awaited.
+      await expect(page.locator(STATUS)).toHaveText(text);
+      await nextFrames(page, 2);
+      // The line's own cell, which keeps room for the longest wording.
+      const cell = await page
+        .locator(STATUS)
+        .evaluate((node) => node.parentElement?.getBoundingClientRect().width);
+      widths.push(cell ?? Number.NaN);
+    }
+    expect(
+      spread(widths),
+      `cell widths ${widths.join(", ")}`,
+    ).toBeLessThanOrEqual(0.5);
+  });
+});
+
+test.describe("a row too narrow for the words alone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+
+  test("cuts them without an ellipsis and leaves the dots visible after them", async ({
+    page,
+  }) => {
+    await open(page, { tile: 110, doing: "messagingThread" });
+    await expect(page.locator(STATUS)).toBeVisible();
+    const parts = await statusParts(page);
+    expect(parts.textOverflow).toBe("clip");
+    expect(
+      parts.scrollWidth,
+      "the words are cut (scrollWidth against clientWidth)",
+    ).toBeGreaterThan(parts.clientWidth);
+    expect(parts.dotsWidth).toBeGreaterThan(0);
+    expect(parts.dotsOpacity).toBeGreaterThan(0);
+    expect(
+      parts.dotsLeft,
+      "the dots come after the words",
+    ).toBeGreaterThanOrEqual(parts.wordsRight - 0.5);
+    // Inside the tile, so they are seen.
+    const tile = await page.locator(TILE).boundingBox();
+    if (tile === null) throw new Error("no tile box");
+    expect(parts.dotsRight).toBeLessThanOrEqual(tile.x + tile.width + 0.5);
+    expect(parts.text).not.toContain("…");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// F: the typing dots' contrast, in both themes.
+// ---------------------------------------------------------------------------
+
+/** The first dot's opacity and colour, and the line's own background colour. */
+function dotsReading(page: Page) {
+  return page.locator(STATUS).evaluate((node) => {
+    const dots = node.lastElementChild;
+    const dot = dots?.firstElementChild;
+    if (dot === null || dot === undefined) throw new Error("no dots");
+    return {
+      opacity: Number(getComputedStyle(dot).opacity),
+      colour: getComputedStyle(dot).backgroundColor,
+      background: getComputedStyle(node).backgroundColor,
+    };
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test.describe(`the typing dots, ${theme}`, () => {
+    test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+    test.describe("with motion reduced", () => {
+      test.use({ reducedMotion: "reduce" });
+
+      // The dots are decoration (the words carry the step), so the bar is 3:1
+      // against the line's own background, composited at the dots' opacity.
+      // The ratios the run measured are in the assertion message.
+      test("stay at 0.75 or more and keep 3:1 against the line", async ({
+        page,
+      }) => {
+        await open(page, { theme });
+        await expect(page.locator(STATUS)).toBeVisible();
+        const reading = await dotsReading(page);
+        const dot = await toRgba(page, reading.colour);
+        const background = await toRgba(page, reading.background);
+        const blended = {
+          r: dot.r * reading.opacity + background.r * (1 - reading.opacity),
+          g: dot.g * reading.opacity + background.g * (1 - reading.opacity),
+          b: dot.b * reading.opacity + background.b * (1 - reading.opacity),
+        };
+        const ratio = contrast(blended, background);
+        expect(
+          reading.opacity,
+          `dot opacity ${String(reading.opacity)}, contrast ${ratio.toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(0.75);
+        expect(
+          ratio,
+          `dot contrast ${ratio.toFixed(2)}:1 at opacity ${String(reading.opacity)}`,
+        ).toBeGreaterThanOrEqual(3);
+      });
+    });
+
+    test("with motion on, no dot goes below 0.75 over two seconds", async ({
+      page,
+    }) => {
+      await open(page, { theme });
+      await expect(page.locator(STATUS)).toBeVisible();
+      const seen = await page.locator(STATUS).evaluate(
+        (node) =>
+          new Promise<{ min: number; max: number; samples: number }>(
+            (resolve) => {
+              const dots = Array.from(node.lastElementChild?.children ?? []);
+              const start = performance.now();
+              let min = 1;
+              let max = 0;
+              let samples = 0;
+              const tick = (): void => {
+                for (const dot of dots) {
+                  const value = Number(getComputedStyle(dot).opacity);
+                  min = Math.min(min, value);
+                  max = Math.max(max, value);
+                }
+                samples += 1;
+                if (performance.now() - start < 2000) {
+                  requestAnimationFrame(tick);
+                } else {
+                  resolve({ min, max, samples });
+                }
+              };
+              requestAnimationFrame(tick);
+            },
+          ),
+      );
+      expect(seen.samples).toBeGreaterThan(30);
+      expect(
+        seen.min,
+        `lowest dot opacity ${String(seen.min)}, highest ${String(seen.max)}`,
+      ).toBeGreaterThanOrEqual(0.74);
+      expect(seen.max, "the dots do move").toBeGreaterThan(seen.min + 0.05);
     });
   });
 }
@@ -836,3 +1213,19 @@ for (const width of [1280, 390] as const) {
     }
   });
 }
+
+test.describe("picture of the real dock at 390", () => {
+  test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+
+  test("many chips with the working line, from the top", async ({
+    page,
+  }, testInfo) => {
+    await openDock(page, {});
+    await page.evaluate('window.__lowerDock.scrollTo("top")');
+    await nextFrames(page, 4);
+    await page.screenshot({
+      path: testInfo.outputPath(`${SIDE}-dock-390-chips.png`),
+      animations: "disabled",
+    });
+  });
+});

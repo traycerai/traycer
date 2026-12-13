@@ -679,7 +679,7 @@ test.describe("the workers chip", () => {
 test.describe("at a phone's width, 390 by 844", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("the chips stay on the line's row, the text truncates, and nothing overflows sideways", async ({
+  test("the line's words are whole, the chips may take a line of their own, and nothing overflows sideways", async ({
     page,
   }) => {
     await open(page, {
@@ -690,15 +690,27 @@ test.describe("at a phone's width, 390 by 844", () => {
     await scrollTranscript(page, "top");
     await picture(page, "working-chips-390");
 
+    // The words are not cut: the line reserves room for its longest wording,
+    // and the chips go under it where they do not fit beside it.
+    const words = workingLine(page).locator(".truncate");
+    const reading = await words.evaluate((node) => ({
+      scrollWidth: node.scrollWidth,
+      clientWidth: node.clientWidth,
+    }));
+    expect(
+      reading.scrollWidth,
+      "the words element is not cut",
+    ).toBeLessThanOrEqual(reading.clientWidth);
+
     const line = await boxOf(workingLine(page));
     const chips = await chipBoxes(page);
     expect(chips.length).toBeGreaterThan(1);
     for (const chip of chips) {
+      // Beside the line, or under it, but never on it.
       expect(
-        chip.y < bottom(line) && line.y < bottom(chip),
-        `a chip at y ${String(chip.y)}-${String(bottom(chip))} is not on the line's row, y ${String(line.y)}-${String(bottom(line))}`,
+        chip.x >= right(line) - 0.5 || chip.y >= bottom(line) - 0.5,
+        `a chip at ${String(chip.x)},${String(chip.y)} lies on the line, ${String(line.x)}-${String(right(line))} by ${String(line.y)}-${String(bottom(line))}`,
       ).toBe(true);
-      expect(chip.x).toBeGreaterThanOrEqual(right(line));
       expect(right(chip)).toBeLessThanOrEqual(390);
       expect(chip.x).toBeGreaterThanOrEqual(0);
     }

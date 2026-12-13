@@ -187,7 +187,8 @@ describe("a row's title and icon", () => {
     expect(workerListOpen(CHAT_ID)).toBeNull();
   });
 
-  it("is disabled while the worker's chat is being moved", () => {
+  it("is disabled while the worker's chat is being moved, and its box still names it on hover", async () => {
+    const user = userEvent.setup();
     setWorkerListOpen(CHAT_ID, "working");
     show({
       working: [
@@ -200,6 +201,18 @@ describe("a row's title and icon", () => {
     expect((title as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(title);
     expect(openTaskChat).not.toHaveBeenCalled();
+
+    // The disabled button takes no pointer, so the name hangs on the box
+    // around it: the name alone, with no "Open this worker".
+    await user.hover(screen.getByTestId("courier-worker-pending-title"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Moving");
+    expect((title as HTMLButtonElement).disabled).toBe(true);
+
+    // And it is out of the tab order.
+    for (let step = 0; step < 4; step += 1) {
+      await user.tab();
+      expect(document.activeElement).not.toBe(title);
+    }
   });
 
   it("names an untitled worker", () => {

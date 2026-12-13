@@ -40,6 +40,10 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `theme`: `light` or `dark`;
  * - `tile`: a width in pixels for the row the line sits in (a narrow tile);
  *   absent, the row takes the page;
+ * - `root`: the page's text size in pixels, set on the root element as the
+ *   app's text-size setting does; absent, 15, the app's default;
+ * - `stops=all`: the working list is six workers that ALL have a Stop, each
+ *   with a short one-line title and a short one-line state;
  * - `rows=11`: the working list is eleven workers whose titles run 20, 60 and
  *   120 characters in turn and whose states cycle through "Working" (no line
  *   from the host), "Running in the background" and a 60-character line;
@@ -141,23 +145,43 @@ const ELEVEN: ReadonlyArray<CourierWorker> = Array.from(
 );
 
 const BIG = QUERY.get("rows") === "11";
-const WORKING = BIG ? ELEVEN : SIX_WORKING;
+const ALL_STOPS = QUERY.get("stops") === "all";
+const SHORT_NAMES = ["Build", "Lint", "Docs", "Tests", "Deploy", "Seed"];
+const SHORT_HARNESSES = ["claude", "codex", null, "claude", "codex", null];
+const SHORT: ReadonlyArray<CourierWorker> = SHORT_NAMES.map((name, index) =>
+  worker(
+    `wla-s${String(index)}`,
+    name,
+    SHORT_HARNESSES[index] ?? null,
+    "working",
+    false,
+  ),
+);
+const WORKING = BIG ? ELEVEN : ALL_STOPS ? SHORT : SIX_WORKING;
 const STOPPABLE: ReadonlyArray<string> = BIG
   ? ELEVEN.filter((_, index) => index % 2 === 0).map((w) => w.id)
-  : ["wla-1", "wla-2", "wla-4"];
+  : ALL_STOPS
+    ? SHORT.map((w) => w.id)
+    : ["wla-1", "wla-2", "wla-4"];
 const WORKING_IDS = BIG
   ? ELEVEN.map((w) => w.id)
-  : ["wla-1", "wla-2", "wla-3", "wla-4"];
+  : ALL_STOPS
+    ? SHORT.map((w) => w.id)
+    : ["wla-1", "wla-2", "wla-3", "wla-4"];
 const DOING_BY_ID: ReadonlyArray<readonly [string, string]> = BIG
   ? ELEVEN.flatMap((w, index) => {
       const line = ELEVEN_DOING[index % 3];
       return line === null || line === undefined ? [] : [[w.id, line] as const];
     })
-  : [
-      ["wla-1", DOING_SHORT],
-      ["wla-2", DOING_LONG],
-      ["wla-3", "Editing files"],
-    ];
+  : ALL_STOPS
+    ? SHORT.flatMap((w, index) =>
+        index % 2 === 0 ? [[w.id, "Reading files"] as const] : [],
+      )
+    : [
+        ["wla-1", DOING_SHORT],
+        ["wla-2", DOING_LONG],
+        ["wla-3", "Editing files"],
+      ];
 
 seedWorkingLine(DOING_SHORT);
 useAgentActivityStore.setState({
@@ -185,6 +209,10 @@ useAgentActivityStore.setState({
   ]),
 });
 
+// The app's default text size unless the page is given another, written to
+// the root element as the app's text-size setting does.
+const ROOT = Number(QUERY.get("root") ?? "15");
+document.documentElement.style.fontSize = `${String(ROOT)}px`;
 const LIST = QUERY.get("list") === "failed" ? "failed" : "working";
 setWorkerListOpen(BOT_ID, LIST);
 const THEME = QUERY.get("theme");
