@@ -13,10 +13,6 @@ describe("useTaskPanelFooterText", () => {
     expect(footer("artifacts")).toBeNull();
   });
 
-  it("still explains a flat list's rows", () => {
-    expect(footer("threads")).toBe("Threads you follow.");
-  });
-
   it.each([
     ["mine", "Threads you started."],
     ["all", "Every thread in this task."],

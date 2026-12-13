@@ -140,7 +140,7 @@ describe("the sample sidebar's icon rail", () => {
 
     const nodes = railEntries();
     // Each visible shipped stack draws as one group icon, and File Tree is off.
-    expect(nodes).toHaveLength(7);
+    expect(nodes).toHaveLength(6);
     const stacks = screen.getAllByTestId("epic-rail-stack");
     expect(stacks).toHaveLength(3);
     expect(
@@ -152,7 +152,7 @@ describe("the sample sidebar's icon rail", () => {
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(7);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 

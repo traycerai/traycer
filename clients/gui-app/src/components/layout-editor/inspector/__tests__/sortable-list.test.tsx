@@ -870,10 +870,10 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     expect(announcement()).toBe("");
   });
 
-  it("moves Threads past the Terminals stack through the rail list", () => {
+  it("moves Sharing past Comments through the rail list without splitting stacks", () => {
     render(section("railBots", vi.fn()));
 
-    fireEvent.keyDown(row("railThreads", document), {
+    fireEvent.keyDown(row("railSharing", document), {
       key: "ArrowDown",
       altKey: true,
     });
@@ -884,17 +884,17 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
       "railBots",
       "stack:railBots+railArtifacts",
       "railArtifacts",
+      "railThreads",
       "railTerminals",
       "stack:railTerminals+railBrowsers+railSimulators",
       "railBrowsers",
       "railSimulators",
-      "railThreads",
       "railGitDiff",
       "stack:railGitDiff+railPullRequests",
       "railPullRequests",
       "railFileTree",
-      "railSharing",
       "railComments",
+      "railSharing",
     ]);
     expect(historyDepth()).toBe(1);
   });
