@@ -25,7 +25,7 @@ import {
   fileEditApprovalHeading,
   fileEditPathSummary,
   nameIsWholeInput,
-} from "@/components/chat/segments/approval-text";
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { isJudgeUnavailableReason } from "@/components/chat/segments/approval-card-disclosure";
 import {
   ApprovalCallDetails,

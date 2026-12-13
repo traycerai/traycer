@@ -7,7 +7,7 @@ import {
   ChatAttachmentScopeContext,
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
-import { fileEditPathSummary } from "@/components/chat/segments/approval-text";
+import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import {
   RequestPermissionCard,
   type PermissionSubject,
