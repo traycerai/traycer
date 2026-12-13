@@ -1,11 +1,15 @@
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
+  AgentMessageSend,
+  ChatRequestFieldValue,
   ChatRequestInput,
+  ChatRequestSecret,
   ChatRequestSettlement,
   ChatRequestStamp,
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
+  ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -16,12 +20,15 @@ import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
  * # What of a record may reach the focused view
  *
  * The focused view is sent only what it shows. Every record it is sent is a
- * copy built here, field by field, by the kind of card the record draws. A
- * copy names EVERY field of its type, kept or replaced by a neutral value:
- * its literal is typed {@link Every}, so a field added to a record's schema
- * (an optional one too) fails to compile until it is given a decision here.
- * Nested values the focused view reads (a request's fields, a question's
- * options, a notice's receipt, a manifest's entries) are copied the same way.
+ * copy built here, field by field, by the kind of card the record draws.
+ *
+ * A copy is built from nothing. Every value that leaves is named, rebuilt
+ * and guarded at every nesting level: each literal, nested ones included
+ * (a request's fields and their values, a question's options, a notice's
+ * receipt, a manifest's entries), is typed {@link Every}, so a field added to
+ * any of those schemas (an optional one too) fails to compile until it is
+ * given a decision here. Passing any object of the stored record by
+ * reference is a defect: it would carry a field no one decided on.
  *
  * What each card reads is listed in `notes`: the focused feed's field
  * inventory. A field a person can open on that card is kept, even when it
@@ -44,10 +51,20 @@ export function focusedEncodedBytes(value: unknown): number {
 // Tool calls
 // ---------------------------------------------------------------------------
 
+/** The name a tool call's copy carries: the bots view draws no tool's name. */
+const NEUTRAL_TOOL_NAME = "tool";
+
 /**
- * A tool call with nothing of the call but its identity and status: every
- * input, output and stamp neutral. The base of every tool call copy, and the
- * stand-in for a call the view reads nothing of.
+ * Tool names the app reads for the call's place, kept as they are: an image
+ * generation is never nested in a card (`isSubagentChildSegment`).
+ */
+const STRUCTURAL_TOOL_NAMES = new Set(["image_generation"]);
+
+/**
+ * A tool call with nothing of the call but its identity, status and timing:
+ * a neutral name, and every input, output and stamp neutral. The base of
+ * every tool call copy, and the stand-in for a call the view reads nothing
+ * of.
  */
 export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const copy: Every<ToolCallBlock> = {
@@ -56,7 +73,9 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     timestamp: block.timestamp,
     parentBlockId: block.parentBlockId,
     type: "tool_call",
-    toolName: block.toolName,
+    toolName: STRUCTURAL_TOOL_NAMES.has(block.toolName)
+      ? block.toolName
+      : NEUTRAL_TOOL_NAME,
     inputSummary: null,
     inputDetail: null,
     taskTodoItems: null,
@@ -87,27 +106,50 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
 }
 
 /**
- * A tool call as the focused view is sent it, read from the call alone: every
- * stamp the bots view reads, each copied without its private fields, so the
- * app draws the copy exactly as it draws the call, its own precedence
- * included (a request with a form or secret, else a send that reached the
- * person, else an artifact; a reaction mark and a pull request's place on
- * any of them):
+ * The one card a tool call draws in the bots view (`projectToolSegment`'s
+ * precedence): a request with a form or a secret, else a send to the person
+ * (drawn when it completed without error, a failed one drawn as nothing),
+ * else an artifact; `null` for a call that draws no card.
+ */
+type ToolCallPayload = "request" | "send" | "failedSend" | "artifact" | null;
+
+function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
+  const request = block.request ?? null;
+  if (request !== null && (request.input !== null || request.secret !== null)) {
+    return "request";
+  }
+  const send = block.agentMessageSend ?? null;
+  if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
+    return block.status === "completed" && block.error === null
+      ? "send"
+      : "failedSend";
+  }
+  return (block.artifact ?? null) === null ? null : "artifact";
+}
+
+/**
+ * A tool call as the focused view is sent it, read from the call alone: the
+ * one card it draws (`toolCallPayload`), and the marks the bots view reads
+ * of any call beside it:
  *
- * - a send to the person: its text and the message it quotes, never the reply
- *   routing (`responseId`, `expectReply`); a send that failed keeps that it
- *   failed, not why. A send to anyone else is the agent's private work.
  * - a request: the request card's stamp, not the call's own input;
+ * - a send that reached the person: its text and the message it quotes,
+ *   never the reply routing (`responseId`, `expectReply`). A send to the
+ *   person that did not reach them keeps only that it was one and that it
+ *   failed, so the call still draws nothing; a send to anyone else is the
+ *   agent's private work;
  * - an artifact: the artifact card's stamp;
- * - the bot's reaction: the mark and the message it is on;
- * - a call that opened a pull request (`pull-request-calls.ts`): a create
- *   tool naming only the repository.
+ * - beside any of them, the bot's reaction (the mark and the message it is
+ *   on) and, for a call that opened a pull request (`pull-request-calls.ts`),
+ *   a create tool naming only the repository.
+ *
+ * A stamp a call carries but does not draw is not sent, so nothing hides
+ * under the card the app draws.
  */
 export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
-  const send = block.agentMessageSend ?? null;
-  const toPerson =
-    send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT;
+  const payload = toolCallPayload(block);
   const request = block.request ?? null;
+  const send = block.agentMessageSend ?? null;
   const artifact = block.artifact ?? null;
   const reaction = block.personReaction ?? null;
   const quoted = block.quotedPersonMessage;
@@ -120,20 +162,28 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
           toolName: PULL_REQUEST_TOOL_NAME,
           inputDetail: repositoryFields(pullRequest.repository),
         }),
-    error: toPerson && block.error !== null ? SEND_FAILED : null,
+    error:
+      payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
     agentMessageSend:
-      send === null || !toPerson
+      send === null
         ? null
-        : {
-            receiverAgentId: send.receiverAgentId,
-            message: send.message,
-            responseId: null,
-            expectReply: false,
-          },
+        : payload === "send"
+          ? personSendCopy(send.message)
+          : payload === "failedSend"
+            ? personSendCopy("")
+            : null,
     quotedPersonMessage:
-      toPerson && quoted !== undefined ? quotedMessageCopy(quoted) : undefined,
-    request: request === null ? null : requestStampCopy(request),
-    artifact: artifact === null ? null : artifactStampCopy(artifact),
+      payload === "send" && quoted !== undefined
+        ? quotedMessageCopy(quoted)
+        : undefined,
+    request:
+      payload === "request" && request !== null
+        ? requestStampCopy(request)
+        : null,
+    artifact:
+      payload === "artifact" && artifact !== null
+        ? artifactStampCopy(artifact)
+        : null,
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
   };
 }
@@ -143,6 +193,17 @@ const SEND_FAILED = "The message was not sent.";
 
 /** The tool name a pull request call's copy carries. */
 const PULL_REQUEST_TOOL_NAME = "create_pull_request";
+
+/** A send to the person with `message`, and no reply routing. */
+function personSendCopy(message: string): AgentMessageSend {
+  const copy: Every<AgentMessageSend> = {
+    receiverAgentId: COURIER_PERSON_RECIPIENT,
+    message,
+    responseId: null,
+    expectReply: false,
+  };
+  return copy;
+}
 
 function quotedMessageCopy(
   quoted: ToolCallQuotedPersonMessage,
@@ -165,6 +226,11 @@ function reactionCopy(
   return copy;
 }
 
+type ArtifactManifest = ToolCallArtifactStamp["manifest"];
+
+/** Where an artifact came from is not drawn; the card reads the artifact live. */
+const NEUTRAL_ORIGIN_CHAT_ID = "-";
+
 function artifactStampCopy(
   stamp: ToolCallArtifactStamp,
 ): ToolCallArtifactStamp {
@@ -172,12 +238,15 @@ function artifactStampCopy(
   for (const [path, ref] of Object.entries(stamp.manifest.files)) {
     files[path] = objectRefCopy(ref);
   }
+  const manifest: Every<ArtifactManifest> = {
+    files,
+    capturedAt: stamp.manifest.capturedAt,
+  };
   const copy: Every<ToolCallArtifactStamp> = {
     artifactId: stamp.artifactId,
     title: stamp.title,
-    manifest: { files, capturedAt: stamp.manifest.capturedAt },
-    // Where the artifact came from is not drawn; the card reads it live.
-    originChatId: stamp.originChatId,
+    manifest,
+    originChatId: NEUTRAL_ORIGIN_CHAT_ID,
   };
   return copy;
 }
@@ -197,14 +266,20 @@ function requestStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
   const copy: Every<ChatRequestStamp> = {
     requestId: stamp.requestId,
     input: stamp.input === null ? null : requestInputCopy(stamp.input),
-    secret:
-      stamp.secret === null
-        ? null
-        : { name: stamp.secret.name, reason: stamp.secret.reason },
+    secret: stamp.secret === null ? null : secretCopy(stamp.secret),
     settlement:
       stamp.settlement === null
         ? null
         : requestSettlementCopy(stamp.settlement),
+  };
+  return copy;
+}
+
+/** A secret request: the variable's name and the agent's reason (never a value). */
+function secretCopy(secret: ChatRequestSecret): ChatRequestSecret {
+  const copy: Every<ChatRequestSecret> = {
+    name: secret.name,
+    reason: secret.reason,
   };
   return copy;
 }
@@ -232,10 +307,19 @@ function requestInputCopy(input: ChatRequestInput): ChatRequestInput {
         }),
         allowsCustomAnswer: field.allowsCustomAnswer,
         // The agent's own pick is shown on the card on purpose.
-        pick: field.pick,
+        pick: field.pick === null ? null : fieldValueCopy(field.pick),
       };
       return fieldCopy;
     }),
+  };
+  return copy;
+}
+
+/** A field's value: the options picked by id, and the typed text. */
+function fieldValueCopy(value: ChatRequestFieldValue): ChatRequestFieldValue {
+  const copy: Every<ChatRequestFieldValue> = {
+    optionIds: [...value.optionIds],
+    text: value.text,
   };
   return copy;
 }
@@ -252,7 +336,7 @@ function requestSettlementCopy(
     answers: settlement.answers.map((answer) => {
       const answerCopy: Every<SettlementAnswer> = {
         fieldId: answer.fieldId,
-        value: answer.value,
+        value: fieldValueCopy(answer.value),
       };
       return answerCopy;
     }),
@@ -292,16 +376,23 @@ export function pullRequestCommandStandIn(
   return copy;
 }
 
-function repositoryFields(
-  repository: string | null,
-): ToolCallBlock["inputDetail"] {
+type FieldsDetail = Extract<ToolInputDetail, { readonly kind: "fields" }>;
+type FieldsEntry = FieldsDetail["entries"][number];
+
+/** A pull request create tool's fields: the repository's owner and name only. */
+function repositoryFields(repository: string | null): FieldsDetail | null {
   if (repository === null) return null;
   const [owner, repo] = repository.split("/");
-  return {
+  const entry = (key: string, label: string, value: string): FieldsEntry => {
+    const copy: Every<FieldsEntry> = { key, label, value };
+    return copy;
+  };
+  const detail: Every<FieldsDetail> = {
     kind: "fields",
     entries: [
-      { key: "owner", label: "Owner", value: owner },
-      { key: "repo", label: "Repository", value: repo },
+      entry("owner", "Owner", owner),
+      entry("repo", "Repository", repo),
     ],
   };
+  return detail;
 }
