@@ -26,6 +26,7 @@ import type {
   SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -201,7 +202,11 @@ function ChannelTitle(props: {
         <SlackMark className="size-3.5" />
       ) : (
         <span aria-hidden className="contents">
-          <ExternalProviderMark provider={props.provider} />
+          <ConnectorMarkImage
+            id={props.provider}
+            className="size-3.5"
+            fallback={<ExternalProviderMark provider={props.provider} />}
+          />
         </span>
       )}
       {connectorProviderLabel(props.provider)}

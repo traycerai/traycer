@@ -8,8 +8,10 @@ default_stages: [pre-commit]
 # DCO job in CI either (AGENTS.md, "When CI runs"), so the hook is the check.
 default_install_hook_types: [pre-commit, commit-msg]
 # Service emitter goldens are byte-for-byte emitter OUTPUT (a CRLF VBS, a
-# non-executable launcher script body): no hook may rewrite or lint them.
-exclude: ^clients/traycer-cli/src/service/platforms/__tests__/emitter-goldens/
+# non-executable launcher script body), and connector marks are each vendor's
+# published SVG as its NOTICE.md hashes record (several end without a
+# newline): no hook may rewrite or lint them.
+exclude: ^(clients/traycer-cli/src/service/platforms/__tests__/emitter-goldens/|clients/gui-app/src/assets/connector-marks/.*\.svg$)
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0

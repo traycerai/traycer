@@ -23,6 +23,9 @@ import {
 import userEvent from "@testing-library/user-event";
 import { notifyManager, queryOptions, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
@@ -4213,4 +4216,144 @@ describe("direct provider continuation after tools OAuth", () => {
       ).toHaveLength(1);
     },
   );
+});
+
+/** The mark files a row shows in the light theme and in the dark theme. */
+function themedMarks(row: HTMLElement): { light: string; dark: string } {
+  const images = [...row.querySelectorAll("img")];
+  const light = images.filter((image) => !image.classList.contains("hidden"));
+  const dark = images.filter(
+    (image) => !image.classList.contains("dark:hidden"),
+  );
+  expect(light).toHaveLength(1);
+  expect(dark).toHaveLength(1);
+  return {
+    light: light[0].getAttribute("src") ?? "",
+    dark: dark[0].getAttribute("src") ?? "",
+  };
+}
+
+/** Each bundled format starts with its own signature. */
+const MARK_FORMATS: Readonly<Record<string, (bytes: Buffer) => boolean>> = {
+  svg: (bytes) => /<svg[\s>]/u.test(bytes.toString("utf8")),
+  png: (bytes) => bytes.subarray(0, 4).toString("latin1") === "\x89PNG",
+  jpg: (bytes) => bytes.subarray(0, 3).toString("latin1") === "\xff\xd8\xff",
+  ico: (bytes) => bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])),
+};
+
+/** A mark URL names a bundled, never-inlined image file of its own format. */
+function expectBundledMark(src: string): void {
+  const match =
+    /\/src\/assets\/connector-marks\/([a-z0-9-]+\.([a-z]+))(?:\?no-inline)?$/u.exec(
+      src,
+    );
+  const format = match === null ? undefined : MARK_FORMATS[match[2]];
+  expect(format).toBeDefined();
+  const bytes = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../assets/connector-marks",
+      match?.[1] ?? "",
+    ),
+  );
+  expect(format?.(bytes)).toBe(true);
+}
+
+async function listItemFor(label: string): Promise<HTMLElement> {
+  const row = (await screen.findByText(label, { exact: true })).closest("li");
+  if (row === null) throw new Error(`${label} is not inside a list row.`);
+  return row;
+}
+
+describe("connector marks", () => {
+  it("shows every catalogue entry's own mark in the light and the dark theme", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({ status: 200, text: JSON.stringify({ servers: [] }) }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: CONNECTOR_CATALOGUE.map((entry) => ({
+          catalogueId: entry.id,
+          tools: { status: "disconnected", serverId: null },
+          events: null,
+          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+        })),
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    for (const entry of CONNECTOR_CATALOGUE) {
+      const { light, dark } = themedMarks(await listItemFor(entry.name));
+      expectBundledMark(light);
+      expectBundledMark(dark);
+    }
+  });
+
+  it("shows the service marks and a custom server's site icon", async () => {
+    negotiateMethods(ALL_METHODS);
+    const custom = declaredServer({
+      serverId: "srv-team-tools",
+      name: "Team tools",
+      url: "https://mcp.tools.example/mcp",
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [custom], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(custom, "DISCONNECTED", false)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: serviceOnlyCases.map(({ catalogueId }) => ({
+          catalogueId,
+          tools: null,
+          events: { status: "disconnected", installs: [] },
+          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+        })),
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    for (const { catalogueId } of serviceOnlyCases) {
+      const entry = CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
+        (candidate) => candidate.id === catalogueId,
+      );
+      if (entry === undefined)
+        throw new Error(
+          `${catalogueId} is missing from the service catalogue.`,
+        );
+      const { light, dark } = themedMarks(await listItemFor(entry.name));
+      expectBundledMark(light);
+      expectBundledMark(dark);
+    }
+    await screen.findByText("Team tools", { exact: true });
+    expect(themedMarks(serverRow("Team tools"))).toEqual({
+      light:
+        "https://www.google.com/s2/favicons?sz=32&domain_url=https%3A%2F%2Ftools.example",
+      dark: "https://www.google.com/s2/favicons?sz=32&domain_url=https%3A%2F%2Ftools.example",
+    });
+  });
 });
