@@ -238,12 +238,11 @@ const STATUS_LINE_BOX =
 
 /**
  * How faint the line's typing dots get, at the bottom of their pulse and when
- * motion is reduced. The dots are decoration (hidden from assistive
- * technology; the words say what the chat is doing), and at this floor they
- * keep at least 3:1 against the line's background in both themes, where the
- * app's usual 0.3 falls below 2:1.
+ * motion is reduced. At this floor they keep the same 4.5:1 against the
+ * line's background as its words, in both themes, where the app's usual 0.3
+ * falls below 2:1; they still pulse, and they stay in the muted colour.
  */
-const STATUS_DOTS_REST_OPACITY = 0.75;
+const STATUS_DOTS_REST_OPACITY = 0.9;
 
 /** The chip counting the workers working or waiting; none at zero. */
 function WorkingChip({
