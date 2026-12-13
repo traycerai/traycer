@@ -898,6 +898,13 @@ export interface ChatMessage {
    * member is drawn. Absent on every other row.
    */
   senderUserId?: string;
+  /**
+   * On a person's row, this appearance of the message as its host minted it
+   * (`chat.subscribe@1.57`): what a thread started from the row names. Absent
+   * on every other row, on a row from an older host, and on one written
+   * before the field existed.
+   */
+  occurrenceId?: string;
   structuredContent: JsonContent | null;
   attachments: ReadonlyArray<Attachment>;
   browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;

@@ -729,7 +729,12 @@ function CourierTextItem({
         scope={scope}
         author={scope.botName}
         more={[copyText]}
-        anchor={{ messageId: segment.id, at, text: segment.markdown }}
+        anchor={{
+          messageId: segment.id,
+          at,
+          text: segment.markdown,
+          appearance: { kind: "block" },
+        }}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
           <CourierMessageDetailsButton

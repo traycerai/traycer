@@ -1,9 +1,11 @@
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type {
-  CreateChatRequestV16,
+  CreateChatRequestV17,
   CreateChatThread,
+  CreateChatThreadAnchorOccurrence,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { EPIC_CREATE_CHAT_ANCHOR_OCCURRENCE_MINOR } from "@traycer/protocol/host/epic/contracts";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -20,6 +22,7 @@ import {
   clearPendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   BLOCK_SEPARATOR,
   markdownToPlainText,
@@ -85,9 +88,27 @@ export interface BotThreadAnchor {
   readonly at: number | null;
   /** The bubble's text, which the thread is titled from. */
   readonly text: string;
+  /**
+   * Which appearance of the message the bubble draws: a person's row by its
+   * occurrence (`null` on a row that carries none), or a block of the bot's,
+   * whose holding message is read when the thread is started.
+   */
+  readonly appearance: BotThreadAnchorAppearance;
 }
 
+export type BotThreadAnchorAppearance =
+  | { readonly kind: "person"; readonly occurrenceId: string | null }
+  | { readonly kind: "block" };
+
 const TITLE_MAX_CHARS = 48;
+
+/**
+ * What a person reads when the host refuses a thread because the message it
+ * was started from is no longer in the bot's chat: deleted, or replaced by an
+ * edit, since the bubble was clicked.
+ */
+const THREAD_ANCHOR_GONE_MESSAGE =
+  "That message was deleted, so a thread can't start from it.";
 
 /**
  * What a person reads when the host refuses a thread because the task's chats
@@ -115,6 +136,50 @@ export function createsThreads(version: NegotiatedMethodVersion): boolean {
     version.major === required.major &&
     version.minor >= required.minor
   );
+}
+
+/**
+ * Whether a host's `epic.createChat` reads a thread's `anchorOccurrence`. Below
+ * `@1.7` the host strips it, so nothing is sent there.
+ */
+function namesAnchorOccurrence(version: NegotiatedMethodVersion): boolean {
+  return (
+    version !== null &&
+    version !== false &&
+    version.major === 1 &&
+    version.minor >= EPIC_CREATE_CHAT_ANCHOR_OCCURRENCE_MINOR
+  );
+}
+
+/**
+ * The appearance a thread started from `anchor` names, or `null` when it names
+ * none: a person's row without an occurrence, or a bot block whose holding
+ * message the bot's chat, as held here, does not name exactly once. A thread
+ * that names none is still made; it is just never marked as started from a
+ * deleted message.
+ */
+function anchorOccurrenceOf(
+  anchor: BotThreadAnchor,
+  taskId: string,
+  botChatId: string,
+  hostId: string,
+): CreateChatThreadAnchorOccurrence | null {
+  if (anchor.appearance.kind === "person") {
+    const { occurrenceId } = anchor.appearance;
+    return occurrenceId === null ? null : { kind: "person", occurrenceId };
+  }
+  const session = getChatSessionRegistry().peek(taskId, botChatId, hostId);
+  if (session === null) return null;
+  let holderMessageId: string | null = null;
+  for (const message of session.store.getState().messages) {
+    if (message.role !== "assistant") continue;
+    if (!message.blocks.some((block) => block.blockId === anchor.messageId)) {
+      continue;
+    }
+    if (holderMessageId !== null) return null;
+    holderMessageId = message.messageId;
+  }
+  return holderMessageId === null ? null : { kind: "block", holderMessageId };
 }
 
 /**
@@ -246,8 +311,11 @@ export function createBotThread(
   const key = creationKey(taskId, botChatId, anchorMessageId);
   if (creating.has(key)) return;
   const hostId = chats[botChatId].hostId ?? handle.hostId;
-  if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
-    return;
+  const createChatVersion = readNegotiatedMethodVersion(
+    hostId,
+    "epic.createChat",
+  );
+  if (!createsThreads(createChatVersion)) return;
   // Read again now: a click after the bot closed to people, or an action
   // queued until its task opened, starts no thread, and says why as the
   // bot's own notice does. The task's own computer on an older Traycer is
@@ -275,6 +343,11 @@ export function createBotThread(
     // The host files a thread under its bot either way; naming the bot here
     // keeps a host that reads `parentId` from filing it at the top level.
     parentId: botChatId,
+    // Named only to a host that reads it; an older one would strip it.
+    anchorOccurrence:
+      anchor === null || !namesAnchorOccurrence(createChatVersion)
+        ? null
+        : anchorOccurrenceOf(anchor, taskId, botChatId, hostId),
     thread: {
       botChatId,
       anchorMessageId,
@@ -400,8 +473,9 @@ export function openAskedThread(input: {
 /**
  * Say why a thread was not made, for the refusals only a thread meets: its
  * computer turned out to run a Traycer that cannot make threads, its store
- * cannot hold one yet, or its task is being updated. Returns whether it was
- * one of them; any other error is the caller's to report.
+ * cannot hold one yet, its task is being updated, or the message it was
+ * started from is no longer in the bot's chat. Returns whether it was one of
+ * them; any other error is the caller's to report.
  */
 export function reportThreadCreateRefusal(
   taskId: string,
@@ -420,6 +494,10 @@ export function reportThreadCreateRefusal(
     const handle = getOpenEpicRegistry().peek(taskId);
     if (handle === null) toast.error(TASK_UPDATING_MESSAGE);
     else showTaskUpdatingToast(handle, hostId);
+    return true;
+  }
+  if (error.code === "E_THREAD_ANCHOR_REMOVED") {
+    toast.error(THREAD_ANCHOR_GONE_MESSAGE);
     return true;
   }
   return false;
@@ -479,6 +557,7 @@ export function createTaskBot(taskId: string): boolean {
     hostId,
     title: "",
     parentId: null,
+    anchorOccurrence: null,
     thread: undefined,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
@@ -560,6 +639,11 @@ function sendTaskChatCreate(input: {
   readonly hostId: string;
   readonly title: string;
   readonly parentId: string | null;
+  /**
+   * The appearance of the message a thread starts from, sent with the thread;
+   * `null` when it names none, and on any other chat.
+   */
+  readonly anchorOccurrence: CreateChatThreadAnchorOccurrence | null;
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
   /** Reads how the chat takes the task's folders, or `null` to let the host decide. */
@@ -579,13 +663,20 @@ function sendTaskChatCreate(input: {
     return;
   }
   const taskId = handle.epicId;
-  const request: CreateChatRequestV16 = {
+  const request: CreateChatRequestV17 = {
     epicId: taskId,
     parentId,
     hostId,
     title,
     chatId,
-    ...(thread === undefined ? {} : { thread }),
+    ...(thread === undefined
+      ? {}
+      : {
+          thread:
+            input.anchorOccurrence === null
+              ? thread
+              : { ...thread, anchorOccurrence: input.anchorOccurrence },
+        }),
   };
   const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
   creating.add(key);

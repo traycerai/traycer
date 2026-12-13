@@ -4199,6 +4199,9 @@ function renderUserMessage(
     ...(message.repliesTo === undefined
       ? {}
       : { repliesTo: message.repliesTo }),
+    ...(message.occurrenceId === undefined
+      ? {}
+      : { occurrenceId: message.occurrenceId }),
     ...(message.message.kind === "slack"
       ? { slackMessage: message.message }
       : {}),

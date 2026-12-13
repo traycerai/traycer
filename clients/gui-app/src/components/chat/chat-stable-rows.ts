@@ -150,6 +150,7 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // A member's picture can resolve after the row first painted.
   senderAvatarUrl: (a, b) => a.senderAvatarUrl === b.senderAvatarUrl,
   senderUserId: (a, b) => a.senderUserId === b.senderUserId,
+  occurrenceId: (a, b) => a.occurrenceId === b.occurrenceId,
   // The row-level request state is carried by reference from the open
   // message, so a resolve arrives as a new object and identity is enough.
   conversationRequest: (a, b) =>

@@ -828,15 +828,15 @@ function UserMessageDisplayView({
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
-  // The host has stored no message for it yet: in a bot's conversation it
-  // offers only to copy its text.
-  const unstored = isUnstoredLocalSend(message);
   // The line under the bubble in a bot's conversation, which draws on the
   // bubble's edge or below it.
   const courierLine: Omit<UserMessageCourierInput, "place"> = {
     messageId: message.id,
+    occurrenceId: message.occurrenceId ?? null,
     at: message.sentAt ?? message.createdAt,
-    unstored,
+    // The host has stored no message for it yet: in a bot's conversation it
+    // offers only to copy its text.
+    unstored: isUnstoredLocalSend(message),
     steered: message.steerBadge?.status === "steered",
     copyText,
     structuredContent: message.structuredContent,
@@ -1029,6 +1029,8 @@ interface UserMessageCourierInput {
   /** On the bubble's edge, inside its frame, or below it and its thread. */
   readonly place: "edge" | "below";
   readonly messageId: string;
+  /** This appearance of the message, or `null` when its row carries none. */
+  readonly occurrenceId: string | null;
   readonly at: number;
   /** The host has stored no message for it yet: it offers only copying. */
   readonly unstored: boolean;
@@ -1146,6 +1148,7 @@ function userMessageCourierLineActions(
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
+        appearance: { kind: "person", occurrenceId: props.occurrenceId },
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
       details={
