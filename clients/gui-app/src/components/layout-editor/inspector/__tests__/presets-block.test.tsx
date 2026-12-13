@@ -18,6 +18,7 @@ import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { LAYOUT_PRESET_IDS, PRESET_LABELS } from "@/lib/layout/layout-presets";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { DEFAULT_SIDEBAR_WIDTH_PX } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -422,17 +423,23 @@ describe("a preset's miniature of the task's side column", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 
     const miniature = within(cardOf("Default")).getByTestId("preset-miniature");
-    let railRow: Element | null = miniature.querySelector(
-      '[data-layout-depiction="rail"]',
+    const icon = miniature.querySelector('[data-layout-depiction="rail"]');
+    // The task's panel is the picture's one column drawn at the sidebar's
+    // default width; the strip beside it names the task too.
+    const panel = icon?.closest<HTMLElement>(
+      `[style*="width: ${String(DEFAULT_SIDEBAR_WIDTH_PX)}px"]`,
     );
-    while (
-      railRow !== null &&
-      !railRow.previousElementSibling?.textContent?.includes("Sample agent")
+    if (
+      icon === null ||
+      icon === undefined ||
+      panel === null ||
+      panel === undefined
     ) {
-      railRow = railRow.parentElement;
+      throw new Error("the miniature has no task panel");
     }
-    // The name row is the sibling just above the row of icons.
-    expect(railRow).not.toBeNull();
-    expect(miniature.contains(railRow)).toBe(true);
+    const name = within(panel).getByText("Sample agent");
+    expect(
+      name.compareDocumentPosition(icon) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 });
