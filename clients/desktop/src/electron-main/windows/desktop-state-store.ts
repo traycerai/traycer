@@ -1388,15 +1388,40 @@ export class DesktopStateStore {
       }));
   }
 
+  /**
+   * Once an account is mounted, a window kept only for another account's
+   * landing rows stays in its section and reopens for that account alone.
+   */
   private restorableWindowSnapshots(): Record<string, PerWindowSnapshot> {
+    const owner = this.landingOwner;
+    const sections = this.payload.landingByAccount ?? {};
     const windows = { ...this.payload.windows };
-    for (const section of Object.values(this.payload.landingByAccount ?? {}))
-      for (const [id, landing] of Object.entries(section.windows))
-        if (hasStoredLandingWindow(landing))
-          windows[id] ??= emptyPerWindowSnapshot();
+    for (const [hash, section] of Object.entries(sections))
+      if (owner === null || hash === owner)
+        for (const [id, landing] of Object.entries(section.windows))
+          if (hasStoredLandingWindow(landing))
+            windows[id] ??= emptyPerWindowSnapshot();
     for (const claim of this.pendingLandingClaims)
       for (const id of Object.keys(claim.windows))
         windows[id] ??= emptyPerWindowSnapshot();
+    if (owner === null) return windows;
+    for (const [id, snapshot] of Object.entries(windows))
+      if (
+        snapshot.epicTabs.length === 0 &&
+        !hasLandingRows(snapshot) &&
+        (snapshot.activeRoute ?? null) === null &&
+        this.unclaimedLanding[id] === undefined &&
+        this.heldLanding?.windows.has(id) !== true &&
+        !this.pendingLandingClaims.some(
+          (claim) => claim.windows[id] !== undefined,
+        ) &&
+        !hasStoredLandingWindow(sections[owner]?.windows[id]) &&
+        Object.entries(sections).some(
+          ([hash, section]) =>
+            hash !== owner && hasStoredLandingWindow(section.windows[id]),
+        )
+      )
+        delete windows[id];
     return windows;
   }
 
