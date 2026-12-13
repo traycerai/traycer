@@ -8,6 +8,7 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { SideTabHoverCardBody } from "../side-tab-hover-card";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -23,7 +24,7 @@ afterEach(() => {
 function chat(
   id: string,
   overrides: Parameters<typeof chatProjection>[1],
-): ReturnType<typeof chatProjection> {
+): ChatProjection {
   return chatProjection(id, { title: id, userId: OWNER, ...overrides });
 }
 
