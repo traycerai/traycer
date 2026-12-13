@@ -1262,7 +1262,8 @@ export function HostOverviewPanel(props: {
   // attempt that parked. `attemptId` is what gets dispatched; `targetVersion`
   // and the count are what the sentence says, captured when the offer opened
   // rather than re-read when the button is pressed.
-  const [boundOffer, setBoundOffer] = useState<BoundDispatchOffer | null>(null);
+  const [boundOffer, setBoundOffer] =
+    useState<BoundDispatchConfirmation | null>(null);
   // Which attempt the auto-open has already fired for. One shot per attempt:
   // Defer, Escape and a scope change all close the dialog and none of them
   // clears this, so the next poll re-satisfies the open condition and must not
@@ -1323,6 +1324,22 @@ export function HostOverviewPanel(props: {
   if (!usable && boundOffer !== null) {
     setBoundOffer(null);
   }
+  const desktopAppBridge = host?.isLocalMachine ? desktopUpdates.bridge : null;
+  // The trigger belongs to the wire attempt. A retained read or a newer
+  // local record must keep its own projected notice.
+  const automaticPark =
+    desktopAppBridge === null &&
+    projection.observation === operationObservation &&
+    reportedOperation?.kind === "attempt" &&
+    (reportedOperation.phase === "waiting-for-work" ||
+      reportedOperation.phase === "waiting-to-activate") &&
+    operationView?.kind === reportedOperation.phase &&
+    !operationView.qualified &&
+    reportedOperation.execution === "parked" &&
+    (reportedOperation.trigger === "automatic" ||
+      reportedOperation.trigger === "support-floor")
+      ? reportedOperation
+      : null;
   // THE ONE-SHOT AUTO-OPEN. A dispatch this page made, acknowledged by
   // the host, then SEEN on a status frame, that has parked waiting for a
   // restart: the person pressed a button and the answer is "one more click".
@@ -1370,9 +1387,15 @@ export function HostOverviewPanel(props: {
     incarnation,
     view: operationView,
   });
-  if (autoOpen !== null && autoOpenedFor !== autoOpen.attemptId) {
+  // Continuing a work park here can give this page a dispatch receipt for
+  // the same automatic attempt. Its activation still waits for a row press.
+  if (
+    automaticPark === null &&
+    autoOpen !== null &&
+    autoOpenedFor !== autoOpen.attemptId
+  ) {
     setAutoOpenedFor(autoOpen.attemptId);
-    setBoundOffer(autoOpen);
+    setBoundOffer({ ...autoOpen, fromUpdateRow: false });
   }
 
   // Which write IS this dialog's own dispatch: the cooperative `host.restart`
@@ -1587,21 +1610,6 @@ export function HostOverviewPanel(props: {
             storeFormatConfirmation: updates.stagedStoreFormatConfirmation,
           });
         };
-  const desktopAppBridge = host.isLocalMachine ? desktopUpdates.bridge : null;
-  // The trigger belongs to the wire attempt. A retained read or a newer
-  // local record must keep its own projected notice.
-  const automaticPark =
-    desktopAppBridge === null &&
-    projection.observation === operationObservation &&
-    operationView?.kind === "waiting-for-work" &&
-    !operationView.qualified &&
-    reportedOperation?.kind === "attempt" &&
-    reportedOperation.phase === "waiting-for-work" &&
-    reportedOperation.execution === "parked" &&
-    (reportedOperation.trigger === "automatic" ||
-      reportedOperation.trigger === "support-floor")
-      ? reportedOperation
-      : null;
   const dispatchBoundOffer = (
     offer: BoundDispatchOffer,
     force: boolean,
@@ -1639,7 +1647,8 @@ export function HostOverviewPanel(props: {
       : () => {
           if (attemptControl.intent === "activate") {
             setAutoOpenedFor(attemptControl.attemptId);
-          } else if (
+          }
+          if (
             automaticPark !== null &&
             !view.busy &&
             (attemptControl.blockingSessionCount === 0 ||
@@ -1650,7 +1659,10 @@ export function HostOverviewPanel(props: {
             dispatchBoundOffer(attemptControl, false);
             return;
           }
-          setBoundOffer(attemptControl);
+          setBoundOffer({
+            ...attemptControl,
+            fromUpdateRow: automaticPark !== null,
+          });
         };
   // The card's force handler for a PARK, hoisted because the sentence beside
   // the button now has to know whether the button is there. It was this exact
@@ -1841,6 +1853,7 @@ export function HostOverviewPanel(props: {
       ? managedInstallation(installationQuery.data)
       : null;
     const ready =
+      automaticPark.phase === "waiting-to-activate" ||
       installation?.stagedRecord?.version === automaticPark.targetVersion ||
       legacyFacts?.activationDebt?.installedVersion ===
         automaticPark.targetVersion;
@@ -1855,10 +1868,7 @@ export function HostOverviewPanel(props: {
         action={{
           kind: "restart",
           pending: updates.summary.installing,
-          onClick:
-            !localForegroundRun && attemptControl?.intent === "continue"
-              ? openBoundOffer
-              : null,
+          onClick: localForegroundRun ? null : openBoundOffer,
         }}
       />
     );
@@ -2490,11 +2500,7 @@ export function HostOverviewPanel(props: {
         message={
           boundOffer === null
             ? ""
-            : boundDispatchMessage(
-                boundOffer,
-                displayName,
-                automaticPark === null ? "the host" : displayName,
-              )
+            : boundDispatchMessage(boundOffer, displayName)
         }
         isForcing={updates.summary.installing}
         forceLabel={
@@ -2606,6 +2612,10 @@ interface BoundDispatchOffer {
   readonly attemptPosition: FleetUpdateAttemptPosition | null;
   readonly targetVersion: string | null;
   readonly blockingSessionCount: number | null;
+}
+
+interface BoundDispatchConfirmation extends BoundDispatchOffer {
+  readonly fromUpdateRow: boolean;
 }
 
 /**
@@ -2745,29 +2755,30 @@ function deriveAttemptControl(input: {
  *    what remains available, not a promise about what will happen.
  */
 function boundDispatchMessage(
-  offer: BoundDispatchOffer,
+  offer: BoundDispatchConfirmation,
   hostName: string,
-  idleSubject: string,
 ): string {
   const target =
     offer.targetVersion === null ? "The update" : `v${offer.targetVersion}`;
   if (offer.intent === "activate") {
-    // A `waiting-to-activate` park has its bytes placed already: the only
-    // thing between the host and the new version is the restart, so the
-    // sentence names that and nothing about downloading. A host that reported
-    // no counted sessions still gets the confirmation, including when other
-    // work is blocking the restart.
-    return offer.blockingSessionCount === null ||
-      offer.blockingSessionCount === 0
-      ? `${target} is installed on ${hostName} and waiting. Restarting the host now finishes the update. Defer to restart later.`
-      : `${target} is installed on ${hostName} and waiting. Restarting now ends ${describeBlockingWork(offer.blockingSessionCount)} and finishes the update. Defer to restart later.`;
+    // The operation card also asks on idle activation. The update row only
+    // asks when work would end, which can include work with no session count.
+    if (
+      !offer.fromUpdateRow &&
+      (offer.blockingSessionCount === null || offer.blockingSessionCount === 0)
+    ) {
+      return `${target} is installed on ${hostName} and waiting. Restarting the host now finishes the update. Defer to restart later.`;
+    }
+    return `${target} is installed on ${hostName} and waiting. Restarting now ends ${describeBlockingWork(offer.blockingSessionCount)} and finishes the update. Defer to restart later.`;
   }
+  const idleSubject = offer.fromUpdateRow ? hostName : "the host";
   return `${target} is waiting for work to finish on ${hostName}. Continuing now ends ${describeBlockingWork(offer.blockingSessionCount)} and carries the update on. Defer to let it continue on its own once ${idleSubject} is idle.`;
 }
 
 /** The button on a bound dispatch's confirmation, by what it actually does. */
-function boundDispatchForceLabel(offer: BoundDispatchOffer): string {
-  return offer.intent === "activate" ? "Restart host" : "Force update";
+function boundDispatchForceLabel(offer: BoundDispatchConfirmation): string {
+  if (offer.intent === "continue") return "Force update";
+  return offer.fromUpdateRow ? "Restart" : "Restart host";
 }
 
 /**

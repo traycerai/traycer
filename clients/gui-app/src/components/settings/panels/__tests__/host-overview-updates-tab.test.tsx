@@ -128,6 +128,7 @@ import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directo
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   buildOverviewHostFixture,
   hostInstallRecord,
@@ -1711,17 +1712,23 @@ async function renderHeldUpdatesTab(input: {
   readonly staged?: boolean;
   readonly displayName?: string;
   readonly continueCalls?: unknown[];
-}): Promise<void> {
+  readonly activateCalls?: unknown[];
+  readonly phase?: "waiting-for-work" | "waiting-to-activate";
+  readonly acceptedContinueParksForActivation?: boolean;
+}): Promise<{ refreshStatus: () => Promise<void> }> {
   const hostId = "host-a";
-  const operation = hostUpdateAttempt({
+  let busy = input.busy;
+  let busySessionCount = input.busySessionCount;
+  let operation = hostUpdateAttempt({
     attemptId: "attempt-held-update",
     generation: 7,
     sequence: 12,
     targetVersion: "1.6.0",
     trigger: input.trigger,
-    phase: "waiting-for-work",
+    phase: input.phase ?? "waiting-for-work",
     execution: "parked",
-    continuation: "resume-apply",
+    continuation:
+      input.phase === "waiting-to-activate" ? "activate" : "resume-apply",
     liveness: "parked",
     busySessionCount: input.busySessionCount,
   });
@@ -1737,13 +1744,44 @@ async function renderHeldUpdatesTab(input: {
         )
       : undefined,
     overrideHandlers: {
-      "host.status": () =>
-        parkedHostStatus(operation, input.busy, input.busySessionCount),
+      "host.status": () => ({
+        ...parkedHostStatus(operation, busy, busySessionCount),
+        // The coarse marker acknowledges an accepted dispatch even while the
+        // detailed record describes the park that follows it.
+        updateProgress: { state: "updating" as const, error: null },
+      }),
       ...(input.continueCalls === undefined
         ? {}
         : {
             "host.update.continue": (request: unknown) => {
               input.continueCalls?.push(request);
+              if (input.acceptedContinueParksForActivation === true) {
+                operation = hostUpdateAttempt({
+                  attemptId: "attempt-held-update",
+                  generation: 7,
+                  sequence: 13,
+                  targetVersion: "1.6.0",
+                  trigger: input.trigger,
+                  phase: "waiting-to-activate",
+                  execution: "parked",
+                  continuation: "activate",
+                  liveness: "parked",
+                  busySessionCount: 0,
+                });
+                busy = false;
+                busySessionCount = 0;
+              }
+              return {
+                outcome: "accepted" as const,
+                attemptId: "attempt-held-update",
+              };
+            },
+          }),
+      ...(input.activateCalls === undefined
+        ? {}
+        : {
+            "host.update.activate": (request: unknown) => {
+              input.activateCalls?.push(request);
               return {
                 outcome: "accepted" as const,
                 attemptId: "attempt-held-update",
@@ -1774,7 +1812,7 @@ async function renderHeldUpdatesTab(input: {
   });
   recordOverviewHostMethods(
     hostId,
-    [...ALL_OVERVIEW_METHODS, "host.update.continue"],
+    [...ALL_OVERVIEW_METHODS, "host.update.continue", "host.update.activate"],
     2,
     6,
   );
@@ -1787,15 +1825,18 @@ async function renderHeldUpdatesTab(input: {
     input.local === true
       ? makeDesktopRunnerHost(new StubAppUpdatesBridge())
       : makeRunnerHost();
-  render(
-    panelElement(
-      new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      }),
-      runnerHost,
-    ),
-  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(panelElement(queryClient, runnerHost));
   await selectHostOverviewTab("updates");
+  return {
+    refreshStatus: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(hostId, "host.status"),
+      });
+    },
+  };
 }
 
 describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
@@ -1886,6 +1927,146 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
     });
   });
 
+  it("shows an unstaged automatic activation park as ready and activates only after busy consent", async () => {
+    const activateCalls: unknown[] = [];
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      phase: "waiting-to-activate",
+      busy: true,
+      busySessionCount: 2,
+      sandbox: true,
+      displayName: "Build sandbox",
+      activateCalls,
+    });
+
+    const row = await screen.findByRole("group", { name: "Build sandbox" });
+    const readyState = within(row).getByTestId(
+      "host-overview-machine-update-state",
+    );
+    await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
+    expect(
+      within(row).getByText(
+        "This sandbox is on v1.5.0. Restart it to install the update.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+
+    await selectHostOverviewTab("installation");
+    expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
+    await selectHostOverviewTab("updates");
+    fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
+    const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
+    expect(dialog.textContent).toContain("ends 2 sessions");
+    expect(`${row.textContent} ${dialog.textContent}`).not.toMatch(/host/i);
+    expect(activateCalls).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restart" }));
+    await waitFor(() => {
+      expect(activateCalls).toEqual([
+        {
+          attemptId: "attempt-held-update",
+          force: true,
+          expected: { generation: 7, sequence: 12 },
+        },
+      ]);
+    });
+  });
+
+  it("activates an idle support-floor park without force or a dialog", async () => {
+    const activateCalls: unknown[] = [];
+    await renderHeldUpdatesTab({
+      trigger: "support-floor",
+      phase: "waiting-to-activate",
+      busy: false,
+      busySessionCount: 0,
+      displayName: "Quiet machine",
+      activateCalls,
+    });
+
+    const row = await screen.findByRole("group", { name: "Quiet machine" });
+    const readyState = within(row).getByTestId(
+      "host-overview-machine-update-state",
+    );
+    await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
+    expect(
+      within(row).getByText(
+        "This computer is on v1.5.0. Restart it to install the update.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
+    await waitFor(() => {
+      expect(activateCalls).toEqual([
+        {
+          attemptId: "attempt-held-update",
+          force: false,
+          expected: { generation: 7, sequence: 12 },
+        },
+      ]);
+    });
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+  });
+
+  it("keeps the manual activation park in the operation card", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "manual",
+      phase: "waiting-to-activate",
+      busy: true,
+      busySessionCount: 2,
+    });
+
+    const card = await screen.findByTestId("host-overview-operation-card");
+    expect(within(card).getByRole("button", { name: "Restart" })).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
+    await selectHostOverviewTab("installation");
+    expect(screen.getByTestId("host-overview-operation-card")).toBe(card);
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+  });
+
+  it("does not auto-open when this panel's accepted work continuation parks the same attempt for activation", async () => {
+    const continueCalls: unknown[] = [];
+    const activateCalls: unknown[] = [];
+    const { refreshStatus } = await renderHeldUpdatesTab({
+      trigger: "automatic",
+      busy: true,
+      busySessionCount: 2,
+      displayName: "Build machine",
+      continueCalls,
+      activateCalls,
+      acceptedContinueParksForActivation: true,
+    });
+
+    const row = await screen.findByRole("group", { name: "Build machine" });
+    expect(await within(row).findByText("v1.6.0 available")).toBeTruthy();
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
+    const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
+    fireEvent.click(within(dialog).getByTestId("host-busy-force"));
+    await waitFor(() => {
+      expect(continueCalls).toEqual([
+        {
+          attemptId: "attempt-held-update",
+          force: true,
+          expected: { generation: 7, sequence: 12 },
+        },
+      ]);
+    });
+
+    await refreshStatus();
+    await waitFor(() => {
+      expect(
+        within(row).getByTestId("host-overview-machine-update-state")
+          .textContent,
+      ).toBe("v1.6.0 ready");
+      expect(
+        within(row)
+          .getByTestId("host-overview-machine-update-action")
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    expect(activateCalls).toEqual([]);
+  });
+
   it("continues an automatic park without force or a dialog when Restart finds the machine idle", async () => {
     const continueCalls: unknown[] = [];
     await renderHeldUpdatesTab({
@@ -1946,6 +2127,23 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
       await screen.findByText("Update waits for 2 sessions to finish"),
     ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
+  });
+
+  it("keeps an automatic activation park on the desktop app's machine in the operation card", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      phase: "waiting-to-activate",
+      busy: true,
+      busySessionCount: 2,
+      local: true,
+      displayName: "This computer",
+    });
+
+    expect(
+      await screen.findByTestId("host-overview-operation-card"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
   });
 
   it("shows the waiting notice on Installation for manual parks, but not automatic parks covered by the Updates row", async () => {
