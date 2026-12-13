@@ -81,8 +81,8 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
 };
 
 /**
- * The task's chats matched by title (from one character) and by message text
- * (the host's answers), each chat once: a chat that matched both keeps its
+ * The task's bots and threads matched by title (from one character) and by
+ * message text (the host's answers), each chat once: a chat that matched both keeps its
  * title rank and carries its messages. Title matches come first, best first,
  * then chats that matched by message alone, in the host's order.
  *
@@ -150,10 +150,29 @@ export function taskSearchResults(input: {
       message: hit,
     });
   }
+  const found = results.filter((result) => isBotOrThread(result.subject));
   return {
-    inBots: results.filter((result) => result.subject.kind !== "other"),
-    other: results.filter((result) => result.subject.kind === "other"),
+    inBots: found.filter((result) => result.subject.kind !== "other"),
+    other: found.filter((result) => result.subject.kind === "other"),
   };
+}
+
+/**
+ * Whether a result is a bot or a thread, the person's or a teammate's: the
+ * panel lists no worker, so its search finds none, by title or by message.
+ */
+function isBotOrThread(subject: TaskSearchSubject): boolean {
+  switch (subject.kind) {
+    case "bot":
+    case "thread":
+    case "teammate-bot":
+    case "teammate-thread":
+      return true;
+    case "agent":
+      return false;
+    case "other":
+      return subject.titleKind === "bot" || subject.titleKind === "thread";
+  }
 }
 
 /**

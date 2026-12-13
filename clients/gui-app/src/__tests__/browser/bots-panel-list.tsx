@@ -5,7 +5,10 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
-import { CHAT_ARCHIVE_VISIBILITY } from "@/stores/epics/left-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  type ChatArchiveVisibility,
+} from "@/stores/epics/left-panel-store";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createNotificationIndicatorsStore,
@@ -31,7 +34,6 @@ import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
-import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   EpicSessionContext,
@@ -53,18 +55,20 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * THE BOTS PANEL WITH WORKERS, in real Chrome: the real `EpicSidebarColumn` on
- * its Bots panel (`?drawer=1`: the real `TaskPanel` in the phone's drawer)
- * over a task of two bots. "Release helper" has workers three levels deep
- * under it and under a thread, one waiting on an approval; "Docs writer" has
- * workers three levels deep too. Some workers are archived, and an archived
- * bot holds two. The agent-activity store is seeded as a host's state frame
- * leaves it. `window.__botsPanelProbe` sets the panel's filter and which
- * workers have an unread failure.
+ * THE BOTS PANEL, in real Chrome: the real `EpicSidebarColumn` on its Bots
+ * panel (`?drawer=1`: the real `TaskPanel` in the phone's drawer) over a task
+ * of two bots. "Release helper" has workers three levels deep under it and
+ * under a thread, one waiting on an approval; "Docs writer" has workers too,
+ * one of them failed. Some workers are archived, and an archived bot holds
+ * two. The panel draws the bots and the thread, and no worker. The
+ * agent-activity store is seeded as a host's state frame leaves it.
+ * `window.__botsPanelProbe` sets the task's archive view and which workers
+ * have an unread failure.
  */
 interface BotsPanelProbe {
   readonly ready: true;
-  readonly view: (showWorkers: boolean, archived: boolean) => void;
+  /** The task's saved archive view: "unarchived", "all" or "archived". */
+  readonly archive: (view: "unarchived" | "all" | "archived") => void;
   readonly failed: (chatIds: ReadonlyArray<string>) => void;
   /** The task's "Reveal in Sidebar" for a chat. */
   readonly reveal: (chatId: string) => void;
@@ -79,8 +83,8 @@ declare global {
 }
 
 useSettingsStore.getState().setTheme("dark");
-const EPIC_ID = "workers-panel-epic";
-const HOST_ID = "workers-panel-host";
+const EPIC_ID = "bots-panel-epic";
+const HOST_ID = "bots-panel-host";
 const NOW = Date.now();
 
 const queryClient = new QueryClient({
@@ -594,33 +598,23 @@ const DRAWER =
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
-for (const id of [
-  "wp-reviewer",
-  "wp-changelog",
-  "wp-links",
-  "wp-api-ref",
-  "wp-api-examples",
-  "wp-triage-a",
-]) {
-  useEpicSidebarExpansionStore.getState().expand(VIEW_TAB_ID, "chats", id);
-}
+
+const ARCHIVE_VIEWS: Readonly<
+  Record<"unarchived" | "all" | "archived", ChatArchiveVisibility>
+> = {
+  unarchived: CHAT_ARCHIVE_VISIBILITY.Unarchived,
+  all: CHAT_ARCHIVE_VISIBILITY.All,
+  archived: CHAT_ARCHIVE_VISIBILITY.Archived,
+};
 
 export function Column(): ReactNode {
   useEffect(() => {
     window.__botsPanelProbe = {
       ready: true,
-      view: (showWorkers, archived) => {
+      archive: (view) => {
         useLeftPanelStore
           .getState()
-          .setBotsWorkersView(EPIC_ID, { showWorkers, workingOnly: false });
-        useLeftPanelStore
-          .getState()
-          .setChatArchiveVisibility(
-            EPIC_ID,
-            archived
-              ? CHAT_ARCHIVE_VISIBILITY.All
-              : CHAT_ARCHIVE_VISIBILITY.Unarchived,
-          );
+          .setChatArchiveVisibility(EPIC_ID, ARCHIVE_VIEWS[view]);
       },
       failed: (chatIds) => {
         failedChatIds = new Set(chatIds);
@@ -671,7 +665,7 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="workers-panel-main" className="min-w-0 flex-1" />
+        <main data-testid="bots-panel-main" className="min-w-0 flex-1" />
       </RootDndProvider>
     </div>
   );

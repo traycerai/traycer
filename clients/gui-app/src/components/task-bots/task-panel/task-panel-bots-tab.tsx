@@ -2,32 +2,12 @@ import {
   SidebarChatSharingContext,
   useChatSharingValue,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
-import {
-  use,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
-import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import {
-  ChatTreeBotsLayoutContext,
-  type ChatTreeBotsLayout,
-} from "@/components/epic-canvas/sidebar/chat-tree-bots-layout";
-import type {
-  ChatTreeBotEntry,
-  ChatTreeBotRef,
-  ChatTreeHeading,
-} from "@/components/epic-canvas/sidebar/chat-tree-rows";
-import {
-  ChatTreeSurfaceContext,
-  type ChatTreeSurface,
-} from "@/components/epic-canvas/sidebar/chat-tree-surface";
+
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -59,9 +39,7 @@ import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
   CHAT_ARCHIVE_VISIBILITY,
-  useBotsWorkersView,
   useChatArchiveVisibility,
-  type BotsWorkersView,
 } from "@/stores/epics/left-panel-store";
 import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import {
@@ -98,22 +76,12 @@ import {
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
-import { TeammateBotRow, TeammateBotRows } from "./task-panel-teammate-rows";
+import { TeammateBotRows } from "./task-panel-teammate-rows";
 import { BotStateMarks } from "./bot-state-marks";
 import { BotsListFilter } from "./task-panel-bots-filter";
-import {
-  useArchivedTaskBots,
-  useInFrontOnCanvas,
-  useTaskFailedWorkerIds,
-} from "./use-task-bots";
-import {
-  TaskBotsSearchingContext,
-  TaskPanelScrollerContext,
-} from "./task-rail-context";
+import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
+import { TaskBotsSearchingContext } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
-import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
-import { useSwitcherNewChat } from "@/components/epic-canvas/mobile/use-switcher-new-chat";
-import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { ManagedThreadRow } from "./thread-row-manage";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -212,11 +180,6 @@ function TaskBotsList(props: {
   const closeDrawer = useTaskPanelDrawerClose();
   // Every row listed under the heading: the person's bots and a teammate's.
   const teammateBots = use(TeammateTaskBotsContext);
-  const view = useBotsWorkersView(epicId);
-  const failedIds = useTaskFailedWorkerIds(epicId);
-  // Workers are the tree's rows, in its list. With none to list, the bots
-  // are drawn as they always were.
-  const withWorkers = view.showWorkers || failedIds.size > 0;
   return (
     <>
       <PanelListHeading
@@ -247,19 +210,12 @@ function TaskBotsList(props: {
       {props.bots.length === 0 ? (
         <PanelEmpty text={null} action={null} />
       ) : null}
-      {withWorkers ? (
-        <TaskBotsTree {...props} view={view} failedIds={failedIds} />
-      ) : (
-        <TaskBotsPlainList {...props} />
-      )}
+      <TaskBotsPlainList {...props} />
     </>
   );
 }
 
-/**
- * The bots as they are drawn with no worker to list, which serve a reveal of
- * one of their rows themselves (the tree does when it draws them).
- */
+/** The bots, which serve a reveal of one of their rows themselves. */
 function TaskBotsPlainList(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -292,192 +248,6 @@ function TaskBotsPlainList(props: {
         />
       ) : null}
     </div>
-  );
-}
-
-/**
- * The bots with their workers: the task's chat tree in the Bots layout, each
- * bot drawn as the list draws it, its workers under it as the tree's own
- * rows, with their menus, drag and keyboard.
- */
-function TaskBotsTree(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly sessionHostId: string;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-  readonly showArchived: boolean;
-  readonly view: BotsWorkersView;
-  readonly failedIds: ReadonlySet<string>;
-}): ReactNode {
-  const { epicId, tabId, sessionHostId, bots, frontBotId, showArchived } =
-    props;
-  const teammateBots = use(TeammateTaskBotsContext);
-  const archived = useArchivedTaskBots();
-  const scrollElement = use(TaskPanelScrollerContext);
-  const openCloudChat = useOpenCloudTaskChat(epicId);
-  const inDrawer = useTaskPanelDrawerClose() !== null;
-  const entries = useMemo<readonly ChatTreeBotEntry[]>(
-    () => [
-      ...bots.map((bot) => ({
-        ref: { kind: "own" as const, key: bot.chat.id },
-        nodeId: bot.chat.id,
-      })),
-      ...teammateBots.map((bot) => ({
-        ref: { kind: "teammate" as const, key: bot.key },
-        nodeId: bot.chat.identity.chatId,
-      })),
-    ],
-    [bots, teammateBots],
-  );
-  const archivedIds = useMemo(
-    () => archived.map((bot) => bot.chat.id),
-    [archived],
-  );
-  const renderBot = useCallback(
-    (ref: ChatTreeBotRef): ReactNode => {
-      switch (ref.kind) {
-        case "own": {
-          const bot = bots.find((candidate) => candidate.chat.id === ref.key);
-          if (bot === undefined) return null;
-          return (
-            <TaskBotBlock
-              epicId={epicId}
-              tabId={tabId}
-              sessionHostId={sessionHostId}
-              bot={bot}
-              front={bot.chat.id === frontBotId}
-              showArchived={showArchived}
-            />
-          );
-        }
-        case "teammate": {
-          const bot = teammateBots.find(
-            (candidate) => candidate.key === ref.key,
-          );
-          if (bot === undefined) return null;
-          return (
-            <TeammateBotRow epicId={epicId} bot={bot} open={openCloudChat} />
-          );
-        }
-        case "archived": {
-          const bot = archived.find(
-            (candidate) => candidate.chat.id === ref.key,
-          );
-          if (bot === undefined) return null;
-          return (
-            <ArchivedBotRow
-              epicId={epicId}
-              tabId={tabId}
-              sessionHostId={sessionHostId}
-              bot={bot}
-            />
-          );
-        }
-      }
-    },
-    [
-      archived,
-      bots,
-      epicId,
-      frontBotId,
-      openCloudChat,
-      sessionHostId,
-      showArchived,
-      tabId,
-      teammateBots,
-    ],
-  );
-  const layout = useMemo<ChatTreeBotsLayout>(
-    () => ({
-      bots: entries,
-      archivedBots: archivedIds,
-      showArchivedBots: showArchived,
-      showWorkers: props.view.showWorkers,
-      workingOnly: props.view.workingOnly,
-      failedIds: props.failedIds,
-      scrollElement,
-      renderBot,
-      renderHeading: renderBotsHeading,
-    }),
-    [
-      archivedIds,
-      entries,
-      props.failedIds,
-      props.view,
-      renderBot,
-      scrollElement,
-      showArchived,
-    ],
-  );
-  const tree = (
-    <ChatTreeBotsLayoutContext value={layout}>
-      <ChatTreePanelBody epicId={epicId} tabId={tabId} />
-    </ChatTreeBotsLayoutContext>
-  );
-  if (!inDrawer) return tree;
-  return (
-    <DrawerTreeSurface epicId={epicId} tabId={tabId}>
-      {tree}
-    </DrawerTreeSurface>
-  );
-}
-
-/**
- * The tree's surface in the phone's drawer: a tap opens a worker and closes
- * the drawer, and the row's controls are shown on touch. "New child agent"
- * makes an empty chat under the row and opens it, as the phone's tab switcher
- * does, since a phone cold-launched onto a task never draws the desktop's New
- * Conversation dialog. The Bots search replaces the list, so nothing narrows
- * the tree.
- */
-function DrawerTreeSurface(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  const close = useTaskPanelDrawerClose() ?? keepDrawerOpen;
-  const coarsePointer = useCoarsePointer();
-  const newChat = useSwitcherNewChat(props.epicId, props.tabId, close);
-  const { start, unavailable } = newChat;
-  const surface = useMemo<ChatTreeSurface>(
-    () => ({
-      onRowActivated: close,
-      revealRowControls: coarsePointer,
-      searchQuery: "",
-      startNewChat: start,
-      newChatUnavailable: unavailable,
-    }),
-    [close, coarsePointer, start, unavailable],
-  );
-  return (
-    <ChatTreeSurfaceContext value={surface}>
-      {props.children}
-    </ChatTreeSurfaceContext>
-  );
-}
-
-function keepDrawerOpen(): void {}
-
-/** A group's heading in the Bots list's layout of the tree. */
-function renderBotsHeading(heading: ChatTreeHeading, count: number): ReactNode {
-  if (heading === "without-bot") {
-    return (
-      <PanelGroupHeading
-        label="Without a bot"
-        count={count}
-        add={null}
-        end={null}
-      />
-    );
-  }
-  return (
-    <>
-      <PanelGroupHeading label="Archived" count={count} add={null} end={null} />
-      {count === 0 ? (
-        <PanelEmpty text="No archived bots." action={null} />
-      ) : null}
-    </>
   );
 }
 

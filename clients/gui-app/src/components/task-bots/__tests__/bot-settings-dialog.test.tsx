@@ -504,6 +504,53 @@ function scenarioOf(
   };
 }
 
+describe("a bot's Archive bot", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  async function openArchiveConfirm(): Promise<HTMLElement> {
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    return screen.findByRole("dialog", { name: "Archive Release helper?" });
+  }
+
+  it("names what goes with the bot, and archives the worker, the thread and then the bot, with no panel row for the worker", async () => {
+    const mounted = mountScenario(scenarioOf(ownFamily, {}));
+
+    const confirm = await openArchiveConfirm();
+
+    expect(within(confirm).getByText("1 worker it started")).toBeTruthy();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => {
+      expect(mounted.archives).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+    });
+  });
+
+  it("archives nothing, workers included, when the task's last bot is the one asked", async () => {
+    const mounted = mountScenario(
+      scenarioOf(
+        [
+          botChat({}),
+          chatProjection(WORKER_ID, {
+            title: "Notes worker",
+            hostId: HOST_ID,
+            userId: OWNER_ID,
+            parentId: BOT_ID,
+          }),
+        ],
+        {},
+      ),
+    );
+    await screen.findByRole("dialog");
+
+    const archive = screen.getByRole("button", { name: "Archive bot" });
+
+    expect(archive.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(archive);
+    expect(mounted.archives).toEqual([]);
+  });
+});
+
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 

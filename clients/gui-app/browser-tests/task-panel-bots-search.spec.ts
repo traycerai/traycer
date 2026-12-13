@@ -42,11 +42,12 @@ test.describe("Bots panel task search on desktop", () => {
         .getByTestId("task-panel-bots-search-result")
         .filter({ hasText: "Review thread" }),
     ).toBeVisible();
+    // A worker is no result: the panel lists none, so its search finds none.
     await expect(
       page
         .getByTestId("task-panel-bots-search-result")
         .filter({ hasText: "Release reviewer" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
 
     await input.fill("");
     await input.focus();
