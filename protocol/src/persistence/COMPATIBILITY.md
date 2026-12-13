@@ -210,10 +210,15 @@ kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
 host's clock when it first knew that an edit or a delete in the bot's chat
 removed the message the thread was started from. No record changes on this
 surface. A peer below these minors strips the key and draws the thread's start
-as before; a caller reads its absence as "not known to be removed". On the
-records list and stream a row the chat's own host serves states it in full, so
-a later row without the key withdraws it; the cloud list carries only confirmed
-values.
+as before. Absence means two different things, so a caller reads it by the
+minor the row came on: below these minors it says nothing, and on them it says
+"not known to be removed". Only a newer, complete row of the chat's own host,
+on a minor that states the key, may withdraw a value the caller holds (a
+removal the host showed before it was confirmed, which a move of the bot that
+lost the edit undoes). An older reply, a row from an unknown minor, a replica
+row and the cloud list never clear a held value; the cloud list carries only
+confirmed values. The shared records stream client hands each delta's
+capability to its callback (`ChatRecordsStreamCapability`).
 
 ## Frozen epic-schema guard
 
