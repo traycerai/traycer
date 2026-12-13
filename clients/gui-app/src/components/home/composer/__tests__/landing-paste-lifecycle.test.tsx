@@ -661,36 +661,38 @@ vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
     mocks.dictation.listeners.add(listener);
     return () => mocks.dictation.listeners.delete(listener);
   };
+  type DictationArgs = Parameters<typeof actual.useComposerDictation>[0];
+  // Same signature as the real hook, so either can serve the mount.
+  const useFakeDictation = (_args: DictationArgs) => {
+    const state = useSyncExternalStore(subscribe, () => mocks.dictation.state);
+    const sessionOpen = useSyncExternalStore(
+      subscribe,
+      () => mocks.dictation.sessionOpen,
+    );
+    return {
+      dictationControl:
+        state === "idle"
+          ? null
+          : {
+              state,
+              onToggle: () => undefined,
+              onStop: () => undefined,
+              onCancel: () => undefined,
+              getStream: () => null,
+            },
+      dictationPreparing: null,
+      dictationSessionOpen: sessionOpen,
+    };
+  };
   return {
     ...actual,
     // The real hook, over the faked speech boundary, when a case asks for it;
-    // the flag does not change while a case runs.
-    useComposerDictation: (
-      args: Parameters<typeof actual.useComposerDictation>[0],
-    ) => {
-      if (mocks.dictation.real) return actual.useComposerDictation(args);
-      const state = useSyncExternalStore(
-        subscribe,
-        () => mocks.dictation.state,
-      );
-      const sessionOpen = useSyncExternalStore(
-        subscribe,
-        () => mocks.dictation.sessionOpen,
-      );
-      return {
-        dictationControl:
-          state === "idle"
-            ? null
-            : {
-                state,
-                onToggle: () => undefined,
-                onStop: () => undefined,
-                onCancel: () => undefined,
-                getStream: () => null,
-              },
-        dictationPreparing: null,
-        dictationSessionOpen: sessionOpen,
-      };
+    // the flag does not change while a case runs, so one hook serves a mount.
+    useComposerDictation: (args: DictationArgs) => {
+      const useDictation = mocks.dictation.real
+        ? actual.useComposerDictation
+        : useFakeDictation;
+      return useDictation(args);
     },
   };
 });
