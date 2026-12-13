@@ -731,7 +731,12 @@ queryClient.getQueryCache().subscribe(applyFixtureIndicators);
 
 /** Which real modal `openBackdrop` has open, if any. */
 type BackdropKind =
-  "dialog" | "frame" | "frame+dialog" | "dialog+dialog" | "blocking" | null;
+  | "dialog"
+  | "frame"
+  | "frame+dialog"
+  | "dialog+dialog"
+  | "blocking"
+  | null;
 let openBackdropKind: BackdropKind = null;
 const backdropListeners = new Set<() => void>();
 function setOpenBackdrop(kind: BackdropKind): void {
