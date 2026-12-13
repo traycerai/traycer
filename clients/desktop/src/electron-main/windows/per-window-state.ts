@@ -2524,7 +2524,7 @@ export class PerWindowState {
     return this.beginLandingDraftRollback(transfer)?.accepted ?? null;
   }
 
-  /** Keep the exact restored row local to the call, across destination close. */
+  /** Keep the restored incarnation local to the call, across destination close. */
   beginLandingDraftRollback(transfer: LandingDraftTransfer): {
     readonly accepted: Promise<void>;
     readonly currentEpoch: (clearRevision: number) => string | null;
@@ -2595,16 +2595,21 @@ export class PerWindowState {
     );
     return {
       accepted,
+      // A later edit replaces the row object, and a taken snapshot the owner
+      // record: the restored incarnation is its owning window and epoch.
       currentEpoch: (clearRevision) => {
+        const owner = this.transferredDrafts.get(draft.id);
+        const row = this.storedSnapshot(sourceWindowId).landingDrafts.find(
+          (candidate) => candidate.id === draft.id,
+        );
         if (
           this.landingClearRevision !== clearRevision ||
           this.readAcceptedClear() !== clearRevision ||
           (this.accounts?.current().clearRevision ?? 0) !== clearRevision ||
           this.landingDraftMoveAdmission(sourceWindowId, draft.id) !== "live" ||
-          this.transferredDrafts.get(draft.id) !== restoredOwner ||
-          this.storedSnapshot(sourceWindowId).landingDrafts.find(
-            (row) => row.id === draft.id,
-          ) !== restored
+          owner?.windowId !== sourceWindowId ||
+          owner.epoch !== restored.ownershipEpoch ||
+          row?.ownershipEpoch !== restored.ownershipEpoch
         )
           return null;
         return restored.ownershipEpoch;

@@ -1515,27 +1515,19 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               landingDrafts: [{ id: draftId, ...accepted, ownershipEpoch: epoch }],
             });
             expect(rollback).not.toHaveProperty("landingDraftMove");
-            if (
-              outcome === "rollback then edit" ||
-              outcome === "rollback then reload"
-            ) {
+            if (outcome === "rollback then reload") {
               expect(registry.forceCloseRequests).toContain("created-1");
-              if (outcome === "rollback then edit") {
-                expect(restored?.selection).toEqual({ from: 1, to: 1 });
-                await checkMoveDisposition(
-                  windows,
-                  { sender: contents, senderFrame },
-                  request,
-                  witnessId,
-                  "no edit",
-                  null,
-                );
-              }
               expect(result).toMatchObject({ runnerHostFault: { name: "Error" } });
               expect(result).not.toHaveProperty("landingDraftMove");
               expect(result).not.toHaveProperty("ownershipEpoch");
               expect(contents.eventNames()).toEqual([]);
               return;
+            }
+            // The edit while the destination closes rewrites the restored
+            // row; it is still the restored incarnation, so the answer stands.
+            if (outcome === "rollback then edit") {
+              expect(registry.forceCloseRequests).toContain("created-1");
+              expect(restored?.selection).toEqual({ from: 1, to: 1 });
             }
             expect(result).toEqual({
               result: "rolled-back",
@@ -1556,7 +1548,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             { sender: contents, senderFrame },
             request,
             witnessId,
-            outcome,
+            outcome === "rollback then edit" ? "rollback" : outcome,
             null,
           );
         }
