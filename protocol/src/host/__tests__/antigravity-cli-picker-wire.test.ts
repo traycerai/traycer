@@ -47,9 +47,9 @@ describe("ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS", () => {
 });
 
 describe("providers.list@10.17", () => {
-  it("registers 10.17 below the 10.18 head and upgrades cleanly from 10.16", () => {
+  it("registers 10.17 below the 10.19 head and upgrades cleanly from 10.16", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(18);
+    expect(line.latestMinor).toBe(19);
     expect(providersListV1017.schemaVersion).toEqual({
       major: 10,
       minor: 17,
