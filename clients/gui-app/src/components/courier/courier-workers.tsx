@@ -145,8 +145,8 @@ function useChatWorkerRows(chatId: string, enabled: boolean): WorkerRows {
 
 /**
  * A selector of the chat's workers that answers the same object until the
- * task's chats, artifacts or chat checks change, and while what it would
- * answer is equal.
+ * task's chats, artifacts, chat checks or chat starters change, and while
+ * what it would answer is equal.
  */
 function workerRowsSelector(
   chatId: string,
@@ -156,6 +156,7 @@ function workerRowsSelector(
     readonly artifacts: OpenEpicState["artifacts"];
     readonly deletedArtifacts: OpenEpicState["deletedArtifacts"];
     readonly chatMigration: OpenEpicState["chatMigration"];
+    readonly chatRecordStarters: OpenEpicState["chatRecordStarters"];
     readonly result: WorkerRows;
   } | null = null;
   return (state) => {
@@ -164,7 +165,8 @@ function workerRowsSelector(
       last.chats === state.chats &&
       last.artifacts === state.artifacts &&
       last.deletedArtifacts === state.deletedArtifacts &&
-      last.chatMigration === state.chatMigration
+      last.chatMigration === state.chatMigration &&
+      last.chatRecordStarters === state.chatRecordStarters
     ) {
       return last.result;
     }
@@ -172,7 +174,9 @@ function workerRowsSelector(
     const chats = chatWorkerRows({
       chatId,
       chats: state.chats.allIds.flatMap((id) =>
-        Object.hasOwn(byId, id) ? [taskChatRowOf(byId[id])] : [],
+        Object.hasOwn(byId, id)
+          ? [taskChatRowOf(byId[id], state.chatRecordStarters)]
+          : [],
       ),
       artifactIds: taskArtifactIds(state),
       uncheckedChatIds: uncheckedTaskChatIds(state),
@@ -191,6 +195,7 @@ function workerRowsSelector(
       artifacts: state.artifacts,
       deletedArtifacts: state.deletedArtifacts,
       chatMigration: state.chatMigration,
+      chatRecordStarters: state.chatRecordStarters,
       result,
     };
     return result;
