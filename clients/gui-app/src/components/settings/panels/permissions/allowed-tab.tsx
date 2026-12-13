@@ -56,14 +56,15 @@ export function AllowedTab(): ReactNode {
 }
 
 /**
- * One grid per row from `sm`, so every column is a fixed share of the row
- * (`fr` tracks, no content-sized track): that is what lines them up from row
- * to row, and keeps Remove from moving when its spinner shows. On a phone the first two cells take
+ * One grid per row from `sm`. The first two columns are shares of the row; the
+ * last two never shrink below their content (time is `nowrap`, Remove is the
+ * same button in every row), which is also what lines them up from row to row:
+ * the header holds an invisible Remove button so its `auto` track matches. On a phone the first two cells take
  * the whole row, and the time and Remove share the last line while they fit:
  * Remove wraps below the time, never over it.
  */
 const ROW_GRID =
-  "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,0.5fr)_minmax(0,0.35fr)]";
+  "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(max-content,0.5fr)_auto]";
 
 function AllowedList(): ReactNode {
   const query = usePermissionAllowsQuery();
@@ -158,8 +159,19 @@ function AllowedList(): ReactNode {
             <span role="columnheader">Action</span>
             <span role="columnheader">Conversation</span>
             <span role="columnheader">Allowed</span>
-            <span role="columnheader">
+            <span role="columnheader" className="flex justify-end">
               <span className="sr-only">Remove</span>
+              <Button
+                type="button"
+                variant="muted-outline"
+                size="xs"
+                disabled
+                tabIndex={-1}
+                aria-hidden
+                className="invisible"
+              >
+                Remove
+              </Button>
             </span>
           </div>
           {data.allows.map((allow) => (
