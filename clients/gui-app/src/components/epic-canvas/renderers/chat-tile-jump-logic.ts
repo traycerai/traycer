@@ -1,3 +1,4 @@
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -165,6 +166,58 @@ export function sentMessageAnchorId(
 }
 
 /**
+ * Resolves a `person-reply` transcript jump: the send to the person, among the
+ * rows record `messageId` is drawn as, whose text holds `text` - or, when none
+ * does, the record's first send to the person. `null` while none of those rows
+ * is rendered.
+ */
+function personReplyAnchor(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: { readonly messageId: string; readonly text: string },
+): { readonly messageId: string; readonly blockId: string } | null {
+  const sends: Array<{
+    readonly messageId: string;
+    readonly blockId: string;
+    readonly message: string;
+  }> = [];
+  const visit = (rowId: string, node: SegmentBlockNode): void => {
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      node.agentMessageSend !== null &&
+      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT
+    ) {
+      sends.push({
+        messageId: rowId,
+        blockId: node.id,
+        message: node.agentMessageSend.message,
+      });
+    }
+    for (const child of segmentBlockChildren(node)) {
+      visit(rowId, child);
+    }
+  };
+  for (const message of messages) {
+    if (
+      message.id !== target.messageId &&
+      message.persistentMessageId !== target.messageId &&
+      message.turnMessageIds?.includes(target.messageId) !== true
+    ) {
+      continue;
+    }
+    for (const segment of message.segments) {
+      visit(message.id, segment);
+    }
+  }
+  const send =
+    sends.find((candidate) => candidate.message.includes(target.text)) ??
+    sends[0];
+  return send === undefined
+    ? null
+    : { messageId: send.messageId, blockId: send.blockId };
+}
+
+/**
  * Resolves a `receipt` transcript jump: the block id of this chat's own "Sent
  * message" card whose `agentMessageReceipt` names the delivered message. Exact
  * where `sentMessageAnchorId` is nearest-by-clock: the receipt is a host-minted
@@ -284,9 +337,9 @@ export function planSegmentIdForApproval(
 /**
  * The block a jump LANDS ON, for the kinds that name a card rather than a
  * row: a `block` target names it outright, a `receipt` target resolves it via
- * {@link receiptAnchorBlockId}, and a `sent-message` target resolves it via
- * the send tool's own id. `null` for every row-landing kind, and for a
- * receipt/send no rendered segment carries yet.
+ * {@link receiptAnchorBlockId}, and a `sent-message` or `person-reply` target
+ * resolves it via the send tool's own id. `null` for every row-landing kind,
+ * and for a receipt/send no rendered segment carries yet.
  */
 export function landingBlockIdForJumpTarget(
   messages: ReadonlyArray<ChatMessageModel>,
@@ -298,6 +351,9 @@ export function landingBlockIdForJumpTarget(
   }
   if (target.kind === "sent-message") {
     return sentMessageAnchor(messages, target)?.blockId ?? null;
+  }
+  if (target.kind === "person-reply") {
+    return personReplyAnchor(messages, target)?.blockId ?? null;
   }
   return null;
 }
@@ -330,6 +386,7 @@ export function coldJumpOrdinal(
     // and it is asked only when this read has already missed, so the fallback
     // costs a cold user row nothing.
     case "message":
+    case "person-reply":
       return (
         skeletonOrdinalOf(transcriptWindow, target.messageId) ??
         hostLocatedOrdinal
@@ -443,6 +500,13 @@ export function hostLocatorForJumpTarget(input: {
   if (target.kind === "receipt") {
     return receiptAnchorBlockId(messages, target.messageId) === null
       ? { kind: "receipt", messageId: target.messageId }
+      : null;
+  }
+  // The host locates the record; its rows then render, and the send among
+  // them resolves here.
+  if (target.kind === "person-reply") {
+    return personReplyAnchor(messages, target) === null
+      ? { kind: "message", messageId: target.messageId }
       : null;
   }
   if (target.kind === "approval") {

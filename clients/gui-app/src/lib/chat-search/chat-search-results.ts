@@ -20,6 +20,7 @@ import type {
 } from "@traycer/protocol/host/chat-search/schemas";
 import { epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 
 /** Title-section rows per page. */
 export const CHAT_SEARCH_CHAT_PAGE_SIZE = 5;
@@ -279,6 +280,30 @@ export function chatSearchRoleLabels(hit: {
     case "reply":
       return { short: "Bot", full: "From the bot" };
   }
+}
+
+/**
+ * Where opening a message hit lands in its chat. A hit on a bot's message to
+ * the person names the send it matched by the snippet's line that holds the
+ * first match, without the ellipses the host clips a snippet with: verbatim
+ * text of one send, since the host joins a record's sends one per line.
+ */
+export function chatSearchHitJumpTarget(
+  hit: ChatSearchMessageHit,
+): ChatTranscriptJumpTarget {
+  if (hit.tier !== "reply") {
+    return { kind: "message", messageId: hit.messageId };
+  }
+  const { text, highlights } = hit.snippet;
+  const at = highlights[0]?.start ?? 0;
+  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+  const lineEnd = text.indexOf("\n", at);
+  const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+  return {
+    kind: "person-reply",
+    messageId: hit.messageId,
+    text: line.replace(/^…|…$/gu, ""),
+  };
 }
 
 export interface ChatSearchSnippetWindow {
