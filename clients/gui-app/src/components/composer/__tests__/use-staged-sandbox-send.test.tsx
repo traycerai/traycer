@@ -77,6 +77,8 @@ import type {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   autoSizingAlternateRegion,
   autoSizingCatalogue,
@@ -131,6 +133,8 @@ const mocks = vi.hoisted(() => ({
   sandboxes: null as SandboxSummary[] | null,
   /** When the listed rows answered; `0` is an answer older than any verb. */
   sandboxesAt: 0,
+  /** The gesture-time host rows the dispatch rereads. */
+  currentHosts: [] as HostScopeOption[],
   /** The account's host directory, which names the new host once it dials. */
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   repairHostIds: [] as string[],
@@ -169,6 +173,9 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
         ? mocks.environmentStatus()
         : Promise.reject(new Error(`unexpected ${method}`)),
   }),
+}));
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => mocks.currentHosts,
 }));
 vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
   ...(await importOriginal<
@@ -426,6 +433,7 @@ beforeEach(() => {
   mocks.catalogue = null;
   mocks.sandboxes = null;
   mocks.sandboxesAt = 0;
+  mocks.currentHosts = [];
   localStorage.clear();
   useStagedSandboxStore.setState({ bySurface: {} });
   useSurfaceHostSelectionStore.setState({ selections: {} });
@@ -1973,6 +1981,21 @@ describe("startStagedTerminal", () => {
   });
 });
 
+const stagedHost = (summary: SandboxSummary): HostScopeOption =>
+  hostScopeOptionFixture({
+    hostId: NEW_HOST,
+    isLocalMachine: false,
+    connectable: false,
+    kind: "sandbox",
+    sandbox: {
+      state: summary.state,
+      frozen: false,
+      summary,
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
+
 describe("openLandingStagedTerminal", () => {
   beforeEach(() => {
     useLandingPanelStore.getState().clearTerminalRequest();
@@ -2114,6 +2137,7 @@ describe("openLandingStagedTerminal", () => {
         }),
       ];
       mocks.sandboxesAt = clientNow;
+      mocks.currentHosts = mocks.sandboxes.map(stagedHost);
       mocks.startSandboxWake.mockResolvedValue({
         kind: "failed",
         detail: "Test wake stopped",
@@ -2159,6 +2183,64 @@ describe("openLandingStagedTerminal", () => {
         ).not.toContain(
           "No room to start this sandbox right now. Try again in a few minutes.",
         );
+      }
+    },
+  );
+});
+
+describe("openLandingStagedTerminal's wake at dispatch", () => {
+  const LISTED = (awakeMc: number) =>
+    sandboxSummaryFixture({
+      id: "sbx-1",
+      hostId: NEW_HOST,
+      state: "suspended",
+      priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
+    });
+  it.each([
+    ["the price the setup line rendered", 120, true],
+    ["a price that changed since it rendered", 240, false],
+  ] as const)(
+    "starts the wake only for %s",
+    async (_name, currentAwakeMc, wakes) => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+      mocks.sandboxes = [LISTED(120)];
+      mocks.sandboxesAt = Date.now();
+      mocks.currentHosts = [stagedHost(LISTED(currentAwakeMc))];
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        kind: "existing",
+        hostId: NEW_HOST,
+        sandboxId: "sbx-1",
+        name: "api-refactor",
+        configuration: { kind: "personal" },
+        verb: "resume",
+      });
+      mount(vi.fn());
+      const runner = latestRunner;
+      if (runner === null)
+        throw new Error("expected the staged sandbox runner");
+
+      openLandingStagedTerminal(SURFACE, SURFACE, runner);
+
+      if (wakes) {
+        await waitFor(() => {
+          expect(mocks.startSandboxWake).toHaveBeenCalledWith(
+            expect.any(QueryClient),
+            expect.any(Object),
+            NEW_HOST,
+            "open-terminal",
+          );
+        });
+      } else {
+        await waitFor(() =>
+          expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+            kind: "failed",
+            code: "wake",
+          }),
+        );
+        expect(mocks.startSandboxWake).not.toHaveBeenCalled();
       }
     },
   );

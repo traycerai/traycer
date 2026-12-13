@@ -1,3 +1,8 @@
+import {
+  hostForNewWork,
+  isSleepingSandboxPick,
+} from "@/components/settings/host-scope/host-option-model";
+import { readCurrentHosts } from "@/lib/host/read-current-hosts";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import type {
@@ -146,6 +151,12 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         return;
       }
 
+      // A retained pin can still address an existing tab after creation is no longer available.
+      const host = hostForNewWork(readCurrentHosts(), hostId);
+      if (host === null || isSleepingSandboxPick(host)) {
+        failed("This host can't open a new browser tab.");
+        return;
+      }
       openTabOnce(sessions, hostId, input, loopback)
         .then(open)
         .catch((cause: unknown) => {

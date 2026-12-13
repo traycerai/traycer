@@ -21,7 +21,8 @@ import { useActiveEpicSurfaceHostPin } from "@/lib/commands/sources/open/use-act
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
-  burstPickerLine,
+  sandboxPickerLine,
+  samePickerQuote,
   hostForNewWork,
   isSleepingSandboxPick,
   hostOptionStatusWord,
@@ -101,8 +102,7 @@ function useBrowserHostItems(
             )
           )
             return;
-          if (burstPickerLine(current, false) !== burstPickerLine(host, false))
-            return;
+          if (!samePickerQuote(host, current)) return;
           wakeSandboxOnPick(current, null);
           hostPin.setSelection(current.hostId);
         },
@@ -113,7 +113,7 @@ function useBrowserHostItems(
         AVAILABLE_HOST_ROW_SURFACE_STATE,
       ),
     };
-    const cost = burstPickerLine(host, false);
+    const cost = sandboxPickerLine(host, false);
     if (cost !== null)
       return {
         ...item,

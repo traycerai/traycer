@@ -12,6 +12,7 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
@@ -21,7 +22,7 @@ import {
   sandboxFailedToStart,
   sandboxFrozenClock,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
+import { agentIdleLine, teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * The sandbox card's per-state copy and actions, kept free of React so the
@@ -248,8 +249,10 @@ export function sandboxPodRoomLine(
  * the person's own sandboxes, so a team card (pods included) has no entry in
  * it; its payer line says whose bundle the wake is on instead.
  */
-export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
-  return !teamOwned;
+export function sandboxCardShowsCostView(
+  sandbox: Pick<HostScopeSandbox, "teamOwned" | "ownerKind">,
+): boolean {
+  return !sandbox.teamOwned && sandbox.ownerKind === "user";
 }
 
 /** How a line names a member: the viewer, a named member, an unnamed one. */
@@ -382,9 +385,7 @@ function formatMinutes(minutes: number): string {
 }
 
 /**
- * The idle rule as the card states it. A burst sandbox is destroyed, not
- * suspended, once idle for its period; the Automations
- * row is released, its files kept, once no shell has run for its period.
+ * The Automations row stops when no shell has run for its idle period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
  */
@@ -398,9 +399,9 @@ export function sandboxIdleLine(
       ? `Stops after ${formatMinutes(minutes)} idle`
       : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
   }
-  return summary.burst
-    ? `Destroyed after ${formatMinutes(minutes)} idle`
-    : `Suspends after ${formatMinutes(minutes)} idle`;
+  if (summary.burst && state === "failed")
+    return agentIdleLine(summary.burst, state, minutes);
+  return `Suspends after ${formatMinutes(minutes)} idle`;
 }
 
 /**

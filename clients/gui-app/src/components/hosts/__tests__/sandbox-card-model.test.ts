@@ -424,13 +424,16 @@ describe("sandboxIdleLine", () => {
     ).toBe("Stops after 30 min idle");
   });
 
-  it("says Suspends for a normal row and Destroyed for a burst row", () => {
+  it("suspends live agents and destroys only failed task sandboxes on idle", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
     ).toBe("Suspends after 30 min idle");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
-    ).toBe("Destroyed after 30 min idle");
+    ).toBe("Suspends after 30 min idle");
+    expect(
+      sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "failed"),
+    ).toBe("Destroys itself after 30 idle min");
   });
 
   it("takes the 10-minute default when the row sets no idle period", () => {
@@ -439,7 +442,7 @@ describe("sandboxIdleLine", () => {
     );
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: null }), "awake"),
-    ).toBe("Destroyed after 10 min idle");
+    ).toBe("Suspends after 10 min idle");
   });
 
   it("words an hour boundary, a whole number of hours and a fractional one", () => {

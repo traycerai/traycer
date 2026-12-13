@@ -27,6 +27,8 @@ import { HostOptionRow } from "@/components/settings/host-scope/host-option-row"
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   isHostOptionSelectable,
+  hostForNewWork,
+  samePickerQuote,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
@@ -213,7 +215,21 @@ export function BrowserHostFilterChoices(props: {
               }
               onSelect={(event) => {
                 event.preventDefault();
-                wakeSandboxOnPick(host, null);
+                const current = hostForNewWork(
+                  options.readHosts(),
+                  host.hostId,
+                );
+                if (
+                  current === null ||
+                  !samePickerQuote(host, current) ||
+                  !isHostOptionSelectable(
+                    current,
+                    "pin",
+                    AVAILABLE_HOST_ROW_SURFACE_STATE,
+                  )
+                )
+                  return;
+                wakeSandboxOnPick(current, null);
                 hostPin.setSelection(host.hostId);
               }}
             >

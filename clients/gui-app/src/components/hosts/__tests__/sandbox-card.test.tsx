@@ -529,7 +529,7 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 2 h idle",
+      "Suspends after 2 h idle",
     );
     expect(screen.getByText("An agent, for one task")).toBeDefined();
     cleanup();
@@ -657,7 +657,7 @@ describe("per state", () => {
     );
   });
 
-  it("says what a suspend keeps from the provider's catalogue, but not on a burst sandbox", () => {
+  it("says what a suspend keeps for both kinds of agent sandbox", () => {
     mocks.catalogue = {
       providers: [
         {
@@ -693,7 +693,7 @@ describe("per state", () => {
     );
     cleanup();
     renderCard(sandboxOf("awake", false, { burst: true }));
-    expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",
     );
     cleanup();
@@ -954,23 +954,22 @@ function resolvedSandbox(input: {
 }
 
 describe("facts as the scope resolves them", () => {
-  it("shows the host list's thaw, not the stale summary's frozen flag", () => {
-    const sandbox = resolvedSandbox({
-      listed: { state: "suspended", frozen: false },
-      summaryFrozen: true,
-    });
-    // The builder prefers the host list: thawed.
-    expect(sandbox.frozen).toBe(false);
-
-    renderCard(sandbox);
-
-    expect(screen.queryByTestId("sandbox-card-state")).toBeNull();
-    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
-    expect(actionTestIds()).toEqual([
-      "sandbox-card-resume",
-      "sandbox-card-destroy",
-    ]);
-  });
+  it.each([true, false])(
+    "offers Resume only after the summary and registry agree on a thaw (summary frozen %s)",
+    (summaryFrozen) => {
+      renderCard(
+        resolvedSandbox({
+          listed: { state: "suspended", frozen: false },
+          summaryFrozen,
+        }),
+      );
+      expect(actionTestIds()).toEqual(
+        summaryFrozen
+          ? ["sandbox-card-destroy"]
+          : ["sandbox-card-resume", "sandbox-card-destroy"],
+      );
+    },
+  );
 
   it("keeps a frozen row's payer unknown when the creator-less summary has no environment", () => {
     const sandbox = resolvedSandbox({
@@ -1449,6 +1448,22 @@ describe("Automations row", () => {
     expect(screen.getByTestId("sandbox-header-cost").textContent).toBe("");
     expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
+  });
+
+  it("shows a row whose owner is unproven the listed rate and no personal ledger", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+
+    renderCard({ ...sandboxOf("awake", false, {}), ownerKind: "unknown" });
+
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toContain(
+      "$0.12 an hour",
+    );
+    expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
   });
 
   it("guard: keeps a personal Automations row free during a transition", () => {
@@ -2007,6 +2022,15 @@ describe("inline secrets and network", () => {
   function grantsOf(grants: readonly SandboxGrant[]): SandboxGrantsSummary {
     return { version: 3, grants, github: null };
   }
+
+  it("offers no Manage for a row whose owner is unproven, since no personal page is its own", () => {
+    mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
+
+    renderCard({ ...sandboxOf("awake", false, {}), ownerKind: "unknown" });
+
+    expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
+    expect(mocks.openEnvironmentPage).not.toHaveBeenCalled();
+  });
 
   it("shows grant and GitHub facts immediately", () => {
     mocks.grantsData = grantsOf([

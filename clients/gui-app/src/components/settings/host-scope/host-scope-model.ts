@@ -280,11 +280,7 @@ function unenrolledSandboxOption(
       state: summary.state,
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
-      // The server names a creator only on a team agent sandbox. The summary
-      // carries no team, so a team's sandbox lists in the top-level group
-      // until its registry row names the team.
-      teamOwned: summary.createdBy !== null,
-      ownerKind: summary.createdBy === null ? "unknown" : "team",
+      ...legacySandboxOwnership(summary, input.environments, false),
     },
   };
 }
@@ -317,16 +313,19 @@ function sandboxFactsOf(
   if (kind !== "sandbox") {
     return { kind, sandbox: null };
   }
-  const listed = item === null ? null : listedSandboxFacts(item);
-  const known = listed ?? entryFacts;
-  const state = sandboxStateOf(known?.state ?? null, summary);
+  const state = sandboxStateOf(
+    item?.sandboxState ?? entryFacts?.state ?? null,
+    summary,
+  );
   return {
     kind,
     sandbox: {
       state,
       frozen: isSandboxFrozenInEffect(
         state,
-        known?.frozen ?? summary?.frozen ?? false,
+        item?.sandboxFrozen === true ||
+          entryFacts?.frozen === true ||
+          summary?.frozen === true,
       ),
       summary,
       ...sandboxOwnership(item, remote, summary, environments),
@@ -406,7 +405,7 @@ function legacySandboxOwnership(
   );
   if (environment?.ownerKind === "organization") {
     return {
-      teamOwned,
+      teamOwned: true,
       ownerKind: "team",
       environmentTeam: {
         teamId: environment.ownerId,
@@ -416,7 +415,7 @@ function legacySandboxOwnership(
   }
   // A deleted creator leaves no evidence of personal ownership.
   if (summary.createdBy !== null || teamOwned)
-    return { teamOwned, ownerKind: "team" };
+    return { teamOwned: true, ownerKind: "team" };
   return {
     teamOwned,
     ownerKind: environment === undefined ? "unknown" : "user",
@@ -427,16 +426,6 @@ function kindOfEntryFacts(
   facts: RemoteHostSandboxFacts | null,
 ): HostRegistryKind | null {
   return facts === null ? null : "sandbox";
-}
-
-/** The registry row's own sandbox facts, or `null` when it carried none. */
-function listedSandboxFacts(
-  item: HostListItem,
-): Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null {
-  if (item.sandboxState === undefined || item.sandboxState === null) {
-    return null;
-  }
-  return { state: item.sandboxState, frozen: item.sandboxFrozen === true };
 }
 
 /**

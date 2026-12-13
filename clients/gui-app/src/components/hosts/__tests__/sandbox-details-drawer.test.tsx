@@ -520,9 +520,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(status).getByText("An agent")).toBeTruthy();
     expect(within(status).getByText("State")).toBeTruthy();
     expect(within(status).getByText("Awake")).toBeTruthy();
-    expect(
-      within(status).getByText("destroys itself after 10 idle min"),
-    ).toBeTruthy();
+    expect(within(status).getByText("Suspends after 10 idle min")).toBeTruthy();
     const history = screen.getByTestId("sandbox-details-history");
     expect(history.textContent).toContain("Created");
     expect(history.textContent).toContain("by an agent");

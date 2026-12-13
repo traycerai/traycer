@@ -858,7 +858,7 @@ describe("sandbox confirm dialogs", () => {
         <SandboxKeepDialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />,
       );
       expect(screen.getByTestId("sandbox-confirm-keep").textContent).toContain(
-        "Destroyed after 7 days instead, on Jul 22 at 10:36 if it's suspended or stopped from now on.",
+        "Destroyed after 7 days, on Jul 22 at 10:36 if it's suspended or stopped from now on.",
       );
     });
 
@@ -963,7 +963,7 @@ describe("sandbox confirm dialogs", () => {
         />,
       );
       const text = screen.getByTestId("sandbox-confirm-keep").textContent;
-      expect(text).toContain("Stops deleting itself when idle.");
+      expect(text).toContain("Uses the sandbox defaults.");
       expect(text).not.toContain("Paid by you while awake.");
       expect(text).not.toContain(
         "'s defaults; change them on the row afterwards.",

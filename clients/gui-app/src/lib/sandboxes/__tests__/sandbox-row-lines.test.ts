@@ -753,7 +753,7 @@ describe("sandboxIdlePolicyLine", () => {
     ).toBe(`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`);
   });
 
-  it("keeps the burst sentence for a burst row even once withdrawn: the guard does not swallow it", () => {
+  it("states only suspension for a withdrawn live agent sandbox", () => {
     expect(
       sandboxIdlePolicyLine(
         sandboxSummaryFixture({
@@ -762,9 +762,7 @@ describe("sandboxIdlePolicyLine", () => {
           withdrawalEndsAt: Date.UTC(2026, 11, 1),
         }),
       ),
-    ).toBe(
-      `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
-    );
+    ).toBe(`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`);
   });
 
   it("gives an ordinary row its idle period and idle days, with the server's default idle minutes", () => {

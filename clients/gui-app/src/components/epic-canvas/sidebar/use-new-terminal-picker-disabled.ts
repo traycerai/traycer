@@ -10,6 +10,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   isHostOptionSelectable,
+  hostForNewWork,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -32,12 +33,14 @@ export function useNewTerminalPickerDisabled(tabId: string): {
 } {
   const surfaceKey = useTabSurfaceKey("new-terminal", tabId);
   const { resolvedHostId, readResolvedHostId } = useSurfaceHostPin(surfaceKey);
-  const noComputer = usePoolComputerUnavailable(resolvedHostId);
+  const { hosts, readHosts } = useHostOptions();
+  const noComputer =
+    usePoolComputerUnavailable(resolvedHostId) ||
+    hostForNewWork(hosts, resolvedHostId) === null;
   const stage = stageTakingTerminal(useStagedSandbox(surfaceKey));
   const catalogue =
     useSandboxCatalogue(noComputer && stage === null).data ?? null;
   const readCatalogue = useSandboxCatalogueReader();
-  const { hosts, readHosts } = useHostOptions();
   const blocked = (
     paths: {
       readonly noResolvedComputer: boolean;
@@ -73,14 +76,19 @@ export function useNewTerminalPickerDisabled(tabId: string): {
     ),
     readDisabled: () => {
       const hostId = readResolvedHostId();
-      if (!readPoolComputerUnavailable(hostId)) return false;
+      const current = readHosts();
+      if (
+        !readPoolComputerUnavailable(hostId) &&
+        hostForNewWork(current, hostId) !== null
+      )
+        return false;
       return blocked(
         {
           noResolvedComputer: true,
           hasStage: stageTakingTerminal(readStagedSandbox(surfaceKey)) !== null,
           canStageNew: hasStageableNewSandboxRow(readCatalogue()),
         },
-        readHosts(),
+        current,
       );
     },
   };

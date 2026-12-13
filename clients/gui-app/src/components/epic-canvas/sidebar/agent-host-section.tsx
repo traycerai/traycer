@@ -423,7 +423,6 @@ function HostIdlePolicy(props: {
   )?.suspendFidelity;
   const wake = fidelity === undefined ? null : wakeString(fidelity);
   if (props.sandbox.frozen || props.sandbox.state === "destroyed") return null;
-  // An agent's own sandbox is destroyed for idleness only while its clock runs.
   if (props.sandbox.burst && !sandboxIdleClockRuns(props.sandbox)) return null;
   return (
     <p className="text-muted-foreground">

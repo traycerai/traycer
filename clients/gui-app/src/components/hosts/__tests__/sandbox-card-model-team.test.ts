@@ -69,10 +69,14 @@ describe("sandboxPodRoomLine", () => {
 
 describe("sandboxCardShowsCostView", () => {
   it("hides the cost view on a team-owned card, pods included", () => {
-    expect(sandboxCardShowsCostView(true)).toBe(false);
+    expect(
+      sandboxCardShowsCostView({ teamOwned: true, ownerKind: "team" }),
+    ).toBe(false);
   });
 
   it("shows the cost view on a personal card", () => {
-    expect(sandboxCardShowsCostView(false)).toBe(true);
+    expect(
+      sandboxCardShowsCostView({ teamOwned: false, ownerKind: "user" }),
+    ).toBe(true);
   });
 });

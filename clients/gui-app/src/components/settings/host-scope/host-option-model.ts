@@ -538,13 +538,48 @@ export function burstPickerIdleLine(host: HostScopeOption): string | null {
   return idleLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES);
 }
 
+/** Compare the unrounded quote, including both ends of an elastic offer. */
+export function sameWakeRate(
+  shown: SandboxSummary,
+  current: SandboxSummary,
+): boolean {
+  const a = shown.priceMcPerHour;
+  const b = current.priceMcPerHour;
+  return (
+    shown.id === current.id &&
+    shown.environmentId === current.environmentId &&
+    a?.awakeMc === b?.awakeMc &&
+    a?.offer?.startAwakeMc === b?.offer?.startAwakeMc &&
+    a?.offer?.ceilingAwakeMc === b?.offer?.ceilingAwakeMc
+  );
+}
+
+export function samePickerQuote(
+  shown: HostScopeOption,
+  current: HostScopeOption,
+): boolean {
+  const summary = shown.sandbox?.summary;
+  const updated = current.sandbox?.summary;
+  if (!summary || !updated)
+    return shown.sandbox === null && current.sandbox === null;
+  return (
+    isSleepingSandboxPick(shown) === isSleepingSandboxPick(current) &&
+    hostOptionTeamOwner(shown)?.teamId ===
+      hostOptionTeamOwner(current)?.teamId &&
+    sameWakeRate(summary, updated) &&
+    sandboxPickerLine(shown, false) === sandboxPickerLine(current, false)
+  );
+}
+
 /** The composer already includes a payer tag and the creator's idle line. */
-export function burstPickerLine(
+export function sandboxPickerLine(
   host: HostScopeOption,
   composer: boolean,
 ): string | null {
   const summary = host.sandbox?.summary;
-  if (!summary?.burst) return null;
+  if (!summary || (!summary.burst && !isSleepingSandboxPick(host))) return null;
+  if (composer && !summary.burst && hostOptionTeamOwner(host) !== null)
+    return null;
   const price = summary.priceMcPerHour;
   const rate =
     price === null

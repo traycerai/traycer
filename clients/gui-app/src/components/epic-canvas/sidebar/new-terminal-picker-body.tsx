@@ -59,7 +59,14 @@ import {
   useStagedSandboxSend,
   type StagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import {
+  hostForNewWork,
+  isSleepingSandboxPick,
+} from "@/components/settings/host-scope/host-option-model";
+import {
+  useHostOptions,
+  type HostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 import { OPEN_TERMINAL } from "@/lib/sandboxes/sandbox-strings";
 import type { ConsequencesInput } from "@/lib/sandboxes/sandbox-stage-model";
 import {
@@ -100,17 +107,28 @@ function useNewTerminalPlacement(
   return { pin, defaultHostId };
 }
 
+/** The workspace list and its selected row may name different computers. */
+function terminalHostId(
+  hosts: HostOptions["hosts"],
+  id: string | null,
+): string | null {
+  const host = hostForNewWork(hosts, id);
+  return host !== null && !isSleepingSandboxPick(host) ? host.hostId : null;
+}
+
 export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
   const { autoFocusSearch, epicId, onLaunch, surfaceKey } = props;
   const [explicitRow, setExplicitRow] =
     useState<WorktreeBindingSelectorRowV12 | null>(null);
   const { pin, defaultHostId } = useNewTerminalPlacement(epicId, surfaceKey);
-  const retryDisabled = usePoolComputerUnavailable(pin.resolvedHostId);
-  const client = useSurfaceHostClient(pin.resolvedHostId);
+  const { hosts, readHosts } = useHostOptions();
+  const hostId = terminalHostId(hosts, pin.resolvedHostId);
+  const retryDisabled = usePoolComputerUnavailable(hostId);
+  const client = useSurfaceHostClient(hostId);
   const bindingsQuery = useTerminalWorkspaceBindingsForClient({
     client,
     epicId,
-    enabled: pin.resolvedHostId !== null,
+    enabled: hostId !== null,
   });
   // Host-proven-missing rows are hidden here (a deleted worktree can't host a
   // terminal); the explicit pick is exempt so a worktree deleted while this
@@ -118,12 +136,12 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
   const rows = useMemo(
     () =>
       withoutResolvedMissingRows(
-        bindingsQuery.data?.rows ?? [],
+        hostId === null ? [] : (bindingsQuery.data?.rows ?? []),
         explicitRow === null
           ? null
           : { hostId: explicitRow.hostId, runningDir: explicitRow.runningDir },
       ),
-    [bindingsQuery.data?.rows, explicitRow],
+    [bindingsQuery.data?.rows, explicitRow, hostId],
   );
   const hasUnverifiedRows = rows.some(
     (row) => !isBrowsable(row) && row.isGitResolvePending,
@@ -133,20 +151,25 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
     [explicitRow, rows],
   );
   const hasLoadedNoRows =
-    !bindingsQuery.isPending && !bindingsQuery.isError && rows.length === 0;
+    hostId !== null &&
+    !bindingsQuery.isPending &&
+    !bindingsQuery.isError &&
+    rows.length === 0;
   // The fallback cwd rides the bindings response. `null` means the host
   // predates folderless workspaces (bridged v1.0 response), so launch stays
   // disabled.
   const folderlessCwd = bindingsQuery.data?.folderlessCwd ?? null;
   const folderlessCwdFailed = hasLoadedNoRows && folderlessCwd === null;
   const launchTarget = useMemo(() => {
-    if (bindingsQuery.isError || bindingsQuery.isFetching) return null;
+    if (hostId === null || bindingsQuery.isError || bindingsQuery.isFetching)
+      return null;
     if (selectedRow !== null) {
+      if (terminalHostId(hosts, selectedRow.hostId) === null) return null;
       return { hostId: selectedRow.hostId, cwd: selectedRow.runningDir };
     }
     return resolveFolderlessTerminalTarget(
       hasLoadedNoRows,
-      pin.resolvedHostId,
+      hostId,
       folderlessCwd,
     );
   }, [
@@ -154,7 +177,8 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
     bindingsQuery.isFetching,
     folderlessCwd,
     hasLoadedNoRows,
-    pin.resolvedHostId,
+    hostId,
+    hosts,
     selectedRow,
   ]);
 
@@ -178,12 +202,26 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       epicId,
       surfaceKey,
       resolvedHostId: pin.resolvedHostId,
+      hosts,
       onLaunch: launchOnce,
     });
+  const canLaunch = useCallback(
+    (target: string) => {
+      const rows = readHosts();
+      return (
+        pin.readResolvedHostId() === hostId &&
+        terminalHostId(rows, hostId) !== null &&
+        terminalHostId(rows, target) !== null &&
+        !readPoolComputerUnavailable(target)
+      );
+    },
+    [hostId, pin, readHosts],
+  );
   const handleLaunch = useCallback(() => {
     if (stagedSend.intercept(null)) return;
-    if (launchTarget !== null) launchOnce(launchTarget);
-  }, [launchOnce, launchTarget, stagedSend]);
+    if (launchTarget !== null && canLaunch(launchTarget.hostId))
+      launchOnce(launchTarget);
+  }, [canLaunch, launchOnce, launchTarget, stagedSend]);
   usePrimaryActionShortcut(true, handleLaunch);
 
   let folderlessCwdStatus: ReactNode = null;
@@ -267,10 +305,13 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
             fallback={folderlessCwdStatus}
             disabled={retryDisabled}
             onRetry={() => {
-              if (readPoolComputerUnavailable(pin.resolvedHostId)) return;
-              if (showHostUpdateNeededForGesture(pin.resolvedHostId)) return;
-              if (pin.resolvedHostId !== null)
-                redialHostForRetry(pin.resolvedHostId);
+              if (
+                hostId === null ||
+                !canLaunch(hostId) ||
+                showHostUpdateNeededForGesture(hostId)
+              )
+                return;
+              redialHostForRetry(hostId);
               void bindingsQuery.refetch({ cancelRefetch: false });
             }}
           />
@@ -380,6 +421,7 @@ function useTerminalStagedLaunch(input: {
   readonly epicId: string;
   readonly surfaceKey: string;
   readonly resolvedHostId: string | null;
+  readonly hosts: HostOptions["hosts"];
   readonly onLaunch: (target: TerminalLaunchTarget) => void;
 }): {
   readonly staging: SandboxStaging | null;
@@ -389,7 +431,6 @@ function useTerminalStagedLaunch(input: {
   readonly chooseAnotherHostLabel: string;
 } {
   const { onLaunch, surfaceKey } = input;
-  const hostOptions = useHostOptions();
   const task = useSandboxStagingTask(input.epicId);
   // The picker's own action is the terminal: no `Open terminal instead`.
   const surface = useMemo(
@@ -399,7 +440,7 @@ function useTerminalStagedLaunch(input: {
   const staging = useSandboxStaging({
     surface,
     memoryHostId: input.resolvedHostId,
-    hosts: hostOptions.hosts,
+    hosts: input.hosts,
     forkOnNew: null,
   });
   // Opened from the line before the handoff, the terminal is the one this

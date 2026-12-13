@@ -27,7 +27,8 @@ import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   isHostOptionSelectable,
   isSleepingSandboxPick,
-  burstPickerLine,
+  sandboxPickerLine,
+  samePickerQuote,
   hostForNewWork,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
@@ -335,7 +336,7 @@ function useHostWorkspaceSubpageItems(
   });
   if (host === null) return [];
   if (sleeping) {
-    const cost = burstPickerLine(host, false);
+    const cost = sandboxPickerLine(host, false);
     return [
       {
         ...openerActionLeaf({
@@ -347,7 +348,7 @@ function useHostWorkspaceSubpageItems(
             if (
               current !== null &&
               isSleepingSandboxPick(current) &&
-              burstPickerLine(current, false) === cost
+              samePickerQuote(host, current)
             )
               wakeSandboxOnPick(current, "open-terminal");
           },
@@ -438,7 +439,7 @@ function useNewTerminalWorkspaceItems(
         keywords: [host.hostId, host.name, "host", "computer", "machine"],
         subpage: makeHostWorkspaceSubpage(host),
       });
-      const cost = burstPickerLine(host, false);
+      const cost = sandboxPickerLine(host, false);
       return cost === null ? item : { ...item, statusBadge: cost };
     }),
   ];

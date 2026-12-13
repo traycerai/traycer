@@ -160,13 +160,18 @@ export function SandboxSecretsPanel(props: {
 }): ReactNode {
   const { summary, state, frozen, teamOwned } = props.sandbox;
   if (summary === null) return <SandboxDetailsMissing state={state} />;
+  let configurationId: string | null = null;
+  if (teamOwned || props.sandbox.ownerKind === "team")
+    configurationId = summary.environmentId;
+  else if (props.sandbox.ownerKind === "user")
+    configurationId = PERSONAL_CONFIGURATION_ID;
   return (
     <SandboxSecretsSection
       summary={summary}
       state={state}
       frozen={frozen}
       hostState={props.hostState}
-      teamOwned={teamOwned}
+      configurationId={configurationId}
     />
   );
 }
@@ -177,8 +182,7 @@ export function SandboxHeaderCost(props: {
 }): ReactNode {
   const { summary, state, frozen, teamOwned, ownerKind } = props.sandbox;
   if (summary === null) return null;
-  return teamOwned ||
-    (summary.kind === "automation" && ownerKind !== "user") ? (
+  return !sandboxCardShowsCostView(props.sandbox) ? (
     <SandboxHeaderRate
       summary={summary}
       state={state}
@@ -453,9 +457,9 @@ function SandboxFacts(props: {
       <dt className="text-muted-foreground">Idle policy</dt>
       <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
         {sandboxIdleLine(summary, props.state)}
-        {/* What a suspend keeps: an Automations row is never suspended, and a
-            burst row is destroyed instead. */}
-        {keeps === null || summary.burst || summary.kind === "automation"
+        {keeps === null ||
+        props.state === "failed" ||
+        summary.kind === "automation"
           ? null
           : ` · ${keeps}`}
       </dd>
@@ -641,7 +645,7 @@ export function SandboxCostsPanel(props: {
         teamOwned={teamOwned}
         ownerKind={props.sandbox.ownerKind}
       />
-      {sandboxCardShowsCostView(teamOwned) ? (
+      {sandboxCardShowsCostView(props.sandbox) ? (
         <SandboxCostLedger sandboxId={summary.id} frozen={frozen} />
       ) : null}
     </div>
@@ -794,9 +798,9 @@ function SandboxSecretsSection(props: {
   readonly state: HostSandboxState | null;
   readonly frozen: boolean;
   readonly hostState: HostHealthState;
-  readonly teamOwned: boolean;
+  readonly configurationId: string | null;
 }): ReactNode {
-  const { summary } = props;
+  const { summary, configurationId } = props;
   const grants = useSandboxGrants(summary.environmentId, summary.hostId);
   const routes = sandboxHostVouches(props.hostState) ? summary.routes : null;
   const readiness = sandboxSecretsReadiness(
@@ -807,9 +811,6 @@ function SandboxSecretsSection(props: {
   );
   const grantsSummary = grants.data ?? null;
   if (summary.phase === null && grantsSummary === null) return null;
-  const configurationId = props.teamOwned
-    ? summary.environmentId
-    : PERSONAL_CONFIGURATION_ID;
   return (
     <>
       <section

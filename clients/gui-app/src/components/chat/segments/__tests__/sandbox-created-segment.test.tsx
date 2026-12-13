@@ -1583,7 +1583,7 @@ describe("the sandbox card of a create call", () => {
 
     const shape = ["Linux", "2 vCPU", "4 GB"];
     expect(states.map((state) => tagsOf(`sbx-${state}`))).toEqual([
-      [...shape, "Destroys itself after 12 idle min"],
+      [...shape, "Suspends after 12 idle min"],
       shape,
       shape,
       [...shape, "Destroys itself after 12 idle min"],
@@ -1600,12 +1600,12 @@ describe("the sandbox card of a create call", () => {
       idleTags: ["Suspends after 12 idle min"],
     },
     {
-      source: "a burst sandbox's own period, as a self-destroy",
+      source: "a live task sandbox's own suspend period",
       sandboxId: "sbx-idle-burst",
       idleMinutes: 12,
       burst: true,
       savedDefault: null,
-      idleTags: ["Destroys itself after 12 idle min"],
+      idleTags: ["Suspends after 12 idle min"],
     },
     {
       source: "the built-in default when the created row has no idle period",

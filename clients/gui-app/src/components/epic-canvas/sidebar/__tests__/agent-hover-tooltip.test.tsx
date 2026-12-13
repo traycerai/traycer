@@ -770,7 +770,9 @@ describe("AgentHoverTooltip host section", () => {
       expect(section.textContent).toContain(hostSandboxStateWord(state));
       expect(
         within(section).queryByText(
-          burst ? /destroys itself after 30 idle/i : /Suspends after 30 idle/,
+          state === "failed"
+            ? /Destroys itself after 30 idle/
+            : /Suspends after 30 idle/,
         ) !== null,
       ).toBe(says);
     },

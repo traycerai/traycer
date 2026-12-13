@@ -317,7 +317,7 @@ describe("sandboxDetailsEntry", () => {
     expect(JSON.stringify(entry.export())).not.toContain("Planner");
   });
 
-  it("gives an agent's sandbox no Resting row beside its self-destroying Idle row", () => {
+  it("gives an agent's sandbox a suspension rule without assuming a resting deadline", () => {
     const entry = sandboxDetailsEntry({
       summary: sandboxSummaryFixture({
         burst: true,
@@ -329,7 +329,7 @@ describe("sandboxDetailsEntry", () => {
       personal: false,
       now: NOW,
     });
-    expect(entry.export().status.Idle).toMatch(/destroys itself/);
+    expect(entry.export().status.Idle).toMatch(/Suspends after/);
     expect(entry.export().status.Resting).toBeUndefined();
   });
 

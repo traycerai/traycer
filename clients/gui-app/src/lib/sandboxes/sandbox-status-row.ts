@@ -14,11 +14,7 @@ import {
   sandboxRowActions,
   type SandboxRowAction,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import {
-  burstIdleShortLine,
-  idleLine,
-  sandboxOsLabel,
-} from "@/lib/sandboxes/sandbox-strings";
+import { agentIdleLine, sandboxOsLabel } from "@/lib/sandboxes/sandbox-strings";
 import { taskSandboxEndCause } from "@/lib/sandboxes/task-sandbox-end";
 
 /**
@@ -203,8 +199,7 @@ export function sandboxIdleClockRuns(
 }
 
 /**
- * What the sandbox does when idle, as a tag, while its idle clock runs: an
- * agent's own sandbox destroys itself where a kept one suspends.
+ * What the sandbox does when idle, as a tag, while its idle clock runs.
  * `idleMinutes` is the period in effect, the row's own or else its
  * configuration's default; `null` (neither is known) says nothing, since a
  * period the app made up could be wrong.
@@ -219,9 +214,7 @@ export function sandboxIdleTag(
     !sandboxIdleClockRuns(summary)
   )
     return null;
-  return summary.burst
-    ? sentenceCase(burstIdleShortLine(idleMinutes))
-    : idleLine(idleMinutes);
+  return agentIdleLine(summary.burst, summary.state, idleMinutes);
 }
 
 function sentenceCase(line: string): string {

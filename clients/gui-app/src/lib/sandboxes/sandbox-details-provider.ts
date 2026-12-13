@@ -35,6 +35,7 @@ import {
   sandboxSupportReferenceLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  agentIdleLine,
   KEPT_UNTIL_YOU_DESTROY_IT,
   SANDBOX_LIST_FAILED,
   formatSandboxCost,
@@ -128,9 +129,7 @@ function starter(input: SandboxDetailsInput): string | null {
 }
 
 /**
- * Idle, then Resting; an agent's sandbox never rests, it destroys itself,
- * and Automations never rests either: it is released, its files kept.
- *
+ * Only rows with a known resting policy can promise a retention period.
  * A withdrawn row gets no Resting row: how long it is kept is decided by its
  * own `destroyAt` where one is set and by the announced date otherwise, never
  * by its resting policy, so a resting promise here would contradict it either
@@ -145,7 +144,12 @@ function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
     ];
   }
   if (summary.burst) {
-    return [{ label: "Idle", value: `destroys itself after ${idle} idle min` }];
+    return [
+      {
+        label: "Idle",
+        value: agentIdleLine(summary.burst, summary.state, idle),
+      },
+    ];
   }
   const idleRow = { label: "Idle", value: `suspends after ${idle} idle min` };
   if (sandboxRetentionIsWithdrawn(summary)) return [idleRow];

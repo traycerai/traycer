@@ -1,3 +1,4 @@
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
@@ -196,6 +197,12 @@ describe("<NewTerminalPicker /> double-launch guard", () => {
   beforeEach(() => {
     cleanup();
     resetCanvas();
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: ["host-1"],
+    });
   });
 
   it("opens a single terminal when Launch fires twice after row selection", () => {

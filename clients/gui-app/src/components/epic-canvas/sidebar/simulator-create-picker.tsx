@@ -32,7 +32,7 @@ import {
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { SimulatorAgentBadge } from "@/components/simulator-tile/simulator-agent-badge";
 import {
-  burstPickerLine,
+  sandboxPickerLine,
   hostForNewWork,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
@@ -283,7 +283,7 @@ function SimulatorHostDevices(props: {
 }) {
   const { epicId, tabId, onPicked, host, query } = props;
   const { hostId, name: hostName } = host;
-  const cost = burstPickerLine(host, false);
+  const cost = sandboxPickerLine(host, false);
   const client = useHostClientForHostId(hostId);
   const canDispatch = (): boolean => {
     const current = hostForNewWork(props.readHosts(), hostId);

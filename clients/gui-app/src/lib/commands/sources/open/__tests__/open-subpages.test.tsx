@@ -1031,6 +1031,63 @@ const LOST_ELIGIBILITY = [
   ["an Automations summary", sandboxSummaryFixture({ kind: "automation" })],
 ] as const;
 
+/** An ordinary sandbox asleep on a team's or the person's credits, wakeable only by a pick. */
+function sleepingBox(
+  summary: SandboxSummary,
+  ownerKind: "user" | "team",
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId: "sleeping-host",
+    name: "Sleeping box",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    kind: "sandbox",
+    sandbox: {
+      state: "suspended",
+      frozen: false,
+      summary,
+      ownerKind,
+      teamOwned: ownerKind === "team",
+      environmentTeam:
+        ownerKind === "team"
+          ? { teamId: "team-a", teamName: "Alpha" }
+          : undefined,
+    },
+  });
+}
+
+const SLEEPING_SUMMARY = sandboxSummaryFixture({
+  hostId: "sleeping-host",
+  state: "suspended",
+});
+/** What changes between listing a sleeping row and pressing it. */
+const STALE_WAKE = [
+  [
+    "its price",
+    sandboxSummaryFixture({
+      hostId: "sleeping-host",
+      state: "suspended",
+      priceMcPerHour: { awakeMc: 240, suspendedMc: 4, stoppedMc: 2 },
+    }),
+    "user",
+  ],
+  ["its payer", SLEEPING_SUMMARY, "team"],
+  [
+    "its offer",
+    {
+      ...SLEEPING_SUMMARY,
+      priceMcPerHour: {
+        awakeMc: 120,
+        suspendedMc: 4,
+        stoppedMc: 2,
+        offer: { startAwakeMc: 120, ceilingAwakeMc: 1440 },
+      },
+    },
+    "user",
+  ],
+] as const;
+
 function runById(items: ReadonlyArray<CommandItem>, id: string): void {
   const item = items.find((entry) => entry.id === id);
   if (item === undefined) throw new Error(`no opener item ${id}`);
@@ -2357,6 +2414,72 @@ describe("Browser opener sub-page", () => {
     ).toBe("Selected · Suspended · Out of credits");
   });
 
+  it.each(STALE_WAKE)(
+    "shows a sleeping sandbox's payer and hourly rate before Wake, and denies the wake when %s changed since it was listed",
+    (_change, changed, changedOwner) => {
+      extraHostsMock.directory = [
+        {
+          hostId: "sleeping-host",
+          label: "Sleeping box",
+          kind: "remote",
+          websocketUrl: null,
+          version: null,
+          transportDialability: "dialable",
+        },
+      ];
+      extraHostsMock.options = [sleepingBox(SLEEPING_SUMMARY, "user")];
+      const newTerminal = renderItems(useTerminalsOpenerItems)[0];
+      if (newTerminal.subpage === null) {
+        throw new Error("expected terminal workspace subpage");
+      }
+      const hostPage = renderItems(newTerminal.subpage.useItems).find(
+        (item) => item.subpage?.title === "Create terminal on Sleeping box",
+      );
+      if (hostPage?.subpage === null || hostPage?.subpage === undefined) {
+        throw new Error("expected the sleeping host's page");
+      }
+      const pageItems = renderItems(hostPage.subpage.useItems);
+      const wake = pageItems.find((item) => item.label === "Wake Sleeping box");
+      for (const badge of [hostPage.statusBadge, wake?.statusBadge]) {
+        expect(badge).toContain("Personal");
+        expect(badge).toContain("$0.12 an hour while awake");
+      }
+
+      extraHostsMock.options = [sleepingBox(changed, changedOwner)];
+      runById(pageItems, wake?.id ?? "missing");
+
+      expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(LOST_ELIGIBILITY)(
+    "lists no workspace and opens nothing on a pinned terminal host that turns into %s, even from a stale click",
+    (_name, summary) => {
+      terminalPinSelectionMock.current = "terminal-host";
+      extraHostsMock.options = [
+        sandboxRowWith("terminal-host", BURST_SUMMARY("terminal-host")),
+      ];
+      const newTerminal = renderItems(useTerminalsOpenerItems)[0];
+      if (newTerminal.subpage === null) {
+        throw new Error("expected terminal workspace subpage");
+      }
+      const listed = renderItems(newTerminal.subpage.useItems);
+      const workspace = listed.find(
+        (item) => item.label === "/remote/feature-worktree",
+      );
+      expect(workspace).toBeDefined();
+
+      extraHostsMock.options = [sandboxRowWith("terminal-host", summary)];
+      const relisted = renderItems(newTerminal.subpage.useItems);
+      runById(listed, workspace?.id ?? "missing");
+
+      expect(
+        relisted.some((item) => item.label === "/remote/feature-worktree"),
+      ).toBe(false);
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows a burst sandbox's payer, rate and idle suspension before it is picked, from the merged awake status", () => {
     extraHostsMock.options = [
       hostScopeOptionFixture({
@@ -2560,6 +2683,25 @@ describe("Browser opener sub-page", () => {
     });
   });
 
+  it.each(STALE_WAKE)(
+    "shows a sleeping sandbox's payer and hourly rate before it is picked, and denies the pick when %s changed since it was listed",
+    (_change, changed, changedOwner) => {
+      extraHostsMock.options = [sleepingBox(SLEEPING_SUMMARY, "user")];
+      const subpage = renderBrowserItems([])[0].subpage;
+      if (subpage === null) throw new Error("Expected browser host subpage");
+      const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
+      const sleeping = hostItems.find((item) => item.label === "Sleeping box");
+      expect(sleeping?.statusBadge).toContain("Personal");
+      expect(sleeping?.statusBadge).toContain("$0.12 an hour while awake");
+
+      extraHostsMock.options = [sleepingBox(changed, changedOwner)];
+      runById(hostItems, sleeping?.id ?? "missing");
+
+      expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+      expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(LOST_ELIGIBILITY)(
     "gates New browser and a pasted URL at dispatch when the pinned host turns into %s, leaving the pin and rows alone",
     (_name, summary) => {
@@ -2569,7 +2711,15 @@ describe("Browser opener sub-page", () => {
         sandboxRowWith("burst-host", BURST_SUMMARY("burst-host")),
       ];
       const items = renderBrowserItemsWithQuery(
-        [],
+        [
+          sessionInfo({
+            sessionId: "session-open",
+            hostId: "burst-host",
+            lastActivityAt: 1,
+            runtime: { kind: "electron", revision: 0 },
+            tabs: [tabInfo({ tabId: "tab-open", url: "https://example.com/" })],
+          }),
+        ],
         "https://example.com/stale",
       );
       extraHostsMock.options = [sandboxRowWith("burst-host", summary)];
@@ -2579,6 +2729,12 @@ describe("Browser opener sub-page", () => {
 
       expect(spies.openBrowserTab).not.toHaveBeenCalled();
       expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+      // A tab that is already open is only re-shown, so it stays available.
+      runById(items, "open:browser:browser-session:session-open:tab-open");
+      expect(lastTileOpen().ref).toMatchObject({
+        type: "browser-session",
+        sessionId: "session-open",
+      });
     },
   );
 

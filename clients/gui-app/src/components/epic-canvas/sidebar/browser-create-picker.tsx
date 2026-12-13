@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
-  burstPickerLine,
+  sandboxPickerLine,
   hostForNewWork,
   pickableHostOptions,
   sandboxPayerUnknown,
@@ -277,7 +277,7 @@ export function BrowserCreatePicker(props: {
       >
         <DropdownMenuLabel>New browser on</DropdownMenuLabel>
         {ordered.map((host) => {
-          const cost = burstPickerLine(host, false);
+          const cost = sandboxPickerLine(host, false);
           const offline = isBrowserDeviceOffline(host);
           const unknown =
             host.health.state === "unknown" ||

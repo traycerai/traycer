@@ -55,6 +55,13 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
+import { readCurrentHosts } from "@/lib/host/read-current-hosts";
+import {
+  hostForNewWork,
+  hostOptionTeamOwner,
+  sameWakeRate,
+  sandboxPayerUnknown,
+} from "@/components/settings/host-scope/host-option-model";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
@@ -128,12 +135,45 @@ export type StagedSandboxRunner = (
  */
 export function useStagedSandboxRunner(): StagedSandboxRunner {
   const deps = useStagedSandboxRunDeps();
+  const listed = useSandboxList().data;
   return useCallback(
     (surfaceKey, fresh, request) => {
       if (deps === null) return;
-      void runStagedSandbox(surfaceKey, fresh, request, deps);
+      const target = readStagedSandbox(surfaceKey)?.target;
+      if (target?.kind !== "existing") {
+        void runStagedSandbox(surfaceKey, fresh, request, deps);
+        return;
+      }
+      // The stage can outlive both the picker and its quote. Check at the
+      // actual wake, after any asynchronous preparation of the run.
+      const shown = listed?.sandboxes.find(
+        (row) => row.id === target.sandboxId,
+      );
+      void runStagedSandbox(surfaceKey, fresh, request, {
+        ...deps,
+        wake: (hostId, gesture) => {
+          const host = hostForNewWork(readCurrentHosts(), hostId);
+          const current = host?.sandbox?.summary;
+          const payer =
+            target.configuration.kind === "team"
+              ? target.configuration.teamId
+              : undefined;
+          if (
+            host === null ||
+            hostId !== target.hostId ||
+            !shown ||
+            shown.hostId !== hostId ||
+            !current ||
+            sandboxPayerUnknown(host) ||
+            hostOptionTeamOwner(host)?.teamId !== payer ||
+            !sameWakeRate(shown, current)
+          )
+            return Promise.resolve(false);
+          return deps.wake(hostId, gesture);
+        },
+      });
     },
-    [deps],
+    [deps, listed],
   );
 }
 

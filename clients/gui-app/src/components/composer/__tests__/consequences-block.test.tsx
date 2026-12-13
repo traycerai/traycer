@@ -399,7 +399,7 @@ describe("<ConsequencesBlock />", () => {
   it("names the team's credits before a task wakes a team sandbox", () => {
     renderWithQueryClient(block(input({ wakingName: "e2e-sbx-t1" })));
     expect(screen.getByTestId("consequences-price").textContent).toBe(
-      "Waking e2e-sbx-t1 uses Acme's credits.",
+      "Waking e2e-sbx-t1 uses Acme's credits. $0.12 an hour while awake.",
     );
   });
 

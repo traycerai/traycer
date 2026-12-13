@@ -35,10 +35,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-status";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
+import { readHostRows } from "@/lib/host/read-current-hosts";
 
 /** The cadence relative-time labels in the host pickers refresh at. */
 const HOST_OPTION_LABEL_TICK_MS = 60_000;
@@ -186,16 +183,9 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
   }
 }
 
-/** Only the current viewer's cached directory can name a legacy team's payer. */
 function useCachedEnvironments() {
   const list = useEnvironmentListQuery(false);
-  const viewerId = useAuthStore(
-    (state) => state.contextMetadata?.userId ?? null,
-  );
-  return {
-    viewerId,
-    environments: list.isError ? undefined : list.data?.environments,
-  };
+  return list.isError ? undefined : list.data?.environments;
 }
 
 export function useHostOptions(): HostOptions {
@@ -329,7 +319,7 @@ export function useHostOptions(): HostOptions {
   // A failed refetch keeps the last confirmed sandbox kinds.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
-  const { viewerId, environments } = useCachedEnvironments();
+  const environments = useCachedEnvironments();
 
   const hosts = useMemo(
     () =>
@@ -394,42 +384,20 @@ export function useHostOptions(): HostOptions {
     hosts,
     readHosts: () => {
       if (binding === null) return [];
-      const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-      const { attached, effectiveHostId, leases } =
-        useSelectionAuthorityStore.getState();
-      const directory = binding.directory.snapshot();
-      const registry = queryClient.getQueryData<typeof registryQuery.data>(
-        authQueryKeys.registeredHosts(binding.auth, userId),
-      );
-      const sandboxes = queryClient.getQueryData<typeof sandboxListQuery.data>(
-        sandboxQueryKeys.list(binding.auth, userId),
-      );
       const installed =
         management === null
           ? undefined
           : queryClient.getQueryData<HostInstalledRecord | null>(
               runnerQueryKeys.hostInstalledRecord(management),
             );
-      return buildHostScopeOptions({
-        directory,
-        registry: registry?.hosts ?? [],
-        localHostId:
-          directory.find((entry) => entry.kind === "local")?.hostId ??
-          binding.directory.getLocalEntry()?.hostId ??
-          null,
-        activeHostId: effectiveHostId,
+      return readHostRows(queryClient, binding, {
         localService: deriveStatus(
           readLocalHostSnapshot(runnerHost),
           installed,
         ),
         localPlatform,
-        hasLiveSession: hasReadyRemoteSession,
-        leases,
-        authorityAttached: attached,
         localHostSettingUp,
         localHostTerminalRunNote,
-        sandboxes: sandboxes?.sandboxes ?? null,
-        environments: userId === viewerId ? environments : undefined,
         nowMs,
       });
     },

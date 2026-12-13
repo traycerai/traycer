@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import {
-  burstPickerLine,
+  sandboxPickerLine,
   hostOptionKindLabel,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
@@ -139,7 +139,7 @@ export function HostOptionRow(props: {
       </span>
     </span>
   );
-  const line = burstPickerLine(host, props.composer === true);
+  const line = sandboxPickerLine(host, props.composer === true);
   if (line === null) return row;
   return (
     <span className="flex min-w-0 flex-1 flex-col gap-0.5">

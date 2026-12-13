@@ -6,6 +6,7 @@
  *
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type {
   SandboxGrowth,
   SandboxLifecycleVerb,
@@ -825,24 +826,25 @@ export function agentSandboxCreatedByLine(agent: string): string {
   return `${AGENT_SANDBOX} · created by ${agent}`;
 }
 
-/** `destroys itself after 10 idle minutes · files on it are lost then`. */
-export function burstIdleLine(idleMinutes: number): string {
-  return `destroys itself after ${idleMinutes} idle minutes · files on it are lost then`;
-}
-
-/** The shorter picker form: `destroys itself after 10 idle min`. */
-export function burstIdleShortLine(idleMinutes: number): string {
-  return `destroys itself after ${idleMinutes} idle min`;
+/** Only an agent sandbox that failed provisioning is destroyed on its idle timer. */
+export function agentIdleLine(
+  burst: boolean,
+  state: HostSandboxState | null,
+  idleMinutes: number,
+): string {
+  return burst && state === "failed"
+    ? `Destroys itself after ${idleMinutes} idle min`
+    : idleLine(idleMinutes);
 }
 
 export const FILES_NOT_RECOVERABLE =
   "Files on this sandbox cannot be recovered; published conversations stay readable.";
 
 /** Keep's preview before it acts. */
-const KEEP_STOPS_DELETING = "Stops deleting itself when idle.";
+const KEEP_SETTINGS = "Uses the sandbox defaults.";
 
 export function keepPreviewLine(restingDays: number, date: string): string {
-  return `${KEEP_STOPS_DELETING} Destroyed after ${restingDays} days instead, on ${date} if it's suspended or stopped from now on.`;
+  return `${KEEP_SETTINGS} Destroyed after ${restingDays} days, on ${date} if it's suspended or stopped from now on.`;
 }
 
 /**
@@ -851,7 +853,7 @@ export function keepPreviewLine(restingDays: number, date: string): string {
  * naming a destroy the resting pass will not perform. The payer is stated
  * separately by the dialog from the current wake.
  */
-export const KEEP_PREVIEW_WITHDRAWN = KEEP_STOPS_DELETING;
+export const KEEP_PREVIEW_WITHDRAWN = KEEP_SETTINGS;
 
 export function alreadyDestroyedLine(name: string): string {
   return `${name} was already destroyed`;

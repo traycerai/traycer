@@ -38,6 +38,24 @@ const METHOD = "environment.list";
 // Stable params identity so the key stays referentially constant across renders.
 const EMPTY_PARAMS = {};
 
+export function environmentListKey(
+  viewerId: string,
+  teams: readonly { readonly teamId: string; readonly slug: string }[],
+) {
+  const teamsRead = [...teams]
+    .sort((a, b) => compareAscending(a.teamId, b.teamId))
+    .map((team) => [team.teamId, team.slug]);
+  return [
+    ...hostQueryKeys.method<HostRpcRegistry, typeof METHOD>(
+      ENVIRONMENT_CLOUD_QUERY_SCOPE,
+      METHOD,
+      EMPTY_PARAMS,
+    ),
+    viewerId,
+    teamsRead,
+  ];
+}
+
 /**
  * Every environment the signed-in person belongs to (the personal one first,
  * then one per team), read by the app itself with no computer in the path:
@@ -66,25 +84,13 @@ export function useEnvironmentListQuery(
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  // A new or changed set of teams reads again; the same set written again does not.
-  const teamsRead = [...teams]
-    .sort((a, b) => compareAscending(a.teamId, b.teamId))
-    .map((team) => [team.teamId, team.slug]);
   return useQuery<EnvironmentListResponseV11, HostRpcError>(
     // `auth` and `cloud` are the session of the viewer the key already names;
     // adding them would refetch on their identity alone. The teams are in the
     // key as `teamsRead`.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<EnvironmentListResponseV11, HostRpcError>({
-      queryKey: [
-        ...hostQueryKeys.method<HostRpcRegistry, typeof METHOD>(
-          ENVIRONMENT_CLOUD_QUERY_SCOPE,
-          METHOD,
-          EMPTY_PARAMS,
-        ),
-        viewerId,
-        teamsRead,
-      ],
+      queryKey: environmentListKey(viewerId, teams),
       meta: {
         ...stampHostRpcMethod(undefined, METHOD),
         ...signInReadMeta(viewerId, null),

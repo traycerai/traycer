@@ -2315,10 +2315,12 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
     );
   });
 
-  it("names the team on a team sandbox's price", () => {
-    expect(
-      stagedPrice(pricedHost("team-box", "suspended", teamOwnedItem())),
-    ).toBe("Waking team-box uses acme's credits.");
+  it("names the team and the hourly rate on a team sandbox's wake", () => {
+    const line = stagedPrice(
+      pricedHost("team-box", "suspended", teamOwnedItem()),
+    );
+    expect(line).toContain("$0.21 an hour while awake");
+    expect(line).toContain("acme's credits");
   });
 
   it.each([

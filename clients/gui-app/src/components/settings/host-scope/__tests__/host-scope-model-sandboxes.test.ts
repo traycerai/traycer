@@ -8,7 +8,8 @@ import {
 } from "@/components/settings/host-scope/host-scope-model";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
-  burstPickerLine,
+  sandboxPickerLine,
+  hostForNewWork,
   groupHostOptions,
   hostOptionCanActivate,
   hostOptionKindLabel,
@@ -143,11 +144,46 @@ describe("buildHostScopeOptions sandbox facts", () => {
     }).find((option) => option.hostId === "sbx-host");
     if (row === undefined) throw new Error("the sandbox's row was not built");
 
-    const line = burstPickerLine(row, false) ?? "";
+    const line = sandboxPickerLine(row, false) ?? "";
     expect(line).toContain("Acme");
     expect(line).not.toContain("Personal");
+    expect(row.sandbox?.teamOwned).toBe(true);
     expect(hostOptionCanActivate(row)).toBe(false);
   });
+
+  it.each([
+    ["no frozen flag", {}],
+    ["a stale false frozen flag", { sandboxFrozen: false }],
+  ] as const)(
+    "blocks new work on an awake registry row with %s when the control plane's summary says frozen",
+    (_name, flag) => {
+      const row = build({
+        registry: [
+          item({
+            hostId: "sbx-host",
+            kind: "sandbox",
+            sandboxState: "awake",
+            ...flag,
+          }),
+        ],
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_1",
+            hostId: "sbx-host",
+            frozen: true,
+          }),
+        ],
+      }).get("sbx-host");
+      if (row === undefined) throw new Error("the sandbox's row was not built");
+
+      expect(row.sandbox?.frozen).toBe(true);
+      expect(
+        isHostOptionSelectable(row, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),
+      ).toBe(false);
+      expect(hostForNewWork([row], "sbx-host")).toBeNull();
+      expect(hostOptionCanActivate(row)).toBe(false);
+    },
+  );
 
   it.each([
     ["stopping", "stopped"],
@@ -383,7 +419,7 @@ describe("sandbox grouping predicates", () => {
           teamOwned: false,
         },
       });
-      const line = burstPickerLine(row, false) ?? "";
+      const line = sandboxPickerLine(row, false) ?? "";
 
       expect(line).toContain("$0.12 an hour while awake");
       expect(line.includes("Suspends after 30 idle min")).toBe(suspends);

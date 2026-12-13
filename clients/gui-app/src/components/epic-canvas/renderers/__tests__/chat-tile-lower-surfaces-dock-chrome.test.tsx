@@ -1718,7 +1718,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
 
     expect(
       (await screen.findByTestId("sandbox-status-row-details")).textContent,
-    ).toBe("Linux · 2 vCPU · 4 GB · Destroys itself after 45 idle min");
+    ).toBe("Linux · 2 vCPU · 4 GB · Suspends after 45 idle min");
   });
 
   it("gives the composer its own top padding while the member is Hidden", async () => {

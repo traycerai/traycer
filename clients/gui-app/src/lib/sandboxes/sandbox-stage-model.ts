@@ -7,6 +7,7 @@ import {
 import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
 import type { StagePrice } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import {
+  awakeHourlyRate,
   notEnoughCreditsLine,
   teamCreditsShortLine,
   teamPossessive,
@@ -117,7 +118,7 @@ export interface ConsequencesInput {
   /** Ongoing billing stays visible even when the balance needs replenishing. */
   readonly billingStarted: boolean;
   readonly shortfallMc?: number | null;
-  /** A team sandbox this action wakes, before the viewer takes over payment. */
+  /** The owning team pays for every wake of its sandbox. */
   readonly wakingName?: string | null;
   readonly audience: StageAudience;
   /**
@@ -158,7 +159,11 @@ export function priceClause(input: ConsequencesInput): ConsequenceClause {
   if (input.wakingName && copy.kind === "team") {
     return {
       kind: "price",
-      text: `Waking ${input.wakingName} uses ${teamPossessive(copy.teamName)} credits.`,
+      text:
+        `Waking ${input.wakingName} uses ${teamPossessive(copy.teamName)} credits.` +
+        (input.price === null
+          ? ""
+          : ` ${awakeHourlyRate(input.price.awakeMcPerHour, input.price.offer)} while awake.`),
     };
   }
   if (input.price === null) {

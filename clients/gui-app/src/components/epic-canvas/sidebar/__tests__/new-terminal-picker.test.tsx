@@ -1,3 +1,4 @@
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   hasActiveTestSelectionAuthority,
@@ -271,6 +272,7 @@ function offeredHostOptions(): readonly HostScopeOption[] {
   return (
     hostOptionsInputs.hosts ?? [
       hostScopeOptionFixture({ hostId: "host-1", name: "MacBook" }),
+      hostScopeOptionFixture({ hostId: "host-2", name: "Workstation" }),
     ]
   );
 }
@@ -419,6 +421,19 @@ function renderWithClient(ui: ReactElement): RenderResult {
 }
 
 function openPicker(): string {
+  if (!hasActiveTestSelectionAuthority())
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+        {
+          hostId: SANDBOX_HOST,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: ["host-1", SANDBOX_HOST],
+    });
   const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
   renderWithClient(
     <TooltipProvider>
@@ -686,6 +701,53 @@ describe("<NewTerminalPicker />", () => {
     expect(launched.map((tile) => tile.hostId)).toEqual(["host-1"]);
   });
 
+  it.each([
+    ["a lost summary", null],
+    [
+      "an Automations summary",
+      sandboxSummaryFixture({ hostId: "host-1", kind: "automation" }),
+    ],
+  ] as const)(
+    "launches nothing on the resolved pinned sandbox once its row turns into %s before the press",
+    (_name, summary) => {
+      const pinned = (current: SandboxSummary | null) =>
+        hostScopeOptionFixture({
+          hostId: "host-1",
+          name: "Task box",
+          isLocalMachine: false,
+          kind: "sandbox",
+          sandbox: {
+            state: "awake",
+            frozen: false,
+            summary: current,
+            ownerKind: "user",
+            teamOwned: false,
+          },
+        });
+      hostOptionsInputs.hosts = [
+        pinned(sandboxSummaryFixture({ hostId: "host-1", burst: true })),
+      ];
+      const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(tabSurfaceKey("new-terminal", tabId), "host-1");
+      renderWithClient(
+        <TooltipProvider>
+          <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+        </TooltipProvider>,
+      );
+      fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+
+      // The body already rendered; the press rereads the host rows.
+      hostOptionsInputs.hosts = [pinned(summary)];
+      fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+
+      expect(
+        tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+      ).toEqual([]);
+    },
+  );
+
   it("wakes an offered stopped sandbox from the desktop picker and launches after it is ready", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
@@ -727,6 +789,23 @@ describe("<NewTerminalPicker />", () => {
         tabSurfaceKey("new-terminal", tabId)
       ],
     ).toBe(SANDBOX_HOST);
+    hostOptionsInputs.hosts = [
+      hostScopeOptionFixture({ hostId: "host-1", name: "MacBook" }),
+      {
+        ...stopped,
+        connectable: true,
+        sandbox: {
+          state: "awake",
+          frozen: false,
+          ownerKind: "user",
+          teamOwned: false,
+          summary: sandboxSummaryFixture({
+            hostId: SANDBOX_HOST,
+            state: "awake",
+          }),
+        },
+      },
+    ];
     act(() => {
       authority.connectComputer(SANDBOX_HOST);
     });

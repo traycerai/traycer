@@ -26,7 +26,7 @@ import {
   teamPossessive,
   KEPT_UNTIL_YOU_DESTROY_IT,
   LESS_THAN_A_CENT_SO_FAR,
-  burstIdleLine,
+  agentIdleLine,
   configurationLabel,
   formatSandboxCost,
   formatSandboxDollars,
@@ -687,27 +687,11 @@ export function sandboxRetentionIsWithdrawn(summary: SandboxSummary): boolean {
   return summary.withdrawalEndsAt !== null;
 }
 
-/**
- * What this row does when it goes idle, and what decides how long it is then
- * kept: `destroys itself after 10 idle minutes · files on it are lost then`
- * for a burst row, `Suspends after 10 idle min · destroyed after 7 days suspended or stopped` for an ordinary one, and the idle clause alone for a withdrawn row,
- * where that is decided by its own `destroyAt` if it has one and by the
- * announced date otherwise, never by its resting policy.
- *
- * The three readings are one decision about one row, so they are made here
- * rather than at each surface that draws them. What makes that worth
- * centralising is how easily a withdrawn row takes the wrong one: the resting
- * clause would promise a deadline the withdrawal holds, and a withdrawn
- * NON-burst row routed through the burst sentence would promise its files are
- * lost at an idle timeout it does not have.
- *
- * A burst row keeps its burst sentence once withdrawn, which is why `burst`
- * is answered before the withdrawal below. The burst idle destroy is its own
- * policy and is outside the resting hold, so that sentence stays true.
- */
+/** A withdrawn row has its own deadline. Do not infer retention for legacy task sandboxes. */
 export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
   const idleMinutes = idleMinutesOf(summary);
-  if (summary.burst) return burstIdleLine(idleMinutes);
+  if (summary.burst)
+    return agentIdleLine(summary.burst, summary.state, idleMinutes);
   if (sandboxRetentionIsWithdrawn(summary)) return idleLine(idleMinutes);
   return idleAndRestingLine(idleMinutes, summary.destroyAfterRestingMinutes);
 }
@@ -810,17 +794,10 @@ function awakeClockLine(input: SandboxClockInput): string {
     awakeMs === null
       ? null
       : `${hostSandboxStateWord("awake")} ${formatSandboxDuration(awakeMs)} today`;
-  if (summary.burst) {
-    return joinParts(
-      awake,
-      today,
-      `destroys itself after ${idleMinutesOf(summary)} idle min · files on it are lost then`,
-    );
-  }
   return joinParts(
     awake,
     today,
-    `suspends after ${idleMinutesOf(summary)} idle min`,
+    idleLine(idleMinutesOf(summary)).toLowerCase(),
     input.wakeString,
   );
 }

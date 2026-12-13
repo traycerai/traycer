@@ -1,3 +1,4 @@
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import "../../../../__tests__/test-browser-apis";
 import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -26,6 +27,9 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isBrowserSessionTileRef } from "@/stores/epics/canvas/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const EPIC_ID = "epic-links";
 const VIEW_TAB_ID = "view-tab-links";
@@ -65,6 +69,8 @@ const harness = vi.hoisted<{
   entries: Map<string, HostDirectoryEntry>;
   /** This machine's own host; null where there is none (the phone, the web). */
   localHostId: string | null;
+  /** The gesture-time host rows a new tab's host must still be eligible in. */
+  currentHosts: HostScopeOption[];
 }>(() => ({
   sessions: null,
   openSessions: null,
@@ -74,6 +80,7 @@ const harness = vi.hoisted<{
   navigated: [],
   entries: new Map(),
   localHostId: null,
+  currentHosts: [],
 }));
 
 vi.mock("sonner", () => ({
@@ -86,6 +93,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       findById: (hostId: string) => harness.entries.get(hostId) ?? null,
     },
   }),
+}));
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => harness.currentHosts,
 }));
 vi.mock("@/lib/host/local-host-id-snapshot", () => ({
   readLocalHostIdSnapshot: () => harness.localHostId,
@@ -255,6 +265,10 @@ beforeEach(() => {
   harness.navigated = [];
   harness.entries = new Map();
   harness.localHostId = null;
+  harness.currentHosts = [
+    hostScopeOptionFixture({ hostId: HOST_ID }),
+    hostScopeOptionFixture({ hostId: OPEN_HOST_ID }),
+  ];
   openViewTab();
   useSettingsStore.setState({
     linkOpen: {
@@ -782,6 +796,58 @@ describe("useOpenLink on the open host", () => {
     expect(harness.intents[0].node).toMatchObject({
       hostId: OPEN_HOST_ID,
       tabId: "tab-same",
+    });
+  });
+
+  describe("when the open host stops being eligible at the gesture", () => {
+    /** A sandbox row whose control-plane summary is gone or is an Automations pod. */
+    function openHostLost(summary: SandboxSummary | null) {
+      harness.currentHosts = [
+        hostScopeOptionFixture({
+          hostId: OPEN_HOST_ID,
+          isLocalMachine: false,
+          kind: "sandbox",
+          sandbox: {
+            state: "awake",
+            frozen: false,
+            summary,
+            ownerKind: "user",
+            teamOwned: false,
+          },
+        }),
+      ];
+    }
+
+    it.each([
+      ["a lost summary", null],
+      [
+        "an Automations summary",
+        sandboxSummaryFixture({ hostId: OPEN_HOST_ID, kind: "automation" }),
+      ],
+    ] as const)(
+      "opens no new tab on a host that turned into %s",
+      (_name, summary) => {
+        harness.openSessions = openHostSessions([]);
+        const { current: openLink } = renderOpenLink();
+        openHostLost(summary);
+
+        void openLink(DOCS_URL, "markdown", null);
+
+        expect(openTabOnOpenHost).not.toHaveBeenCalled();
+        expect(harness.intents).toEqual([]);
+      },
+    );
+
+    it("still focuses a tab the host already shows", async () => {
+      harness.openSessions = openHostSessions([SAME_PAGE]);
+      const { current: openLink } = renderOpenLink();
+      openHostLost(null);
+
+      void openLink(DOCS_URL, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTabOnOpenHost).not.toHaveBeenCalled();
+      expect(harness.intents[0].node).toMatchObject({ tabId: "tab-same" });
     });
   });
 
