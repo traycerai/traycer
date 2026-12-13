@@ -53,17 +53,31 @@ export interface FocusedTurnInput {
 /** What the focused view draws of one slice. */
 export interface FocusedSliceModel {
   readonly focusedClass: FocusedRowClass;
-  /** Whether the renderer draws the slice at all. */
+  /**
+   * Whether the slice has nothing the renderer shows: homing emptied it, or it
+   * holds only hidden retries. The renderer may still keep such a row as a
+   * boundary (a run indicator, a stop); the focused view draws nothing of it.
+   */
   readonly hidden: boolean;
-  /** Top-level segments in order, children nested under their cards. */
+  /**
+   * Top-level segments, children nested under their cards, in the blocks'
+   * order. Not display order: the renderer moves late artifact cards, and
+   * display order is decided where the focused body is laid out.
+   */
   readonly segments: readonly FocusedSegment[];
-  /** Ids of the segments the focused view draws, in order (lifted ones included). */
+  /**
+   * Ids of the segments the focused view draws (lifted ones included). A set:
+   * which segments are drawn, not the order they are drawn in.
+   */
   readonly drawnIds: readonly string[];
   /** Ids of open questions on the slice (`interview`, streaming). */
   readonly pendingInterviewIds: readonly string[];
   /** Ids of open approvals on the slice: the bot waits on the person. */
   readonly pendingApprovalIds: readonly string[];
-  /** Ids of top-level calls the bots view reads as marks or card places. */
+  /**
+   * Ids of top-level calls the bots view reads as marks or card places. A
+   * call stamped with a reaction is one whether or not it is also drawn.
+   */
   readonly decorationIds: readonly string[];
   readonly manualRungAnchorId: string | null;
   readonly routingSettledNoticeId: string | null;
@@ -240,8 +254,10 @@ function sliceModelOf(
       switch (segment.kind) {
         case "tool":
           if (block.type !== "tool_call") break;
+          // The bots view pairs a reaction stamp on any top-level call, drawn
+          // or not; drawing still decides the class first.
           if (toolDraws(block)) drawnIds.push(segment.id);
-          else if ((block.personReaction ?? null) !== null) {
+          if ((block.personReaction ?? null) !== null) {
             decorationIds.push(segment.id);
           }
           break;
