@@ -43,6 +43,18 @@ interface ChatFollowDriver {
     readonly queueAdded: (messageId: string) => void;
     readonly agentQueueAdded: (messageId: string) => void;
     readonly queueRemoved: () => void;
+    readonly queueStatus: (
+      messageId: string,
+      status:
+        | "pending"
+        | "steer_requested"
+        | "steering"
+        | "injected"
+        | "fallback"
+        | "paused",
+      delivery: "next_turn" | "same_turn",
+    ) => void;
+    readonly shellOutputAdded: (id: string) => void;
     readonly earlierTurnEnded: () => void;
     readonly streamReply: (tokens: number, intervalMs: number) => void;
     readonly stopReply: () => void;
@@ -64,4 +76,6 @@ interface Window {
   __followStep?: string;
   __followWheelAcc?: number;
   __followStop?: () => void;
+  /** Mounts of the queue block a MutationObserver has seen. */
+  __queueBlockAppearances?: number;
 }

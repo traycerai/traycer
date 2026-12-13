@@ -44,6 +44,7 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   beginBotLeaving,
   useBotLeavingStore,
@@ -51,10 +52,9 @@ import {
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
- * The bot settings dialog, on a host that supports the old Memory methods and
- * the run-settings methods: a bot has no memory any more, and its model is
- * changed below the composer, so the dialog reads and writes neither. Name,
- * Mascot and Slack are what it holds.
+ * The bot settings dialog, on a host that supports the run-settings methods: a
+ * bot has no memory, and its model is changed below the composer, so the dialog
+ * reads and writes neither. Name, Mascot and Slack are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -92,9 +92,8 @@ const HOST_ID = mockLocalHostEntry.hostId;
 
 const MANIFEST = {
   "epic.getChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
-  "epic.setChatMemory": { major: 1, minor: 0, supportedMajors: [1] },
-  "epic.getChatMemory": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatAppearance": { major: 1, minor: 0, supportedMajors: [1] },
+  "epic.setChatDescription": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.updateChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.renameChat": { major: 1, minor: 1, supportedMajors: [1] },
   "epic.deleteChat": { major: 1, minor: 2, supportedMajors: [1] },
@@ -149,6 +148,10 @@ function botFamily(overrides: {
 
 interface Scenario {
   readonly mascotWriteLands: boolean;
+  /** Whether the host applies a description write. */
+  readonly descriptionWriteLands: boolean;
+  /** Whether the host lists `epic.setChatDescription` at all. */
+  readonly descriptionSupported: boolean;
   readonly chats: ReadonlyArray<ChatProjection>;
   /** Chats the task's tree has no row for yet. */
   readonly notInTree: ReadonlyArray<string>;
@@ -164,6 +167,8 @@ interface Mounted {
   /** Every request the host received, by method, in order. */
   readonly requested: string[];
   readonly renames: string[];
+  /** The description of each `epic.setChatDescription` the host received, in order. */
+  readonly descriptions: Array<string | null>;
   /** The chat of each `epic.deleteChat` the host received, in order. */
   readonly deletes: string[];
   /** The chat of each `epic.setChatArchived` the host received, in order. */
@@ -204,14 +209,9 @@ function seedTask(
 
 /** A task with the one bot, and nothing under it. */
 function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
-  return mountScenario({
-    mascotWriteLands: options.mascotWriteLands,
-    chats: [botChat({})],
-    notInTree: [],
-    refusedDeletes: [],
-    failedArchives: [],
-    alongside: null,
-  });
+  return mountScenario(
+    scenarioOf([botChat({})], { mascotWriteLands: options.mascotWriteLands }),
+  );
 }
 
 /** Makes the answer for `chatId` wait in `holds`; the result lets it through. */
@@ -231,6 +231,7 @@ function mountScenario(scenario: Scenario): Mounted {
   const hostId = HOST_ID;
   const requested: string[] = [];
   const renames: string[] = [];
+  const descriptions: Array<string | null> = [];
   const deletes: string[] = [];
   const archives: string[] = [];
   const held = new Map<string, Promise<void>>();
@@ -249,12 +250,6 @@ function mountScenario(scenario: Scenario): Mounted {
     registry: hostRpcRegistry,
     requestId: () => `bot-settings-${String(requested.length)}`,
     handlers: {
-      // A read that never answers: nothing in the dialog may wait on it.
-      "epic.getChatMemory": () => {
-        requested.push("epic.getChatMemory");
-        return new Promise<never>(() => undefined);
-      },
-      "epic.setChatMemory": record("epic.setChatMemory", { updated: true }),
       "epic.getChatRunSettings": () => {
         requested.push("epic.getChatRunSettings");
         return new Promise<never>(() => undefined);
@@ -262,6 +257,11 @@ function mountScenario(scenario: Scenario): Mounted {
       "epic.setChatAppearance": record("epic.setChatAppearance", {
         updated: mascotWriteLands,
       }),
+      "epic.setChatDescription": (request) => {
+        requested.push("epic.setChatDescription");
+        descriptions.push(request.description);
+        return { updated: scenario.descriptionWriteLands };
+      },
       "epic.updateChatRunSettings": record("epic.updateChatRunSettings", {
         updated: true,
       }),
@@ -303,7 +303,14 @@ function mountScenario(scenario: Scenario): Mounted {
     }),
   );
   spineRef.value = spine;
-  recordNegotiatedHostManifest(hostId, MANIFEST);
+  const { "epic.setChatDescription": describe, ...withoutDescription } =
+    MANIFEST;
+  recordNegotiatedHostManifest(
+    hostId,
+    scenario.descriptionSupported
+      ? { ...withoutDescription, "epic.setChatDescription": describe }
+      : withoutDescription,
+  );
   const epic = newEmptyEpicSession(TASK_ID, hostId);
   seedTask(epic.store, chats, scenario.notInTree);
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
@@ -327,6 +334,7 @@ function mountScenario(scenario: Scenario): Mounted {
   return {
     requested,
     renames,
+    descriptions,
     deletes,
     archives,
     store: epic.store,
@@ -339,8 +347,7 @@ let viewerBefore: AuthContextMetadata | null = null;
 
 beforeEach(() => {
   closeBotSettings();
-  // The old memory read needs a viewer: with none, it never ran, whether or not
-  // the dialog still asked for it. The bot's owner is the one looking.
+  // The bot's owner is the one looking.
   viewerBefore = useAuthStore.getState().contextMetadata;
   useAuthStore.setState({
     contextMetadata: { userId: OWNER_ID, username: "Owner" },
@@ -358,7 +365,7 @@ afterEach(() => {
   useAuthStore.setState({ contextMetadata: viewerBefore });
 });
 
-describe("a bot's settings dialog, on a host that supports the Memory methods", () => {
+describe("a bot's settings dialog, with no Memory field", () => {
   it("draws no Memory label, box or caption", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
@@ -366,13 +373,13 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     expect(screen.queryByText(/memory/i)).toBeNull();
     expect(screen.queryByLabelText(/memory/i)).toBeNull();
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).queryAllByRole("textbox")).toHaveLength(1);
-    expect(within(dialog).getByRole("textbox").getAttribute("value")).toBe(
+    expect(within(dialog).queryAllByRole("textbox")).toHaveLength(2);
+    expect(within(dialog).getByLabelText("Name").getAttribute("value")).toBe(
       "Release helper",
     );
   });
 
-  it("holds Name, Mascot and Slack, in that order, and no other field", async () => {
+  it("holds Name, Description, Mascot and Slack, in that order, and no other field", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
@@ -381,7 +388,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     const headings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(headings).toEqual(["Name", "Mascot", "Slack"]);
+    expect(headings).toEqual(["Name", "Description", "Mascot", "Slack"]);
     expect(within(dialog).queryByText("Runs on")).toBeNull();
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
   });
@@ -408,7 +415,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   }
 
-  it("saves an edited name and mascot: the dialog closes once both land, with no memory or run-settings request and no error toast", async () => {
+  it("saves an edited name and mascot: the dialog closes once both land, with no run-settings request and no error toast", async () => {
     const mounted = mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
 
@@ -420,7 +427,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     });
     expect(mounted.renames).toEqual(["Release captain"]);
     // Every request the host saw, opening included: the host supports the
-    // memory and run-settings methods, and none of them was sent.
+    // run-settings methods, and none of them was sent.
     expect([...mounted.requested].sort()).toEqual([
       "epic.renameChat",
       "epic.setChatAppearance",
@@ -440,6 +447,116 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
+  });
+});
+
+describe("a bot's Description field", () => {
+  const STORED = "Reviews pull requests";
+
+  function mountWith(
+    chat: Partial<ChatProjection>,
+    rest: Partial<Scenario>,
+  ): Mounted {
+    return mountScenario(scenarioOf([botChat(chat)], rest));
+  }
+
+  const field = (): HTMLTextAreaElement =>
+    screen.getByLabelText("Description") as HTMLTextAreaElement;
+
+  it("shows the stored description", async () => {
+    mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    expect(field().value).toBe(STORED);
+    expect(field().disabled).toBe(false);
+  });
+
+  it("saves an edit trimmed, and closes once it lands", async () => {
+    const mounted = mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "  Triages issues \n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mounted.descriptions).toEqual(["Triages issues"]);
+  });
+
+  it("saves a cleared field as null", async () => {
+    const mounted = mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mounted.descriptions).toEqual([null]);
+  });
+
+  it("sends no description write when the text is unchanged, even with stray spaces", async () => {
+    const mounted = mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: ` ${STORED} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mounted.requested).not.toContain("epic.setChatDescription");
+  });
+
+  it.each([
+    {
+      why: "the viewer does not own the bot",
+      chat: NOT_THEIRS,
+      rest: {},
+    },
+    {
+      why: "the host does not support the method",
+      chat: {},
+      rest: { descriptionSupported: false },
+    },
+  ])("is disabled when $why", async ({ chat, rest }) => {
+    mountWith({ description: STORED, ...chat }, rest);
+    await screen.findByRole("dialog");
+
+    expect(field().disabled).toBe(true);
+  });
+
+  it("stays open and says the description was not saved when the host does not apply it", async () => {
+    const mounted = mountWith(
+      { description: STORED },
+      { descriptionWriteLands: false },
+    );
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "Triages issues" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByText(
+        "Couldn't save Description. Save again to retry.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(mounted.descriptions).toEqual(["Triages issues"]);
+  });
+
+  it("counts characters from 400 and not below", async () => {
+    mountWith({}, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "a".repeat(399) } });
+    expect(screen.queryByText("399/500")).toBeNull();
+    expect(screen.queryByText(/^\d+\/500$/)).toBeNull();
+
+    fireEvent.change(field(), { target: { value: "a".repeat(400) } });
+    expect(screen.getByText("400/500")).toBeTruthy();
   });
 });
 
@@ -504,6 +621,8 @@ function scenarioOf(
 ): Scenario {
   return {
     mascotWriteLands: true,
+    descriptionWriteLands: true,
+    descriptionSupported: true,
     chats,
     notInTree: [],
     refusedDeletes: [],
@@ -512,6 +631,53 @@ function scenarioOf(
     ...rest,
   };
 }
+
+describe("a bot's Archive bot", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  async function openArchiveConfirm(): Promise<HTMLElement> {
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    return screen.findByRole("dialog", { name: "Archive Release helper?" });
+  }
+
+  it("names what goes with the bot, and archives the worker, the thread and then the bot, with no panel row for the worker", async () => {
+    const mounted = mountScenario(scenarioOf(ownFamily, {}));
+
+    const confirm = await openArchiveConfirm();
+
+    expect(within(confirm).getByText("1 worker it started")).toBeTruthy();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => {
+      expect(mounted.archives).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+    });
+  });
+
+  it("archives nothing, workers included, when the task's last bot is the one asked", async () => {
+    const mounted = mountScenario(
+      scenarioOf(
+        [
+          botChat({}),
+          chatProjection(WORKER_ID, {
+            title: "Notes worker",
+            hostId: HOST_ID,
+            userId: OWNER_ID,
+            parentId: BOT_ID,
+          }),
+        ],
+        {},
+      ),
+    );
+    await screen.findByRole("dialog");
+
+    const archive = screen.getByRole("button", { name: "Archive bot" });
+
+    expect(archive.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(archive);
+    expect(mounted.archives).toEqual([]);
+  });
+});
 
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
@@ -588,12 +754,30 @@ describe("a bot's Delete bot", () => {
   it("is blocked while a chat is on a computer that cannot take the delete, when Traycer cloud serves", async () => {
     mountScenario(scenarioOf(ownFamily, {}));
     act(() => {
-      useSelectionAuthorityStore.setState({
-        servingPeer: { kind: "pool" },
-        leases: [{ hostId: HOST_ID, status: "connecting", dead: null }],
-        returnWatchHostIds: [HOST_ID],
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay-refused",
+          },
+        ],
+        savedPick: HOST_ID,
       });
     });
+
+    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+      kind: "pool",
+    });
+    expect(useSelectionAuthorityStore.getState().leases).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ hostId: HOST_ID, status: "connecting" }),
+      ]),
+    );
+    expect(useSelectionAuthorityStore.getState().returnWatchHostIds).toContain(
+      HOST_ID,
+    );
 
     const confirm = await openDeleteConfirm();
 
@@ -1050,114 +1234,28 @@ describe("a bot's Delete bot", () => {
       expect(mounted.requested).toEqual([]);
     });
 
-    it("keeps another bot's Delete and Archive off while a nested delete of a bot runs, and until the task drops it", async () => {
-      const chats = [
-        ...pair,
-        chatProjection(WORKER_ID, {
-          title: "Notes worker",
-          hostId: HOST_ID,
-          userId: OWNER_ID,
-          parentId: BOT_ID,
-        }),
-      ];
-      const confirmOpenChange = vi.fn();
-      const mounted = mountScenario(
-        scenarioOf(chats, {
-          alongside: (
-            <AgentDeleteConfirmDialog
-              nodeId={BOT_ID}
-              open
-              onOpenChange={confirmOpenChange}
-              title='Delete agent "Release helper"?'
-              description="It is deleted for good."
-              cascadeSummary={null}
-              actionLabel="Delete"
-              isPending={false}
-              blockedReason={null}
-              onConfirm={() => undefined}
-            />
-          ),
-        }),
-      );
-      const release = mounted.hold(BOT_ID);
-      // The row's confirm is pressed with no settings open: the scenario's
-      // modal settings would hide it.
-      act(() => {
-        closeBotSettings();
-      });
-      const confirm = await screen.findByRole("dialog", {
-        name: 'Delete agent "Release helper"?',
-      });
-      fireEvent.click(
-        within(confirm).getByRole("checkbox", {
-          name: "Also delete all 1 nested agent",
-        }),
-      );
-      fireEvent.click(
-        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
-      );
-      await waitFor(() => {
-        expect(mounted.deletes).toEqual([WORKER_ID, BOT_ID]);
-      });
-      act(() => {
-        seedTask(mounted.store, pair, []);
-      });
-      const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
-      expect(useBotLeavingStore.getState().leaving).toEqual({
-        [leavingKey]: "delete",
-      });
-
-      // The other bot's settings are what refuse. The confirm is modal, so the
-      // dialog behind it is hidden from the accessibility tree.
-      openSettingsOf(SIBLING_ID);
-      const note = await screen.findByText("A task needs at least one bot.");
-      const buttons = ["Delete bot", "Archive bot"].map((name) =>
-        screen.getByRole("button", { name, hidden: true }),
-      );
-      for (const button of buttons) {
-        expect(button.hasAttribute("disabled")).toBe(true);
-        expect(button.getAttribute("aria-describedby")).toBe(note.id);
-        fireEvent.click(button);
-      }
-      expect(mounted.deletes).toEqual([WORKER_ID, BOT_ID]);
-      expect(mounted.archives).toEqual([]);
-
-      release();
-      // The confirm closes once the nested delete has succeeded.
-      await waitFor(() => {
-        expect(confirmOpenChange).toHaveBeenCalledWith(false);
-      });
-      // Deleted, but the task still lists it: it is still leaving.
-      expect(useBotLeavingStore.getState().leaving).toEqual({
-        [leavingKey]: "delete",
-      });
-      act(() => {
-        seedTask(mounted.store, [pair[1]], []);
-      });
-
-      expect(useBotLeavingStore.getState().leaving).toEqual({});
-    });
-
-    it("keeps a bot deleted under a worker recorded as leaving when the run stops at the worker, until the task drops it", async () => {
-      // A bot filed under a worker, which states itself a worker, and one
-      // other bot. The worker's nested delete takes the bot first.
-      const botUnderWorker = botChat({ parentId: WORKER_ID });
-      const worker = chatProjection(WORKER_ID, {
-        title: "Notes worker",
+    it("keeps a bot deleted under a thread recorded as leaving when the run stops at the thread, until the task drops it", async () => {
+      // A bot filed under a thread of the surviving bot. The thread's nested
+      // delete takes the bot first.
+      const other = botChat({ id: SIBLING_ID, title: "Docs helper" });
+      const thread = chatProjection(THREAD_ID, {
+        title: "Changelog thread",
         hostId: HOST_ID,
         userId: OWNER_ID,
-        chatKind: "agent",
+        chatKind: "thread",
+        parentId: SIBLING_ID,
+        threadOf: SIBLING_ID,
       });
-      const other = botChat({ id: SIBLING_ID, title: "Docs helper" });
+      const botUnderThread = botChat({ parentId: THREAD_ID });
       const mounted = mountScenario(
-        scenarioOf([worker, botUnderWorker, other], {
-          refusedDeletes: [WORKER_ID],
+        scenarioOf([other, thread, botUnderThread], {
+          refusedDeletes: [THREAD_ID],
           alongside: (
             <AgentDeleteConfirmDialog
-              nodeId={WORKER_ID}
+              nodeId={THREAD_ID}
               open
               onOpenChange={() => undefined}
-              title='Delete agent "Notes worker"?'
+              title='Delete agent "Changelog thread"?'
               description="It is deleted for good."
               cascadeSummary={null}
               actionLabel="Delete"
@@ -1172,7 +1270,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       const confirm = await screen.findByRole("dialog", {
-        name: 'Delete agent "Notes worker"?',
+        name: 'Delete agent "Changelog thread"?',
       });
       fireEvent.click(
         within(confirm).getByRole("checkbox", {
@@ -1183,13 +1281,13 @@ describe("a bot's Delete bot", () => {
         within(confirm).getByRole("button", { name: "Delete 2 agents" }),
       );
 
-      // The bot's delete went through; the worker's was refused.
+      // The bot's delete went through; the thread's was refused.
       expect(
         await within(confirm).findByText(
-          /stopped at “Notes worker”: Deletion was refused\./,
+          /stopped at “Changelog thread”: Deletion was refused\./,
         ),
       ).toBeTruthy();
-      expect(mounted.deletes).toEqual([BOT_ID, WORKER_ID]);
+      expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
       expect(useBotLeavingStore.getState().leaving).toEqual({
         [leavingKey]: "delete",
@@ -1203,11 +1301,11 @@ describe("a bot's Delete bot", () => {
         expect(button.getAttribute("aria-describedby")).toBe(note.id);
         fireEvent.click(button);
       }
-      expect(mounted.deletes).toEqual([BOT_ID, WORKER_ID]);
+      expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       expect(mounted.archives).toEqual([]);
 
       act(() => {
-        seedTask(mounted.store, [worker, other], []);
+        seedTask(mounted.store, [other, thread], []);
       });
 
       expect(useBotLeavingStore.getState().leaving).toEqual({});

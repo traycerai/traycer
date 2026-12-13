@@ -42,6 +42,11 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
+import {
+  setNewBotsDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
@@ -131,6 +136,12 @@ function whenStoreSettles(
       unsubscribe();
       resolve();
     });
+  });
+}
+
+function newLandingQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
 }
 
@@ -552,6 +563,101 @@ describe("useLandingComposerActions", () => {
     expect(foldedChatId).not.toBeNull();
     expect(handoff?.chatId).toBe(foldedChatId);
 
+    queryClient.clear();
+  });
+
+  /** Press Send with the composer holding `editor`. */
+  function pressSend(
+    result: { readonly current: LandingComposerActions },
+    editor: ReturnType<typeof editorHandleForPrompt>,
+  ): void {
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor,
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+  }
+
+  function mountLanding(queryClient: QueryClient) {
+    return renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+  }
+
+  function epicCreateSent(): boolean {
+    return landingMocks.request.mock.calls.some((c) => c[0] === "epic.create");
+  }
+
+  function viewOfFoldedChat(): boolean {
+    const { chatId } = foldedCreateIds();
+    return renderHook(() => useCourierDetailedView(chatId)).result.current;
+  }
+
+  it("puts the new task's first chat in Detailed view when new bots default to it", async () => {
+    setNewBotsDetailedView(true);
+    const queryClient = newLandingQueryClient();
+    const { result } = mountLanding(queryClient);
+
+    pressSend(result, editorHandleForPrompt(SUBMITTED_PROMPT));
+    await waitFor(() => {
+      expect(epicCreateSent()).toBe(true);
+    });
+
+    expect(viewOfFoldedChat()).toBe(true);
+
+    setNewBotsDetailedView(false);
+    queryClient.clear();
+  });
+
+  it("gives the first chat the view shown when Send was pressed, though the default changes while the restored image's bytes are read", async () => {
+    setSingleWorkspace();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    const imageGate = deferred<Uint8Array | undefined>();
+    imageStoreMocks.getImageBytes.mockReturnValue(imageGate.promise);
+    setNewBotsDetailedView(true);
+    const queryClient = newLandingQueryClient();
+    const { result } = mountLanding(queryClient);
+
+    pressSend(result, editorHandleForHashImage("hash-restored", "restored"));
+    expect(epicCreateSent()).toBe(false);
+    setNewBotsDetailedView(false);
+    await act(async () => {
+      imageGate.resolve(HELLO_BYTES);
+      await imageGate.promise;
+    });
+    await waitFor(() => {
+      expect(epicCreateSent()).toBe(true);
+    });
+
+    expect(viewOfFoldedChat()).toBe(true);
+    queryClient.clear();
+  });
+
+  it("still sends the task when this device's storage refuses the view's records", async () => {
+    setNewBotsDetailedView(true);
+    const allowWrites = refuseViewStorage();
+    const queryClient = newLandingQueryClient();
+    try {
+      const { result } = mountLanding(queryClient);
+
+      pressSend(result, editorHandleForPrompt(SUBMITTED_PROMPT));
+
+      await waitFor(() => {
+        expect(epicCreateSent()).toBe(true);
+      });
+      expect(
+        landingMocks.request.mock.calls.filter((c) => c[0] === "epic.create"),
+      ).toHaveLength(1);
+    } finally {
+      allowWrites();
+    }
+    setNewBotsDetailedView(false);
     queryClient.clear();
   });
 

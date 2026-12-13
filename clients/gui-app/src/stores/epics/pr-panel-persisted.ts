@@ -1,5 +1,5 @@
 import type { PrState } from "@traycer/protocol/host/pr-schemas";
-import { type PersistMigration } from "@/lib/persist/migrate-on-read";
+import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 
 /** Which pull requests the panel lists: one wire state, or every row. */
 export type PrStateFilter = PrState | "all";

@@ -31,7 +31,7 @@ import {
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
-import { artifactDiffRenderable } from "@/lib/chat/artifact-diff-renderable";
+import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
 import { artifactOperationVerb } from "@/lib/chat/artifact-operation-verb";
 import { cn } from "@/lib/utils";
 import type { ArtifactSegmentChange } from "@/stores/composer/chat-store";

@@ -221,16 +221,10 @@ vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/add-node-options", () => ({
-  CHAT_PANEL_EXCLUDED_TYPES: [],
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ChatFilterMenu: (props: { readonly disabled: boolean }) => (
-    <button type="button" disabled={props.disabled}>
-      Chat filter
-    </button>
-  ),
   ArtifactFilterMenu: (props: { readonly disabled: boolean }) => (
     <button type="button" disabled={props.disabled}>
       Artifact filter

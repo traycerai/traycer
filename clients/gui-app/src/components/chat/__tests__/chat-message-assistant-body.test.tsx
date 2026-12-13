@@ -1351,10 +1351,31 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("datetime")).toBe(new Date(SENT_AT).toISOString());
     expect(
-      screen
-        .getByText(TEXT_SEGMENT.kind === "text" ? TEXT_SEGMENT.markdown : "")
-        .compareDocumentPosition(time) & Node.DOCUMENT_POSITION_FOLLOWING,
+      screen.getByText(TEXT_SEGMENT.markdown).compareDocumentPosition(time) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("is drawn muted, in small tabular type", () => {
+    render(<Bubble skin hidden={false} />);
+
+    const stamp = screen.getByTestId("courier-bubble-stamp");
+    expect(stamp.className).toContain("text-ui-xs");
+    expect(stamp.className).toContain("tabular-nums");
+    expect(stamp.className).toContain("text-muted-foreground");
+    expect(stamp.className).not.toContain("text-foreground");
+  });
+
+  it("keeps no least room for its time: the bot's frame has a zero minimum, as it always did", () => {
+    const { container } = render(<Bubble skin hidden={false} />);
+
+    const frame = container.querySelector<HTMLElement>(
+      "[data-courier-stamp-frame]",
+    );
+    expect(frame?.style.getPropertyValue("--courier-stamp-min")).toBe("0");
+    expect(frame?.style.getPropertyValue("--courier-stamp")).toBe(
+      JSON.stringify(courierClockLabel(SENT_AT)),
+    );
   });
 
   it("is hidden by the Layout timestamps setting, and absent in the Detailed view", () => {

@@ -7,9 +7,7 @@ import { drawerPanelForTaskPanelView } from "../task-panel-store";
 describe("the panel the phone's drawer shows for a requested view", () => {
   it.each([
     ["bots", "bots"],
-    ["agents", "chats"],
     ["threads", "threads"],
-    ["skills", "skills"],
     ["artifacts", "artifacts"],
     ["changes", "git-diff"],
     ["open", "terminals"],

@@ -7,8 +7,10 @@ import {
 } from "react";
 import { X } from "lucide-react";
 import { useCourierQuoteColor } from "@/components/courier/use-courier-quote-color";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { Button } from "@/components/ui/button";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   clearCourierReply,
@@ -66,7 +68,14 @@ export function CourierReplyBar(props: {
         style={{ "--qc": quoteColor } as CSSProperties}
         className="flex min-w-0 flex-1 flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
       >
-        <b className="font-semibold text-foreground">{reply.author}</b>
+        <span className="flex min-w-0 items-center gap-1.5">
+          {reply.quoted.kind === "block" ? (
+            <CourierReplyAuthorMark chatId={chatId} />
+          ) : null}
+          <b className="min-w-0 truncate font-semibold text-foreground">
+            {reply.author}
+          </b>
+        </span>
         <span className="truncate text-foreground">{excerpt}</span>
       </span>
       <Button
@@ -82,6 +91,28 @@ export function CourierReplyBar(props: {
         <X className="size-3.5" aria-hidden />
       </Button>
     </div>
+  );
+}
+
+/**
+ * Mounted only while replying to a bot message so idle composers subscribe to
+ * nothing. Leaves the author unmarked when the thread's bot record is missing.
+ */
+function CourierReplyAuthorMark(props: { readonly chatId: string }): ReactNode {
+  const botChatId = useMaybeEpicStore((s) => {
+    if (!Object.hasOwn(s.chats.byId, props.chatId)) return null;
+    const chat = s.chats.byId[props.chatId];
+    const botId = chat.threadOf ?? props.chatId;
+    return Object.hasOwn(s.chats.byId, botId) ? botId : null;
+  }, null);
+  if (botChatId === null) return null;
+  return (
+    <TaskChatMark
+      chat={{ chatId: botChatId, ownerUserId: null, hostId: null }}
+      className="size-3.5"
+      mascotSize={14}
+      fallback={null}
+    />
   );
 }
 

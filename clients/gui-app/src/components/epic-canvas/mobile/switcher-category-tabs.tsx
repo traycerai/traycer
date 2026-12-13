@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { SwitcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
@@ -81,9 +81,9 @@ function fadeClassForEdges(edges: ScrollEdges): string | null {
  * naming its body. `trailing` ends the row past More, pinned like it.
  */
 export function SwitcherCategoryTabs(props: {
-  readonly categories: SwitcherCategories;
-  readonly activeCategory: LeftPanelId | null;
-  readonly onSelect: (id: LeftPanelId) => void;
+  readonly categories: SwitcherCategories<RailPanelId>;
+  readonly activeCategory: RailPanelId | null;
+  readonly onSelect: (id: RailPanelId) => void;
   readonly trailing: ReactNode;
 }) {
   const { categories, activeCategory, onSelect, trailing } = props;
@@ -193,8 +193,8 @@ export function SwitcherCategoryTabs(props: {
  * `min-h-11`, as the chips explain.
  */
 function SwitcherMoreMenu(props: {
-  readonly panels: SwitcherCategories["more"];
-  readonly onSelect: (id: LeftPanelId) => void;
+  readonly panels: SwitcherCategories<RailPanelId>["more"];
+  readonly onSelect: (id: RailPanelId) => void;
 }) {
   const { panels, onSelect } = props;
   return (

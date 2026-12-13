@@ -612,7 +612,12 @@ const NO_DISPLAY_CONTROL: ReadonlyArray<{
 const NOT_SWEPT_REGION_CONTROLS: ReadonlyArray<{
   readonly identity: string;
   readonly why: string;
-}> = [];
+}> = [
+  {
+    identity: "display:railBots",
+    why: "Bots always stays shown, so its Hidden is disabled and no write reaches it; its other options are what it already is",
+  },
+];
 
 /** Controls on the real page the plan has no entry for, each with the reason. */
 const NOT_SWEPT_PAGE_CONTROLS: ReadonlyArray<{

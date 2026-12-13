@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { EpicLeftPanelSlots } from "@/components/epic-canvas/sidebar/epic-sidebar";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import { PanelGroupHeading } from "./task-panel-parts";
 
 /**
@@ -10,7 +10,7 @@ import { PanelGroupHeading } from "./task-panel-parts";
 export function TaskPanelSection(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
 }): ReactNode {
   const { epicId, tabId } = props;
   return (

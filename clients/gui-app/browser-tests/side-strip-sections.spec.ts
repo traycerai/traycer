@@ -459,14 +459,17 @@ test.describe("the phone strip's open tabs", () => {
   });
 });
 
-test("an empty Factories group on the desktop list is its card, with the link that explains, and no ? in its heading", async ({
+test("the desktop list draws a header for its environment, with a + that starts a task or a factory in it, and no empty card", async ({
   page,
 }) => {
   await page.goto(`${fixture("side-tab-strip")}?edge=left`);
   await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
   await nextFrames(page, 4);
-  await expect(page.getByText("No factories yet.")).toBeVisible();
+  await expect(page.getByText("No factories yet.")).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "What is a factory?" }),
-  ).toHaveCount(1);
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^New in / }).first(),
+  ).toBeVisible();
 });

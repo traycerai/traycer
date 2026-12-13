@@ -356,6 +356,8 @@ export interface ComposerPromptEditorProps {
   } | null;
   readonly pickerStore: ComposerPickerStore;
   readonly placeholder: string;
+  /** The box's accessible name when it is not its placeholder. */
+  readonly accessibleName?: string;
   readonly editorClassName: string | undefined;
   readonly stabilizeImageAttachmentCaret: boolean;
   readonly isActive: boolean;
@@ -482,6 +484,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     initialSelection,
     pickerStore,
     placeholder,
+    accessibleName,
     editorClassName,
     stabilizeImageAttachmentCaret,
     isActive,
@@ -589,8 +592,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const editorAttributesObject = useMemo(
-    () => editorAttributes(placeholder, editorClassName),
-    [editorClassName, placeholder],
+    () =>
+      editorAttributes(
+        placeholder,
+        accessibleName ?? placeholder,
+        editorClassName,
+      ),
+    [accessibleName, editorClassName, placeholder],
   );
   const editor = useComposerEditor(
     {
@@ -1379,6 +1387,7 @@ function withEditorGuard(ref: { current: boolean }, apply: () => void): void {
 
 function editorAttributes(
   placeholder: string,
+  accessibleName: string,
   className: string | undefined,
 ): Record<string, string> {
   return {
@@ -1388,7 +1397,7 @@ function editorAttributes(
     ),
     "data-testid": "composer-editor",
     "data-composer-editor": "",
-    "aria-label": placeholder,
+    "aria-label": accessibleName,
     "aria-placeholder": placeholder,
     role: "textbox",
     "aria-multiline": "true",

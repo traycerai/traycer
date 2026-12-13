@@ -7,7 +7,7 @@ import {
   ChatAttachmentScopeContext,
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
-import { fileEditPathSummary } from "@/components/chat/segments/approval-text";
+import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import {
   RequestPermissionCard,
   type PermissionSubject,
@@ -32,7 +32,7 @@ import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { shownPath } from "@/lib/path-display";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";

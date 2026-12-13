@@ -147,8 +147,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
-    // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(55);
+    // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
+    // @1.56 the host half of reactions, with no schema of its own.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(56);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

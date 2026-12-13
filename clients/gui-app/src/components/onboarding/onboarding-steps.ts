@@ -1,8 +1,4 @@
-export type OnboardingStepId =
-  | "task-tabs"
-  | "providers"
-  | "agent-memories"
-  | "session-import";
+export type OnboardingStepId = "task-tabs" | "providers" | "session-import";
 
 export interface OnboardingStep {
   readonly id: OnboardingStepId;
@@ -23,13 +19,6 @@ export const ONBOARDING_STEPS: ReadonlyArray<OnboardingStep> = [
     label: "Providers",
     title: "Choose your agents.",
     subtitle: "Keep your accounts, skills and plugins.",
-  },
-  {
-    id: "agent-memories",
-    label: "Memory",
-    title: "Let your agents remember.",
-    subtitle:
-      "Keep useful facts and preferences across tasks, whichever provider you use.",
   },
   {
     id: "session-import",
@@ -69,11 +58,6 @@ export interface OnboardingStepAvailability {
   /** The host can scan sessions, so the import act has something to show. */
   readonly sessionImport: boolean;
   /**
-   * The host can read AND write the Traycer memories setting. Without both
-   * the memory act could only offer a choice nothing would save.
-   */
-  readonly agentMemories: boolean;
-  /**
    * The VIEWPORT's answer (`useIsMobileViewport`), not the installed app's:
    * the copy belongs to the layout that renders it, so a narrow desktop
    * window - which gets the phone shell and the phone scenes - gets the phone
@@ -85,13 +69,8 @@ export interface OnboardingStepAvailability {
 export function onboardingStepsFor(
   availability: OnboardingStepAvailability,
 ): ReadonlyArray<OnboardingStep> {
-  const steps =
-    availability.sessionImport && availability.agentMemories
-      ? ONBOARDING_STEPS
-      : ONBOARDING_STEPS.filter(
-          (step) =>
-            (step.id !== "session-import" || availability.sessionImport) &&
-            (step.id !== "agent-memories" || availability.agentMemories),
-        );
+  const steps = availability.sessionImport
+    ? ONBOARDING_STEPS
+    : ONBOARDING_STEPS.filter((step) => step.id !== "session-import");
   return availability.phone ? withPhoneCopy(steps) : steps;
 }

@@ -22,6 +22,7 @@ type Release =
   | "after-deferred-frame"
   | "two-reports"
   | "own-write-first"
+  | "queued-zero-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -96,6 +97,7 @@ declare global {
     __setVisibleAnchorOffset?: (offset: number) => void;
     __applyOrdinarySizeDelta?: (delta: number) => void;
     __arm?: (plan: ArmPlan) => void;
+    __zeroReportTrusted?: boolean;
     __readerScroll?: (delta: number) => Promise<void>;
     __listView?: () => ListView | null;
     __armed?: ListView | null;
@@ -1554,25 +1556,29 @@ test.describe("reports the lock's release reads", () => {
   async function gapGrowsUnderReader(
     page: Page,
     readerDelta: number,
+    release: "none" | "own-write-first" | "queued-zero-report",
   ): Promise<void> {
     const samplesFrom = await sampleCount(page);
-    await page.evaluate((delta) => {
-      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
-      const gap = row?.querySelector<HTMLElement>('[data-block="gap"]');
-      if (
-        row === null ||
-        gap === null ||
-        gap === undefined ||
-        window.__structural === undefined ||
-        window.__arm === undefined
-      ) {
-        throw new Error("no fixture");
-      }
-      window.__structural();
-      window.__arm({ rowIndex: 30, readerDelta: delta, release: "none" });
-      gap.style.height = "160px";
-      row.style.height = "580px";
-    }, readerDelta);
+    await page.evaluate(
+      ({ delta, release }) => {
+        const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
+        const gap = row?.querySelector<HTMLElement>('[data-block="gap"]');
+        if (
+          row === null ||
+          gap === null ||
+          gap === undefined ||
+          window.__structural === undefined ||
+          window.__arm === undefined
+        ) {
+          throw new Error("no fixture");
+        }
+        window.__structural();
+        window.__arm({ rowIndex: 30, readerDelta: delta, release });
+        gap.style.height = "160px";
+        row.style.height = "580px";
+      },
+      { delta: readerDelta, release },
+    );
     await settle(page);
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await viewSettled(page);
@@ -1717,7 +1723,7 @@ test.describe("reports the lock's release reads", () => {
     await tallRowAtP1(page);
     // The edge record is P1. The reader scrolls 200px up, to P2, while the
     // gap between them grows: P1's offset in the row changes, P2's does not.
-    await gapGrowsUnderReader(page, 200);
+    await gapGrowsUnderReader(page, 200, "none");
     await expectRowTopAt(page, "row-30", -50);
   });
 
@@ -1729,12 +1735,37 @@ test.describe("reports the lock's release reads", () => {
     // The reader scrolls 150 down while the gap above P1 grows 100: P1 is
     // still at the view top after the reflow, so the pass follows it. The
     // view moves with the growth and P1 stays where the reader put it.
-    await gapGrowsUnderReader(page, -150);
+    await gapGrowsUnderReader(page, -150, "none");
     await expectRowTopAt(page, "row-30", -500);
     const p1 = await blockTop(page, "row-30", "p1");
     if (p1 === null) throw new Error("no P1");
     // P1 stood at (offset - 250) with the view at 3250, and 150 lower in the
     // view's travel: (offset - 400).
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a same-offset report before the reader scroll keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "own-write-first");
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a queued browser report at the same offset keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "queued-zero-report");
+    expect(await page.evaluate(() => window.__zeroReportTrusted)).toBe(true);
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
     expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
   });
 

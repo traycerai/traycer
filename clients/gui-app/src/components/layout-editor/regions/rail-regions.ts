@@ -13,9 +13,8 @@ import {
   liveWithNote,
 } from "@/components/layout-editor/regions/row-availability";
 import {
-  isLastShownRailPanel,
-  LAST_RAIL_PANEL_REASON,
   leftPanelIdForRailRegion,
+  railPanelLockReason,
   railPanelShownByValue,
 } from "@/lib/layout/rail";
 import type { RailRegionId } from "@/lib/layout/region-id";
@@ -27,7 +26,7 @@ import { alwaysAvailable } from "@/lib/settings/settings-availability";
  *
  * Everything they say identically is said once in {@link railRegionBase}, and
  * their name and icon come from `LEFT_PANEL_DEFINITIONS` rather than from a
- * second list here - which is why the Chats panel is "Workers" in the index.
+ * second list here.
  */
 
 const RAIL_ROWS = [{ kind: "position-order", group: "rail" }] as const;
@@ -51,12 +50,12 @@ function railRegionBase<K extends RailRegionId>(
     // The rail always draws one panel (T3): the last one shown keeps its row
     // live, offers no Hidden, and says why - the rail's own menu reads the
     // same rule.
-    availability: (context) =>
-      isLastShownRailPanel(regionId, (candidate) =>
+    availability: (context) => {
+      const lockReason = railPanelLockReason(regionId, (candidate) =>
         railPanelShownByValue(context.values, candidate),
-      )
-        ? liveWithNote(LAST_RAIL_PANEL_REASON)
-        : LIVE,
+      );
+      return lockReason === null ? LIVE : liveWithNote(lockReason);
+    },
     quickVerbs: SHOW_HIDE_VERBS,
     stateWord: railStateWord,
   };
@@ -67,15 +66,6 @@ export const RAIL_BOTS_REGION: LayoutRegion<"railBots"> = {
   ...railRegionBase("railBots", ["bots", "assistants", "teammates"], null),
 };
 
-export const RAIL_AGENTS_REGION: LayoutRegion<"railAgents"> = {
-  id: "railAgents",
-  ...railRegionBase(
-    "railAgents",
-    ["chats", "conversations", "agents", "workers"],
-    null,
-  ),
-};
-
 export const RAIL_THREADS_REGION: LayoutRegion<"railThreads"> = {
   id: "railThreads",
   ...railRegionBase(
@@ -83,11 +73,6 @@ export const RAIL_THREADS_REGION: LayoutRegion<"railThreads"> = {
     ["threads", "messages", "discussions"],
     null,
   ),
-};
-
-export const RAIL_SKILLS_REGION: LayoutRegion<"railSkills"> = {
-  id: "railSkills",
-  ...railRegionBase("railSkills", ["skills", "abilities", "playbooks"], null),
 };
 
 export const RAIL_TERMINALS_REGION: LayoutRegion<"railTerminals"> = {

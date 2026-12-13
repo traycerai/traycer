@@ -6,25 +6,29 @@ import {
   setGlobalDispatcher,
 } from "undici";
 
+import {
+  readProxySettings,
+  setServerProxySource,
+  type ProxySettings,
+} from "@traycer-clients/shared/environment/node-server-fetch";
+
 let installedProxy: EnvHttpProxyAgent | null = null;
-let installedOptions: {
-  httpProxy: string;
-  httpsProxy: string;
-  noProxy: string;
-} | null = null;
+let installedOptions: ProxySettings | null = null;
+
+function currentProxySettings(): ProxySettings | null {
+  return installedProxy !== null && getGlobalDispatcher() === installedProxy
+    ? installedOptions
+    : null;
+}
 
 /** Give each CLI WebSocket its own cancellable proxy tunnel. */
 export function createWebSocketProxyDispatcher(
   connect: buildConnector.connector,
 ): EnvHttpProxyAgent | null {
-  if (
-    installedProxy === null ||
-    installedOptions === null ||
-    getGlobalDispatcher() !== installedProxy
-  )
-    return null;
+  const settings = currentProxySettings();
+  if (settings === null) return null;
   return new EnvHttpProxyAgent({
-    ...installedOptions,
+    ...settings,
     connect,
     clientFactory: (origin) => new Client(origin, { connect }),
   });
@@ -61,18 +65,6 @@ const PROXY_ENV_VARS = [
   "https_proxy",
 ] as const;
 
-/** First non-blank value among `names`, or `""` for "not configured". */
-function readEnv(
-  env: Readonly<Partial<Record<string, string>>>,
-  names: readonly string[],
-): string {
-  for (const name of names) {
-    const value = (env[name] ?? "").trim();
-    if (value.length > 0) return value;
-  }
-  return "";
-}
-
 /**
  * Installs the env-driven proxy dispatcher when the environment asks for one.
  *
@@ -88,14 +80,9 @@ export function installEnvProxyDispatcher(
     (name) => (env[name] ?? "").trim().length > 0,
   );
   if (configured === undefined) return null;
-  installedOptions = {
-    // Lowercase-first, matching the precedence undici applies when it reads
-    // these itself, so naming them changes only WHERE they are read from.
-    httpProxy: readEnv(env, ["http_proxy", "HTTP_PROXY"]),
-    httpsProxy: readEnv(env, ["https_proxy", "HTTPS_PROXY"]),
-    noProxy: readEnv(env, ["no_proxy", "NO_PROXY"]),
-  };
+  installedOptions = readProxySettings(env);
   installedProxy = new EnvHttpProxyAgent(installedOptions);
   setGlobalDispatcher(installedProxy);
+  setServerProxySource(currentProxySettings);
   return configured;
 }

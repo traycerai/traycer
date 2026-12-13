@@ -55,6 +55,9 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -77,10 +80,19 @@ import "@/index.css";
  * changes any of:
  * - `working`: `none`, `plain` (the bot's turn runs, no worker), `agents` (its
  *   turn runs and N workers run) or `waiting` (its turn has ended while N
- *   workers run: "Waiting on N workers…");
+ *   workers run: "Waiting on workers", the count on the chip);
  * - `agents`: how many workers run, for `agents` and `waiting`;
+ * - `background`: how many of those workers only wait in the background (a
+ *   command, a monitor); the rest are in a turn;
+ * - `failed`: how many more workers of the bot show an unread failure;
+ * - `list`: `none`, `working` or `failed`, the worker list that is open;
  * - `doing`: the bot's step, a `CourierBotDoing`, for `plain` and `agents`.
  *   The line holds each wording 600 ms, so a change shows after that;
+ * - `titles`: `mixed` (only as a query parameter) gives the workers titles of
+ *   20, 60 and 120 characters and three kinds of harness mark;
+ * - `root`: the text size in pixels (the app's own setting; 15 by default),
+ *   only as a query parameter;
+ * - `theme`: `light` or `dark` (only as a query parameter);
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
  * - `view`: `bots` (conversation skin) or `detailed` (skin off);
@@ -123,10 +135,14 @@ const DOINGS = [
 
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
+type ListState = "none" | "working" | "failed";
 
 interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
+  readonly background: number;
+  readonly failed: number;
+  readonly list: ListState;
   readonly doing: CourierBotDoing;
   readonly chips: ChipsState;
   readonly view: ViewState;
@@ -208,9 +224,47 @@ function agentIds(count: number): string[] {
   );
 }
 
+function failedIds(count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, index) => `failed-lower-dock-${String(index + 1)}`,
+  );
+}
+
+const MIXED_FILLER =
+  "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega ";
+/** `null`: a chat that records no settings, so its worker gets the generic mark. */
+const MIXED_HARNESSES = ["claude", "codex", null] as const;
+
+/**
+ * `?titles=mixed` only: titles of 20, 60 and 120 characters in turn, and
+ * Claude, Codex and a chat without settings (the generic worker mark). Without it every title
+ * is "Filler agent N" and the harnesses alternate Claude and Codex.
+ */
+function agentTitle(index: number, mixed: boolean): string {
+  if (!mixed) return `Filler agent ${String(index + 1)}`;
+  const text = `${String(index + 1)} ${MIXED_FILLER}`.slice(
+    0,
+    [20, 60, 120][index % 3],
+  );
+  return text.endsWith(" ") ? `${text.slice(0, -1)}x` : text;
+}
+
+function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
+  if (!mixed) {
+    return { ...SETTINGS, harnessId: index % 2 === 0 ? "claude" : "codex" };
+  }
+  const harnessId = MIXED_HARNESSES[index % 3];
+  return harnessId === null || harnessId === undefined
+    ? null
+    : { ...SETTINGS, harnessId };
+}
+
 /** The bot's chat and the agents it started, as the task's session holds them. */
-function seedTask(count: number): void {
-  const ids = agentIds(count);
+function seedTask(count: number, failed: number): void {
+  const ids = [...agentIds(count), ...failedIds(failed)];
+  const mixed =
+    new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
     chatProjection(CHAT_ID, {
       title: "Filler bot",
@@ -221,7 +275,9 @@ function seedTask(count: number): void {
     }),
     ...ids.map((id, index) =>
       chatProjection(id, {
-        title: `Filler agent ${String(index + 1)}`,
+        title: agentTitle(index, mixed),
+        // A mix of harnesses, so a row's icon is seen.
+        settings: agentSettings(index, mixed),
         parentId: CHAT_ID,
         chatKind: "agent",
         hostId: HOST_ID,
@@ -256,12 +312,22 @@ function seedTask(count: number): void {
   });
 }
 
-/** The agents the bot started that are at work now, as its host reports them. */
-function reportWorking(count: number): void {
+/**
+ * The agents the bot started that are at work now, as its host reports them:
+ * the last `background` of them only in the background, the rest in a turn.
+ */
+function reportWorking(count: number, background: number): void {
   const ids = agentIds(count);
   __setHostAgentActivityStateForTests(
     HOST_ID,
-    count === 0 ? {} : { [EPIC_ID]: { working: ids, turn: ids } },
+    count === 0
+      ? {}
+      : {
+          [EPIC_ID]: {
+            working: ids,
+            turn: ids.slice(0, Math.max(0, count - background)),
+          },
+        },
     "local",
     null,
   );
@@ -399,6 +465,7 @@ function startState(): DockState {
   const working = query.get("working");
   const chips = query.get("chips");
   const view = query.get("view");
+  const list = query.get("list");
   return {
     working:
       working === "none" ||
@@ -408,6 +475,9 @@ function startState(): DockState {
         ? working
         : "agents",
     agents: Number(query.get("agents") ?? "3"),
+    background: Number(query.get("background") ?? "0"),
+    failed: Number(query.get("failed") ?? "0"),
+    list: list === "working" || list === "failed" ? list : "none",
     doing: DOINGS.find((doing) => doing === query.get("doing")) ?? "thinking",
     chips:
       chips === "none" || chips === "one" || chips === "many" ? chips : "many",
@@ -423,13 +493,35 @@ export function LowerDockRowFixture(): ReactElement {
   const { setElement, element, height } = useMeasuredElementHeight(false);
   const transcript = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    seedTask(state.agents);
+    seedTask(state.agents, state.failed);
     reportWorking(
       state.working === "agents" || state.working === "waiting"
         ? state.agents
         : 0,
+      state.background,
     );
-  }, [state.agents, state.working]);
+  }, [state.agents, state.background, state.failed, state.working]);
+  useEffect(() => {
+    // An unread failure this app had on each failed worker's chat.
+    const local = useAppLocalNotificationsStore.getState();
+    local.activateIdentity("viewer");
+    for (const id of failedIds(state.failed)) {
+      local.upsert({
+        id: `failure-${id}`,
+        originHostId: HOST_ID,
+        updatedAt: 10,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: id },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    }
+  }, [state.failed]);
+  useEffect(() => {
+    setWorkerListOpen(CHAT_ID, state.list === "none" ? null : state.list);
+  }, [state.list]);
   useEffect(() => {
     probeWindow.__lowerDock = {
       ready: true,
@@ -539,6 +631,18 @@ const EPIC_SESSION = openStoreForTest({
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
 useLayoutStore.getState().applyPreset("compact");
+const theme = new URLSearchParams(window.location.search).get("theme");
+if (theme === "light" || theme === "dark") {
+  useSettingsStore.getState().setTheme(theme);
+}
+const rootSize = Number(
+  new URLSearchParams(window.location.search).get("root"),
+);
+if (rootSize > 0) {
+  // The app's own text-size setting, which the theme provider writes to the
+  // root element: the page sizes its rems as the app does.
+  useSettingsStore.getState().setUiFontSize(rootSize);
+}
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");

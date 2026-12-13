@@ -618,6 +618,35 @@ function isDeviceOnlyLandingDraft(draft: {
   return draft.intro !== undefined;
 }
 
+/**
+ * Whether a marker may be written on `draft`: only on a row the mirror never
+ * took. A mirrored row is the host's, and the host's next copy of it replaces
+ * the row whole, marker and all, so the environment a person chose for it
+ * would be lost and what they add to it offered to that host. A New task or
+ * New factory opened over a mirrored draft takes a fresh draft instead.
+ */
+export function landingDraftMayTakeMarker(draft: {
+  readonly adoption: LandingDraftAdoption;
+  readonly origin: "own" | "replica" | null;
+}): boolean {
+  return draft.adoption.state === "unadopted" && draft.origin !== "replica";
+}
+
+/**
+ * A draft the installed mobile app's New task or New factory does not take
+ * over: nothing of the person's in it or on its way into it (an unwritten
+ * edit, an upload, a send), and held by the mirror. The press opens a fresh
+ * draft instead (`landingDraftMayTakeMarker`). One with the person's work in
+ * it is resumed as it is and not marked.
+ */
+export function landingDraftLeftToMirror(draft: LandingDraftTab): boolean {
+  return (
+    !landingDraftMayTakeMarker(draft) &&
+    isLandingDraftEmpty(draft) &&
+    !draftRuntimeRegistry.workInFlight(draft.id)
+  );
+}
+
 function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
   return introFieldOf(parseLandingDraftIntro(value) ?? undefined);
 }
@@ -1613,9 +1642,10 @@ function keptOpenDraftId(
  * A draft whose close now would cut work short: anything its live editor
  * holds that is not settled (a send, an unwritten edit, a paste or upload
  * still being stored), the same in its stored body, or a send waiting for a
- * sandbox that the draft owns.
+ * sandbox that the draft owns. The one guard for what ends a draft here:
+ * the one-draft-tab rule's close and the Drafts list's delete.
  */
-function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
+export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
   return (
     draftRuntimeRegistry.workInFlight(draft.id) ||
     containsPendingInlineImageNode(draft.content) ||

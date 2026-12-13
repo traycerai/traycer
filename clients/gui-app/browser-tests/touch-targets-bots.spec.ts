@@ -80,24 +80,16 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: null, height: 32 },
   },
   {
-    name: "the thread header's Follow",
+    name: "the view eye under the composer",
     kind: "hit",
     open: async (page) => {
-      await page.goto(`${fixture("courier-thread-header")}?name=short`);
-      await expect(page.getByTestId("courier-thread-follow")).toBeVisible();
+      await page.goto(fixture("courier-detailed-view-eye"));
+      await expect(
+        page.getByTestId("courier-detailed-view-toggle"),
+      ).toBeVisible();
     },
-    target: (page) => page.getByTestId("courier-thread-follow"),
-    desktop: { width: 28, height: 28 },
-  },
-  {
-    name: "the thread header's More",
-    kind: "hit",
-    open: async (page) => {
-      await page.goto(`${fixture("courier-thread-header")}?name=short`);
-      await expect(page.getByTestId("courier-thread-more")).toBeVisible();
-    },
-    target: (page) => page.getByTestId("courier-thread-more"),
-    desktop: { width: 28, height: 28 },
+    target: (page) => page.getByTestId("courier-detailed-view-toggle"),
+    desktop: { width: null, height: 24 },
   },
   {
     name: "the migration row's Try again",
@@ -209,7 +201,7 @@ const SURFACES: readonly Surface[] = [
       page
         .getByText("Old question", { exact: true })
         .first()
-        .locator("xpath=ancestor::*[contains(@class, 'ms-3 flex')][1]"),
+        .locator("xpath=ancestor::*[@data-testid='task-panel-thread-row'][1]"),
     desktop: { width: null, height: 28 },
   },
   {

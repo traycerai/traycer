@@ -97,6 +97,30 @@ function person(messageId: string, timestamp: number): Message {
   };
 }
 
+/** A person's reaction (or, with `null`, the clearing of one) to the bot's send. */
+function reactionRecord(
+  messageId: string,
+  emoji: "👍" | null,
+  timestamp: number,
+): Message {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: OWNER_ID },
+    message: {
+      kind: "user",
+      content: personReactionContent({
+        emoji,
+        onMessageId: "assistant:greeted",
+        onBlockId: "send-greeted",
+      }),
+      browserAnnotations: [],
+    },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
 const SEND = {
   receiverAgentId: COURIER_PERSON_RECIPIENT,
   message: "All done.",
@@ -563,7 +587,7 @@ describe("the bots view over the session store", () => {
     opened.handle.dispose();
   });
 
-  it("asks for a person's reaction that is not loaded, and draws it once loaded", async () => {
+  it("does not ask for a person's reaction that is not loaded, and draws nothing for it", async () => {
     const opened = openStore();
     const callbacks = opened.callbacks();
     callbacks.onConnectionStatus("open", null, null, null);
@@ -581,22 +605,6 @@ describe("the bots view over the session store", () => {
 
     // The person reacts to the bot's send; a silent turn follows. Only the
     // silent turn is served, so the reaction at ordinal 2 is not loaded.
-    const reaction: Message = {
-      role: "user",
-      messageId: "m-react",
-      sender: { type: "user", userId: OWNER_ID },
-      message: {
-        kind: "user",
-        content: personReactionContent({
-          emoji: "👍",
-          onMessageId: "m-send-1",
-          onBlockId: "send-send-1",
-        }),
-        browserAnnotations: [],
-      },
-      timestamp: 4,
-      sessionAnchor: null,
-    };
     const mark = opened.requests.length;
     act(() => {
       callbacks.onWindowedSnapshot(
@@ -627,17 +635,12 @@ describe("the bots view over the session store", () => {
     });
     await refresh();
 
-    expect(asksFor(opened, mark, 2)).toBe(true);
-    const request = requestsSince(opened, mark).findLast(
-      (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
-    );
-    if (request === undefined) throw new Error("no request for ordinal 2");
-    answer(opened, request, ["m-react"], [reaction]);
+    // The reaction is a mark, not a row: it keeps no placeholder, so the list
+    // never asks for it.
+    expect(asksFor(opened, mark, 2)).toBe(false);
     await refresh();
 
-    expect(
-      document.querySelector('[data-message-id="m-react"]'),
-    ).not.toBeNull();
+    expect(document.querySelector('[data-message-id="m-react"]')).toBeNull();
     opened.handle.dispose();
   });
 });
@@ -824,5 +827,114 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
 
     await expectPeerRowLoadsAndErrorShows(opened, refresh, mark);
     opened.handle.dispose();
+  });
+
+  describe("then the person's reaction to the greeting, then a failed reply", () => {
+    const REACTION_ID = "m-react";
+
+    function reactionEntry(): RowSkeletonEntry {
+      return personEntry(REACTION_ID, 4, { personReaction: true });
+    }
+
+    const EMOJI = [
+      ["a reaction", "👍"],
+      ["a clear", null],
+    ] as const;
+
+    it.each(EMOJI)(
+      "draws the failed reply when %s is loaded",
+      async (_name, emoji) => {
+        const opened = openStore();
+        const callbacks = opened.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onWindowedSnapshot(
+          snapshot({
+            rowCount: 4,
+            tailFromOrdinal: 0,
+            tail: [
+              greetingInstruction(),
+              sendTurn("greeted", 3),
+              reactionRecord(REACTION_ID, emoji, 4),
+              failedTurn(),
+            ],
+          }),
+        );
+        callbacks.onSkeletonChunk(
+          skeletonChunk([
+            agentEntry(GREETING_ID, 1),
+            turnEntry("greeted", 3, "d-greeted"),
+            reactionEntry(),
+            turnEntry("failed", 6, "d-failed"),
+          ]),
+        );
+        const refresh = mountOverStore(opened);
+        await refresh();
+
+        // The reaction ended the greeting's turn: the error is the failed
+        // turn's own, and the reaction itself is not drawn.
+        expect(screen.queryByText("The bot couldn't reply.")).not.toBeNull();
+        expect(
+          document.querySelector(`[data-message-id="${REACTION_ID}"]`),
+        ).toBeNull();
+        opened.handle.dispose();
+      },
+    );
+
+    it.each(EMOJI)(
+      "loads %s known by its entry only, and then draws the failed reply",
+      async (_name, emoji) => {
+        const { opened, refresh } = openGreeted();
+        const mark = opened.requests.length;
+        const callbacks = opened.callbacks();
+        act(() => {
+          callbacks.onWindowedSnapshot(
+            snapshot({
+              rowCount: 4,
+              tailFromOrdinal: 3,
+              tail: [failedTurn()],
+            }),
+          );
+          callbacks.onSkeletonChunk(
+            skeletonChunk([
+              agentEntry(GREETING_ID, 1),
+              turnEntry("greeted", 3, "d-greeted"),
+              reactionEntry(),
+              turnEntry("failed", 6, "d-failed"),
+            ]),
+          );
+        });
+        await refresh();
+
+        // Until the reaction loads, the failure reads as the greeting's.
+        expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+        expect(asksFor(opened, mark, 2)).toBe(true);
+        const request = requestsSince(opened, mark).findLast(
+          (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+        );
+        if (request === undefined) throw new Error("no request for ordinal 2");
+        const stored: ReadonlyArray<readonly [string, Message]> = [
+          [GREETING_ID, greetingInstruction()],
+          ["assistant:greeted", sendTurn("greeted", 3)],
+          [REACTION_ID, reactionRecord(REACTION_ID, emoji, 4)],
+        ];
+        const served = stored.slice(
+          request.fromOrdinal,
+          Math.min(request.toOrdinal, 2) + 1,
+        );
+        answer(
+          opened,
+          request,
+          served.map(([rowId]) => rowId),
+          served.map(([, record]) => record),
+        );
+        await refresh();
+
+        expect(screen.queryByText("The bot couldn't reply.")).not.toBeNull();
+        expect(
+          document.querySelector(`[data-message-id="${REACTION_ID}"]`),
+        ).toBeNull();
+        opened.handle.dispose();
+      },
+    );
   });
 });

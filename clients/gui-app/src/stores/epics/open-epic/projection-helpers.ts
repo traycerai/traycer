@@ -440,9 +440,9 @@ export function chatProjectionsEq(
 }
 
 /**
- * The mascot changes on a live row, so it is in the gate; the thread facts are
- * fixed at creation but arrive with the first row that states them, which may
- * follow one that did not.
+ * The mascot and the description change on a live row, so they are in the
+ * gate; the thread facts are fixed at creation but arrive with the first row
+ * that states them, which may follow one that did not.
  */
 function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
   return (
@@ -451,7 +451,8 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
     a.chatKind === b.chatKind &&
-    chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory)
+    chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory) &&
+    a.description === b.description
   );
 }
 
@@ -703,6 +704,7 @@ export function chatProjectionFromRecord(
     anchorAt: record.anchorAt,
     chatKind: record.chatKind,
     oldHistory: record.oldHistory,
+    description: record.description,
   };
 }
 

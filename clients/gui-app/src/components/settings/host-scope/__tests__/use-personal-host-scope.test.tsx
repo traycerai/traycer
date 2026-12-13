@@ -732,7 +732,6 @@ describe("Settings page across a real relay return", () => {
     const bridge = mountSelectionAuthorityBridge({
       client,
       kernel,
-      hostLabels: { labelFor: (id) => id },
     });
     const relay = new FakeRelayHost();
     let nextId = 0;

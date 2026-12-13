@@ -134,13 +134,13 @@ function hidePanel(railRegion: "railBrowsers"): void {
 }
 
 describe("the sample sidebar's icon rail", () => {
-  it("draws the Bots stack first, with Threads and Skills as tiles", () => {
+  it("draws the Bots stack first, with Threads as a tile", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     render(<SampleWorkspaceSidebar />);
 
     const nodes = railEntries();
     // Each visible shipped stack draws as one group icon, and File Tree is off.
-    expect(nodes).toHaveLength(8);
+    expect(nodes).toHaveLength(6);
     const stacks = screen.getAllByTestId("epic-rail-stack");
     expect(stacks).toHaveLength(3);
     expect(
@@ -149,13 +149,10 @@ describe("the sample sidebar's icon rail", () => {
     expect(nodes.map((node) => node.getAttribute("aria-label"))).toContain(
       "Threads",
     );
-    expect(nodes.map((node) => node.getAttribute("aria-label"))).toContain(
-      "Skills",
-    );
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(8);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 
@@ -330,8 +327,31 @@ describe("the sample sidebar's body", () => {
     }
   });
 
+  it("lists the sample workers under Bots, and draws no Workers panel of its own", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const body = within(sidebarBody());
+    for (const agent of SAMPLE_SIDEBAR_AGENTS) {
+      expect(body.getByText(agent.title)).not.toBeNull();
+    }
+    expect(screen.queryByLabelText("Workers")).toBeNull();
+  });
+
+  it("reads each sample worker's idle time on the compact ladder", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const times = [
+      ...sidebarBody().querySelectorAll('[data-testid="chat-row-idle-time"]'),
+    ].map((time) => time.textContent);
+    expect(times).toEqual(
+      SAMPLE_SIDEBAR_AGENTS.map((agent) =>
+        agent.idleMinutes === 0 ? "now" : `${String(agent.idleMinutes)}m`,
+      ),
+    );
+  });
+
   it("shows a resource usage chip on each agent row when agent rows readings are on", () => {
-    useLayoutEditorStore.getState().select("railAgents");
+    useLayoutEditorStore.getState().select("railBots");
     useLayoutStore
       .getState()
       .setRegionValues("resourceMonitor", { agentRows: true });
@@ -471,5 +491,20 @@ describe("the sample sidebar's body", () => {
     // ghost decoration is session-gated (`regionGhostRequested`).
     const tile = screen.getByLabelText("Browsers");
     expect(tile.getAttribute("data-ghost")).not.toBe("1");
+  });
+});
+
+describe("the sample sidebar's name row", () => {
+  it("heads the column, above the icon rail and the body", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const name = screen.getByText("Sample task");
+    const follows = (later: HTMLElement, earlier: HTMLElement): boolean =>
+      (earlier.compareDocumentPosition(later) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    expect(follows(toolbar(), name)).toBe(true);
+    expect(follows(sidebarBody(), name)).toBe(true);
+    expect(toolbar().contains(name)).toBe(false);
   });
 });

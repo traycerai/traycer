@@ -124,7 +124,7 @@ import {
   useSidebarWidthPx,
 } from "@/stores/epics/left-panel-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
@@ -403,7 +403,7 @@ interface LayoutCanvasProbe {
    * One panel added to another's stack through the rail's own writer, inside a
    * recorded gesture, so the driver can grow a stack past two (L-181).
    */
-  readonly stackPanelInto: (source: LeftPanelId, target: LeftPanelId) => void;
+  readonly stackPanelInto: (source: RailPanelId, target: RailPanelId) => void;
   /**
    * One rail entry moved to an index through the Position list's own writer,
    * inside a recorded gesture: how a group's members trade places (G3).
@@ -528,8 +528,8 @@ declare global {
   }
 }
 
-// After the shipped Agents, Threads and Skills panels, before Terminals.
-const RAIL_DIVIDER_INDEX = 6;
+// After the shipped Bots, Artifacts and Threads panels, before Terminals.
+const RAIL_DIVIDER_INDEX = 4;
 
 function readVariant(): CanvasVariant {
   const params = new URLSearchParams(window.location.search);

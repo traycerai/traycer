@@ -105,6 +105,55 @@ describe("ManagedCommandChatBacklink names its chat", () => {
     expect(screen.getByTestId("backlink").textContent).toBe("Deploy");
   });
 
+  it("draws a bot owner's mascot, not a thread mark", () => {
+    renderBacklink(untitledTask, "bot-chat");
+    expect(screen.queryByTestId("bot-mascot-bot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
+  it("draws a thread owner's mark", () => {
+    renderBacklink(untitledTask, "thread-chat");
+    expect(screen.queryByTestId("thread-mark")).not.toBeNull();
+    expect(screen.queryByTestId("bot-mascot-thread-chat")).toBeNull();
+  });
+
+  it("draws a worker owner's mark, not a thread mark", () => {
+    renderBacklink(untitledTask, "agent-chat");
+    expect(screen.queryByTestId("worker-mark")).not.toBeNull();
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
+  it("keeps every mark at the 12px slot", () => {
+    for (const [chatId, testId] of [
+      ["bot-chat", "bot-mascot-bot-chat"],
+      ["thread-chat", "thread-mark"],
+      ["agent-chat", "worker-mark"],
+    ]) {
+      renderBacklink(untitledTask, chatId);
+      const mark = screen.getByTestId(testId);
+      const classes = mark.getAttribute("class") ?? "";
+      expect(
+        classes.includes("size-3") || classes.includes("data-[size=xs]:size-3"),
+      ).toBe(true);
+      expect(classes).not.toContain("size-3.5");
+      cleanup();
+    }
+  });
+
+  it("keeps a muted 12px message icon for a chat whose kind is unresolved", () => {
+    renderBacklink(
+      [chat("orphan-chat", { parentId: "not-yet" })],
+      "orphan-chat",
+    );
+    const icon = screen
+      .getByTestId("backlink")
+      .querySelector("svg.lucide-message-square");
+    expect(icon).not.toBeNull();
+    expect(icon?.getAttribute("class")).toContain("size-3");
+    expect(icon?.getAttribute("class")).not.toContain("size-3.5");
+    expect(screen.queryByTestId("bot-mascot-orphan-chat")).toBeNull();
+  });
+
   it("renders nothing for a chat the task does not hold", () => {
     renderBacklink([], "gone");
     expect(screen.queryByTestId("backlink")).toBeNull();

@@ -9,6 +9,10 @@ import {
 
 export type IdentityAvatarSize = "xs" | "sm" | "default" | "lg" | "xl";
 
+/** Compact inline slot sizes narrower than a 16px `xs` avatar. */
+export type BotMascotSlotSize = 12 | 14;
+export type BotMascotSize = IdentityAvatarSize | BotMascotSlotSize;
+
 const MASCOT_SIZE: Readonly<Record<IdentityAvatarSize, MascotMarkSize>> = {
   xs: 16,
   sm: 24,
@@ -20,22 +24,41 @@ const MASCOT_SIZE: Readonly<Record<IdentityAvatarSize, MascotMarkSize>> = {
 /**
  * A mascot in a bot's box, drawn straight on the page: no fill behind it and
  * no clip over it, so the figure's own outline is its shape.
+ *
+ * Inline 14px slots draw the same 7×7 small grid at 2px/cell with no padding;
+ * 12px slots scale that 14px drawing symmetrically without `crispEdges` so
+ * neither eye drops a pixel on 1x displays.
  */
 export function BotMascotFrame(props: {
   readonly mascot: MascotLook;
   readonly pose: MascotPose;
-  readonly size: IdentityAvatarSize;
+  readonly size: BotMascotSize;
   readonly testId: string;
 }): ReactElement {
   const { mascot, pose, size, testId } = props;
+  const avatarSize: IdentityAvatarSize = typeof size === "number" ? "xs" : size;
+  const markSize: MascotMarkSize =
+    typeof size === "number" ? 14 : MASCOT_SIZE[size];
+  const slotClass =
+    size === 14
+      ? "data-[size=xs]:size-3.5"
+      : size === 12
+        ? "data-[size=xs]:size-3"
+        : undefined;
   return (
     <Avatar
       shape="squircle"
-      size={size}
+      size={avatarSize}
+      className={slotClass}
       data-testid={testId}
       data-identity="bot"
     >
-      <MascotMarkSvg mascot={mascot} pose={pose} size={MASCOT_SIZE[size]} />
+      <MascotMarkSvg
+        mascot={mascot}
+        pose={pose}
+        size={markSize}
+        crisp={size !== 12}
+      />
     </Avatar>
   );
 }
@@ -48,6 +71,7 @@ function MascotMarkSvg(props: {
   readonly mascot: MascotLook;
   readonly pose: MascotPose;
   readonly size: MascotMarkSize;
+  readonly crisp: boolean;
 }): ReactElement {
   const drawing = drawMascotMark(props.mascot, props.size, props.pose);
   return (
@@ -55,7 +79,7 @@ function MascotMarkSvg(props: {
       viewBox={drawing.viewBox}
       aria-hidden="true"
       focusable="false"
-      shapeRendering="crispEdges"
+      shapeRendering={props.crisp ? "crispEdges" : undefined}
       className="size-full"
       data-slot="bot-mascot"
     >

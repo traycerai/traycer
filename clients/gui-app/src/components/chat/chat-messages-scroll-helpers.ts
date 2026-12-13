@@ -1,3 +1,4 @@
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import {
@@ -189,7 +190,11 @@ export function chatTimelineNavigationSettledAtLocation(
 }
 
 function isHumanUserMessage(message: ChatMessageModel): boolean {
-  return message.role === "user" && message.agentSenderInfo === null;
+  return (
+    message.role === "user" &&
+    message.agentSenderInfo === null &&
+    personReactionOfRow(message) === null
+  );
 }
 
 export function selectActiveUserMessageId(

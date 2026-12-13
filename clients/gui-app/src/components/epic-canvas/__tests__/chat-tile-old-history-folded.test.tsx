@@ -183,10 +183,9 @@ describe("her message sent while an old turn is still running", () => {
     if (row === null) throw new Error("expected her waiting row");
     expect(fold.contains(row)).toBe(false);
     expect(
-      within(row as HTMLElement)
-        .getAllByText(/^Sent · waiting for /u)
-        .filter((line) => line.getAttribute("role") !== "status"),
-    ).toHaveLength(1);
+      within(row as HTMLElement).getByTestId("courier-bubble-stamp")
+        .textContent,
+    ).toBe("Waiting");
     expect(row.textContent).toContain("edited queue item");
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
@@ -224,7 +223,9 @@ describe("her message sent while an old turn is still running", () => {
     await settleLegendList();
 
     expect(document.querySelectorAll(herRow())).toHaveLength(1);
-    expect(screen.queryByText("Sending…")).toBeNull();
+    expect(
+      document.querySelector(herRow() + " [data-courier-bubble-stamp] time"),
+    ).not.toBeNull();
     expect(document.querySelector(herRow())?.textContent).toContain(
       "edited queue item",
     );

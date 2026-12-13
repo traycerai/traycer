@@ -50,8 +50,8 @@ For a large feature, a typical order is brief, core flows, tech plan, tickets, e
 
 | Skill               | What it does                                                                                                                                                                                                                                                                     |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `traycer-execute`   | Orchestrates implementation of the tickets. It orders them into batches by dependency, starts one child agent per ticket, and reviews each batch against the plan. Tickets that pass are marked done; small problems get a fix-up ticket; product drift stops the run and comes back to you. |
-| `traycer-implement` | Guides an agent that implements a ticket handed to it by another agent, such as `traycer-execute`: when to ask, when to decide, and what to report back. You rarely run it yourself. |
+| `traycer-execute`   | Orchestrates implementation of the tickets. It orders them into batches by dependency, starts one worker per ticket, and reviews each batch against the plan. Tickets that pass are marked done; small problems get a fix-up ticket; product drift stops the run and comes back to you. |
+| `traycer-implement` | Guides a worker that implements a ticket handed to it by another agent, such as `traycer-execute`: when to ask, when to decide, and what to report back. You rarely run it yourself. |
 | `traycer-autobuild` | Runs a long, mostly hands-off build. The agent drafts a high-level spec, a grading rubric, and a way to verify the work, and asks you to approve them. Then a builder agent and a separate evaluator agent iterate on each sprint until it passes. |
 
 ### Review

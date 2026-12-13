@@ -28,10 +28,16 @@ import type {
   HostGetInstallationInfoResponseV11,
 } from "@traycer/protocol/host/maintenance/index";
 import type {
+  HostInstallRecord,
+  HostStagedRecord,
+} from "@traycer/protocol/config/installation-records";
+import type {
   HostBusyBreakdownV2,
   HostStatusInstall,
   HostStatusStoreFormats,
+  HostStatusUpdateOperationV2,
 } from "@traycer/protocol/host/status/index";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 
 /**
@@ -56,6 +62,109 @@ export interface OverviewHostFixture {
   readonly restartTransitionIds: () => readonly string[];
   /** How many times `host.status` was answered — the released-floor method. */
   readonly hostStatusCalls: () => number;
+}
+
+export function hostUpdateAttempt(
+  overrides: Partial<Extract<HostStatusUpdateOperationV2, { kind: "attempt" }>>,
+): HostStatusUpdateOperationV2 {
+  return {
+    kind: "attempt",
+    attemptId: "a1",
+    generation: 1,
+    sequence: 1,
+    targetVersion: "1.6.0",
+    trigger: "manual",
+    phase: "preparing",
+    execution: "active",
+    continuation: null,
+    progress: null,
+    liveness: "active",
+    livenessCause: null,
+    busySessionCount: null,
+    busyBreakdown: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+export function hostInstallRecord(
+  version: string,
+  runtimeVersion: string | null,
+): HostInstallRecord {
+  return {
+    installId: "install-1",
+    version,
+    runtimeVersion,
+    platform: "darwin",
+    arch: "arm64",
+    installedAt: "2026-08-10T00:00:00Z",
+    source: { kind: "registry", value: version },
+    archiveSha256: "a".repeat(64),
+    signatureVerifiedAt: "2026-08-10T00:00:00Z",
+    signatureKeyId: "key-1",
+    sizeBytes: 1024,
+    executablePath: `/tmp/traycer/${version}/host`,
+    executableSha256: "b".repeat(64),
+  };
+}
+
+export function hostStagedRecord(version: string): HostStagedRecord {
+  return {
+    schemaVersion: 1,
+    stageId: null,
+    version,
+    runtimeVersion: null,
+    archiveSha256: "a".repeat(64),
+    sizeBytes: 1024,
+    source: { kind: "registry", value: version },
+    signatureKeyId: "key-1",
+    signatureVerifiedAt: "2026-08-10T00:00:00Z",
+    executablePath: `/tmp/traycer/${version}/host`,
+    platform: "darwin",
+    arch: "arm64",
+    executableSha256: "b".repeat(64),
+  };
+}
+
+export function managedHostInstallation(
+  install: HostInstallRecord,
+  staged: HostStagedRecord | null,
+): HostGetInstallationInfoResponseV11 {
+  return {
+    status: "managed",
+    installRecord: install,
+    stagedRecord: staged,
+    cliManifest: null,
+  };
+}
+
+export function parkedHostStatus(
+  updateOperation: HostStatusUpdateOperationV2,
+  busy: boolean,
+  busySessionCount: number,
+): ResponseOfMethod<HostRpcRegistry, "host.status"> {
+  return {
+    ready: true,
+    hostVersion: "1.5.0",
+    protocolVersion: { major: 1, minor: 6 },
+    busy,
+    busySessionCount,
+    updateProgress: null,
+    busyBreakdown: null,
+    updateOperation,
+    updateTransaction: {
+      recordSchemaVersion: 2,
+      authority: "attempt",
+    },
+    storeFormats: null,
+    install: null,
+    processMemory: null,
+    crossHostMessaging: null,
+    sessions: null,
+    updatesExternallyManaged: null,
+    previousExit: null,
+    recordsHub: false,
+  };
 }
 
 /**

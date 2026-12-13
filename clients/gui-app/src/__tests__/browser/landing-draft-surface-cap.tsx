@@ -183,6 +183,9 @@ if (new URLSearchParams(window.location.search).get("intro") === "factory") {
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
 useSettingsStore.setState({ uiFontSize: 16 });
+if (new URLSearchParams(window.location.search).get("theme") === "dark") {
+  useSettingsStore.getState().setTheme("dark");
+}
 function buildRunnerHost(): MockRunnerHost {
   return new MockRunnerHost({
     signInUrl: "http://127.0.0.1:9/sign-in",

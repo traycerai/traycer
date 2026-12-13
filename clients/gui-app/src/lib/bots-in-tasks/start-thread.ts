@@ -71,6 +71,10 @@ import {
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
+import {
+  readNewBotsDetailedView,
+  startNewBotInView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { chatTitleKindIn, taskChatCensus } from "./task-chat-census";
 
 /** The bot message a thread is branched from. */
@@ -465,6 +469,9 @@ export function createTaskBot(taskId: string): boolean {
     at: Date.now(),
     opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
   });
+  // The view picked when the person asked for it, given here and nowhere
+  // else: the create's answer and a reload's reopen leave it alone.
+  startNewBotInView(chatId, readNewBotsDetailedView());
   sendTaskChatCreate({
     handle,
     key,

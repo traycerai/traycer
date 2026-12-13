@@ -1,7 +1,12 @@
 import type { LandingDraftRetirementMirror } from "@/lib/persist/landing-sends-port";
 import { landingDraftPresentation } from "./landing-draft-retirement";
-import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+} from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
+import type { PoolDraft } from "./pool-drafts";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { LANDING_DRAFT_TITLE_FALLBACK } from "@/lib/composer/landing-draft-title";
@@ -42,8 +47,16 @@ interface DraftInventoryRowFields {
   readonly lastTouchedAt: number;
   /** The draft's surface is open in this window (`Open` badge). */
   readonly open: boolean;
-  /** Owned by another host: deleting retracts instead of deleting. */
+  /** A replica has no local Undo snapshot. */
   readonly foreign: boolean;
+  readonly poolDraft?: PoolDraft;
+  readonly poolScopeId?: string | null;
+}
+
+interface ChatDraftRowFields extends DraftInventoryRowFields {
+  readonly epicId: string;
+  readonly epicTitle: string;
+  readonly ownerHostId: string;
 }
 
 export type DraftInventoryRow =
@@ -52,20 +65,12 @@ export type DraftInventoryRow =
       /** `null` while the draft is unadopted - nothing to route through. */
       readonly ownerHostId: string | null;
     })
-  | (DraftInventoryRowFields & {
+  | (ChatDraftRowFields & {
       readonly kind: "chat";
       readonly chatId: string;
-      readonly epicId: string;
-      readonly ownerHostId: string;
       readonly chatTitle: string;
-      readonly epicTitle: string;
     })
-  | (DraftInventoryRowFields & {
-      readonly kind: "new-chat";
-      readonly epicId: string;
-      readonly ownerHostId: string;
-      readonly epicTitle: string;
-    });
+  | (ChatDraftRowFields & { readonly kind: "new-chat" });
 
 /**
  * Which composer is asking. The scope's OWN draft is the live buffer being
@@ -90,13 +95,11 @@ export interface DraftInventoryInput {
   >;
   /** `chatDraftKey`s of the chats open as a tile anywhere in this window. */
   readonly openChatDraftKeys: ReadonlySet<string>;
-  /**
-   * Hosts this window holds a draft mirror session with. Chat and
-   * new-chat rows for any other host are hidden rather than listed with a
-   * dead Open: their stores are persisted and never sweep a host that is
-   * simply gone.
-   */
+  /** Only a live mirror can speak for its computer's local buffers. */
   readonly liveSessionHostIds: ReadonlySet<string>;
+  readonly poolDrafts?: ReadonlyArray<DraftDocument>;
+  readonly poolServes?: boolean;
+  readonly poolScopeId?: string | null;
 }
 
 /**
@@ -112,12 +115,125 @@ export function listDraftInventory(
   if (input.filter === "all") {
     rows.push(...chatRows(input), ...newChatRows(input));
   }
+  if (input.poolDrafts !== undefined) {
+    const listed = new Map(rows.map((row, index) => [row.id, index]));
+    const tabs = new Map(input.landing.map((tab) => [tab.id, tab]));
+    for (const draft of input.poolDrafts) {
+      // A serving computer can open and send even a foreign landing tab.
+      if (draft.kind === "landing" && !input.poolServes) continue;
+      if (input.liveSessionHostIds.has(draft.ownerHostId)) continue;
+      const index = listed.get(draft.draftId);
+      // In the picker the pool only supplies the route for an existing
+      // landing mirror. It never adds another row.
+      if (input.filter === "current" && index === undefined) continue;
+      const tab = tabs.get(draft.draftId);
+      if (
+        index !== undefined &&
+        (draft.kind !== "landing" || tab === undefined)
+      )
+        continue;
+      const row =
+        draft.kind === "landing"
+          ? poolLandingRow(input, draft, tab)
+          : poolChatRow(input, draft);
+      if (row === null) continue;
+      if (index === undefined) {
+        listed.set(row.id, rows.length);
+        rows.push(row);
+      } else {
+        rows[index] = row;
+      }
+    }
+  }
   // Flat, newest first, ties broken by id so the order is total.
   return rows.sort(
     (left, right) =>
       right.lastTouchedAt - left.lastTouchedAt ||
       left.id.localeCompare(right.id),
   );
+}
+
+function poolLandingRow(
+  input: DraftInventoryInput,
+  draft: Extract<DraftDocument, { kind: "landing" }>,
+  tab: LandingDraftTab | undefined,
+): DraftInventoryRow | null {
+  // Ingest may already have installed this published row. Preserve the
+  // local view and never replace pending edits or another owner's tab.
+  if (
+    draft.draftId === input.scope.activeDraftId ||
+    landingDraftPresentation(draft.draftId, input.landingRetirementView) !==
+      "allowed" ||
+    isEmptyLandingDraftContent(draft.portable.content) ||
+    (tab !== undefined &&
+      (tab.ownerHostId !== draft.ownerHostId ||
+        tab.generation > tab.syncedGeneration ||
+        !landingDraftShownNow(tab)))
+  )
+    return null;
+  return {
+    kind: "landing",
+    ...commonFields(
+      draft.draftId,
+      draft.portable.content,
+      draft.lastTouchedAt,
+      LANDING_DRAFT_TITLE_FALLBACK,
+    ),
+    open: tab !== undefined && landingDraftOpenHere(tab),
+    ownerHostId: draft.ownerHostId,
+    foreign: true,
+    poolDraft: draft,
+    poolScopeId: input.poolScopeId,
+  };
+}
+
+function poolChatRow(
+  input: DraftInventoryInput,
+  draft: DraftDocument,
+): DraftInventoryRow | null {
+  if (draft.kind !== "chat-composer" && draft.kind !== "new-chat") return null;
+  const { draftId, ownerHostId, lastTouchedAt, target, portable } = draft;
+  const { epicId, chatId } = target;
+  if (epicId === null || isEmptyLandingDraftContent(portable.content))
+    return null;
+  const fields = {
+    ownerHostId,
+    epicId,
+    foreign: true,
+    poolDraft: draft,
+    poolScopeId: input.poolScopeId,
+  };
+  if (draft.kind === "new-chat") {
+    const patch = input.newChat[epicId];
+    return {
+      ...fields,
+      kind: "new-chat",
+      ...commonFields(
+        draftId,
+        portable.content,
+        lastTouchedAt,
+        NEW_CHAT_TITLE_FALLBACK,
+      ),
+      open: false,
+      epicTitle:
+        (patch?.draftId === draftId ? patch.epicTitle : null) ??
+        EPIC_TITLE_FALLBACK,
+    };
+  }
+  if (chatId === null) return null;
+  const key = chatDraftKey({ epicId, chatId });
+  const local = input.composer[key];
+  const titles = local?.draftId === draftId ? local : null;
+  const chatTitle = titles?.chatTitle ?? CHAT_TITLE_FALLBACK;
+  return {
+    ...fields,
+    kind: "chat",
+    ...commonFields(draftId, portable.content, lastTouchedAt, chatTitle),
+    open: input.openChatDraftKeys.has(key),
+    chatId,
+    chatTitle,
+    epicTitle: titles?.epicTitle ?? EPIC_TITLE_FALLBACK,
+  };
 }
 
 /**

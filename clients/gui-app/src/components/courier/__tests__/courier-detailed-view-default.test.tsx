@@ -1,6 +1,9 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  CourierRowEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
 import {
   useCourierChatSkin,
   useIsCourierChat,
@@ -61,7 +64,9 @@ function viewOf(
       {part === "probe" ? (
         <Probe chatId={chatId} />
       ) : (
-        <CourierDetailedViewToggle chatId={chatId} hasMessages />
+        <CourierViewEyeScope chatId={chatId} loaded hasMessages>
+          <CourierRowEye />
+        </CourierViewEyeScope>
       )}
     </EpicSessionContext>,
   );
@@ -146,7 +151,7 @@ describe("the view a chat of the open task opens in", () => {
   });
 });
 
-describe("the Detailed view toggle", () => {
+describe("the view eye", () => {
   it("shows its Detailed state, to leave it, for an old bot", () => {
     expect(
       viewOf(

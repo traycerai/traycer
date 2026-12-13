@@ -73,6 +73,7 @@ function botRow(id: string): TaskChatRow {
     ownedByViewer: true,
     hostId: TEST_HOST_ID,
     userId: "user-1",
+    starterUserId: null,
     pendingMove: false,
   };
 }
@@ -435,16 +436,16 @@ describe("showTaskPanel", () => {
     const tabId = openTaskTab();
     useLeftPanelStore.getState().setMainCollapsed(tabId, true);
 
-    showTaskPanel(TASK_ID, "skills", null);
+    showTaskPanel(TASK_ID, "artifacts", null);
 
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
-      "skills",
+      "artifacts",
     );
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);
   });
 
-  it("on the desktop opens Agents for the Bots view while Bots is switched off", () => {
+  it("on the desktop opens Bots for the bots view, which is always on the rail", () => {
     const tabId = openTaskTab();
     useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
     useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
@@ -452,7 +453,7 @@ describe("showTaskPanel", () => {
     showTaskPanel(TASK_ID, "bots", null);
 
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
-      "chats",
+      "bots",
     );
   });
 
@@ -469,16 +470,18 @@ describe("showTaskPanel", () => {
     );
   });
 
-  it("on the desktop only expands the column, on the panel it had, when Bots and Agents are both switched off", () => {
+  it("on the desktop only expands the column, on the panel it had, when Git Diff and Pull Requests are both switched off", () => {
     const tabId = openTaskTab();
     useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
     useLeftPanelStore.getState().setMainCollapsed(tabId, true);
-    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
     useLayoutStore
       .getState()
-      .setRegionValues("railAgents", { shown: "hidden" });
+      .setRegionValues("railGitDiff", { shown: "hidden" });
+    useLayoutStore
+      .getState()
+      .setRegionValues("railPullRequests", { shown: "hidden" });
 
-    showTaskPanel(TASK_ID, "bots", null);
+    showTaskPanel(TASK_ID, "changes", null);
 
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(

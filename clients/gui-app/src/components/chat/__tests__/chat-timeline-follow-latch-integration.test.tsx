@@ -1224,7 +1224,6 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         hostId: null,
         botChatId: "bot",
         botName: "Theme",
-        botTitle: "Theme",
         canCreateThread: false,
       },
       onListMetricsChange,

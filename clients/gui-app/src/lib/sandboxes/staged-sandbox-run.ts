@@ -473,6 +473,7 @@ async function wakeCurrentStage(
   report(surfaceKey, "booting", deps.now());
   const boundary = holdPendingSandboxStageObservation(surfaceKey);
   if (boundary === null) return false;
+  const listBoundary = sandboxListReadBoundary();
   const answered = await deps.wake(hostId, stagedWakeGesture(stage));
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
   const awake =
@@ -489,7 +490,15 @@ async function wakeCurrentStage(
   // A newer request owns settlement. Supersession is not a failed wake.
   if (observed === "unknown") return false;
   if (!awake) {
-    fail(surfaceKey, stagedWakeFailure(answered));
+    const failure = stagedWakeFailure(answered);
+    const gone =
+      wakeFoundNoSandbox(answered) &&
+      (await listProvesGone(deps, hostId, listBoundary));
+    if (!stillCurrent(surfaceKey, clientRequestId)) return false;
+    fail(
+      surfaceKey,
+      gone && failure.kind === "failed" ? { ...failure, gone } : failure,
+    );
     return false;
   }
   // A list read still on its way predates the wake: the wait must not join
@@ -521,6 +530,42 @@ function stagedWakeFailure(
       };
   }
   return { kind: "failed", code: "wake", step: "booting" };
+}
+
+/** The wake found no row for the host, or a destroyed one. */
+function wakeFoundNoSandbox(
+  answered: boolean | SandboxWakeOutcome | null,
+): boolean {
+  return (
+    typeof answered === "object" &&
+    answered?.kind === "not-wakeable" &&
+    (answered.state === null || answered.state === "destroyed")
+  );
+}
+
+/**
+ * Whether a list read sent after `boundary` holds no row for the host, or a
+ * destroyed one. A joined wake may have read its list before the person's
+ * action, so its answer alone is no proof.
+ */
+async function listProvesGone(
+  deps: StagedSandboxRunDeps,
+  hostId: string,
+  boundary: number,
+): Promise<boolean> {
+  const { queryKey } = sandboxListQueryOptions(deps.auth, deps.userId, true);
+  await deps.queryClient.cancelQueries({ queryKey });
+  const response = await deps.queryClient
+    .fetchQuery({
+      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+      staleTime: 0,
+    })
+    .catch(() => undefined);
+  if (response === undefined || response === null) return false;
+  const sequence = sandboxListReadSequence(response);
+  if (sequence === null || sequence <= boundary) return false;
+  const row = response.sandboxes.find((item) => item.hostId === hostId);
+  return row === undefined || row.state === "destroyed";
 }
 
 /** Whether the run is still the one the stage holds (not cancelled or retried). */
@@ -1076,7 +1121,7 @@ export function settleVerdict(
   if (row === null) {
     return {
       kind: "failure",
-      failure: { kind: "failed", code: "gone", step: "booting" },
+      failure: { kind: "failed", code: "gone", step: "booting", gone: true },
     };
   }
   switch (row.state) {
@@ -1089,6 +1134,7 @@ export function settleVerdict(
           kind: "failed",
           code: row.failureCode ?? row.state,
           step: "booting",
+          gone: row.state === "destroyed",
         },
       };
     case "awake":

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   botHasBotBelow,
@@ -246,6 +247,16 @@ export function ArchiveBotDialog(props: {
                     testId={undefined}
                     variant="typing"
                   />
+                  <TaskChatMark
+                    chat={{
+                      chatId: entry.id,
+                      ownerUserId: null,
+                      hostId: entry.hostId,
+                    }}
+                    className="size-3.5"
+                    mascotSize={14}
+                    fallback={null}
+                  />
                   <span className="min-w-0 truncate text-foreground">
                     {entry.name}
                   </span>
@@ -263,8 +274,8 @@ export function ArchiveBotDialog(props: {
         )}
         <p>
           {threads.length + agents.length > 0
-            ? "Nothing is deleted. You can bring it all back from the panel's menu, Show archived bots."
-            : "Nothing is deleted. You can bring it back from the panel's menu, Show archived bots."}
+            ? "Nothing is deleted. You can bring it all back from the Bots filter, Show archived."
+            : "Nothing is deleted. You can bring it back from the Bots filter, Show archived."}
         </p>
         {outcome?.kind === "failed" ? (
           <p

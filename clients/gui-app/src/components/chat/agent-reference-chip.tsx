@@ -62,6 +62,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
@@ -419,6 +420,7 @@ function LegacyAgentReferenceButton(props: {
   return (
     <AgentReferenceButton
       agent={props.agent}
+      ownerUserId={null}
       label={props.label}
       tooltip={props.tooltip}
       roleClaimId={props.roleClaimId}
@@ -549,6 +551,7 @@ function ListedChatReferenceButton(props: {
   return (
     <AgentReferenceButton
       agent={record}
+      ownerUserId={drawn.ownerUserId}
       label={props.label}
       // The label only: neither the storage id nor the public id is shown.
       tooltip={props.label}
@@ -564,12 +567,19 @@ function ListedChatReferenceButton(props: {
  */
 function AgentReferenceButton(props: {
   readonly agent: AgentTreeRecord;
+  readonly ownerUserId: string | null;
   readonly label: string;
   readonly tooltip: string;
   readonly roleClaimId: string | null;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const harnessId = useEpicChatHarnessId(props.agent.id);
+  const fallbackIcon =
+    harnessId === null ? (
+      <Bot className="size-3 shrink-0" aria-hidden />
+    ) : (
+      <HarnessIcon harnessId={harnessId} className="size-3 shrink-0" />
+    );
   return (
     <TooltipWrapper
       label={props.tooltip}
@@ -591,11 +601,16 @@ function AgentReferenceButton(props: {
         // prose, so a drag across it must not append its label as quoted text.
         data-quote-exclude=""
       >
-        {harnessId === null ? (
-          <Bot className="size-3 shrink-0" aria-hidden />
-        ) : (
-          <HarnessIcon harnessId={harnessId} className="size-3 shrink-0" />
-        )}
+        <TaskChatMark
+          chat={{
+            chatId: props.agent.id,
+            ownerUserId: props.ownerUserId,
+            hostId: props.agent.hostId,
+          }}
+          className="size-3"
+          mascotSize={12}
+          fallback={fallbackIcon}
+        />
         <span className="truncate">{props.label}</span>
       </button>
     </TooltipWrapper>

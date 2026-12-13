@@ -180,7 +180,7 @@ describe("a bot row on the hover card of an open task", () => {
       expect(row).not.toBeNull();
       // The lock sits beside the line, inside the row's button.
       expect(row.previousElementSibling?.tagName.toLowerCase()).toBe("svg");
-      expect(screen.queryByText("Idle")).toBeNull();
+      expect(screen.queryByTestId("bot-activity-word")).toBeNull();
       expect(offersNewThread()).toBe(false);
     },
   );
@@ -189,7 +189,7 @@ describe("a bot row on the hover card of an open task", () => {
     openTaskWithBot(null);
     renderCard(OPEN_TASK);
 
-    expect(screen.getByText("Idle")).not.toBeNull();
+    expect(screen.getByTestId("bot-activity-word").textContent).toBe("Idle");
     for (const line of Object.values(CHAT_POWERS_ROW_LINE)) {
       expect(screen.queryByText(line)).toBeNull();
     }
@@ -213,7 +213,7 @@ describe("a bot row on the hover card of an open task", () => {
     renderCard(OPEN_TASK);
     setResult({});
 
-    expect(screen.getByText("Idle")).not.toBeNull();
+    expect(screen.getByTestId("bot-activity-word").textContent).toBe("Idle");
     expect(offersNewThread()).toBe(true);
     for (const line of Object.values(CHAT_POWERS_ROW_LINE)) {
       expect(screen.queryByText(line)).toBeNull();
@@ -228,7 +228,7 @@ describe("a bot row on the hover card of an open task", () => {
 
     stateKind("bot");
 
-    expect(screen.getByText("Idle")).not.toBeNull();
+    expect(screen.getByTestId("bot-activity-word").textContent).toBe("Idle");
     expect(screen.queryByText(CHAT_POWERS_ROW_LINE.updating)).toBeNull();
   });
 });

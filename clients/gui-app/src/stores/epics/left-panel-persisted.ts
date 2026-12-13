@@ -1,5 +1,5 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
-import { type PersistMigration } from "@/lib/persist/migrate-on-read";
+import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 
 // ─── Sidebar panel filters (chats / artifacts) ────────────────────────────
 // Persisted per epic because filters describe content, not a single tab's view

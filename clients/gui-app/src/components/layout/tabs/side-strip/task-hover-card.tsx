@@ -12,7 +12,10 @@ import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import type { TaskListBadgeColor } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
-import { FailedIcon, NeedsYouDot, WorkingDots } from "./task-list-row";
+import {
+  BotNameBesideMarks,
+  BotStateMarks,
+} from "@/components/task-bots/task-panel/bot-state-marks";
 import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
@@ -25,6 +28,7 @@ import {
   summarizeTaskBots,
   taskChatRowOf,
   threadsOf,
+  type TaskBotState,
   type TaskBotSummary,
   type TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
@@ -40,7 +44,11 @@ import {
   useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
-import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
+import {
+  botCardActivityParts,
+  type BotActivityParts,
+  startedByViewer,
+} from "@/components/task-bots/task-panel/task-thread-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -66,7 +74,6 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import {
-  isThreadFollowed,
   isThreadUnread,
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
@@ -75,7 +82,17 @@ import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
 
-const STATE_RANK = { "needs-you": 0, working: 1, failed: 2, idle: 3 } as const;
+/**
+ * How urgent a bot is, for choosing the card's bots when there are more than
+ * it lists: the first of needs you, failed, working, waiting, else resting.
+ */
+function urgencyRank(state: TaskBotState): number {
+  if (state.needsYou !== null) return 0;
+  if (state.failed) return 1;
+  if (state.activity === "working") return 2;
+  if (state.activity === "waiting") return 3;
+  return 4;
+}
 
 interface TaskCardTask {
   readonly id: string;
@@ -136,14 +153,18 @@ function OpenTaskCard(props: {
     [artifacts, deletedArtifacts],
   );
   const uncheckedChatIds = useStore(props.handle.store, uncheckedTaskChatIds);
+  const starters = useStore(
+    props.handle.store,
+    (state) => state.chatRecordStarters,
+  );
   const rows = useMemo(() => {
     const list: TaskChatRow[] = [];
     for (const id of chats.allIds) {
       if (Object.hasOwn(chats.byId, id))
-        list.push(taskChatRowOf(chats.byId[id]));
+        list.push(taskChatRowOf(chats.byId[id], starters));
     }
     return list;
-  }, [chats]);
+  }, [chats, starters]);
   return (
     <TaskCardView
       task={props.task}
@@ -206,6 +227,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         ownedByViewer,
         hostId: chat.originHostId,
         userId: chat.ownerUserId,
+        starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
       });
     }
@@ -242,7 +264,11 @@ function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
     task.id,
     bot.id,
     (handle, chat) => {
-      openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
+      openBotTab(
+        task.id,
+        taskChatRowOf(chat, handle.store.getState().chatRecordStarters),
+        handle.hostId,
+      );
     },
     {
       message: `Couldn't open ${displayTitle(bot.title, "bot")}: the task took too long to load.`,
@@ -345,10 +371,7 @@ function cardBotsShown(
 ): ReadonlyArray<TaskBotSummary> {
   if (bots.length <= CARD_BOT_LIMIT) return bots;
   return [...bots]
-    .sort(
-      (left, right) =>
-        STATE_RANK[left.state.kind] - STATE_RANK[right.state.kind],
-    )
+    .sort((left, right) => urgencyRank(left.state) - urgencyRank(right.state))
     .slice(0, CARD_BOT_LIMIT);
 }
 
@@ -358,6 +381,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const needsYouPrompts = useNeedsYouPrompts();
   const failures = useTaskChatFailures(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
+  const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
   const now = useSampledNow();
   const bots = useMemo(
@@ -385,7 +409,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const more = bots.length - shown.length;
   const unread = threadsOf(bots).filter(
     (thread) =>
-      isThreadFollowed(readState, thread.chat, thread.chat.ownedByViewer) &&
+      startedByViewer(thread.chat, viewerId) &&
       isThreadUnread(readState, thread.chat),
   ).length;
   const addBot = addBotAction;
@@ -457,7 +481,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             // be true: a team computer never sorts its chats, and its open
             // Bots tab shows them open. A reason known without one keeps it.
             reason={cardReasonLine(powers, props.migrationResult)}
-            word={botStateWord(bot.state, bot.chat, readState, now)}
+            activity={botCardActivityParts(bot.state, bot.chat, readState, now)}
             // An action on a task that is not open waits for the task to open
             // and the bot's row to arrive, then runs on the session's own view
             // of the bot, with the bot's own computer.
@@ -531,7 +555,7 @@ function CardBotRow(props: {
   readonly startsThreads: boolean;
   /** Why the bot is read-only or set aside, shown in place of `word`. */
   readonly reason: string | null;
-  readonly word: string;
+  readonly activity: BotActivityParts;
   readonly onOpen: () => void;
   readonly onStartThread: () => void;
 }): ReactNode {
@@ -558,31 +582,29 @@ function CardBotRow(props: {
           appearance={bot.chat.appearance ?? null}
           size="xs"
         />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 truncate text-ui-sm text-foreground">
-            {displayTitle(bot.chat.title, "bot")}
+        {props.reason === null ? (
+          <BotNameBesideMarks
+            title={displayTitle(bot.chat.title, "bot")}
+            className="text-ui-sm text-foreground"
+          />
+        ) : (
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span className="min-w-0 truncate text-ui-sm text-foreground">
+              {displayTitle(bot.chat.title, "bot")}
+            </span>
           </span>
-        </span>
+        )}
         {props.reason !== null ? (
           <span className="flex min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
             <Lock className="size-3 shrink-0" aria-hidden />
             <span className="truncate">{props.reason}</span>
           </span>
         ) : (
-          <span
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 text-ui-xs",
-              bot.state.kind === "needs-you" && "text-warning-foreground",
-              bot.state.kind === "failed" && "text-destructive",
-              (bot.state.kind === "working" || bot.state.kind === "idle") &&
-                "text-muted-foreground",
-            )}
-          >
-            {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
-            {bot.state.kind === "working" ? <WorkingDots /> : null}
-            {bot.state.kind === "failed" ? <FailedIcon /> : null}
-            {props.word}
-          </span>
+          <BotStateMarks
+            state={bot.state}
+            activity={props.activity}
+            className="flex-1 justify-end"
+          />
         )}
       </button>
       {props.startsThreads ? (

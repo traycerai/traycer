@@ -122,7 +122,6 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings": "Settings",
   "/settings/": "Settings",
   "/settings/agent-definitions": "Settings - Agents",
-  "/settings/agent-memories": "Settings - Memories",
   "/settings/agents": "Settings - Agents",
   "/settings/alerts": "Settings - Alerts",
   "/settings/app-diagnostics": "Settings - App diagnostics",

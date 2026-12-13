@@ -20,6 +20,7 @@ import type {
 } from "@traycer/protocol/host/chat-search/schemas";
 import { epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 
 /** Title-section rows per page. */
 export const CHAT_SEARCH_CHAT_PAGE_SIZE = 5;
@@ -276,7 +277,38 @@ export function chatSearchRoleLabels(hit: {
       return { short: "Notice", full: "System notice" };
     case "card":
       return { short: "Action", full: "Action" };
+    case "reply":
+      return { short: "Bot", full: "From the bot" };
   }
+}
+
+/** What the host marks a snippet clipped from a longer text with. */
+const CLIP_ELLIPSIS = "…";
+
+/**
+ * Where opening a message hit lands in its chat. A hit on a bot's message to
+ * the person carries its snippet, without the ellipses the host clips it
+ * with, and its first match's offset in that text, which together name the
+ * send it matched.
+ */
+export function chatSearchHitJumpTarget(
+  hit: ChatSearchMessageHit,
+): ChatTranscriptJumpTarget {
+  if (hit.tier !== "reply") {
+    return { kind: "message", messageId: hit.messageId };
+  }
+  const { text, highlights } = hit.snippet;
+  const lead = text.startsWith(CLIP_ELLIPSIS) ? CLIP_ELLIPSIS.length : 0;
+  const trail =
+    text.length > lead && text.endsWith(CLIP_ELLIPSIS)
+      ? CLIP_ELLIPSIS.length
+      : 0;
+  return {
+    kind: "person-reply",
+    messageId: hit.messageId,
+    snippet: text.slice(lead, text.length - trail),
+    at: Math.max(0, (highlights[0]?.start ?? lead) - lead),
+  };
 }
 
 export interface ChatSearchSnippetWindow {

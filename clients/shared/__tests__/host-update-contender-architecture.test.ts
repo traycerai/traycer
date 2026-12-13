@@ -121,6 +121,9 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   "linux/linuxServiceIsStartable",
   // launchctl print and print-disabled read registration and enabled state.
   "macos/macosServiceIsStartable",
+  // One `ps -o ppid= -p <pid>`: a process-table read the CLI uses to tell
+  // whether it runs inside the host's own process tree. It signals nothing.
+  "macos/readParentPidWithPs",
   // Read the live publication and build options, or construct a deferred error.
   // The separate requireCooperativeShutdown export still performs the stop.
   "required-cooperative-stop/releasedHostUpdateShutdown",

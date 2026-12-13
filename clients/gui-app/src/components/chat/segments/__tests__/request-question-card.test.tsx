@@ -3,15 +3,19 @@ import {
   cleanup,
   fireEvent,
   render,
+  type RenderResult,
   screen,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { Editor } from "@tiptap/core";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import { updateRequestDraft } from "@/components/chat/segments/use-request-session";
 import {
   choiceField,
   inputRequest,
@@ -38,6 +42,20 @@ vi.mock("@/lib/registries/chat-session-registry", () => ({
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Priya",
+}));
+// The live answer editor reads the tile's host; there is none here to list
+// mentions from.
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "host-a",
+}));
+vi.mock("@/components/chat/composer/picker/use-mention-items", async () => ({
+  ...(await vi.importActual<
+    typeof import("@/components/chat/composer/picker/use-mention-items")
+  >("@/components/chat/composer/picker/use-mention-items")),
+  useMentionItems: () => undefined,
 }));
 
 import { RequestQuestionCard } from "@/components/chat/segments/request-question-card";
@@ -163,7 +181,7 @@ describe("RequestQuestionCard open", () => {
     const input = screen.getByRole("textbox", { name: "Project name" });
     const pick = screen.getByText("Agent's pick: Apollo");
 
-    expect(pick.parentElement).toBe(input.parentElement);
+    expect(pick.parentElement?.contains(input)).toBe(true);
     expect(input.contains(pick)).toBe(false);
     expect(
       input.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -602,5 +620,236 @@ describe("RequestQuestionCard settled", () => {
         "A teammate answered this a moment ago. Your answer was not sent.",
       ),
     ).toBeDefined();
+  });
+});
+
+const TYPED_NAME = questionInput("Name", [
+  choiceField("name", {
+    label: "Project name",
+    type: "text",
+    options: [],
+    pick: { optionIds: [], text: "Apollo" },
+  }),
+]);
+
+const OTHER_PICKED = questionInput("Currency", [
+  choiceField("currency", {
+    label: "Currency",
+    pick: { optionIds: [], text: "Swiss francs" },
+  }),
+]);
+
+const liveEditor = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>("[data-composer-editor]");
+
+function theLiveEditor(): { dom: HTMLElement; editor: Editor } {
+  const dom = liveEditor();
+  if (dom === null) throw new Error("no live editor");
+  const editor: unknown = Reflect.get(dom, "editor");
+  if (!(editor instanceof Editor)) throw new Error("no tiptap editor on dom");
+  return { dom, editor };
+}
+
+function renderCard(
+  id: string,
+  input: typeof TYPED_NAME,
+  stamp: "open" | "settled",
+): RenderResult & { requestId: string } {
+  const request = inputRequest(id, input, {});
+  seatRequests(session, OWNER_ACCESS, [request]);
+  const shown =
+    stamp === "open"
+      ? stampOf(request.id, input, null)
+      : stampOf(request.id, input, settlement({ outcome: "skipped" }));
+  return {
+    ...render(withScope(<RequestQuestionCard askedAt={null} stamp={shown} />)),
+    requestId: request.id,
+  };
+}
+
+function paragraphOf(...content: JsonContent[]): JsonContent {
+  return { type: "doc", content: [{ type: "paragraph", content }] };
+}
+
+const answersSent = () =>
+  session.sent
+    .filter((frame) => frame.kind === "requestAnswer")
+    .map((frame) => frame.answers);
+
+describe("RequestQuestionCard typed answers", () => {
+  it("mounts no editor for a text field or a picked Other until it is activated, and still shows the agent's typed pick", () => {
+    const { unmount } = renderCard("static-text", TYPED_NAME, "open");
+    expect(liveEditor()).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Project name" }).textContent,
+    ).toBe("Apollo");
+    unmount();
+
+    renderCard("static-other", OTHER_PICKED, "open");
+    expect(liveEditor()).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Other answer" }).textContent,
+    ).toBe("Swiss francs");
+  });
+
+  it("goes live and focused on focus, takes typing, sends on Enter, and ignores Enter while Send is off", () => {
+    renderCard("live-text", TYPED_NAME, "open");
+    fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
+
+    const { dom, editor } = theLiveEditor();
+    expect(document.activeElement).toBe(dom);
+
+    act(() => {
+      editor.commands.setContent(paragraphOf({ type: "text", text: "Zeus" }));
+    });
+    fireEvent.keyDown(dom, { key: "Enter" });
+    expect(answersSent()).toEqual([
+      [{ fieldId: "name", value: { optionIds: [], text: "Zeus" } }],
+    ]);
+
+    // Sent: the card's primary button is off, so Enter does nothing more.
+    fireEvent.keyDown(dom, { key: "Enter" });
+    expect(answersSent()).toHaveLength(1);
+  });
+
+  it("mounts the Other editor live and focused the moment Other is picked", () => {
+    const stopped = questionInput("Account", [
+      choiceField("account", { label: "Account", pick: null }),
+    ]);
+    renderCard("pick-other", stopped, "open");
+    expect(liveEditor()).toBeNull();
+
+    fireEvent.click(press("Other"));
+
+    expect(document.activeElement).toBe(theLiveEditor().dom);
+  });
+
+  it("keeps a typed draft across the card unmounting: back static with the text, and Send carries it", () => {
+    const first = renderCard("survives", TYPED_NAME, "open");
+    fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Zeus" }),
+      );
+    });
+    first.unmount();
+
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(first.requestId, TYPED_NAME, null)}
+        />,
+      ),
+    );
+
+    expect(liveEditor()).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Project name" }).textContent,
+    ).toBe("Zeus");
+    fireEvent.click(press("Send answer"));
+    expect(answersSent()).toEqual([
+      [{ fieldId: "name", value: { optionIds: [], text: "Zeus" } }],
+    ]);
+  });
+
+  it("draws a mention as a chip in the static view and sends it as @path", () => {
+    const { requestId } = renderCard("mention", TYPED_NAME, "open");
+    const mention = {
+      type: "mention",
+      attrs: {
+        contextType: "file",
+        id: "/repo/src/app.ts",
+        path: "/repo/src/app.ts",
+        pathKind: "file",
+        relPath: "src/app.ts",
+        absolutePath: "/repo/src/app.ts",
+        workspacePath: "/repo",
+        label: "app.ts",
+        description: "src/app.ts",
+      },
+    };
+    act(() => {
+      updateRequestDraft(requestId, (current) => ({
+        ...current,
+        fields: {
+          ...current.fields,
+          name: {
+            optionIds: [],
+            otherSelected: false,
+            content: paragraphOf({ type: "text", text: "see " }, mention),
+            text: "see @/repo/src/app.ts",
+          },
+        },
+      }));
+    });
+
+    const box = screen.getByRole("textbox", { name: "Project name" });
+    expect(liveEditor()).toBeNull();
+    expect(
+      box.querySelector('[data-composer-chip="mention"]')?.textContent,
+    ).toContain("app.ts");
+    fireEvent.click(press("Send answer"));
+    expect(answersSent()).toEqual([
+      [
+        {
+          fieldId: "name",
+          value: { optionIds: [], text: "see @/repo/src/app.ts" },
+        },
+      ],
+    ]);
+  });
+
+  it("takes an image attachment back out of the doc and does not count it as an answer", () => {
+    renderCard("image", TYPED_NAME, "open");
+    fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
+    const { editor } = theLiveEditor();
+
+    act(() => {
+      editor.commands.setContent({
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "x" }] },
+          { type: "imageAttachment", attrs: {} },
+        ],
+      });
+    });
+
+    expect(JSON.stringify(editor.getJSON())).not.toContain("imageAttachment");
+  });
+
+  it("never mounts an editor on a settled card, even when its box is focused", () => {
+    renderCard("settled-text", TYPED_NAME, "settled");
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+    fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
+
+    expect(liveEditor()).toBeNull();
+  });
+
+  it("sends Enter in a paged card's typed answer to the next page, not to Send", () => {
+    const paged = questionInput("Deploy", [
+      choiceField("name", {
+        label: "Project name",
+        type: "text",
+        options: [],
+        pick: { optionIds: [], text: "Apollo" },
+      }),
+      choiceField("region", {
+        label: "Region",
+        options: [
+          plainOption("1", "Dev"),
+          plainOption("2", "Staging"),
+          plainOption("3", "Prod"),
+        ],
+      }),
+    ]);
+    renderCard("paged", paged, "open");
+    fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
+
+    fireEvent.keyDown(theLiveEditor().dom, { key: "Enter" });
+
+    expect(screen.getByText("2 of 2")).toBeDefined();
+    expect(answersSent()).toEqual([]);
   });
 });

@@ -1,12 +1,17 @@
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
+  pendingSandboxSendChatId,
   returnPendingSandboxSend,
   returnPendingSandboxSendToDraft,
   stagedSandboxDestination,
   type PendingSandboxSendInput,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readNewBotsDetailedView,
+  startNewBotInView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -40,6 +45,9 @@ export function handLandingSandboxSend(
     epicConfirmed: false,
   });
   if (id === null) return null;
+  // The task's first bot is created later, on the sandbox, under this id: it
+  // starts in the view picked at this Send.
+  startNewBotInView(pendingSandboxSendChatId(id), readNewBotsDetailedView());
   const userId = useAuthStore.getState().profile?.userId ?? null;
   const isCurrent = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === userId &&

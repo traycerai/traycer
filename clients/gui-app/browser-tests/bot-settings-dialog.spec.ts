@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bot has no memory and its model is changed below the composer, so its
-// settings carry three fields: Name, Mascot and Slack, one under the other
+// settings carry four fields: Name, Description, Mascot and Slack, one under the other
 // with the form's own gap between them, in the dialog on a desktop and in the
 // sheet on a phone.
 
@@ -41,7 +41,7 @@ for (const viewport of [
   test.describe(`${viewport.name} at ${String(viewport.width)} px`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-    test("holds Name, Mascot and Slack in order, with no Memory", async ({
+    test("holds Name, Description, Mascot and Slack in order, with no Memory", async ({
       page,
     }) => {
       const dialog = await openSettings(page);
@@ -50,15 +50,15 @@ for (const viewport of [
       // Exactly these headings: a restored Runs on field adds a fourth.
       await expect(
         dialog.locator('label[data-slot="label"], span[id].font-medium'),
-      ).toHaveText(["Name", "Mascot", "Slack"]);
+      ).toHaveText(["Name", "Description", "Mascot", "Slack"]);
       const boxes = [];
-      for (const name of ["Name", "Mascot", "Slack"]) {
+      for (const name of ["Name", "Description", "Mascot", "Slack"]) {
         boxes.push(await headingBox(dialog, name));
       }
       for (let at = 1; at < boxes.length; at += 1) {
         expect(boxes[at].y).toBeGreaterThan(boxes[at - 1].y);
       }
-      await expect(dialog.getByRole("textbox")).toHaveCount(1);
+      await expect(dialog.getByRole("textbox")).toHaveCount(2);
       await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
     });
 
@@ -66,15 +66,32 @@ for (const viewport of [
       page,
     }) => {
       const dialog = await openSettings(page);
-      const dialogBox = await dialog.boundingBox();
-      if (dialogBox === null) throw new Error("the dialog has no layout box");
+      const names = ["Archive bot", "Delete bot", "Cancel", "Save"];
+      for (const name of names) {
+        await expect(
+          dialog.getByRole("button", { name, exact: true }),
+        ).toBeVisible();
+      }
+      const buttons = dialog
+        .getByRole("button", { name: "Archive bot", exact: true })
+        .or(dialog.getByRole("button", { name: "Delete bot", exact: true }))
+        .or(dialog.getByRole("button", { name: "Cancel", exact: true }))
+        .or(dialog.getByRole("button", { name: "Save", exact: true }));
+      await expect(buttons).toHaveCount(4);
+      const { dialogBox, boxes } = await buttons.evaluateAll((elements) => {
+        if (elements.length !== 4) throw new Error("four buttons are required");
+        const dialogElement = elements[0].closest('[role="dialog"]');
+        if (dialogElement === null)
+          throw new Error("the dialog has no layout box");
+        const rect = (node: Element) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return { dialogBox: rect(dialogElement), boxes: elements.map(rect) };
+      });
 
       const centres = [];
-      for (const name of ["Archive bot", "Delete bot", "Cancel", "Save"]) {
-        const button = dialog.getByRole("button", { name, exact: true });
-        await expect(button).toBeVisible();
-        const box = await button.boundingBox();
-        if (box === null) throw new Error(`${name} has no layout box`);
+      for (const box of boxes) {
         expect(box.x).toBeGreaterThanOrEqual(dialogBox.x);
         expect(box.x + box.width).toBeLessThanOrEqual(
           dialogBox.x + dialogBox.width,
@@ -101,10 +118,10 @@ for (const viewport of [
       const fields = dialog.locator(
         "div.flex.flex-col.gap-1\\.5:has(> label[data-slot='label']), div.flex.flex-col.gap-1\\.5:has(> span[id].font-medium)",
       );
-      await expect(fields).toHaveCount(3);
+      await expect(fields).toHaveCount(4);
 
       const boxes = [];
-      for (let at = 0; at < 3; at += 1) {
+      for (let at = 0; at < 4; at += 1) {
         const box = await fields.nth(at).boundingBox();
         if (box === null) throw new Error("a field has no layout box");
         boxes.push(box);

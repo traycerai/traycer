@@ -3,6 +3,7 @@ import {
   taskChatMentionEntry,
 } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import {
   taskChatRowOf,
   type TaskChatRow,
@@ -20,6 +21,9 @@ import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachm
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import type { MentionAttachment } from "@/lib/composer/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+/** A bot's row here is never asked who started it, only a thread's is. */
+const BOT_ROW_STARTERS = EMPTY_CHAT_RECORD_STARTERS;
 
 /** Where a chat that takes no person's message sends them instead. */
 export interface MessageBotTargets {
@@ -67,7 +71,7 @@ export function currentTaskBot(
     return null;
   }
   return isSettledBot(classifiableChat(chat), taskChatCensus(state))
-    ? taskChatRowOf(chat)
+    ? taskChatRowOf(chat, BOT_ROW_STARTERS)
     : null;
 }
 
@@ -81,7 +85,7 @@ function taskBotRows(state: TaskChatCensusState): ReadonlyArray<TaskChatRow> {
     taskChatCensus(state),
   ).flatMap((bot) => {
     const chat = chatRow(state.chats.byId, bot.id);
-    return chat === null ? [] : [taskChatRowOf(chat)];
+    return chat === null ? [] : [taskChatRowOf(chat, BOT_ROW_STARTERS)];
   });
 }
 

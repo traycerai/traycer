@@ -690,15 +690,7 @@ export type EnvironmentSkillPolicy = z.infer<
   typeof environmentSkillPolicySchema
 >;
 
-/**
- * One skill on `skills.list@1.1`: the `@1.0` row, plus the policy in force
- * (for a skill with nothing to follow, neither bundled nor installed from a
- * source, `auto-update` or no entry reads as `evolve`, while `evolve` and
- * `frozen` hold as written), its version (the build for a bundled skill, the
- * installed commit for one from a source, `null` otherwise), whether a newer
- * upstream is there that the policy holds back, and where a skill from a
- * source came from.
- */
+/** A skill and its policy, bundled version and available bundled update. The legacy upstream field is null. */
 export const environmentSkillSchemaV11 = lazySchema(() =>
   z.object({
     name: z.string().min(1).max(128),
@@ -827,18 +819,7 @@ export const environmentConfigurationSkillsSetPolicyV10 = defineRpcContract({
   responseSchema: environmentConfigurationSkillSetPolicyResponseSchema,
 });
 
-/**
- * `environment.configuration.skills.update@1.0`: one skill replaced by its
- * upstream's current version, on the host that serves the environment.
- * Under `evolve` a skill with local changes needs `confirm`, else it is
- * refused `has_edits`; under `frozen` the skill is pinned again at that
- * version; under `auto-update` the skill already follows it. `applied` once
- * the skill holds it, `nothing_to_apply` when it already does or nothing
- * newer can be applied here, `stale` when the skill or the policies changed
- * under the update (the editor lists again). `no_upstream`: the skill has no
- * source this host can update it from. `fetch_failed`: its source could not
- * be reached or no longer holds it.
- */
+/** Update a bundled skill to the serving host's version. Older refusal codes remain in the wire contract. */
 export const environmentConfigurationSkillUpdateRequestSchema = lazySchema(() =>
   z.object({
     environmentId: environmentIdSchema,
@@ -928,15 +909,7 @@ export const environmentConfigurationSkillsRestoreBundledV10 =
 
 // ── skills.state / import ────────────────────────────────────────────────────
 
-/**
- * `environment.configuration.skills.state@1.0`: what the host that serves
- * the environment knows of its skills and the server pool cannot: each
- * skill's version and whether a newer upstream is there that its policy
- * holds back, and the built-ins a person removed that this host can restore.
- * `refresh` checks every skill's source first, rather than answering what
- * the last check found; only a caller who may edit the environment asks
- * for one (`forbidden` otherwise). `not_served` on any other host.
- */
+/** Host-specific bundled skill versions, available updates and removed built-ins. The legacy refresh field is ignored. */
 export const environmentConfigurationSkillsStateRequestSchema = lazySchema(() =>
   z.object({
     environmentId: environmentIdSchema,

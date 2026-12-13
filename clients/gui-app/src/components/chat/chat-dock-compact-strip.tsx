@@ -224,6 +224,7 @@ function ChatDockCompactPill(props: {
       ref={hotspotRef}
     >
       <ChatDockCompactChip
+        tone="default"
         icon={
           <ChipGlyph glyph={props.chip.glyph} working={props.chip.working} />
         }

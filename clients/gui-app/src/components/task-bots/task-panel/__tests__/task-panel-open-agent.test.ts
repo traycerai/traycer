@@ -56,6 +56,7 @@ function agentRow(overrides: Partial<TaskChatRow>): TaskChatRow {
     ownedByViewer: true,
     hostId: TEST_HOST_ID,
     userId: "user-1",
+    starterUserId: null,
     pendingMove: false,
     ...overrides,
   };

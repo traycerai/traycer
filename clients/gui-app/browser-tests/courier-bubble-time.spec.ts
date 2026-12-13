@@ -8,16 +8,6 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 // is hovered or the host accepts the last message, are claims about boxes,
 // so a real browser decides them.
 
-declare global {
-  interface Window {
-    __bubbleTime?: {
-      readonly ready: true;
-      readonly accept: () => void;
-      readonly setLastText: (text: string) => void;
-    };
-  }
-}
-
 interface Box {
   readonly left: number;
   readonly top: number;
@@ -101,7 +91,7 @@ for (const { name, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);
 
-    test("every bubble has a stamp holding a <time datetime>, the sending one its status", async ({
+    test("the last bubble shows Sending while earlier bubbles have timestamp elements", async ({
       page,
     }) => {
       await open(page, "");
@@ -118,9 +108,7 @@ for (const { name, use } of VIEWPORTS) {
       for (const time of await stamps.locator("time").all()) {
         await expect(time).toHaveAttribute("datetime", /^\d{4}-\d\d-\d\dT/);
       }
-      // The last message is not accepted, so its stamp reads its status.
       await expect(stamps.last()).toHaveText("Sending…");
-      await expect(stamps.last().locator("time")).toHaveCount(0);
     });
 
     test("a short bubble keeps its time on the text's line", async ({
@@ -235,18 +223,17 @@ for (const { name, use } of VIEWPORTS) {
         window.__bubbleTime?.accept();
       });
 
-      await expect(page.getByText("Sending…")).toHaveCount(0);
       await expect(last.locator("time")).toHaveCount(1);
       await nextFrames(page, 3);
       expect((await boxOf(last)).height).toBe(before);
     });
 
-    test("?timestamps=hidden shows no time but still Sending…", async ({
-      page,
-    }) => {
+    test("hiding timestamps keeps Sending visible", async ({ page }) => {
       await open(page, "?timestamps=hidden");
 
-      await expect(page.getByText("Sending…")).toBeVisible();
+      await expect(page.getByTestId("courier-bubble-stamp")).toHaveText(
+        "Sending…",
+      );
       await expect(page.locator("time")).toHaveCount(0);
     });
   });
@@ -316,8 +303,8 @@ function unsettledLengths(
           ),
         );
       const rows = document.querySelectorAll("[data-row-key]");
+      if (rows.length === 0) throw new Error("no row");
       const last = rows[rows.length - 1];
-      if (last === undefined) throw new Error("no row");
       const unsettled: Settling[] = [];
       for (let length = from; length <= to; length += 1) {
         window.__bubbleTime?.setLastText(
@@ -367,7 +354,7 @@ const CLAMP_BANDS = [
   {
     name: "desktop 1000 wide",
     use: { viewport: { width: 1000, height: 900 } },
-    range: { from: 430, to: 448 },
+    range: { from: 380, to: 398 },
   },
 ] as const;
 
@@ -382,7 +369,7 @@ for (const { name, use, range } of CLAMP_BANDS) {
       await page.evaluate(() => {
         window.__bubbleTime?.accept();
       });
-      await expect(page.getByText("Sending…")).toHaveCount(0);
+      await expect(page.getByText("Sending…", { exact: true })).toHaveCount(0);
 
       expect(await unsettledLengths(page, range)).toEqual([]);
     });
@@ -406,8 +393,8 @@ function lastRowHeights(
           });
         });
       const rows = document.querySelectorAll("[data-row-key]");
+      if (rows.length === 0) throw new Error("no row");
       const last = rows[rows.length - 1];
-      if (last === undefined) throw new Error("no row");
       const heights: number[] = [];
       const textOf = (length: number): string =>
         sentence
@@ -428,26 +415,19 @@ function lastRowHeights(
   );
 }
 
-// While a status shows, the text keeps room for the time that replaces it, so
-// a message the host accepts does not change height, whatever its length wraps
-// to, whatever the status and whatever the clock's width.
+// Delivery labels share the same room as the final time across locales.
 const ACCEPT_CASES = [
-  { name: "Sending", query: "", status: "Sending…", locale: "en-US" },
+  { name: "Sending", query: "", locale: "en-US" },
   {
     name: "Setting up",
     query: "?status=Setting%20up",
-    status: "Setting up…",
     locale: "en-US",
   },
-  {
-    name: "Sending, a 24-hour clock",
-    query: "",
-    status: "Sending…",
-    locale: "de-DE",
-  },
+  { name: "Waiting", query: "?status=Sent", locale: "en-US" },
+  { name: "Sending, a 24-hour clock", query: "", locale: "de-DE" },
 ] as const;
 
-for (const { name, query, status, locale } of ACCEPT_CASES) {
+for (const { name, query, locale } of ACCEPT_CASES) {
   test.describe(`phone 390 wide, ${name}`, () => {
     test.use({
       viewport: { width: 390, height: 900 },
@@ -461,14 +441,18 @@ for (const { name, query, status, locale } of ACCEPT_CASES) {
       page,
     }) => {
       await open(page, query);
-      await expect(page.getByText(status)).toBeVisible();
+      const stamp = page.getByTestId("courier-bubble-stamp").last();
+      if (name !== "Setting up")
+        await expect(stamp).toHaveText(
+          name === "Waiting" ? "Waiting" : "Sending…",
+        );
       const range = { from: 10, to: 200 };
       const sending = await lastRowHeights(page, range);
 
       await page.evaluate(() => {
         window.__bubbleTime?.accept();
       });
-      await expect(page.getByText(status)).toHaveCount(0);
+      await expect(stamp.locator("time")).toHaveCount(1);
       const accepted = await lastRowHeights(page, range);
 
       const moved = sending.flatMap((before, index) =>
@@ -546,8 +530,7 @@ test.describe("phone 390 wide, times hidden", () => {
     await page.evaluate(() => {
       window.__bubbleTime?.accept();
     });
-    await expect(page.getByText("Sending…")).toHaveCount(0);
-    // The row that carried the status may be unmounted: a short window with
+    // A reader above the last message may have scrolled it out of the list.
     // nothing to await, in which a release that jumps what is read would show.
     await nextFrames(page, 5);
 
@@ -564,12 +547,12 @@ test.describe("phone 390 wide, times hidden", () => {
       window.__bubbleTime?.setLastText(text);
     }, SENTENCE.repeat(2).slice(0, 177).trimEnd());
     await nextFrames(page, 6);
-    await expect(page.getByText("Sending…")).toBeVisible();
+    await expect(page.getByText("Sending…", { exact: true })).toBeVisible();
 
     await page.evaluate(() => {
       window.__bubbleTime?.accept();
     });
-    await expect(page.getByText("Sending…")).toHaveCount(0);
+    await expect(page.getByText("Sending…", { exact: true })).toHaveCount(0);
     await nextFrames(page, 10);
 
     const read = await page

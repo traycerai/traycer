@@ -1,4 +1,8 @@
 import {
+  isPersonReactionEntry,
+  personReactionOfRow,
+} from "@/lib/chat/person-reaction-rows";
+import {
   MINIMAP_TRACK_END_HIT_PADDING,
   MINIMAP_TRACK_ITEM_SPACING,
   resolveMinimapTrackHeightStyle,
@@ -334,20 +338,26 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
 }
 
 /**
- * Whether a row is a HUMAN-sent user turn - the only kind the rail lists.
+ * Whether a row is a HUMAN-sent user turn - the only kind the rail lists. A
+ * person's reaction is no turn of theirs: it is a mark under a bot's message.
  * Answerable for unhydrated rows too: the skeleton carries `role`,
  * `sentByAgent` and `preview` precisely so the minimap can list a turn whose
  * body has not arrived (see `row-skeleton.ts`).
  */
 function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
-    return row.model.role === "user" && row.model.agentSenderInfo === null;
+    return (
+      row.model.role === "user" &&
+      row.model.agentSenderInfo === null &&
+      personReactionOfRow(row.model) === null
+    );
   }
   if (row.kind === "fold") return false;
   return (
     row.entry !== null &&
     row.entry.role === "user" &&
-    row.entry.sentByAgent !== true
+    row.entry.sentByAgent !== true &&
+    !isPersonReactionEntry(row.entry)
   );
 }
 

@@ -1,0 +1,209 @@
+import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+
+/**
+ * # Which rows the focused view needs
+ *
+ * The focused (bots) view draws a chat as the person's own messages, what the
+ * bot sent them, and the cards and notices it draws for them; it also reads a
+ * few rows it does not draw as rows of their own (an open question's card, a
+ * reaction's mark). A host classifies every row of the one transcript when it
+ * folds the row, so it can send the focused view those rows and nothing else.
+ *
+ * A row's class:
+ *
+ * - `drawn`: the focused view draws something of it.
+ * - `pending`: an open question the composer draws as a card, not a row.
+ * - `decoration`: drawn under or beside another row, such as a reaction's
+ *   mark.
+ * - `none`: the focused view reads nothing of it.
+ * - `full`: the rule could not decide from the records it had (a block or a
+ *   record the row names is missing, a block id used twice, a steer whose
+ *   author cannot be known). The focused view gets the row as the Detailed
+ *   view does, so nothing visible is ever withheld.
+ *
+ * A turn's rows are classed over the renderer's own decisions on the
+ * original turn (which slice a subagent's child is drawn in, which call
+ * becomes a card, which error carries the recovery actions), never over a
+ * reduced copy of it.
+ */
+
+/**
+ * The version of what a host stores for the focused view: every row's class
+ * now, and what later rules add beside it. A stored answer is trusted only
+ * under the version that wrote it.
+ *
+ * Bump it whenever the same stored records could yield a different class,
+ * membership, layout, selected field, event or nested-field reduction,
+ * canonical digest, byte count, metadata, address, fallback or code mapping,
+ * including a change in a renderer rule the focused-turn model mirrors. A
+ * wording change, a working-line label or a read-time decision over unchanged
+ * stored inputs (the greeting, the old-history cut) needs no bump.
+ */
+export const BOTS_VIEW_RULE_VERSION = 1;
+
+export type FocusedRowClass =
+  | "none"
+  | "decoration"
+  | "pending"
+  | "drawn"
+  | "full";
+
+/** What the id of the message carrying a person's answer to a request starts with. */
+export const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
+
+/** Whether a message carries a person's answer to a request. */
+export function isRequestAnswerMessageId(messageId: string): boolean {
+  return messageId.startsWith(REQUEST_ANSWER_MESSAGE_PREFIX);
+}
+
+/** What the host's warning that a command ran unchecked starts its block id with. */
+export const UNCHECKED_COMMAND_NOTICE_PREFIX = "shell-gate-unchecked:";
+
+/** Whether a block or segment id is the host's warning that a command ran unchecked. */
+export function isUncheckedCommandNoticeId(id: string): boolean {
+  return id.startsWith(UNCHECKED_COMMAND_NOTICE_PREFIX);
+}
+
+type SubagentBlock = Extract<OpenContentBlock, { readonly type: "subagent" }>;
+
+/**
+ * Whether a subagent block draws a card: only once it has a task or some
+ * progress. A name-only block (a background command surfaced as a
+ * pseudo-subagent) draws nothing.
+ */
+export function isRenderableSubAgentBlock(
+  block: Pick<SubagentBlock, "task" | "progressUpdates">,
+): boolean {
+  return (
+    (block.task !== null && block.task.trim().length > 0) ||
+    block.progressUpdates.length > 0
+  );
+}
+
+/**
+ * A user or steer row's class, given who wrote it. A person's message and a
+ * person's answer to a request are drawn (an answer another agent delivered
+ * too). A person's reaction is a decoration. Another agent's message is not
+ * read.
+ */
+export function focusedUserRowClass(input: {
+  readonly rowId: string;
+  readonly sentByAgent: boolean;
+  readonly personReaction: boolean;
+}): FocusedRowClass {
+  if (isRequestAnswerMessageId(input.rowId)) return "drawn";
+  if (input.sentByAgent) return "none";
+  return input.personReaction ? "decoration" : "drawn";
+}
+
+/**
+ * Each assistant slice's block indices with every subagent child moved into
+ * the slice that holds its card (keyed by `chunkIndex`), or an empty map when
+ * no child sits outside its card's slice.
+ *
+ * A steer splits a turn into slices, and each slice builds its segments on its
+ * own - so a card's children that stream in after a steer land in a LATER
+ * slice than the card, find no card there, and render flat in the parent
+ * agent's voice. This homes each child block to its ROOT card's slice (a
+ * nested agent follows its own parent), in block order. Membership only: the
+ * plan, its row count and every row id are untouched, so the host's ordinals
+ * still agree. Every slice gets a bucket, so a slice whose blocks all moved
+ * out reads as EMPTY rather than falling back to its planned blocks; the
+ * renderer hides that slice exactly like a slice of hidden retries.
+ *
+ * Shared because the host's bots-view answer for a slice reads the blocks the
+ * app draws in it: a send a subagent made after a steer is drawn in its card's
+ * slice, not in the slice that holds the block.
+ */
+export function sliceBlockIndicesHomedToCards(
+  plan: AssistantTurnRowPlan,
+  blocks: readonly OpenContentBlock[],
+): ReadonlyMap<number, readonly number[]> {
+  if (!plan.split) return NO_HOMED_SLICES;
+  const sliceByIndex = new Map<number, number>();
+  const homed = new Map<number, number[]>();
+  for (const entry of plan.entries) {
+    if (entry.kind === "steer") continue;
+    homed.set(entry.chunkIndex, []);
+    for (const index of entry.blockIndices) {
+      sliceByIndex.set(index, entry.chunkIndex);
+    }
+  }
+  const cardIndexById = cardBlockIndexById(blocks);
+  let moved = false;
+  for (let index = 0; index < blocks.length; index += 1) {
+    const own = sliceByIndex.get(index);
+    if (own === undefined) continue;
+    const home =
+      sliceByIndex.get(rootCardBlockIndex(blocks, cardIndexById, index)) ?? own;
+    if (home !== own) moved = true;
+    homed.get(home)?.push(index);
+  }
+  return moved ? homed : NO_HOMED_SLICES;
+}
+
+const NO_HOMED_SLICES: ReadonlyMap<number, readonly number[]> = new Map();
+
+/**
+ * Blocks a child can name as its card: a rendered subagent block, or a tool
+ * call (a tool row that owns children draws as a card). A subagent wins an id
+ * it shares with a tool call.
+ */
+function cardBlockIndexById(
+  blocks: readonly OpenContentBlock[],
+): ReadonlyMap<string, number> {
+  const byId = new Map<string, number>();
+  blocks.forEach((block, index) => {
+    if (block.type === "subagent" && isRenderableSubAgentBlock(block)) {
+      byId.set(block.blockId, index);
+    }
+  });
+  blocks.forEach((block, index) => {
+    if (block.type === "tool_call" && !byId.has(block.blockId)) {
+      byId.set(block.blockId, index);
+    }
+  });
+  return byId;
+}
+
+/**
+ * The index of the outermost card a block nests under (itself when it nests
+ * under none), following `parentBlockId` through blocks that nest. A cycle
+ * stops where it closes.
+ */
+function rootCardBlockIndex(
+  blocks: readonly OpenContentBlock[],
+  cardIndexById: ReadonlyMap<string, number>,
+  start: number,
+): number {
+  const seen = new Set<number>([start]);
+  let current = start;
+  for (;;) {
+    const block = blocks[current];
+    const parentId = nestsUnderCard(block)
+      ? (block.parentBlockId ?? null)
+      : null;
+    const parentIndex =
+      parentId === null ? undefined : cardIndexById.get(parentId);
+    if (parentIndex === undefined || seen.has(parentIndex)) return current;
+    seen.add(parentIndex);
+    current = parentIndex;
+  }
+}
+
+function nestsUnderCard(block: OpenContentBlock): boolean {
+  switch (block.type) {
+    case "text":
+    case "reasoning":
+    case "error":
+    case "file_change":
+    case "command":
+    case "subagent":
+      return true;
+    case "tool_call":
+      return block.toolName !== "image_generation";
+    default:
+      return false;
+  }
+}

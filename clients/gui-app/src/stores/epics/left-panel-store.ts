@@ -47,7 +47,9 @@ import {
 } from "@/stores/epics/sidebar-rail-width-store";
 import {
   isLeftPanelId,
+  isRailPanelId,
   type LeftPanelId,
+  type RailPanelId,
   type PanelVisibilityOverrideById,
 } from "@/lib/left-panel-ids";
 import {
@@ -164,7 +166,11 @@ function getFilterOrEmpty<T>(
   return Object.hasOwn(byEpicId, epicId) ? byEpicId[epicId] : empty;
 }
 
-export const DEFAULT_LEFT_PANEL_ID: LeftPanelId = "chats";
+/**
+ * The panel a tab opens on, and the one a stored panel this build no longer
+ * draws (the Workers panel, `chats`) reads as: Bots, which lists the workers.
+ */
+export const DEFAULT_LEFT_PANEL_ID: RailPanelId = "bots";
 
 // ─── Sidebar width (global) ────────────────────────────────────────────────
 // One persisted px width shared by every epic tab: the sidebar is a single
@@ -218,7 +224,7 @@ type PanelSectionWeightsByPanelId = Readonly<
 >;
 
 interface LeftPanelStore {
-  readonly activePanelIdByTabId: Readonly<Record<string, LeftPanelId>>;
+  readonly activePanelIdByTabId: Readonly<Record<string, RailPanelId>>;
   readonly mainCollapsedByTabId: Readonly<Record<string, boolean>>;
   readonly sidebarWidthPx: number;
   /**
@@ -257,11 +263,11 @@ interface LeftPanelStore {
   readonly chatSortByEpicId: Readonly<Record<string, SortMode>>;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
 
-  readonly getActivePanelId: (tabId: string) => LeftPanelId;
-  readonly setActivePanelId: (tabId: string, panelId: LeftPanelId) => void;
+  readonly getActivePanelId: (tabId: string) => RailPanelId;
+  readonly setActivePanelId: (tabId: string, panelId: RailPanelId) => void;
   readonly setActivePanelIdAndExpand: (
     tabId: string,
-    panelId: LeftPanelId,
+    panelId: RailPanelId,
   ) => void;
   readonly copyTabState: (sourceTabId: string, targetTabId: string) => void;
 
@@ -343,10 +349,10 @@ function getPersistedPanelSectionCollapsed(
 }
 
 function getPersistedActivePanelIds(
-  activePanelIdByTabId: Readonly<Record<string, LeftPanelId>>,
-): Readonly<Record<string, LeftPanelId>> {
+  activePanelIdByTabId: Readonly<Record<string, RailPanelId>>,
+): Readonly<Record<string, RailPanelId>> {
   return Object.entries(activePanelIdByTabId).reduce<
-    Record<string, LeftPanelId>
+    Record<string, RailPanelId>
   >((nextActivePanels, [tabId, panelId]) => {
     if (panelId !== "comments") {
       nextActivePanels[tabId] = panelId;
@@ -383,15 +389,30 @@ function mergeLeftPanelPersistedState(
 ): LeftPanelStore {
   if (!isRecord(persistedState)) return currentState;
   const merged: LeftPanelStore = { ...currentState, ...persistedState };
-  const activePanelIdByTabId: Record<string, LeftPanelId> = {
-    ...merged.activePanelIdByTabId,
-  };
+  const activePanelIdByTabId = storedActivePanelIds(
+    merged.activePanelIdByTabId,
+  );
   for (const [tabId, panelId] of Object.entries(
     currentState.activePanelIdByTabId,
   )) {
     if (panelId === "comments") activePanelIdByTabId[tabId] = panelId;
   }
   return { ...merged, activePanelIdByTabId };
+}
+
+/**
+ * A stored tab-to-panel map as this build draws it: a panel it no longer has
+ * on the rail (`chats`, the Workers panel) reads as the default, Bots, and an
+ * id it does not know, or a map that is not one, is dropped.
+ */
+function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
+  const byTabId: Record<string, RailPanelId> = {};
+  if (!isRecord(stored)) return byTabId;
+  for (const [tabId, panelId] of Object.entries(stored)) {
+    if (isRailPanelId(panelId)) byTabId[tabId] = panelId;
+    else if (panelId === "chats") byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
+  }
+  return byTabId;
 }
 
 /**
@@ -415,10 +436,10 @@ function mainCollapsedOf(
 
 /** `byTabId` with `targetTabId`'s record set to `record`, or removed for `null`. */
 function copiedActivePanel(
-  byTabId: Readonly<Record<string, LeftPanelId>>,
+  byTabId: Readonly<Record<string, RailPanelId>>,
   targetTabId: string,
-  record: LeftPanelId | null,
-): Readonly<Record<string, LeftPanelId>> {
+  record: RailPanelId | null,
+): Readonly<Record<string, RailPanelId>> {
   if (record !== null) return { ...byTabId, [targetTabId]: record };
   const next = { ...byTabId };
   delete next[targetTabId];
@@ -473,7 +494,7 @@ function currentPanelVisibilityOverrides(): PanelVisibilityOverrideById {
  * Whether the person switched `panelId` off in the layout: it has no rail
  * icon, so a reveal meant for it lands on a panel that does.
  */
-export function isLeftPanelSwitchedOff(panelId: LeftPanelId): boolean {
+export function isLeftPanelSwitchedOff(panelId: RailPanelId): boolean {
   return currentPanelVisibilityOverrides()[panelId] === false;
 }
 
@@ -1143,7 +1164,7 @@ export function useArtifactSort(epicId: string): SortMode {
   );
 }
 
-export function useActiveLeftPanelId(tabId: string): LeftPanelId {
+export function useActiveLeftPanelId(tabId: string): RailPanelId {
   return useLeftPanelStore(
     (s) => s.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
   );

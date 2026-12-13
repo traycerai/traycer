@@ -115,19 +115,19 @@ describe("<AppearanceSettingsPanel /> rail", () => {
     ).toBe(false);
   });
 
-  it("holds Agent office default view and Color icons by type in the Tasks area", async () => {
+  it("holds Worker office default view and Color icons by type in the Tasks area", async () => {
     const user = userEvent.setup();
     renderPanel(queryClient);
     await user.click(screen.getByRole("tab", { name: "Tasks" }));
 
     const panel = activeTabPanel();
-    expect(within(panel).getByText("Agent office default view")).toBeTruthy();
+    expect(within(panel).getByText("Worker office default view")).toBeTruthy();
     expect(
       within(panel).getByRole("switch", { name: "Color icons by type" }),
     ).toBeTruthy();
     expect(
       within(panel).getByRole("combobox", {
-        name: "Agent office default view",
+        name: "Worker office default view",
       }),
     ).toBeTruthy();
   });

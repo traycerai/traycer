@@ -26,6 +26,7 @@ import {
 } from "@/components/epic-canvas/pr/pr-owner-tree";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
@@ -121,11 +122,21 @@ export function PrOwnerLabel(props: {
   return (
     <span
       className={cn(
-        "truncate text-ui-xs text-muted-foreground",
+        "inline-flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground",
         props.className,
       )}
     >
-      {label}
+      <TaskChatMark
+        chat={{
+          chatId: props.owner.ownerId,
+          ownerUserId: null,
+          hostId: null,
+        }}
+        className="size-3"
+        mascotSize={12}
+        fallback={null}
+      />
+      <span className="min-w-0 truncate">{label}</span>
     </span>
   );
 }
@@ -414,10 +425,20 @@ function PrOwnerBadge(props: {
   if (hostId === null) {
     return (
       <span
-        className="truncate text-ui-xs text-muted-foreground/70"
+        className="inline-flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground/70"
         data-testid="pr-owner-unopenable"
       >
-        {label}
+        <TaskChatMark
+          chat={{
+            chatId: props.owner.ownerId,
+            ownerUserId: null,
+            hostId: null,
+          }}
+          className="size-3"
+          mascotSize={12}
+          fallback={null}
+        />
+        <span className="min-w-0 truncate">{label}</span>
       </span>
     );
   }
@@ -440,6 +461,18 @@ function PrOwnerBadge(props: {
           onClick={handleClick}
           data-testid="pr-owner-badge"
         >
+          <span className="inline-flex shrink-0 empty:hidden">
+            <TaskChatMark
+              chat={{
+                chatId: props.owner.ownerId,
+                ownerUserId: null,
+                hostId,
+              }}
+              className="size-3"
+              mascotSize={12}
+              fallback={null}
+            />
+          </span>
           <span className="truncate">{label}</span>
         </button>
       </TooltipWrapper>
@@ -542,6 +575,19 @@ function PrOwnerRow(props: {
   // no title is worth less than no row.
   if (label === null) return null;
 
+  const rowIcon = (
+    <TaskChatMark
+      chat={{
+        chatId: props.owner.ownerId,
+        ownerUserId: null,
+        hostId,
+      }}
+      className="size-3.5"
+      mascotSize={14}
+      fallback={<OwnerIcon className="size-3.5 shrink-0" aria-hidden />}
+    />
+  );
+
   if (hostId === null) {
     return (
       <span
@@ -549,7 +595,7 @@ function PrOwnerRow(props: {
         className="flex min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-ui-xs text-muted-foreground/70"
         data-testid="pr-owner-row-unopenable"
       >
-        <OwnerIcon className="size-3.5 shrink-0" aria-hidden />
+        {rowIcon}
         <span className="min-w-0 truncate">{label}</span>
       </span>
     );
@@ -564,7 +610,7 @@ function PrOwnerRow(props: {
       style={indent}
       className="flex w-full min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-left text-ui-xs text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <OwnerIcon className="size-3.5 shrink-0" aria-hidden />
+      {rowIcon}
       <span className="min-w-0 truncate">{label}</span>
     </button>
   );

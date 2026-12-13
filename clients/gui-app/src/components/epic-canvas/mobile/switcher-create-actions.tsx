@@ -33,43 +33,6 @@ interface SwitcherCreateProps {
 }
 
 /**
- * "New chat" affordance for the Agents category: the same header "+" the
- * Artifacts category carries, so both tabs put creating in one place rather
- * than each teaching its own.
- *
- * Creates an empty agent and opens it (`useSwitcherNewChat`, owned by the
- * agents list so the tree's "New child agent" shares it); the first message is
- * typed in the chat itself. The phone has no New Conversation modal.
- */
-export function SwitcherNewChatAction(props: {
-  readonly onSelect: () => void;
-  readonly isPending: boolean;
-  readonly disabled: boolean;
-}) {
-  return (
-    <Button
-      type="button"
-      variant="muted"
-      size="icon-sm"
-      aria-label="New agent"
-      data-testid="switcher-new-chat"
-      disabled={props.isPending || props.disabled}
-      onClick={props.onSelect}
-    >
-      {props.isPending ? (
-        <AgentSpinningDots
-          className="size-4"
-          testId="switcher-new-chat-pending"
-          variant="dots2"
-        />
-      ) : (
-        <Plus className="size-4" />
-      )}
-    </Button>
-  );
-}
-
-/**
  * "New terminal" row for the Terminals category. The host + folder picker needs
  * a surface of its own, and a row inside a bottom sheet is no anchor for the
  * desktop popover, so the row opens the picker as a dialog. Launching closes

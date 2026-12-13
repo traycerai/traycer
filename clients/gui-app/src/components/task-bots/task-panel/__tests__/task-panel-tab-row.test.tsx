@@ -228,12 +228,72 @@ describe("the phone drawer's tab row", () => {
     expectShownPanel("bots", "Bots");
   });
 
-  it("honours the panel the task has chosen, the default Workers included", () => {
-    useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
+  it("honours the panel the task has chosen", () => {
+    useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
 
     renderPanel(vi.fn());
 
-    expectShownPanel("chats", "Workers");
+    expectShownPanel("artifacts", "Artifacts");
+  });
+
+  describe("with Artifacts reordered before Bots on the rail", () => {
+    beforeEach(() => {
+      useLayoutStore.setState({
+        arrangement: {
+          ...useLayoutStore.getState().arrangement,
+          rail: railFromPanelIdOrder([
+            "artifacts",
+            "bots",
+            ...LEFT_PANEL_IDS.filter(
+              (id) => id !== "artifacts" && id !== "bots",
+            ),
+          ]),
+        },
+      });
+    });
+
+    it("opens a task with no chosen panel on Bots, the default, not on the rail's first panel", () => {
+      renderPanel(vi.fn());
+
+      expect(rowPanelIds()[0]).toBe("artifacts");
+      expectShownPanel("bots", "Bots");
+    });
+
+    it("opens on the panel the task has chosen", () => {
+      useLeftPanelStore.getState().setActivePanelId(tabId, "terminals");
+
+      renderPanel(vi.fn());
+
+      expectShownPanel("terminals", "Terminals");
+    });
+  });
+
+  it("has no Workers tab, in the row or under More, since Bots lists the workers", async () => {
+    useLayoutStore.getState().setRegionValues("railSharing", {
+      shown: "hidden",
+    });
+    renderPanel(vi.fn());
+
+    expect(rowPanelIds()).not.toContain("chats");
+    expect(screen.queryByRole("tab", { name: "Workers" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More categories" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Sharing" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Workers" })).toBeNull();
+  });
+
+  it("opens on the rail's first panel when Workers is the stored panel, as an earlier build left it", () => {
+    Reflect.set(
+      useLeftPanelStore.getState().activePanelIdByTabId,
+      tabId,
+      "chats",
+    );
+
+    renderPanel(vi.fn());
+
+    expectShownPanel("bots", "Bots");
   });
 
   it("opens on the rail's first panel when the stored panel is one this build does not list", () => {

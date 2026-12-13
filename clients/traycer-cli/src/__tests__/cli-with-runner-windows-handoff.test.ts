@@ -15,6 +15,7 @@ import { Command } from "commander";
 import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
 import { buildProgramWithAgentRoles } from "../index";
 import { config } from "../config";
+import * as hostTree from "../host/host-process-tree";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import {
   assertWindowsEnsureCanMutate,
@@ -292,10 +293,14 @@ describe("withRunner - Windows host-stop hand-off", () => {
       `Traycer will run \`traycer ${command}\` outside this terminal. This terminal may close if Traycer stops. Check the result with \`traycer host status\`.`;
 
     it("asks for the hand-off with the typed command before anything else, and never runs the body when it is granted", async () => {
+      const ancestry = vi
+        .spyOn(hostTree, "posixHostAncestry")
+        .mockResolvedValue("indirect");
       handoffSpy.mockResolvedValue(true);
 
       await run(argv);
 
+      expect(ancestry).not.toHaveBeenCalled();
       expect(handoffSpy).toHaveBeenCalledTimes(1);
       expect(handoffSpy).toHaveBeenCalledWith(
         {

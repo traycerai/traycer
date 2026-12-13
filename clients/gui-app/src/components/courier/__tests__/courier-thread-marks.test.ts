@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -174,6 +175,30 @@ describe("courierThreadMarks, the time on each bubble", () => {
     }
     expect(marks.personBubbleTime.size).toBe(2);
     expect(marks.botBubbleTime.size).toBe(2);
+  });
+
+  it("gives a person's reaction no time, and leaves the typed messages around it theirs", () => {
+    const reaction: ChatMessage = {
+      ...person(1, START + MINUTE),
+      structuredContent: personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      }),
+    };
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(reaction),
+        row(person(2, START + 2 * MINUTE)),
+      ],
+      CONTEXT,
+    );
+
+    expect([...marks.personBubbleTime.keys()]).toEqual([
+      "message-0",
+      "message-2",
+    ]);
   });
 
   it("gives a Slack message and another agent's message no time", () => {

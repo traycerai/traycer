@@ -7,7 +7,7 @@ import {
   resolveRailForDrop,
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -277,18 +277,16 @@ function seedCanvasWithTerminalTile(): void {
 }
 
 /**
- * The full thirteen-panel rail with Agents stacked on Artifacts as its only
- * stack (Bots, Threads and Skills stand alone). The drop cases below are
+ * The full eleven-panel rail with Bots stacked on Artifacts as its only
+ * stack (Threads stands alone). The drop cases below are
  * written against this one stack, so each expectation names the stack it is
  * about.
  */
 const ONE_STACK_RAIL: ReadonlyArray<RailEntry> = [
   { kind: "panel", id: "railBots" },
-  { kind: "panel", id: "railAgents" },
-  { kind: "stack", id: "stack:railAgents+railArtifacts" },
+  { kind: "stack", id: "stack:railBots+railArtifacts" },
   { kind: "panel", id: "railArtifacts" },
   { kind: "panel", id: "railThreads" },
-  { kind: "panel", id: "railSkills" },
   { kind: "panel", id: "railTerminals" },
   { kind: "panel", id: "railBrowsers" },
   { kind: "panel", id: "railSimulators" },
@@ -304,7 +302,7 @@ const ONE_STACK_ARRANGEMENT: LayoutArrangement = {
 };
 
 function railSource(
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
   origin: "rail" | "panel-section",
 ): Extract<
   EpicCanvasDragSourceData,
@@ -368,9 +366,7 @@ describe("root dnd commits - left panel", () => {
       visibleRailPanelIds(currentLayoutArrangement().rail, () => true),
     ).toEqual([
       "bots",
-      "chats",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -428,10 +424,8 @@ describe("root dnd commits - left panel", () => {
       visibleRailPanelIds(currentLayoutArrangement().rail, () => true),
     ).toEqual([
       "bots",
-      "chats",
       "artifacts",
       "threads",
-      "skills",
       "file-tree",
       "terminals",
       "browsers",
@@ -502,10 +496,8 @@ describe("root dnd commits - left panel", () => {
       visibleRailPanelIds(currentLayoutArrangement().rail, () => true),
     ).toEqual([
       "bots",
-      "chats",
       "artifacts",
       "threads",
-      "skills",
       "terminals",
       "file-tree",
       "browsers",
@@ -520,9 +512,9 @@ describe("root dnd commits - left panel", () => {
   it("resolves a rail-icon drop on the open body to a combine on the stack's top panel, joining it (L-182)", () => {
     // The body is ONE drop target for the whole stack it draws: a drop
     // anywhere on it means the same middle-band join a drop on the stack's
-    // own rail icon (Chats, the top of the shipped pair) would mean.
+    // own rail icon (Bots, the top of the shipped pair) would mean.
     const source = railSource("terminals", "rail");
-    const target = { kind: "left-panel-body", panelId: "chats" } as const;
+    const target = { kind: "left-panel-body", panelId: "bots" } as const;
 
     const preview = resolveCanvasDropPreview({
       source,
@@ -536,7 +528,7 @@ describe("root dnd commits - left panel", () => {
     expect(preview).toEqual({
       kind: "left-panel-rail",
       viewTabId: undefined,
-      panelId: "chats",
+      panelId: "bots",
       position: "combine",
     });
 
@@ -544,12 +536,10 @@ describe("root dnd commits - left panel", () => {
 
     expect(currentLayoutArrangement().rail.map((entry) => entry.id)).toEqual([
       "railBots",
-      "railAgents",
-      "stack:railAgents+railArtifacts+railTerminals",
+      "stack:railBots+railArtifacts+railTerminals",
       "railArtifacts",
       "railTerminals",
       "railThreads",
-      "railSkills",
       "railBrowsers",
       "railSimulators",
       "railGitDiff",
@@ -563,16 +553,14 @@ describe("root dnd commits - left panel", () => {
   it("stacks a fifth panel dropped on the body of a stack of four: a stack has no cap (L-181, L-182)", () => {
     const fourMember = [
       { kind: "panel" as const, id: "railBots" as const },
-      { kind: "panel" as const, id: "railAgents" as const },
       {
         kind: "stack" as const,
-        id: "stack:railAgents+railArtifacts+railTerminals+railBrowsers",
+        id: "stack:railBots+railArtifacts+railTerminals+railBrowsers",
       },
       { kind: "panel" as const, id: "railArtifacts" as const },
       { kind: "panel" as const, id: "railTerminals" as const },
       { kind: "panel" as const, id: "railBrowsers" as const },
       { kind: "panel" as const, id: "railThreads" as const },
-      { kind: "panel" as const, id: "railSkills" as const },
       { kind: "panel" as const, id: "railGitDiff" as const },
       { kind: "panel" as const, id: "railSimulators" as const },
       { kind: "panel" as const, id: "railPullRequests" as const },
@@ -585,7 +573,7 @@ describe("root dnd commits - left panel", () => {
       arrangement: { ...ONE_STACK_ARRANGEMENT, rail: fourMember },
     });
     const source = railSource("git-diff", "rail");
-    const target = { kind: "left-panel-body", panelId: "chats" } as const;
+    const target = { kind: "left-panel-body", panelId: "bots" } as const;
     const preview = resolveCanvasDropPreview({
       source,
       target,
@@ -604,14 +592,12 @@ describe("root dnd commits - left panel", () => {
     expect(committed).toBe(true);
     expect(currentLayoutArrangement().rail.map((entry) => entry.id)).toEqual([
       "railBots",
-      "railAgents",
-      "stack:railAgents+railArtifacts+railTerminals+railBrowsers+railGitDiff",
+      "stack:railBots+railArtifacts+railTerminals+railBrowsers+railGitDiff",
       "railArtifacts",
       "railTerminals",
       "railBrowsers",
       "railGitDiff",
       "railThreads",
-      "railSkills",
       "railSimulators",
       "railPullRequests",
       "railFileTree",
@@ -622,7 +608,7 @@ describe("root dnd commits - left panel", () => {
 
   it("is a no-op for a section-origin drop onto the body of the stack the panel already belongs to", () => {
     const source = railSource("artifacts", "panel-section");
-    const target = { kind: "left-panel-body", panelId: "chats" } as const;
+    const target = { kind: "left-panel-body", panelId: "bots" } as const;
     const preview = resolveCanvasDropPreview({
       source,
       target,
@@ -640,15 +626,13 @@ describe("root dnd commits - left panel", () => {
 
   it("carries a WHOLE stack onto another stack's body, appending all its members (L-181, L-182)", () => {
     // Terminals+Browsers, dragged by ITS icon, lands on the shipped
-    // Agents+Artifacts body: both members join, growing the 2-member stack to
+    // Bots+Artifacts body: both members join, growing the 2-member stack to
     // 4 rather than replacing or refusing it.
     const rail: ReadonlyArray<RailEntry> = [
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railAgents" },
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
+      { kind: "stack", id: "stack:railBots+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railTerminals" },
       { kind: "stack", id: "stack:railTerminals+railBrowsers" },
       { kind: "panel", id: "railBrowsers" },
@@ -664,7 +648,7 @@ describe("root dnd commits - left panel", () => {
       arrangement: { ...ONE_STACK_ARRANGEMENT, rail },
     });
     const source = railSource("terminals", "rail");
-    const target = { kind: "left-panel-body", panelId: "chats" } as const;
+    const target = { kind: "left-panel-body", panelId: "bots" } as const;
     const preview = resolveCanvasDropPreview({
       source,
       target,
@@ -678,13 +662,11 @@ describe("root dnd commits - left panel", () => {
 
     expect(currentLayoutArrangement().rail.map((entry) => entry.id)).toEqual([
       "railBots",
-      "railAgents",
-      "stack:railAgents+railArtifacts+railTerminals+railBrowsers",
+      "stack:railBots+railArtifacts+railTerminals+railBrowsers",
       "railArtifacts",
       "railTerminals",
       "railBrowsers",
       "railThreads",
-      "railSkills",
       "railSimulators",
       "railGitDiff",
       "railPullRequests",
@@ -744,16 +726,14 @@ describe("root dnd commits - left panel drop resolver", () => {
     expect(
       resolveRailForDrop(
         railSource("artifacts", "panel-section"),
-        { kind: "left-panel-rail", panelId: "chats", position: "before" },
+        { kind: "left-panel-rail", panelId: "bots", position: "before" },
         ONE_STACK_ARRANGEMENT,
       ),
     ).toEqual([
-      { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railArtifacts" },
-      { kind: "stack", id: "stack:railArtifacts+railAgents" },
-      { kind: "panel", id: "railAgents" },
+      { kind: "stack", id: "stack:railArtifacts+railBots" },
+      { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -772,7 +752,7 @@ describe("root dnd commits - left panel drop resolver", () => {
     expect(
       resolveRailForDrop(
         railSource("artifacts", "rail"),
-        { kind: "left-panel-rail", panelId: "chats", position: "before" },
+        { kind: "left-panel-rail", panelId: "bots", position: "before" },
         ONE_STACK_ARRANGEMENT,
       ),
     ).toEqual(ONE_STACK_RAIL);
@@ -787,9 +767,7 @@ describe("root dnd commits - left panel drop resolver", () => {
       ),
     ).toEqual([
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railAgents" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -806,7 +784,7 @@ describe("root dnd commits - left panel drop resolver", () => {
     expect(
       resolveRailForDrop(
         railSource("artifacts", "panel-section"),
-        { kind: "left-panel-rail", panelId: "chats", position: "after" },
+        { kind: "left-panel-rail", panelId: "bots", position: "after" },
         ONE_STACK_ARRANGEMENT,
       ),
     ).toEqual(ONE_STACK_RAIL);
@@ -821,9 +799,7 @@ describe("root dnd commits - left panel drop resolver", () => {
         ONE_STACK_ARRANGEMENT,
       ),
     ).toEqual([
-      { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -832,11 +808,11 @@ describe("root dnd commits - left panel drop resolver", () => {
       { kind: "panel", id: "railFileTree" },
       { kind: "panel", id: "railSharing" },
       { kind: "panel", id: "railComments" },
-      { kind: "panel", id: "railAgents" },
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
+      { kind: "panel", id: "railBots" },
+      { kind: "stack", id: "stack:railBots+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
     ]);
-    // Section-origin: Artifacts alone leaves its group, Agents stays put.
+    // Section-origin: Artifacts alone leaves its group, Bots stays put.
     expect(
       resolveRailForDrop(
         railSource("artifacts", "panel-section"),
@@ -845,9 +821,7 @@ describe("root dnd commits - left panel drop resolver", () => {
       ),
     ).toEqual([
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railAgents" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -873,11 +847,9 @@ describe("root dnd commits - left panel drop resolver", () => {
       ),
     ).toEqual([
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railAgents" },
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
+      { kind: "stack", id: "stack:railBots+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "stack", id: "stack:railBrowsers+railTerminals" },
       { kind: "panel", id: "railTerminals" },
@@ -899,9 +871,9 @@ describe("root dnd commits - left panel drop resolver", () => {
 
     expect(after).not.toBeNull();
     expect(after?.filter((entry) => entry.kind === "stack")).toEqual([
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
+      { kind: "stack", id: "stack:railBots+railArtifacts" },
     ]);
-    expect(after?.map((entry) => entry.id).slice(6, 8)).toEqual([
+    expect(after?.map((entry) => entry.id).slice(4, 6)).toEqual([
       "railBrowsers",
       "railTerminals",
     ]);
@@ -909,22 +881,20 @@ describe("root dnd commits - left panel drop resolver", () => {
 
   it("lets a stacked SOURCE dragged by its rail icon carry its WHOLE stack onto a new target (L-170, L-181)", () => {
     // A rail icon carries the whole stack (L-181): dragged off it, BOTH
-    // Agents and Artifacts leave the shipped pair together and join
+    // Bots and Artifacts leave the shipped pair together and join
     // Terminals, unlike the section-origin case right below, which carries
-    // Agents alone.
+    // Bots alone.
     const next = resolveRailForDrop(
-      railSource("chats", "rail"),
+      railSource("bots", "rail"),
       { kind: "left-panel-rail", panelId: "terminals", position: "combine" },
       ONE_STACK_ARRANGEMENT,
     );
 
     expect(next?.map((entry) => entry.id)).toEqual([
-      "railBots",
       "railThreads",
-      "railSkills",
       "railTerminals",
-      "stack:railTerminals+railAgents+railArtifacts",
-      "railAgents",
+      "stack:railTerminals+railBots+railArtifacts",
+      "railBots",
       "railArtifacts",
       "railBrowsers",
       "railSimulators",
@@ -941,19 +911,17 @@ describe("root dnd commits - left panel drop resolver", () => {
     // icon (asGroups is false), so the whole-stack carry above does not
     // apply: the panel alone leaves its old pair and Artifacts stands alone.
     const next = resolveRailForDrop(
-      railSource("chats", "panel-section"),
+      railSource("bots", "panel-section"),
       { kind: "left-panel-rail", panelId: "terminals", position: "combine" },
       ONE_STACK_ARRANGEMENT,
     );
 
     expect(next?.map((entry) => entry.id)).toEqual([
-      "railBots",
       "railArtifacts",
       "railThreads",
-      "railSkills",
       "railTerminals",
-      "stack:railTerminals+railAgents",
-      "railAgents",
+      "stack:railTerminals+railBots",
+      "railBots",
       "railBrowsers",
       "railSimulators",
       "railGitDiff",
@@ -980,12 +948,10 @@ describe("root dnd commits - left panel drop resolver", () => {
       ),
     ).toEqual([
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railAgents" },
-      { kind: "stack", id: "stack:railAgents+railArtifacts+railTerminals" },
+      { kind: "stack", id: "stack:railBots+railArtifacts+railTerminals" },
       { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
       { kind: "panel", id: "railGitDiff" },
@@ -1009,11 +975,11 @@ describe("root dnd commits - left panel drop resolver", () => {
   it("never dispatches a store write for a noop drop commit", () => {
     const before = useLayoutStore.getState().arrangement.rail;
     const source = railSource("artifacts", "panel-section");
-    // Artifacts already sits immediately after Chats in the default rail, so
-    // landing it "after chats" again is a no-op.
+    // Artifacts already sits immediately after Bots in the default rail, so
+    // landing it "after bots" again is a no-op.
     const preview = {
       kind: "left-panel-rail",
-      panelId: "chats",
+      panelId: "bots",
       position: "after",
     } as const;
 
@@ -1023,9 +989,9 @@ describe("root dnd commits - left panel drop resolver", () => {
         source,
         target: {
           kind: "left-panel-rail-item",
-          panelId: "chats",
+          panelId: "bots",
           orientation: "vertical",
-          // Agents ships joined to Artifacts (L-166); an outer-band reorder is
+          // Bots ships joined to Artifacts (L-166); an outer-band reorder is
           // offered on a stacked icon all the same.
         },
         preview,

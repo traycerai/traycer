@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   editClearsLaterMessages,
@@ -32,6 +33,29 @@ function sentBy(userId: string, messageId: string, at: number): OpenMessage {
     message: { kind: "user", content: CONTENT, browserAnnotations: [] },
     timestamp: at,
     sessionAnchor: null,
+  };
+}
+
+function reactionBy(
+  userId: string,
+  messageId: string,
+  at: number,
+  emoji: "👍" | null,
+): OpenMessage {
+  const message = sentBy(userId, messageId, at);
+  if (message.role !== "user" || message.message.kind !== "user") {
+    throw new Error("expected a typed person row");
+  }
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: personReactionContent({
+        onMessageId: "answer",
+        onBlockId: "block-1",
+        emoji,
+      }),
+    },
   };
 }
 
@@ -138,6 +162,54 @@ describe("which of a person's messages they may edit", () => {
     );
   });
 
+  it.each([
+    ["a teammate's reaction", "teammate", "👍"],
+    ["a teammate clearing theirs", "teammate", null],
+  ] as const)(
+    "keeps a message editable below which stands %s",
+    (_name, userId, emoji) => {
+      const messages = [
+        sentBy("me", "mine", 1),
+        reply("answer", 2),
+        reactionBy(userId, "reaction", 3, emoji),
+      ];
+      expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
+        new Set(["mine"]),
+      );
+    },
+  );
+
+  it("keeps a message editable below the viewer's own reaction, and does not offer the reaction", () => {
+    const messages = [
+      sentBy("me", "mine", 1),
+      reply("answer", 2),
+      reactionBy("me", "reaction", 3, "👍"),
+    ];
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
+      new Set(["mine"]),
+    );
+  });
+
+  it("offers both of the viewer's messages around their own reaction", () => {
+    const messages = [
+      sentBy("me", "first", 1),
+      reactionBy("me", "reaction", 2, "👍"),
+      sentBy("me", "second", 3),
+    ];
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
+      new Set(["first", "second"]),
+    );
+  });
+
+  it("does not offer a message above a teammate's typed words", () => {
+    const messages = [
+      sentBy("me", "mine", 1),
+      reply("answer", 2),
+      sentBy("teammate", "words", 3),
+    ];
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(new Set());
+  });
+
   it("never offers a teammate's own message", () => {
     const messages = [sentBy("teammate", "theirs", 1)];
     expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(new Set());
@@ -160,6 +232,21 @@ describe("which of a person's messages they may edit", () => {
       new Set(["m-0", "m-1", "m-2", "m-27", "m-28", "m-29"]),
     );
   });
+
+  it.each([
+    ["an empty sender id", "", true],
+    ["the system", "system", true],
+    ["the viewer", "me", true],
+    ["another person", "teammate", false],
+  ] as const)(
+    "a message above a row from %s is %s",
+    (_name, senderId, offered) => {
+      const messages = [sentBy("me", "mine", 1), sentBy(senderId, "below", 2)];
+      expect(ownEditableMessageIds({ messages, profile: ME }).has("mine")).toBe(
+        offered,
+      );
+    },
+  );
 
   it.each([
     ["another person's account", "teammate"],
@@ -207,6 +294,71 @@ describe("whether an edit clears later messages", () => {
         messageId: "c",
       }),
     ).toBe(false);
+  });
+
+  it.each([
+    ["a reaction", "👍"],
+    ["a clear", null],
+  ] as const)(
+    "does not when only %s follows the last typed message",
+    (_name, emoji) => {
+      const followed = [
+        ...messages,
+        reactionBy("me", "reaction", 4, emoji),
+        reactionBy("teammate", "other-reaction", 5, emoji),
+      ];
+      expect(
+        editClearsLaterMessages({
+          messages: followed,
+          transcriptWindow: null,
+          messageId: "c",
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("does when a typed message or a bot row follows, reaction or not", () => {
+    for (const later of [sentBy("me", "d", 5), reply("d", 5)]) {
+      expect(
+        editClearsLaterMessages({
+          messages: [...messages, reactionBy("me", "reaction", 4, "👍"), later],
+          transcriptWindow: null,
+          messageId: "c",
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("does when its target is not among the messages", () => {
+    expect(
+      editClearsLaterMessages({
+        messages: [...messages, reactionBy("me", "reaction", 4, "👍")],
+        transcriptWindow: null,
+        messageId: "missing",
+      }),
+    ).toBe(true);
+  });
+
+  it("does not when a complete window holds only a reaction after the last message", () => {
+    const { window, messages: loaded } = fullyLoadedWindow();
+    expect(
+      editClearsLaterMessages({
+        messages: [...loaded, reactionBy("me", "reaction", 9, "👍")],
+        transcriptWindow: window,
+        messageId: "m-1",
+      }),
+    ).toBe(false);
+  });
+
+  it("still does when a window gap lies below the message, a reaction after it or not", () => {
+    const { window, messages: loaded } = windowWithAGap();
+    expect(
+      editClearsLaterMessages({
+        messages: [...loaded, reactionBy("me", "reaction", 99, "👍")],
+        transcriptWindow: window,
+        messageId: "m-1",
+      }),
+    ).toBe(true);
   });
 
   it("does when the rows below are not all loaded, even for the last loaded message", () => {

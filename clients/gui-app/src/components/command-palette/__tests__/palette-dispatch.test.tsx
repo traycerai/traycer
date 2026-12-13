@@ -98,7 +98,10 @@ describe("CommandPalette dispatch", () => {
     await waitFor(() => {
       expect(startNewTask).toHaveBeenCalledTimes(1);
     });
-    expect(startNewTask).toHaveBeenCalledWith({ replace: false });
+    expect(startNewTask).toHaveBeenCalledWith({
+      replace: false,
+      environmentId: null,
+    });
     expect(navigated).toEqual([]);
   });
 

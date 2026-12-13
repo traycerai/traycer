@@ -71,6 +71,7 @@ function ownBotRow(): TaskChatRow {
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: null,
+    starterUserId: null,
     pendingMove: false,
   };
 }
@@ -78,9 +79,17 @@ function ownBotRow(): TaskChatRow {
 const BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: ownBotRow(),
-    state: { kind: "idle" },
+    state: {
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+      ownFailed: false,
+      activeWorkers: 0,
+    },
     threads: [],
     archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
   },
 ];
 

@@ -19,7 +19,6 @@ import {
   useLayoutRail,
   usePanelVisibilityOverrides,
 } from "@/lib/layout/rail-view";
-import { SwitcherAgentsList } from "@/components/epic-canvas/mobile/switcher-agents-list";
 import { SwitcherTerminalsList } from "@/components/epic-canvas/mobile/switcher-terminals-list";
 import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
 import { SwitcherSimulatorsList } from "@/components/epic-canvas/mobile/switcher-simulators-list";
@@ -39,7 +38,7 @@ import {
   useActiveLeftPanelId,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
-import { isLeftPanelId, type LeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 
 // Lazy so the desktop File-tree / Git-diff / Pull-requests / Sharing bodies -
 // and the heavy epic-sidebar module they pull in - load only when a phone user
@@ -100,7 +99,7 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
 /**
  * The task's tiles, by category: a category bar in the desktop rail's panels in
  * the user's rail order (the ones switched off in Settings > Layout behind a
- * trailing More), over the active category - the desktop chat tree for Agents,
+ * trailing More), over the active category -
  * flat lists for Terminals/Browsers/Artifacts, the shared comments panel for
  * Comments, and the embedded desktop File-tree / Git-diff / Pull-requests /
  * Sharing panel bodies for the rest. Creating is a row inside the category that
@@ -111,10 +110,10 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  */
 export function TileSwitcherList(props: TileSwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  // The rail-shared selection can be a panel this list has no tab for (Bots,
-  // Threads and Skills live in the phone's drawer): the list then shows its
+  // The rail-shared selection can be a panel this list has no tab for (Bots and
+  // Threads live in the phone's drawer): the list then shows its
   // first, and leaves the selection for the drawer to show again.
-  const chosenCategory = useActiveLeftPanelId(tabId);
+  const railCategory = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
@@ -122,20 +121,19 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
     () => switcherCategories(rail, visibilityOverrides, listedInSheet),
     [rail, visibilityOverrides],
   );
-  const activeCategory = shownCategory(categories, chosenCategory);
+  const activeCategory = shownCategory(categories, railCategory);
 
   const handleCategoryChange = useCallback(
     (value: string) => {
       // Persist through the SAME desktop left-panel store so mobile and desktop
       // stay in sync; ignore any value that is not a panel id defensively.
-      if (isLeftPanelId(value)) setActivePanelId(tabId, value);
+      if (isRailPanelId(value)) setActivePanelId(tabId, value);
     },
     [setActivePanelId, tabId],
   );
 
   // Close-on-open for the embedded panel bodies. The row categories close
-  // explicitly - the flat lists own their open call, and the Agents tree closes
-  // through its `ChatTreeSurface` - but the File-tree / Git-diff / Pull-requests
+  // explicitly - the flat lists own their open call - but the File-tree / Git-diff / Pull-requests
   // bodies open a tile through their own internal navigation - which we do not
   // fork - so instead watch the shown tile. Close ONLY when the newly-shown tile
   // is an embed-originated kind (a file-tree tap -> `workspace-file`, a git-diff
@@ -211,14 +209,14 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
 }
 
 interface SwitcherCategoryBodyProps {
-  readonly categoryId: LeftPanelId;
+  readonly categoryId: RailPanelId;
   readonly epicId: string;
   readonly tabId: string;
   readonly onClose: () => void;
 }
 
 /**
- * Content-region registry: the desktop chat tree for Agents, flat lists for the
+ * Content-region registry: flat lists for the
  * other row-per-item categories; the shared comments panel for Comments;
  * embedded desktop panel bodies for File tree, Git diff, Pull requests and
  * Sharing. The row categories call `onClose` on selection; the embeds rely on the list's
@@ -229,10 +227,6 @@ interface SwitcherCategoryBodyProps {
 function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
   const { categoryId, epicId, tabId, onClose } = props;
   switch (categoryId) {
-    case "chats":
-      return (
-        <SwitcherAgentsList epicId={epicId} tabId={tabId} onClose={onClose} />
-      );
     case "terminals":
       return (
         <SwitcherTerminalsList
@@ -307,7 +301,6 @@ function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
     // (`switcherCategories`), so it never draws one.
     case "bots":
     case "threads":
-    case "skills":
       return null;
   }
 }

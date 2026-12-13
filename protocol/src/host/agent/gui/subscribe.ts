@@ -1163,6 +1163,10 @@ export type ChatQueuedTaskOverdueItem = z.infer<
  * host-authored arms. A peer below `1.35` is never sent one: the host's
  * per-minor frame projection OMITS it, from the queue and from the queue
  * events alike, as it omits the task-overdue item below `1.27`.
+ *
+ * No host queues one any more, and bots keep no memory. The arm stays because
+ * hosts on `1.35` and later may still send one, and a saved `queue.*` event
+ * that holds one fails to read as a whole if this arm is missing.
  */
 export const chatQueuedMemoryCurationItemSchema = lazySchema(() =>
   z.object({
@@ -3800,6 +3804,15 @@ export const QUEUE_STEER_RESTART_UNCONFIRMED_CODE =
  * until a later check gives it a kind.
  */
 export const CHAT_NOT_CHECKED_CODE = "CHAT_NOT_CHECKED";
+
+/**
+ * The `actionAck.code` (and `errorNotice` code) of an edit or a
+ * delete-from-here refused because a message it would remove was written by
+ * a different person than the one asking. Nothing is removed. Like every
+ * code, it travels as an open string: a client that does not know it shows
+ * the notice's sentence.
+ */
+export const OTHER_PERSON_IN_CUT_CODE = "OTHER_PERSON_IN_CUT";
 
 // Every reason a queued steer would restart the turn, on a `rejected` ack
 // carrying `QUEUE_STEER_RESTART_UNCONFIRMED`: the host refuses a restart the
@@ -10305,6 +10318,18 @@ export const chatSubscribeV155 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV154.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV155,
   clientFrameSchema: chatSubscribeV154.clientFrameSchema,
+});
+
+/**
+ * 1.56 is 1.55's schema; a host serving it handles reactions
+ * (`CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR`). Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+ */
+export const chatSubscribeV156 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 56 } as const,
+  openRequestSchema: chatSubscribeV155.openRequestSchema,
+  serverFrameSchema: chatSubscribeV155.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV155.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.

@@ -814,7 +814,12 @@ const BASE_LIGHTNESS_MAX = 68;
 /** The most saturated a body is drawn. */
 const BASE_SATURATION_MAX = 85;
 
+/**
+ * Ramps already worked out, by colour. Bounded, since any `#rrggbb` a bot
+ * saved is drawn and this module also runs for the life of the desktop shell.
+ */
 const RAMPS = new Map<string, MascotRamp>();
+const MAX_RAMPS = 256;
 
 /**
  * The ramp a saved colour is drawn in: on its own hue and saturation, around
@@ -831,6 +836,10 @@ function mascotRampOf(hex: string): MascotRamp {
     Math.min(Math.max(lightness, BASE_LIGHTNESS_MIN), BASE_LIGHTNESS_MAX),
   );
   RAMPS.set(hex, ramp);
+  if (RAMPS.size > MAX_RAMPS) {
+    const oldest = RAMPS.keys().next();
+    if (!oldest.done) RAMPS.delete(oldest.value);
+  }
   return ramp;
 }
 
@@ -1033,8 +1042,21 @@ export function rolledChatAppearance(
   return { ...rolled, color: next.hex };
 }
 
+/**
+ * A mascot's square of cells in `pose`, each its CSS colour or `null` for
+ * none: what a picture drawn off the page (a system notification's) paints.
+ */
+export function mascotFills(
+  look: MascotLook,
+  pose: MascotPose,
+): ReadonlyArray<ReadonlyArray<string | null>> {
+  return mascotCells(look, pose).map((row) =>
+    row.map((tone) => (tone === null ? null : fillOf(tone, look))),
+  );
+}
+
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
-export type MascotMarkSize = 16 | 24 | 32 | 40 | 64;
+export type MascotMarkSize = 14 | 16 | 24 | 32 | 40 | 64;
 
 /**
  * Each size's drawing: its cells, and a cell's side in whole CSS pixels. The
@@ -1047,6 +1069,7 @@ function cellsAt(
   pose: MascotPose,
 ): { readonly cells: MascotCells; readonly cell: number } {
   switch (size) {
+    case 14:
     case 16:
       return { cells: smallMascotCells(look, pose), cell: 2 };
     case 24:

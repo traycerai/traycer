@@ -32,8 +32,7 @@ import {
 // and what Chrome decides for focus modality (`:focus-visible`) and hit testing.
 // The logic - the open and close delays, the hand-off inside a group, the
 // dismissed-until-the-pointer-leaves latch, menus shutting every card - is in
-// `components/ui/__tests__/hover-card.test.tsx`, and the production trees'
-// groups in `sidebar-row-first-use-overlays.test.tsx` and `epic-sidebar.test.tsx`.
+// `components/ui/__tests__/hover-card.test.tsx`.
 //
 // A card outlives its close by a fade, so "open" here is `data-state="open"`;
 // and a claim that nothing happens is a window watched in the page's own frame
@@ -307,15 +306,17 @@ test("the pointer can travel from a row into its card, and the card closes when 
 
 /**
  * Resizes the window until the row list overflows its scroller by `target`
- * pixels, and no more: the list's height follows the window's one for one, so
- * one correction lands it.
+ * pixels, and no more. It starts short enough to overflow; once it overflows,
+ * the list's height follows the window's one for one, so one correction lands
+ * it. A window tall enough to show the whole list overflows by nothing, so
+ * that case halves the height instead of correcting by `target`.
  */
 async function overflowListBy(
   page: Page,
   scroller: Locator,
   target: number,
 ): Promise<void> {
-  let height = 400;
+  let height = 240;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     await page.setViewportSize({ width: 900, height });
     await nextFrames(page, 2);
@@ -323,7 +324,8 @@ async function overflowListBy(
       (node) => node.scrollHeight - node.clientHeight,
     );
     if (overflow === target) return;
-    height += overflow - target;
+    height =
+      overflow === 0 ? Math.floor(height / 2) : height + overflow - target;
   }
   throw new Error(
     `the row list never overflowed by exactly ${String(target)}px`,

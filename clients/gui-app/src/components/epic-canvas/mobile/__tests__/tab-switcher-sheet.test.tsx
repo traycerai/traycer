@@ -12,7 +12,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { railFromPanelIdOrder } from "@/lib/layout/rail";
-import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import { LEFT_PANEL_IDS, isRailPanelId } from "@/lib/left-panel-ids";
 import type {
   EpicArtifactRef,
   EpicCanvasTileRef,
@@ -44,9 +44,6 @@ vi.mock("@/providers/use-resolved-theme", () => ({
 
 // The category bodies pull the epic projection / host queries; this test covers
 // the shell + tabs + persistence, so stub the lists to markers.
-vi.mock("@/components/epic-canvas/mobile/switcher-agents-list", () => ({
-  SwitcherAgentsList: () => <div data-testid="mock-agents-list" />,
-}));
 vi.mock("@/components/epic-canvas/mobile/switcher-terminals-list", () => ({
   SwitcherTerminalsList: () => <div data-testid="mock-terminals-list" />,
 }));
@@ -131,13 +128,12 @@ describe("<TabSwitcherSheet />", () => {
     expect(panel.classList.contains("pb-safe-bottom")).toBe(true);
   });
 
-  it("renders every category in the rail's order, with no More entry", () => {
+  it("renders every rail category in the rail's order, with no Workers chip and no More entry", () => {
     // No PR presence and no revealed comment: on the phone Auto still reads as
     // shown, so Pull Requests and Comments are chips like the rest.
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
       "mobile-switcher-tab-artifacts",
-      "mobile-switcher-tab-chats",
       "mobile-switcher-tab-terminals",
       "mobile-switcher-tab-browsers",
       "mobile-switcher-tab-simulators",
@@ -147,13 +143,14 @@ describe("<TabSwitcherSheet />", () => {
       "mobile-switcher-tab-sharing",
       "mobile-switcher-tab-comments",
     ]);
+    expect(screen.queryByRole("tab", { name: "Workers" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "More categories" }),
     ).toBeNull();
   });
 
   it("orders the bar by the user's rail order from Settings > Layout", () => {
-    const reversed = [...LEFT_PANEL_IDS].reverse();
+    const reversed = LEFT_PANEL_IDS.filter(isRailPanelId).reverse();
     useLayoutStore.setState({
       arrangement: {
         ...useLayoutStore.getState().arrangement,
@@ -161,14 +158,11 @@ describe("<TabSwitcherSheet />", () => {
       },
     });
     renderSheet(true, () => {});
-    expect(tabIds()).toEqual(
-      reversed
-        .filter(
-          (panelId) =>
-            panelId !== "bots" && panelId !== "threads" && panelId !== "skills",
-        )
+    expect(tabIds()).toEqual([
+      ...reversed
+        .filter((panelId) => panelId !== "bots" && panelId !== "threads")
         .map((panelId) => `mobile-switcher-tab-${panelId}`),
-    );
+    ]);
   });
 
   it("moves a panel turned off in Settings into More, and picking it selects it like its chip", async () => {
@@ -187,9 +181,9 @@ describe("<TabSwitcherSheet />", () => {
     expect(embed.dataset.category).toBe("sharing");
   });
 
-  it("labels the chats category 'Workers' and renders the active tab as an underline, not a box", () => {
+  it("renders the active tab as an underline, not a box", () => {
     renderSheet(true, () => {});
-    const active = screen.getByRole("tab", { name: "Workers" });
+    const active = screen.getByRole("tab", { selected: true });
     expect(active.getAttribute("data-state")).toBe("active");
     // The visible active indicator is a collision-free `::before` underline. The
     // trigger's single `::after` is claimed by the mobile touch hit-slop, so
@@ -241,12 +235,26 @@ describe("<TabSwitcherSheet />", () => {
     expect(slotLists[0]).toEqual(slotLists[1]);
   });
 
-  it("defaults to the Workers category and shows its body", () => {
+  it("shows the first listed category for a stored active Workers panel", async () => {
+    window.localStorage.setItem(
+      "traycer-gui-app:left-panel",
+      JSON.stringify({
+        state: { activePanelIdByTabId: { [TAB_ID]: "chats" } },
+        version: 0,
+      }),
+    );
+    await useLeftPanelStore.persist.rehydrate();
+    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe("bots");
+
     renderSheet(true, () => {});
-    expect(screen.getByTestId("mock-agents-list")).toBeTruthy();
+
+    expect(
+      screen.getByRole("tab", { name: "Artifacts" }).getAttribute("data-state"),
+    ).toBe("active");
+    expect(screen.getByTestId("mock-artifacts-list")).toBeTruthy();
   });
 
-  it.each(["bots", "threads", "skills"] as const)(
+  it.each(["bots", "threads"] as const)(
     "shows its first panel, with one selected tab and one visible body, when the drawer left %s chosen, and keeps that choice for the drawer",
     (chosen) => {
       useLeftPanelStore.getState().setActivePanelId(TAB_ID, chosen);
@@ -274,11 +282,12 @@ describe("<TabSwitcherSheet />", () => {
   it("persists a category selection to the left-panel store and swaps the body", async () => {
     const user = userEvent.setup();
     renderSheet(true, () => {});
-    await user.click(screen.getByRole("tab", { name: "Artifacts" }));
+    await user.click(screen.getByRole("tab", { name: "Terminals" }));
     expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
-      "artifacts",
+      "terminals",
     );
-    expect(screen.getByTestId("mock-artifacts-list")).toBeTruthy();
+    expect(screen.getByTestId("mock-terminals-list")).toBeTruthy();
+    expect(screen.queryByTestId("mock-artifacts-list")).toBeNull();
   });
 
   it("carries a Browsers tab, so an agent's browser tab is reachable", () => {
@@ -300,7 +309,7 @@ describe("<TabSwitcherSheet />", () => {
 
   it("opens straight onto a browsers selection the desktop rail persisted", () => {
     // Selection is shared with the rail through this one store; clamping it
-    // away would strand a phone user on Workers after choosing Browsers on the
+    // away would strand a phone user on the first chip after choosing Browsers on the
     // desktop.
     useLeftPanelStore.setState({
       activePanelIdByTabId: { [TAB_ID]: "browsers" },
@@ -362,7 +371,6 @@ describe("<TabSwitcherSheet />", () => {
     expect(
       screen.getByRole("tab", { name: "Sharing" }).getAttribute("data-state"),
     ).toBe("active");
-    expect(screen.queryByTestId("mock-agents-list")).toBeNull();
     const embed = await screen.findByTestId("mock-panel-embed");
     expect(embed.dataset.category).toBe("sharing");
   });
@@ -642,7 +650,7 @@ describe("<TabSwitcherSheet /> category rail pan", () => {
     it("does not drag the sheet when a rightward pan starts on the rail", () => {
       renderSheet(true, () => {});
       expect(
-        pan(screen.getByRole("tab", { name: "Workers" }), { x: 220, y: 300 }),
+        pan(screen.getByRole("tab", { name: "Artifacts" }), { x: 220, y: 300 }),
       ).toBe("");
     });
 
@@ -665,7 +673,7 @@ describe("<TabSwitcherSheet /> category rail pan", () => {
     it("drags the sheet down when a downward pan starts on the rail", () => {
       renderPastOpenGuard();
       expect(
-        pan(screen.getByRole("tab", { name: "Workers" }), { x: 100, y: 420 }),
+        pan(screen.getByRole("tab", { name: "Artifacts" }), { x: 100, y: 420 }),
       ).toBe("translate3d(0, 120px, 0)");
     });
 

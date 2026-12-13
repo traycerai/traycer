@@ -12,7 +12,6 @@ export const LEFT_PANEL_IDS = [
   "bots",
   "chats",
   "threads",
-  "skills",
   "terminals",
   "browsers",
   "simulators",
@@ -31,9 +30,20 @@ export function isLeftPanelId(value: unknown): value is LeftPanelId {
 }
 
 /**
+ * The panels the rail draws: every one but the workers' tree, whose rows the
+ * Bots panel draws under each bot. `chats` stays a panel id for the tree's
+ * own view state (folds, search, selection), which the Bots panel reads.
+ */
+export type RailPanelId = Exclude<LeftPanelId, "chats">;
+
+export function isRailPanelId(value: unknown): value is RailPanelId {
+  return isLeftPanelId(value) && value !== "chats";
+}
+
+/**
  * Explicit show/hide the user chose. An absent entry means the panel follows
  * its own presence rule, which is what keeps the map sparse.
  */
 export type PanelVisibilityOverrideById = Readonly<
-  Partial<Record<LeftPanelId, boolean>>
+  Partial<Record<RailPanelId, boolean>>
 >;

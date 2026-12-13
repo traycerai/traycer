@@ -57,7 +57,7 @@ import {
   expandJoinedPanelSections,
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
-import { isLeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId } from "@/lib/left-panel-ids";
 import {
   areRailsEqual,
   normalizeRail,
@@ -251,7 +251,7 @@ export function resolveCanvasDropPreview(
         target.viewTabId,
         sections.flatMap((section) => {
           const panelId = section.getAttribute("data-left-panel-section-id");
-          if (!isLeftPanelId(panelId) || panelId === source.panelId) return [];
+          if (!isRailPanelId(panelId) || panelId === source.panelId) return [];
           const { left, top, width, height } = section.getBoundingClientRect();
           return [{ panelId, rect: { left, top, width, height } }];
         }),

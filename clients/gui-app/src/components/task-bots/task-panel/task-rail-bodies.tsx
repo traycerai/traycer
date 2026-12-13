@@ -1,4 +1,4 @@
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { addBotAction } from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
@@ -9,19 +9,14 @@ import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import { PanelFooter } from "./task-panel-parts";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
-import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import {
   ListNamedByPanelHeaderContext,
   TaskBotsSearchingContext,
+  TaskPanelScrollerContext,
   TaskRailBotsContext,
   type TaskRailBots,
 } from "./task-rail-context";
-import {
-  ADD_SKILL_LABEL,
-  useAskToAddSkill,
-  useTaskSkills,
-} from "./task-skills";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 
 function useTaskRailBots(): TaskRailBots {
@@ -37,11 +32,11 @@ interface RailBodyProps {
   readonly tabId: string;
 }
 
-/** The Bots rail panel: the task's bots with the threads the person follows. */
+/** The Bots rail panel: the task's bots with the threads the person started. */
 export function BotsRailBody(props: RailBodyProps): ReactNode {
   const { bots, frontBotId, sessionHostId } = useTaskRailBots();
   return (
-    <RailBodyFrame epicId={props.epicId} tabId={props.tabId} view="bots">
+    <RailBodyFrame tabId={props.tabId} view="bots">
       <TaskPanelBotsTab
         epicId={props.epicId}
         tabId={props.tabId}
@@ -57,26 +52,11 @@ export function BotsRailBody(props: RailBodyProps): ReactNode {
 export function ThreadsRailBody(props: RailBodyProps): ReactNode {
   const { bots } = useTaskRailBots();
   return (
-    <RailBodyFrame epicId={props.epicId} tabId={props.tabId} view="threads">
+    <RailBodyFrame tabId={props.tabId} view="threads">
       <TaskPanelThreadsTab
         epicId={props.epicId}
         tabId={props.tabId}
         bots={bots}
-      />
-    </RailBodyFrame>
-  );
-}
-
-/** The Skills rail panel: what every bot in the task knows how to do. */
-export function SkillsRailBody(props: RailBodyProps): ReactNode {
-  const { bots, frontBotId, sessionHostId } = useTaskRailBots();
-  return (
-    <RailBodyFrame epicId={props.epicId} tabId={props.tabId} view="skills">
-      <TaskPanelSkillsTab
-        epicId={props.epicId}
-        sessionHostId={sessionHostId}
-        bots={bots}
-        frontBotId={frontBotId}
       />
     </RailBodyFrame>
   );
@@ -111,28 +91,6 @@ export function BotsRailAdd(props: RailBodyProps): ReactNode {
       }}
     />
   );
-}
-
-/** The Skills header's count: how many skills the task has. */
-export function SkillsRailCount(): ReactNode {
-  return <RailHeaderCount count={useTaskSkills().length} />;
-}
-
-/**
- * The Skills header's add control, there while the task has a bot to ask and
- * gone with the list while folded.
- */
-export function SkillsRailAdd(props: RailBodyProps): ReactNode {
-  const { bots, frontBotId, sessionHostId } = useTaskRailBots();
-  const askToAddSkill = useAskToAddSkill({
-    epicId: props.epicId,
-    sessionHostId,
-    bots,
-    frontBotId,
-  });
-  const folded = use(PanelSectionFoldedContext);
-  if (askToAddSkill === null || folded) return null;
-  return <RailHeaderAdd label={ADD_SKILL_LABEL} onClick={askToAddSkill} />;
 }
 
 /**
@@ -185,18 +143,25 @@ function RailHeaderAdd(props: {
  * `task-panel` group for that).
  */
 function RailBodyFrame(props: {
-  readonly epicId: string;
   readonly tabId: string;
   readonly view: TaskPanelView;
   readonly children: ReactNode;
 }): ReactNode {
-  const footer = useTaskPanelFooterText(props.epicId, props.tabId, props.view);
+  const footer = useTaskPanelFooterText(props.tabId, props.view);
+  // State, not a ref: a list drawn as a window of its rows needs the scroller
+  // in its first layout pass.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
     <div className="group/task-panel flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <ListNamedByPanelHeaderContext value>
-          {props.children}
-        </ListNamedByPanelHeaderContext>
+      <div
+        ref={setScroller}
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+      >
+        <TaskPanelScrollerContext value={scroller}>
+          <ListNamedByPanelHeaderContext value>
+            {props.children}
+          </ListNamedByPanelHeaderContext>
+        </TaskPanelScrollerContext>
       </div>
       {footer === null ? null : <PanelFooter>{footer}</PanelFooter>}
     </div>

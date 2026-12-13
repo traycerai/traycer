@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_NOT_CHECKED_CODE,
+  OTHER_PERSON_IN_CUT_CODE,
   type ChatErrorNotice,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
@@ -99,4 +100,24 @@ describe("showErrorNoticeToast for a chat its host could not check", () => {
       CHAT_ACTION_REPORT_CONTEXT,
     );
   });
+});
+
+describe("showErrorNoticeToast for a change across another person's message", () => {
+  const SENTENCE =
+    "Someone else has written after this message, so it can no longer be edited.";
+
+  it.each(["error", "warning"] as const)(
+    "a %s notice is the host's sentence as a plain warning, with no report offer",
+    (severity) => {
+      showErrorNoticeToast(
+        notice({ code: OTHER_PERSON_IN_CUT_CODE, message: SENTENCE, severity }),
+        false,
+      );
+
+      expect(mocks.warning).toHaveBeenCalledTimes(1);
+      expect(mocks.warning).toHaveBeenCalledWith(SENTENCE);
+      expect(mocks.reportableError).not.toHaveBeenCalled();
+      expect(mocks.reportableWarning).not.toHaveBeenCalled();
+    },
+  );
 });
