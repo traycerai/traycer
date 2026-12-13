@@ -17,7 +17,10 @@ import { taskHasReadersOutsideTeam } from "@/components/hosts/team-host-disclosu
 import { isEnvironmentComputer } from "@/components/settings/environment/environment-picker-model";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import {
+  burstPickerIdleLine,
+  hostConfigurationLabel,
   hostOptionPickerGroup,
+  unresolvedTeamSandbox,
   hostOptionTeamOwner,
 } from "@/components/settings/host-scope/host-option-model";
 import type {
@@ -56,7 +59,6 @@ import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { supersedeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
-  SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
   sandboxShapeAndCostLine,
   sandboxTodayCost,
@@ -79,7 +81,6 @@ import {
 import {
   AGENT_SANDBOX,
   agentSandboxCreatedByLine,
-  burstIdleShortLine,
   LOCAL_SUB_LINE,
   reachRemedyLine,
   reachSentence,
@@ -89,7 +90,6 @@ import {
   awakePickLabel,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
-import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import {
   rememberedSandboxShape,
   useSandboxShapeMemoryStore,
@@ -486,7 +486,7 @@ export function useSandboxStaging(input: {
         );
         const lines =
           localLine === null ? sandboxLines : [localLine, ...sandboxLines];
-        if (task === null) return lines;
+        if (task === null || unresolvedTeamSandbox(host)) return lines;
         const owner = hostOptionTeamOwner(host);
         const principal: TaskHostPrincipal =
           owner === null
@@ -802,12 +802,6 @@ function taskTeamTitle(task: SandboxStagingTask): string | null {
   );
 }
 
-/** `Personal`, or the team that owns the sandbox. */
-function hostConfigurationLabel(host: HostScopeOption): string {
-  const owner = hostOptionTeamOwner(host);
-  return owner === null ? "Personal" : owner.teamName;
-}
-
 /** The agents in this task that created an in-task agent sandbox. */
 function agentSandboxCreatorIds(
   hosts: readonly HostScopeOption[],
@@ -830,13 +824,7 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
   return "";
 }
 
-/**
- * A sandbox row's own line: an agent sandbox says who created it and, while
- * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
- * destroys itself after 10 idle min`); one the person started says whose it
- * is and what it cost today
- * (`Personal · $0.03 today`). A computer has none here.
- */
+/** Agent sandboxes name their creator. Other rows show the payer and cost today. */
 function sandboxRowLines(
   host: HostScopeOption,
   context: {
@@ -857,11 +845,8 @@ function sandboxRowLines(
         : context.creatorName(summary.createdByAgentId);
     const made =
       creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
-    return [
-      sandboxIdleClockRuns(summary)
-        ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
-        : made,
-    ];
+    const idle = burstPickerIdleLine(host);
+    return [idle === null ? made : `${made} · ${idle}`];
   }
   const cost =
     context.costs?.sandboxes.find((row) => row.sandboxId === summary.id) ??

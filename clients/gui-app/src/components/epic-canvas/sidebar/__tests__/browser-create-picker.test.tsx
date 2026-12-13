@@ -23,6 +23,8 @@ import {
   DEFAULT_TILE_PLACEMENT_SETTINGS,
   useSettingsStore,
 } from "@/stores/settings/settings-store";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { BrowserCreatePicker } from "../browser-create-picker";
 import {
   createRealSignInBinding,
@@ -44,9 +46,16 @@ interface FakeHost {
   name: string;
   connectable: boolean;
   health: { state: string };
-  sandbox: { frozen: boolean; summary: null } | null;
+  registered: boolean;
+  sandbox: {
+    state: string;
+    frozen: boolean;
+    summary: SandboxSummary | null;
+    ownerKind: string;
+    teamOwned: boolean;
+  } | null;
   entry: null;
-  item: null;
+  item: { owner: { kind: "team"; id: string; name: string } } | null;
 }
 
 const state = vi.hoisted(() => ({
@@ -127,6 +136,7 @@ function fakeHost(
     hostId,
     name,
     connectable: true,
+    registered: true,
     health: { state: health },
     sandbox: null,
     entry: null,
@@ -224,6 +234,35 @@ describe("BrowserCreatePicker", () => {
       "Offline",
     );
     expect(screen.getByText("New browser on")).toBeTruthy();
+  });
+
+  it("shows a burst sandbox's payer, rate and idle suspension before it is picked, and acts on nothing by opening", async () => {
+    state.hosts = [
+      ...state.hosts,
+      fakeHost("host-burst", "Task box", "online", {
+        item: { owner: { kind: "team", id: "team-a", name: "Acme" } },
+        sandbox: {
+          state: "awake",
+          frozen: false,
+          summary: sandboxSummaryFixture({
+            hostId: "host-burst",
+            burst: true,
+            idleMinutes: 30,
+          }),
+          ownerKind: "team",
+          teamOwned: true,
+        },
+      }),
+    ];
+    await openPicker();
+
+    const text = screen.getByRole("menuitem", { name: /Task box/ }).textContent;
+    expect(text).toContain("Acme");
+    expect(text).toContain("$0.12 an hour while awake");
+    expect(text).toContain("Suspends after 30 idle min");
+    expect(state.withOwner).not.toHaveBeenCalled();
+    expect(state.openTile).not.toHaveBeenCalled();
+    expect(state.setSelection).not.toHaveBeenCalled();
   });
 
   it("suggests this machine's host over the task's", async () => {

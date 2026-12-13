@@ -5,9 +5,11 @@ import type {
   HostSandboxState,
   HostUpdateState,
 } from "@traycer/protocol/host/host-status";
+import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
   type RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -110,7 +112,12 @@ export interface HostScopeSandbox {
    * for yet. Decides the card's team lines and whether a wake asks first.
    */
   readonly teamOwned: boolean;
-  /** Unknown until the registry or directory identifies the owner. */
+  /** Team of a legacy row whose registry and directory omit its owner. */
+  readonly environmentTeam?: {
+    readonly teamId: string;
+    readonly teamName: string;
+  };
+  /** A creator also identifies a team sandbox, even before the team is named. */
   readonly ownerKind: "user" | "team" | "unknown";
 }
 
@@ -160,6 +167,7 @@ export interface BuildHostScopeOptionsInput {
    * unknown until the control plane confirms its kind.
    */
   readonly sandboxes: readonly SandboxSummary[] | null;
+  readonly environments?: readonly EnvironmentDescriptor[];
   readonly nowMs: number;
 }
 
@@ -202,7 +210,12 @@ export function buildHostScopeOptions(
       updateState: item?.status.updateState ?? null,
       entry,
       item,
-      ...sandboxFactsOf(entry, item, sandboxes?.get(hostId) ?? null),
+      ...sandboxFactsOf(
+        entry,
+        item,
+        sandboxes?.get(hostId) ?? null,
+        input.environments,
+      ),
     };
   });
   const listed = new Set(hostIds);
@@ -295,9 +308,11 @@ function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
   summary: SandboxSummary | null,
+  environments: readonly EnvironmentDescriptor[] | undefined,
 ): Pick<HostScopeOption, "kind" | "sandbox"> {
-  const entryFacts =
-    entry !== null && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
+  const remote =
+    entry !== null && isRemoteHostDirectoryEntry(entry) ? entry : null;
+  const entryFacts = remote?.sandbox ?? null;
   const kind = item === null ? kindOfEntryFacts(entryFacts) : item.kind;
   if (kind !== "sandbox") {
     return { kind, sandbox: null };
@@ -314,8 +329,7 @@ function sandboxFactsOf(
         known?.frozen ?? summary?.frozen ?? false,
       ),
       summary,
-      teamOwned: isTeamOwned(item, entryFacts),
-      ownerKind: sandboxOwnerKind(item, entry, summary),
+      ...sandboxOwnership(item, remote, summary, environments),
     },
   };
 }
@@ -366,31 +380,34 @@ function transitDestinationOf(
   }
 }
 
-function sandboxOwnerKind(
+function sandboxOwnership(
   item: HostListItem | null,
-  entry: HostDirectoryEntry | null,
+  entry: RemoteHostDirectoryEntry | null,
   summary: SandboxSummary | null,
-): HostScopeSandbox["ownerKind"] {
-  if (item?.owner !== undefined) return item.owner.kind;
-  if (
-    entry !== null &&
-    isRemoteHostDirectoryEntry(entry) &&
-    entry.owner !== null
-  )
-    return entry.owner.kind;
-  return summary !== null && summary.createdBy !== null ? "team" : "unknown";
-}
-
-/**
- * Whether a team owns the row: the registry row's `owner`, or the directory
- * entry's copy for a row the registry has not answered for yet.
- */
-function isTeamOwned(
-  item: HostListItem | null,
-  entryFacts: RemoteHostSandboxFacts | null,
-): boolean {
-  if (item?.owner?.kind === "team") return true;
-  return entryFacts !== null && entryFacts.ownerTeamName !== null;
+  environments: readonly EnvironmentDescriptor[] | undefined,
+): Pick<HostScopeSandbox, "teamOwned" | "ownerKind" | "environmentTeam"> {
+  const owner = item?.owner ?? entry?.owner ?? null;
+  const facts = entry?.sandbox ?? null;
+  const teamOwned =
+    owner?.kind === "team" || (facts !== null && facts.ownerTeamName !== null);
+  if (owner !== null) return { teamOwned, ownerKind: owner.kind };
+  if (summary === null || summary.kind === "automation")
+    return { teamOwned, ownerKind: "unknown" };
+  const team = environments?.find(
+    (row) =>
+      row.environmentId === summary.environmentId &&
+      row.ownerKind === "organization",
+  );
+  if (team === undefined)
+    return {
+      teamOwned,
+      ownerKind: summary.createdBy === null ? "unknown" : "team",
+    };
+  return {
+    teamOwned,
+    ownerKind: "team",
+    environmentTeam: { teamId: team.ownerId, teamName: team.label },
+  };
 }
 
 function kindOfEntryFacts(

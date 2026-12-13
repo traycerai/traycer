@@ -29,6 +29,8 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -38,6 +40,35 @@ import type { SimulatorTileRef } from "@/stores/epics/canvas/types";
 
 const HOST = mockLocalHostEntry.hostId;
 const EPIC = "epic-1";
+const REMOTE_HOST = "box-remote";
+
+const LOCAL_ROW = {
+  hostId: "mock-local",
+  name: "Studio Mac",
+  connectable: true,
+  registered: true,
+  health: { state: "online" },
+  sandbox: null,
+  entry: null,
+  item: null,
+};
+
+/** A listed remote sandbox; `summary: null` is one the control plane stopped confirming. */
+function remoteRow(summary: SandboxSummary | null) {
+  return {
+    ...LOCAL_ROW,
+    hostId: REMOTE_HOST,
+    name: "Task box",
+    kind: "sandbox",
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      summary,
+      ownerKind: "unknown",
+      teamOwned: false,
+    },
+  };
+}
 
 const world = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -46,21 +77,17 @@ const world = vi.hoisted(() => ({
   support: true as boolean | null,
   openTile: vi.fn(),
   toastError: vi.fn(),
+  /** The task's own host, and whether this machine can run simulators. */
+  pinHostId: "mock-local",
+  localRuns: true,
+  /** The host rows as the picker reads them, read again at every dispatch. */
+  readHosts: (): readonly object[] => [],
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
-    hosts: [
-      {
-        hostId: "mock-local",
-        name: "Studio Mac",
-        connectable: true,
-        health: { state: "online" },
-        sandbox: null,
-        entry: null,
-        item: null,
-      },
-    ],
+    hosts: world.readHosts(),
+    readHosts: () => world.readHosts(),
   }),
 }));
 vi.mock("@/hooks/browser/use-browser-open-host", () => ({
@@ -68,13 +95,13 @@ vi.mock("@/hooks/browser/use-browser-open-host", () => ({
 }));
 vi.mock("../use-simulator-panel-availability", () => ({
   useSimulatorPanelAvailability: () => ({
-    localHostRunsSimulators: true,
+    localHostRunsSimulators: world.localRuns,
     hasSimulatorRecords: false,
   }),
 }));
 vi.mock("@/hooks/host/use-surface-host-pin", () => ({
   useTabSurfaceKey: (kind: string, tabId: string) => `${kind}:${tabId}`,
-  useSurfaceHostPin: () => ({ followingHostId: "mock-local" }),
+  useSurfaceHostPin: () => ({ followingHostId: world.pinHostId }),
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => world.client,
@@ -394,6 +421,9 @@ describe("SimulatorCreatePicker", () => {
     world.negotiated = { major: 1, minor: 1 };
     world.openTile.mockReset();
     world.toastError.mockReset();
+    world.pinHostId = "mock-local";
+    world.localRuns = true;
+    world.readHosts = () => [LOCAL_ROW];
     const messenger = new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "request",
@@ -785,6 +815,47 @@ describe("SimulatorCreatePicker", () => {
 
     expect(await screen.findByText(TOO_OLD)).toBeTruthy();
     expect(reads.list).toBe(0);
+  });
+
+  it("drops a remote machine that loses its sandbox summary: no reads, boot or Turn on, and no fall back to this machine", async () => {
+    world.localRuns = false;
+    world.pinHostId = REMOTE_HOST;
+    world.readHosts = () => [
+      LOCAL_ROW,
+      remoteRow(sandboxSummaryFixture({ hostId: REMOTE_HOST, burst: true })),
+    ];
+    const picker = () => (
+      <SimulatorCreatePicker
+        epicId={EPIC}
+        tabId="tab-1"
+        onOpened={null}
+        testId="add"
+      />
+    );
+    const view = render(wrap(picker()));
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("add"));
+    const cold = await screen.findByTestId("simulator-picker-cold-udid-cold");
+
+    // The row vanishes between the render and the press: the stale Boot sends nothing.
+    world.readHosts = () => [LOCAL_ROW, remoteRow(null)];
+    await user.click(within(cold).getByRole("button", { name: "Boot" }));
+    expect(opens).toEqual([]);
+    expect(world.openTile).not.toHaveBeenCalled();
+
+    view.rerender(wrap(picker()));
+    expect(
+      await screen.findByText("No machine to run simulators on."),
+    ).toBeTruthy();
+    const readsBefore = reads.list;
+    await tickDeviceRead();
+    await tickPackPoll();
+
+    expect(reads.list).toBe(readsBefore);
+    expect(screen.queryByTestId("simulator-picker-cold-udid-cold")).toBeNull();
+    expect(screen.queryByTestId("simulator-create-picker-turn-on")).toBeNull();
+    expect(opens).toEqual([]);
+    expect(pack.state).toBe(READY_PACK);
   });
 
   it("disables Boot another toward a 1.0 host, says why, and sends nothing for it", async () => {

@@ -2079,6 +2079,19 @@ describe("useSandboxStaging host picks", () => {
     });
   });
 
+  it("stages nothing, never Personal, for a legacy team sandbox whose owner is not named", () => {
+    const legacy = sandboxHost(
+      "box-legacy",
+      { state: "suspended", ownerKind: "team", teamOwned: false },
+      null,
+    );
+    const { composer } = mount([LAPTOP, legacy]);
+
+    act(() => composer.onPickHost(legacy));
+
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
   it.each([
     ["a personal computer", LAPTOP],
     ["an awake sandbox", AWAKE],
@@ -2163,7 +2176,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       "box-agent26",
     ]);
     expect(staging().composer.subLinesFor("box-agent26")).toEqual([
-      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · destroys itself after 30 idle min",
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · Suspends after 30 idle min",
     ]);
   });
 

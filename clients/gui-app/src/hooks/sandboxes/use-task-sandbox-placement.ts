@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef } from "react";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionTeamOwner,
+  hostOptionPickerGroup,
+  unresolvedTeamSandbox,
   isHostOptionSelectable,
 } from "@/components/settings/host-scope/host-option-model";
 import type {
@@ -31,7 +33,7 @@ export function useTaskSandboxHost(epicId: string): HostScopeOption | null {
     options.hosts.find(
       (host) =>
         hosts.has(host.hostId) &&
-        host.sandbox !== null &&
+        hostOptionPickerGroup(host, false, null) === "sandbox" &&
         isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),
     ) ?? null
   );
@@ -55,7 +57,13 @@ export function restingTargetFor(
   host: HostScopeOption,
 ): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
   const sandbox = host.sandbox;
-  if (sandbox === null || sandbox.frozen || sandbox.summary === null)
+  if (
+    sandbox === null ||
+    sandbox.frozen ||
+    sandbox.summary === null ||
+    unresolvedTeamSandbox(host) ||
+    hostOptionPickerGroup(host, false, null) !== "sandbox"
+  )
     return null;
   const verb = restingVerb(sandbox.state);
   if (verb === null) return null;

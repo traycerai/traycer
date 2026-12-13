@@ -33,6 +33,7 @@ import {
   sandboxSummariesPending,
   sandboxSummariesUnread,
 } from "@/components/settings/host-scope/host-scope-status";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -185,6 +186,18 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
   }
 }
 
+/** Only the current viewer's cached directory can name a legacy team's payer. */
+function useCachedEnvironments() {
+  const list = useEnvironmentListQuery(false);
+  const viewerId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  return {
+    viewerId,
+    environments: list.isError ? undefined : list.data?.environments,
+  };
+}
+
 export function useHostOptions(): HostOptions {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
@@ -316,6 +329,7 @@ export function useHostOptions(): HostOptions {
   // A failed refetch keeps the last confirmed sandbox kinds.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
+  const { viewerId, environments } = useCachedEnvironments();
 
   const hosts = useMemo(
     () =>
@@ -332,6 +346,7 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes,
+        environments,
         nowMs,
       }),
     [
@@ -347,6 +362,7 @@ export function useHostOptions(): HostOptions {
       localHostSettingUp,
       localHostTerminalRunNote,
       sandboxes,
+      environments,
       nowMs,
     ],
   );
@@ -413,6 +429,7 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes: sandboxes?.sandboxes ?? null,
+        environments: userId === viewerId ? environments : undefined,
         nowMs,
       });
     },

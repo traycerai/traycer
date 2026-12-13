@@ -19,7 +19,7 @@ import {
 import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import {
   awakeHourlyRate,
-  burstIdleShortLine,
+  idleLine,
   COMPUTER_ACTIVE,
   computerOfflineLine,
   computerSubLine,
@@ -119,6 +119,7 @@ export function isHostOptionSelectable(
   if (surfaceState.kind !== "available") return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
+  if (isSleepingSandboxPick(host) && unresolvedTeamSandbox(host)) return false;
   return host.connectable || isSleepingSandboxPick(host);
 }
 
@@ -483,7 +484,32 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
   return hostSandboxStateWord(sandbox.state);
 }
 
-/** The composer already includes the idle deadline beside the creator. */
+function isTeamSandbox(host: HostScopeOption): boolean {
+  return host.sandbox?.teamOwned === true || host.sandbox?.ownerKind === "team";
+}
+
+export function unresolvedTeamSandbox(host: HostScopeOption): boolean {
+  return isTeamSandbox(host) && hostOptionTeamOwner(host) === null;
+}
+
+export function hostConfigurationLabel(host: HostScopeOption): string {
+  return (
+    hostOptionTeamOwner(host)?.teamName ??
+    (isTeamSandbox(host) ? "Team credits" : "Personal")
+  );
+}
+
+/** The displayed state can already reflect a wake while the price row is stale. */
+export function burstPickerIdleLine(host: HostScopeOption): string | null {
+  const sandbox = host.sandbox;
+  const summary = sandbox?.summary;
+  if (!summary?.burst || !sandbox?.state || sandbox.state === "failed")
+    return null;
+  if (!sandboxIdleClockRuns({ state: sandbox.state, burst: true })) return null;
+  return idleLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES);
+}
+
+/** The composer already includes a payer tag and the creator's idle line. */
 export function burstPickerLine(
   host: HostScopeOption,
   composer: boolean,
@@ -495,8 +521,11 @@ export function burstPickerLine(
     price === null
       ? "Billed by the hour while awake"
       : `${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`;
-  if (composer || !sandboxIdleClockRuns(summary)) return rate;
-  return `${rate} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`;
+  if (composer) return rate;
+  const idle = isSleepingSandboxPick(host)
+    ? idleLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)
+    : burstPickerIdleLine(host);
+  return [hostConfigurationLabel(host), rate, idle].filter(Boolean).join(" · ");
 }
 
 /**
@@ -511,26 +540,36 @@ export type HostPickerGroup =
   | "agent-sandbox"
   | "hidden";
 
+/** An explicit runtime restriction outranks a cached control-plane summary. */
+function reportsAutomationProfile(host: HostScopeOption): boolean {
+  return (
+    host.item?.profile === "automation" ||
+    (host.entry !== null &&
+      isRemoteHostDirectoryEntry(host.entry) &&
+      host.entry.sandbox?.profile === "automation")
+  );
+}
+
 export function hostOptionPickerGroup(
   host: HostScopeOption,
   hostList: boolean,
   composerViewer: ComposerPickerViewer | null,
 ): HostPickerGroup {
   if (host.entry?.kind === "pool") return "hidden";
+  if (
+    !hostList &&
+    (reportsAutomationProfile(host) || isUnenrolledSandboxOption(host))
+  )
+    return "hidden";
   const { sandbox } = host;
   if (sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";
   }
-  if (!hostList && isUnenrolledSandboxOption(host)) return "hidden";
   const { summary } = sandbox;
   if (summary === null) return hostList ? "sandbox" : "hidden";
   // The Automations host serves shells and refuses agents.
   if (summary.kind === "automation") return "hidden";
-  if (
-    composerViewer?.userId === null &&
-    (sandbox.teamOwned || sandbox.ownerKind === "team")
-  )
-    return "hidden";
+  if (composerViewer?.userId === null && isTeamSandbox(host)) return "hidden";
   return hostList && summary.burst ? "agent-sandbox" : "sandbox";
 }
 
@@ -557,6 +596,7 @@ function viewerStartedOrKept(
 export function hostOptionCanActivate(host: HostScopeOption): boolean {
   return (
     host.sandbox?.frozen !== true &&
+    !isTeamSandbox(host) &&
     hostOptionPickerGroup(host, false, null) !== "hidden"
   );
 }
@@ -600,7 +640,8 @@ export function hostOptionTeamOwner(
     (host.entry !== null && isRemoteHostDirectoryEntry(host.entry)
       ? (host.entry.owner ?? null)
       : null);
-  if (owner === null || owner.kind !== "team") return null;
+  if (owner === null) return host.sandbox?.environmentTeam ?? null;
+  if (owner.kind !== "team") return null;
   return { teamId: owner.id, teamName: owner.name };
 }
 
@@ -750,8 +791,6 @@ export function appWideHostOptions(
         (host) => !isTeamComputerElsewhere(host) || host.hostId === keepHostId,
       ),
     ),
-    ...groups.sandboxes.filter(
-      (host) => !host.sandbox?.teamOwned && host.sandbox?.ownerKind !== "team",
-    ),
+    ...groups.sandboxes.filter((host) => !isTeamSandbox(host)),
   ];
 }

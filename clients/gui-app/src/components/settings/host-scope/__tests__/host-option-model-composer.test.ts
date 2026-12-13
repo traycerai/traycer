@@ -97,13 +97,13 @@ describe("hostOptionPickerGroup in the composer mode", () => {
     expect(hostOptionPickerGroup(row, true, null)).toBe("agent-sandbox");
   });
 
-  it("leaves hostOptionCanActivate to what the picker offers, not to who started the sandbox", () => {
+  it("never offers Activate for a team sandbox, whoever started it, though the picker lists it", () => {
     const strangers = sandboxRow("team-a", {
       teamOwned: true,
       summary: { createdBy: ADA },
     });
     expect(hostOptionPickerGroup(strangers, false, VIEWER)).toBe("sandbox");
-    expect(hostOptionCanActivate(strangers)).toBe(true);
+    expect(hostOptionCanActivate(strangers)).toBe(false);
   });
 });
 

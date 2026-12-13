@@ -614,7 +614,8 @@ function RowStatusBadge({ children }: { readonly children: string }) {
   return (
     <Badge
       variant="muted"
-      className="ml-auto shrink-0 border-border/70 bg-background/60"
+      wrap
+      className="ml-auto max-w-2/3 shrink-0 border-border/70 bg-background/60 wrap-anywhere"
     >
       {children}
     </Badge>

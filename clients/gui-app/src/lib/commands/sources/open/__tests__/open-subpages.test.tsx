@@ -1591,7 +1591,11 @@ describe("Terminals opener sub-page", () => {
       sandboxOption(
         "burst-host",
         "Task box",
-        sandboxSummaryFixture({ hostId: "burst-host", burst: true }),
+        sandboxSummaryFixture({
+          hostId: "burst-host",
+          burst: true,
+          idleMinutes: 30,
+        }),
       ),
       sandboxOption(
         "pod-host",
@@ -1606,12 +1610,19 @@ describe("Terminals opener sub-page", () => {
     if (newTerminal.subpage === null) {
       throw new Error("expected terminal workspace subpage");
     }
-    const labels = renderItems(newTerminal.subpage.useItems).map(
-      (item) => item.subpage?.title ?? null,
-    );
+    const hostItems = renderItems(newTerminal.subpage.useItems);
+    const labels = hostItems.map((item) => item.subpage?.title ?? null);
 
     expect(labels).toContain("Create terminal on Remote Terminal Mac");
     expect(labels).toContain("Create terminal on Task box");
+    // Cost, payer and idle behaviour show before the pick, and rendering wakes nothing.
+    const badge = hostItems.find(
+      (item) => item.subpage?.title === "Create terminal on Task box",
+    )?.statusBadge;
+    expect(badge).toContain("Personal");
+    expect(badge).toContain("$0.12 an hour while awake");
+    expect(badge).toContain("Suspends after 30 idle min");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(labels).not.toContain("Create terminal on Automations");
     expect(labels).not.toContain("Create terminal on Unanswered box");
   });
@@ -1722,7 +1733,12 @@ describe("Terminals opener sub-page", () => {
       }
       expect(wakeSandboxOnPick).not.toHaveBeenCalled();
 
-      renderItems(hostPage.subpage.useItems);
+      const pageItems = renderItems(hostPage.subpage.useItems);
+      expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+
+      const wake = pageItems.find((item) => item.label === "Wake Sleeping box");
+      if (wake === undefined) throw new Error("expected a Wake action");
+      runById(pageItems, wake.id);
 
       expect(wakeSandboxOnPick).toHaveBeenCalledWith(sleeping, "open-terminal");
     },
@@ -2277,6 +2293,41 @@ describe("Browser opener sub-page", () => {
     expect(
       hostItems.find((item) => item.label === "Frozen box")?.statusBadge,
     ).toBe("Selected · Suspended · Out of credits");
+  });
+
+  it("shows a burst sandbox's payer, rate and idle suspension before it is picked, from the merged awake status", () => {
+    extraHostsMock.options = [
+      hostScopeOptionFixture({
+        hostId: "burst-host",
+        name: "Task box",
+        isLocalMachine: false,
+        isActive: false,
+        connectable: true,
+        kind: "sandbox",
+        sandbox: {
+          state: "awake",
+          frozen: false,
+          summary: sandboxSummaryFixture({
+            hostId: "burst-host",
+            state: "stopped",
+            burst: true,
+            idleMinutes: 30,
+          }),
+          ownerKind: "unknown",
+          teamOwned: false,
+        },
+      }),
+    ];
+    const subpage = renderBrowserItems([])[0].subpage;
+    if (subpage === null) throw new Error("Expected browser host subpage");
+    const badge = renderHook(() => subpage.useItems(CTX)).result.current.find(
+      (item) => item.label === "Task box",
+    )?.statusBadge;
+
+    expect(badge).toContain("Personal");
+    expect(badge).toContain("$0.12 an hour while awake");
+    expect(badge).toContain("Suspends after 30 idle min");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
   });
 
   it("lists an already-open tab from the Browser surface's host and opens its session pointer", () => {

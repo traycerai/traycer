@@ -1885,7 +1885,7 @@ describe("the chat chip is the composer's picker", () => {
     );
     expect(row.textContent).toContain("e2e-sbx-agent-1");
     expect(openHostDetails(row).textContent).toContain(
-      "Agent sandbox · created by Planner · destroys itself after 2 idle min",
+      "Agent sandbox · created by Planner · Suspends after 2 idle min",
     );
     expect(
       within(row).getByTestId("host-option-environment-box-agent").textContent,
@@ -1909,7 +1909,7 @@ describe("the chat chip is the composer's picker", () => {
       true,
     );
     expect(openHostDetails(row).textContent).toContain(
-      "Agent sandbox · created by Planner · destroys itself after 2 idle min",
+      "Agent sandbox · created by Planner · Suspends after 2 idle min",
     );
   });
 

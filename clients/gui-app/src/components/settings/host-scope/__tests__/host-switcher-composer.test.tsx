@@ -125,7 +125,9 @@ const LAPTOP = hostScopeOptionFixture({
   isActive: true,
 });
 const AWAKE = sandboxHost("sbx-awake", "awake", {});
-const SUSPENDED = sandboxHost("sbx-suspended", "suspended", {});
+const SUSPENDED = sandboxHost("sbx-suspended", "suspended", {
+  environmentTeam: { teamId: TEAM_A.id, teamName: TEAM_A.name },
+});
 const TEAMMATES = sandboxHost("sbx-teammates", "awake", {
   summary: sandboxSummaryFixture({
     id: "sbx-sbx-teammates",

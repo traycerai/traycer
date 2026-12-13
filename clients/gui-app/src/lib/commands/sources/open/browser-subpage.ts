@@ -21,6 +21,7 @@ import { useActiveEpicSurfaceHostPin } from "@/lib/commands/sources/open/use-act
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
+  burstPickerLine,
   hostOptionStatusWord,
   isHostOptionSelectable,
   pickableHostOptions,
@@ -98,6 +99,12 @@ function useBrowserHostItems(
         AVAILABLE_HOST_ROW_SURFACE_STATE,
       ),
     };
+    const cost = burstPickerLine(host, false);
+    if (cost !== null)
+      return {
+        ...item,
+        statusBadge: [status, cost].filter(Boolean).join(" · "),
+      };
     return status === undefined ? item : { ...item, statusBadge: status };
   });
   const loading = options.isLoading

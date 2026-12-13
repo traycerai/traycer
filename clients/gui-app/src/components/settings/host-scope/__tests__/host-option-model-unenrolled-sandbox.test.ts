@@ -10,6 +10,8 @@ import {
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -56,12 +58,13 @@ function registryItem(hostId: string): HostListItem {
 
 function rowFor(input: {
   readonly registry: readonly HostListItem[];
+  readonly directory: readonly HostDirectoryEntry[];
   readonly summary: SandboxSummary;
 }): HostScopeOption {
   const rows = buildHostScopeOptions({
     leases: [],
     authorityAttached: false,
-    directory: [],
+    directory: input.directory,
     registry: input.registry,
     localHostId: null,
     activeHostId: null,
@@ -83,6 +86,7 @@ function rowFor(input: {
 function unenrolledRow(state: "failed" | "creating"): HostScopeOption {
   return rowFor({
     registry: [],
+    directory: [],
     summary: listedSummary({
       id: "sbx_unenrolled",
       hostId: UNENROLLED_HOST_ID,
@@ -147,6 +151,7 @@ describe("a burst sandbox no host row stands for", () => {
   function unenrolledBurstRow(): HostScopeOption {
     return rowFor({
       registry: [],
+      directory: [],
       summary: listedSummary({
         id: "sbx_burst_unenrolled",
         hostId: "sbx-burst-never-enrolled",
@@ -161,6 +166,7 @@ describe("a burst sandbox no host row stands for", () => {
   function registeredBurstRow(): HostScopeOption {
     return rowFor({
       registry: [registryItem("sbx-burst-enrolled")],
+      directory: [],
       summary: listedSummary({
         id: "sbx_burst_enrolled",
         hostId: "sbx-burst-enrolled",
@@ -209,6 +215,54 @@ describe("a burst sandbox no host row stands for", () => {
     expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
     expect(hostOptionCanActivate(row)).toBe(false);
     expect(pickableHostOptions([row])).toEqual([]);
+  });
+});
+
+describe("a sandbox whose host reports the automation runtime profile", () => {
+  const HOST_ID = "sbx-profiled";
+  // A stale control-plane summary still says agent: the host's own word wins.
+  const summary = listedSummary({ hostId: HOST_ID, kind: "agent" });
+  const profiled = (profile: "automation" | null): HostListItem => ({
+    ...registryItem(HOST_ID),
+    profile,
+  });
+  const entryOf = (item: HostListItem): HostDirectoryEntry =>
+    hostListItemToDirectoryEntry(item, "wss://relay.example.test");
+
+  it.each([
+    [
+      "registry",
+      rowFor({
+        registry: [profiled("automation")],
+        directory: [],
+        summary,
+      }),
+    ],
+    [
+      "directory",
+      rowFor({
+        registry: [],
+        directory: [entryOf(profiled("automation"))],
+        summary,
+      }),
+    ],
+  ] as const)(
+    "is no full host in any picker or Activate, whichever the %s says",
+    (_source, row) => {
+      expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
+      expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
+      expect(hostOptionCanActivate(row)).toBe(false);
+      expect(pickableHostOptions([row])).toEqual([]);
+    },
+  );
+
+  it("still offers a host that reported no profile", () => {
+    const row = rowFor({
+      registry: [profiled(null)],
+      directory: [],
+      summary,
+    });
+    expect(hostOptionPickerGroup(row, false, null)).toBe("sandbox");
   });
 });
 

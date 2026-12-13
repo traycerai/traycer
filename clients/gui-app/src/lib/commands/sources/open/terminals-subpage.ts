@@ -11,7 +11,7 @@ import {
  * available hosts are nested sub-pages backed by transient clients, so cross-host creation remains
  * possible without changing the app-wide active host or opening a modal.
  */
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host";
@@ -27,6 +27,7 @@ import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   isHostOptionSelectable,
   isSleepingSandboxPick,
+  burstPickerLine,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -311,6 +312,7 @@ function terminalWorkspaceQueryItems(
 function useHostTerminalWorkspaceItems(
   ctx: CommandContext,
   hostId: string,
+  enabled: boolean,
 ): ReadonlyArray<CommandItem> {
   const hostClient = useHostClient();
   const client = useHostClientForHostId(hostId);
@@ -318,7 +320,7 @@ function useHostTerminalWorkspaceItems(
   const bindings = useTerminalWorkspaceBindingsForClient({
     client,
     epicId: ctx.activeEpicId ?? "",
-    enabled: ctx.activeEpicId !== null,
+    enabled: enabled && ctx.activeEpicId !== null,
   });
   const retryBindings = bindings.refetch;
   return useMemo(
@@ -353,25 +355,45 @@ function useHostTerminalWorkspaceItems(
   );
 }
 
-/**
- * Opening a host's sub-page is the pick, as in the new-terminal picker: a
- * sleeping sandbox is woken, and its workspaces list once it answers.
- */
+/** Opening the folder list must never start a billable wake. */
 function useHostWorkspaceSubpageItems(
   ctx: CommandContext,
-  host: HostScopeOption,
+  hostId: string,
 ): ReadonlyArray<CommandItem> {
-  useEffect(() => {
-    wakeSandboxOnPick(host, "open-terminal");
-  }, [host]);
-  return useHostTerminalWorkspaceItems(ctx, host.hostId);
+  const options = useHostOptions();
+  const host = pickableHostOptions(options.hosts).find(
+    (row) => row.hostId === hostId,
+  );
+  const available =
+    host !== undefined &&
+    isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE);
+  const sleeping = host !== undefined && isSleepingSandboxPick(host);
+  const items = useHostTerminalWorkspaceItems(
+    ctx,
+    hostId,
+    available && !sleeping,
+  );
+  if (!available) return [];
+  if (!sleeping) return items;
+  return [
+    {
+      ...openerActionLeaf({
+        id: `open:terminals:new:wake:${hostId}`,
+        label: `Wake ${host.name}`,
+        keywords: [host.name, "wake", "terminal"],
+        run: () => wakeSandboxOnPick(host, "open-terminal"),
+      }),
+      keepOpen: true,
+      statusBadge: burstPickerLine(host, false) ?? undefined,
+    },
+  ];
 }
 
 function makeHostWorkspaceSubpage(host: HostScopeOption): CommandSubpage {
   return {
     id: `open:terminals:new:host:${host.hostId}`,
     title: `Create terminal on ${host.name}`,
-    useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host),
+    useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host.hostId),
   };
 }
 
@@ -385,7 +407,7 @@ function useOtherTerminalWorkspaceHosts(
   );
   return useMemo(() => {
     // Match the picker's rule, including sleeping sandboxes. The subpage
-    // wakes them and fetches workspaces through the named client.
+    // offers Wake before fetching workspaces through the named client.
     const offeredHosts = pickableHostOptions(hostOptions).filter(
       (host) =>
         host.hostId !== resolvedHostId &&
@@ -451,14 +473,16 @@ function useNewTerminalWorkspaceItems(
           );
     return [
       ...selectedHostLeaves,
-      ...otherHosts.map((host) =>
-        openerSubpageLeaf({
+      ...otherHosts.map((host) => {
+        const item = openerSubpageLeaf({
           id: `open:terminals:new:host:${host.hostId}`,
           label: host.name,
           keywords: [host.hostId, host.name, "host", "computer", "machine"],
           subpage: makeHostWorkspaceSubpage(host),
-        }),
-      ),
+        });
+        const cost = burstPickerLine(host, false);
+        return cost === null ? item : { ...item, statusBadge: cost };
+      }),
     ];
   }, [
     resolvedHostId,

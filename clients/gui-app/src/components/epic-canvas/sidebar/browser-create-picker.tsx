@@ -17,7 +17,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
+import {
+  burstPickerLine,
+  pickableHostOptions,
+  unresolvedTeamSandbox,
+  isSleepingSandboxPick,
+} from "@/components/settings/host-scope/host-option-model";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { useBrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
 import { useBrowserCatalogActions } from "@/hooks/browser/use-browser-catalog-actions";
@@ -92,6 +97,7 @@ function canCreateBrowserOn(
   return (
     host.health.state !== "removed" &&
     host.sandbox?.frozen !== true &&
+    !(isSleepingSandboxPick(host) && unresolvedTeamSandbox(host)) &&
     (onPool ? canDialOwner(host.hostId) : !isBrowserDeviceOffline(host))
   );
 }
@@ -262,6 +268,7 @@ export function BrowserCreatePicker(props: {
       >
         <DropdownMenuLabel>New browser on</DropdownMenuLabel>
         {ordered.map((host) => {
+          const cost = burstPickerLine(host, false);
           const offline = isBrowserDeviceOffline(host);
           const unknown =
             host.health.state === "unknown" ||
@@ -283,7 +290,14 @@ export function BrowserCreatePicker(props: {
                   mutation.mutate(host.hostId);
               }}
             >
-              <span className="min-w-0 flex-1 truncate">{host.name}</span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{host.name}</span>
+                {cost === null ? null : (
+                  <span className="text-ui-xs whitespace-normal wrap-anywhere text-muted-foreground">
+                    {cost}
+                  </span>
+                )}
+              </span>
               <span className="shrink-0 text-ui-xs text-muted-foreground">
                 {stateLabel}
               </span>

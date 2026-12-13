@@ -8,6 +8,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-model";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
+  burstPickerLine,
   groupHostOptions,
   hostOptionCanActivate,
   hostOptionKindLabel,
@@ -102,6 +103,49 @@ describe("buildHostScopeOptions sandbox facts", () => {
     });
     // The join is by host id: another sandbox does not inherit this summary.
     expect(options.get("other-host")?.sandbox?.summary).toBeNull();
+  });
+
+  it("names a legacy team sandbox's team from its environment, so it is not read as Personal", () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: "sbx-host",
+      burst: true,
+      idleMinutes: 30,
+      environmentId: "env-team",
+      createdBy: { userId: "u-1", displayName: "Ada" },
+    });
+    const row = buildHostScopeOptions({
+      leases: [],
+      authorityAttached: false,
+      directory: [],
+      registry: [
+        item({ hostId: "sbx-host", kind: "sandbox", sandboxState: "awake" }),
+      ],
+      environments: [
+        {
+          environmentId: "env-team",
+          ownerKind: "organization",
+          ownerId: "team-a",
+          label: "Acme",
+          roomId: "room-a",
+        },
+      ],
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: [summary],
+      nowMs: 0,
+    }).find((option) => option.hostId === "sbx-host");
+    if (row === undefined) throw new Error("the sandbox's row was not built");
+
+    const line = burstPickerLine(row, false) ?? "";
+    expect(line).toContain("Acme");
+    expect(line).not.toContain("Personal");
+    expect(hostOptionCanActivate(row)).toBe(false);
   });
 
   it.each([
@@ -266,7 +310,7 @@ describe("sandbox grouping predicates", () => {
     expect(hostOptionPickerGroup(unanswered, true, null)).toBe("sandbox");
   });
 
-  it("offers Activate for exactly the rows a picker offers", () => {
+  it("offers Activate for enrolled personal hosts with agent support", () => {
     const pod = hostScopeOptionFixture({
       hostId: "a",
       kind: "sandbox",
@@ -284,6 +328,58 @@ describe("sandbox grouping predicates", () => {
     expect(hostOptionCanActivate(burst)).toBe(true);
     expect(hostOptionCanActivate(unanswered)).toBe(false);
   });
+
+  it.each([
+    ["a team's sandbox", true, "unknown"],
+    [
+      "a legacy team-owned row whose owner the directory does not name",
+      false,
+      "team",
+    ],
+  ] as const)("never offers Activate for %s", (_name, teamOwned, ownerKind) => {
+    const row = hostScopeOptionFixture({
+      hostId: "t",
+      kind: "sandbox",
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        summary: sandboxSummaryFixture({ hostId: "t", state: "suspended" }),
+        ownerKind,
+        teamOwned,
+      },
+    });
+    expect(hostOptionCanActivate(row)).toBe(false);
+  });
+
+  it.each([
+    ["awake", "stopped", true],
+    ["failed", "failed", false],
+  ] as const)(
+    "words a burst picker row with merged status %s and summary %s: the idle suspension only while it runs",
+    (state, summaryState, suspends) => {
+      const row = hostScopeOptionFixture({
+        hostId: "b",
+        kind: "sandbox",
+        sandbox: {
+          state,
+          frozen: false,
+          summary: sandboxSummaryFixture({
+            hostId: "b",
+            burst: true,
+            idleMinutes: 30,
+            state: summaryState,
+          }),
+          ownerKind: "unknown",
+          teamOwned: false,
+        },
+      });
+      const line = burstPickerLine(row, false) ?? "";
+
+      expect(line).toContain("$0.12 an hour while awake");
+      expect(line.includes("Suspends after 30 idle min")).toBe(suspends);
+      expect(line).not.toContain("destroys itself");
+    },
+  );
 
   it("keeps the list's own order inside each group and drops an unconfirmed row", () => {
     const groups = groupHostOptions(

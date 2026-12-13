@@ -217,7 +217,7 @@ describe("<HostSwitcher /> sandbox grouping", () => {
     expect(group.contains(row("sbx-burst"))).toBe(true);
     expect(row("sbx-burst").textContent).toContain("$0.12 an hour while awake");
     expect(row("sbx-burst").textContent).toContain(
-      "destroys itself after 30 idle min",
+      "Suspends after 30 idle min",
     );
     expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(

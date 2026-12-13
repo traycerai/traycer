@@ -31,7 +31,10 @@ import {
 } from "@/components/ui/select";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { SimulatorAgentBadge } from "@/components/simulator-tile/simulator-agent-badge";
-import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
+import {
+  burstPickerLine,
+  pickableHostOptions,
+} from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useServingLocalHostId } from "@/hooks/browser/use-browser-open-host";
@@ -228,11 +231,11 @@ export function SimulatorCreatePickerBody(props: {
   readonly tabId: string;
   readonly onPicked: () => void;
 }) {
-  const { epicId, tabId, onPicked } = props;
+  const { tabId } = props;
   const options = useHostOptions();
   const suggestedHostId = useSuggestedSimulatorHostId(tabId);
   const [chosenHostId, setChosenHostId] = useState<string | null>(null);
-  const hostId = chosenHostId ?? suggestedHostId;
+  const requestedHostId = chosenHostId ?? suggestedHostId;
   const [query, setQuery] = useState("");
   const hosts = useMemo(
     () =>
@@ -241,9 +244,55 @@ export function SimulatorCreatePickerBody(props: {
       ),
     [options.hosts],
   );
-  const host = hosts.find((item) => item.hostId === hostId) ?? null;
-  const hostName = host?.name ?? "this machine";
+  const host = hosts.find((item) => item.hostId === requestedHostId);
+  return (
+    <div className="flex max-h-[min(70vh,32rem)] min-h-0 flex-col">
+      <PickerTopRow
+        query={query}
+        onQueryChange={setQuery}
+        hostId={host?.hostId ?? null}
+        hosts={hosts}
+        onHostChange={setChosenHostId}
+      />
+      {host === undefined ? (
+        <p className="px-2 py-3 text-ui-xs text-muted-foreground">
+          No machine to run simulators on.
+        </p>
+      ) : (
+        <SimulatorHostDevices
+          key={host.hostId}
+          {...props}
+          host={host}
+          query={query}
+          readHosts={options.readHosts}
+        />
+      )}
+    </div>
+  );
+}
+
+function SimulatorHostDevices(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly onPicked: () => void;
+  readonly host: HostScopeOption;
+  readonly query: string;
+  readonly readHosts: () => readonly HostScopeOption[];
+}) {
+  const { epicId, tabId, onPicked, host, query } = props;
+  const { hostId, name: hostName } = host;
+  const cost = burstPickerLine(host, false);
   const client = useHostClientForHostId(hostId);
+  const canDispatch = (): boolean => {
+    const current = pickableHostOptions(props.readHosts()).find(
+      (row) => row.hostId === hostId,
+    );
+    return (
+      current !== undefined &&
+      current.health.state !== "removed" &&
+      !isBrowserDeviceOffline(current)
+    );
+  };
   const v11 = simulatorVerbsAreV11(
     useHostNegotiatedMethodVersion(client, "simulator.open"),
   );
@@ -259,24 +308,20 @@ export function SimulatorCreatePickerBody(props: {
     },
     [openTile, tabId],
   );
-  const pick = useCallback(
-    (target: SimulatorOpenTarget, instance: PickInstance) => {
-      if (hostId === null) return;
-      open({
-        hostId,
-        target,
-        instance: typeof instance === "string" ? instance : instance.key,
-        place,
-      });
-      onPicked();
-    },
-    [hostId, onPicked, open, place],
-  );
+  const pick = (target: SimulatorOpenTarget, instance: PickInstance): void => {
+    if (!canDispatch()) return;
+    open({
+      hostId,
+      target,
+      instance: typeof instance === "string" ? instance : instance.key,
+      place,
+    });
+    onPicked();
+  };
 
   const state = list.data ?? null;
-  const offline = isBrowserDeviceOffline(host ?? undefined);
+  const offline = isBrowserDeviceOffline(host);
   const note = pickerNote({
-    hostId,
     hostName,
     offline,
     listSupport,
@@ -291,14 +336,12 @@ export function SimulatorCreatePickerBody(props: {
   });
 
   return (
-    <div className="flex max-h-[min(70vh,32rem)] min-h-0 flex-col">
-      <PickerTopRow
-        query={query}
-        onQueryChange={setQuery}
-        hostId={hostId}
-        hosts={hosts}
-        onHostChange={setChosenHostId}
-      />
+    <>
+      {cost === null ? null : (
+        <p className="px-3 py-1 text-ui-xs wrap-anywhere text-muted-foreground">
+          {cost}
+        </p>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         <PickerContent
           note={note}
@@ -321,10 +364,14 @@ export function SimulatorCreatePickerBody(props: {
       {state === null ? null : (
         <BootAnotherNote v11={v11} hostName={hostName} />
       )}
-      {state?.packState.kind === "off" && hostId !== null ? (
-        <SimulatorsOffFooter hostId={hostId} hostName={hostName} />
+      {state?.packState.kind === "off" ? (
+        <SimulatorsOffFooter
+          hostId={hostId}
+          hostName={hostName}
+          canDispatch={canDispatch}
+        />
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -365,10 +412,7 @@ function PickerTopRow(props: {
         onChange={(event) => props.onQueryChange(event.target.value)}
         data-testid="simulator-create-picker-search"
       />
-      <Select
-        value={props.hostId ?? undefined}
-        onValueChange={props.onHostChange}
-      >
+      <Select value={props.hostId ?? ""} onValueChange={props.onHostChange}>
         <SelectTrigger
           size="sm"
           className="min-w-0 max-w-1/2"
@@ -419,14 +463,12 @@ function pickerUnreachable(args: {
  * of drawing the sections off whichever of its two reads last answered.
  */
 function pickerNote(args: {
-  readonly hostId: string | null;
   readonly hostName: string;
   readonly offline: boolean;
   readonly listSupport: boolean | null;
   readonly unreachable: boolean;
   readonly noPlatform: boolean;
 }): string | null {
-  if (args.hostId === null) return "No machine to run simulators on.";
   if (args.offline) return `${args.hostName} is offline.`;
   if (args.listSupport === false)
     return `${args.hostName} needs an update before it can run simulators.`;
@@ -615,6 +657,7 @@ function PickerRunningItem(props: {
 }
 
 function SimulatorsOffFooter(props: {
+  readonly canDispatch: () => boolean;
   readonly hostId: string;
   readonly hostName: string;
 }) {
@@ -636,7 +679,9 @@ function SimulatorsOffFooter(props: {
           size="xs"
           disabled={isPending}
           data-testid="simulator-create-picker-turn-on"
-          onClick={() => mutate({ enabled: true })}
+          onClick={() => {
+            if (props.canDispatch()) mutate({ enabled: true });
+          }}
         >
           {isPending ? (
             <AgentSpinningDots
