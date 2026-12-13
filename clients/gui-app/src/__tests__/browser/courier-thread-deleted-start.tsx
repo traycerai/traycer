@@ -40,8 +40,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * A THREAD WHOSE START WAS DELETED, in real Chrome, in the dark theme.
  *
  * The real `ChatMessages` list under the bubble view's skin, in a thread of a
- * bot whose own chat is held in this window with every row and no longer
- * holds the message the thread branched from, over two of the person's
+ * holds the message the thread branched from, over one of the person's
+ * messages. The line at the top of the thread says it started from a deleted
  * messages. The line at the top of the thread says it started from a deleted
  * message.
  */
@@ -65,32 +65,16 @@ function contentOf(text: string): JsonContent {
 }
 
 const PERSON_TEXT = "Which services does this rollout touch?";
-const REPLY_TEXT =
-  "Billing, the invoice worker and the customer portal. I would check the portal first.";
-
-/** The viewer's own message, then the bot's reply, on 13 Dec 2026 at 10:40 UTC. */
+/** The viewer's own message, on 13 Dec 2026 at 10:40 UTC. */
 function conversation(): ChatMessage[] {
-  const person: ChatMessage = {
-    ...makeMessageAt(0, "user", MESSAGE_AT),
-    content: PERSON_TEXT,
-    structuredContent: contentOf(PERSON_TEXT),
-    persistentMessageId: "record-0",
-  };
-  const reply: ChatMessage = {
-    ...makeMessageAt(1, "assistant", MESSAGE_AT + 60_000),
-    content: REPLY_TEXT,
-    segments: [
-      {
-        id: "message-1:text",
-        kind: "text",
-        markdown: REPLY_TEXT,
-        isStreaming: false,
-      },
-    ],
-    completedAt: MESSAGE_AT + 60_000,
-    persistentMessageId: "record-1",
-  };
-  return [person, reply];
+  return [
+    {
+      ...makeMessageAt(0, "user", MESSAGE_AT),
+      content: PERSON_TEXT,
+      structuredContent: contentOf(PERSON_TEXT),
+      persistentMessageId: "record-0",
+    },
+  ];
 }
 
 function encodeBase64(bytes: Uint8Array): string {
