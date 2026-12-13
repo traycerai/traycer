@@ -437,8 +437,10 @@ export function useStagedSandboxSend(input: {
       if (stagedSandboxMoveInFlight(surfaceKey)) return true;
       if (current.phase === "handoff") {
         // The resubmit on the new host was refused: this send is the
-        // person's own, on the host the surface is already pinned to.
+        // person's own, on the host the surface is already pinned to. A
+        // reserved Retry owns the failure, so this send takes nothing.
         if (current.failure !== null) {
+          if (stagedHandoffRetryBusy(surfaceKey)) return true;
           useStagedSandboxStore.getState().clear(surfaceKey);
         }
         return false;
