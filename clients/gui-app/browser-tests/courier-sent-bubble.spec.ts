@@ -150,6 +150,16 @@ async function accept(page: Page): Promise<void> {
   await settle(page);
 }
 
+/** A clock label as the fixture's locale writes it: "10:11 AM" or "10:11". */
+const CLOCK = /^\d{1,2}:\d{2}(\s?[AP]M)?$/u;
+
+/** The bot's turn that says one thing and ends on a command card. */
+function cardRow(page: Page): Locator {
+  return page
+    .locator("[data-message-id]")
+    .filter({ hasText: "Running both suites now." });
+}
+
 function bar(page: Page): Locator {
   return page.getByTestId("courier-sending-bar");
 }
@@ -339,20 +349,29 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(personBubble(page).locator("time")).toHaveCount(0);
     });
 
+    test("with Timestamps shown the person's taken bubble shows its time", async ({
+      page,
+    }) => {
+      await open(page, "");
+      await accept(page);
+      const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
+      await expect(stamp.locator("time")).toHaveCount(1);
+      await expect(stamp.locator("time")).toHaveText(CLOCK);
+      await expect(bar(page)).toHaveCount(0);
+    });
+
     test("a bot's run that ends on a card has its time under the card", async ({
       page,
     }, testInfo) => {
       await open(page, "?cardRun");
-      const row = page
-        .locator("[data-message-id]")
-        .filter({ hasText: "Running both suites now." });
+      const row = cardRow(page);
       await expect(row).toHaveCount(1);
       await row.scrollIntoViewIfNeeded();
-      const card = await row.evaluate((node) => {
+      const card = await row.evaluate((node, source) => {
         const spans = [...node.querySelectorAll("span")].filter(
           (span) =>
             span.children.length === 0 &&
-            /^\d{1,2}:\d{2}(\s?[AP]M)?$/u.test(span.textContent ?? ""),
+            new RegExp(source, "u").test(span.textContent ?? ""),
         );
         const last = spans[spans.length - 1];
         const rowBox = node.getBoundingClientRect();
@@ -363,10 +382,34 @@ for (const { name, shot, use } of VIEWPORTS) {
               ? false
               : last.getBoundingClientRect().bottom <= rowBox.bottom + 0.5,
         };
-      });
+      }, CLOCK.source);
       expect(card).toEqual({ found: true, bottomInRow: true });
       await page.screenshot({
         path: testInfo.outputPath(`card-run-time-${shot}.png`),
+      });
+    });
+
+    test("with Timestamps hidden the run's time under the card is not drawn, and no bubble shows a time", async ({
+      page,
+    }, testInfo) => {
+      await open(page, "?cardRun&timestamps=hidden");
+      const row = cardRow(page);
+      await expect(row).toHaveCount(1);
+      await row.scrollIntoViewIfNeeded();
+      const clocks = await row.evaluate((node, source) => {
+        return [...node.querySelectorAll("span, time")].filter(
+          (element) =>
+            element.children.length === 0 &&
+            new RegExp(source, "u").test(element.textContent ?? ""),
+        ).length;
+      }, CLOCK.source);
+      expect(clocks).toBe(0);
+      await expect(page.locator("time")).toHaveCount(0);
+      await expect(page.getByTestId("courier-bubble-stamp")).toHaveCount(0);
+      await accept(page);
+      await expect(page.locator("time")).toHaveCount(0);
+      await page.screenshot({
+        path: testInfo.outputPath(`card-run-hidden-${shot}.png`),
       });
     });
   });
