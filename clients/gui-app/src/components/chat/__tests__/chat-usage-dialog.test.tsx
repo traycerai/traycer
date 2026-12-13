@@ -364,7 +364,7 @@ describe("<ChatUsageDialog /> names the chat by its kind", () => {
     updatedAt: 0,
     userId: null,
     ownedByViewer: true,
-    hostId: "host-a",
+    hostId: mockLocalHostEntry.hostId,
     isTitleEditedByUser: false,
     docResident: false,
     pendingMove: false,
