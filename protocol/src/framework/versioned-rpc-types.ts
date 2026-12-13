@@ -147,9 +147,10 @@ export const RPC_ERROR_CODES = [
   "E_WRITE_NOT_APPLIED",
   // `epic.createChat@1.7` refused a thread whose `anchorOccurrence` is no
   // longer in the bot's chat: the message was removed, or replaced by a
-  // reinsert under the same id. Nothing was created. Sent with a 4xx status,
-  // as E_INVALID_ARGUMENT is. Additive and degrade-safe: old peers narrow the
-  // unknown code to RPC_ERROR, keeping status and message.
+  // reinsert under the same id. Nothing was created. The unary response
+  // carries only the code and message; the host's dispatch status (409) does
+  // not reach the client. Additive and degrade-safe: an older client reports
+  // RPC_ERROR and keeps the message.
   "E_THREAD_ANCHOR_REMOVED",
   // A keyed unary was refused before resolver dispatch because the bounded
   // replay cache had no safe slot. The command definitely did not run and may
