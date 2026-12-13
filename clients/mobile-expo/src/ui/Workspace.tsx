@@ -10,19 +10,12 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { Account, Chat, Computer, ComputerClient, Task } from "../client";
+import type { Account, Computer, ComputerClient } from "../client";
 import { Action, common, Loading, useAppearance } from "./appearance";
-import { ChatScreen } from "./ChatScreen";
+import { Shell } from "./Shell";
 import { Drafts } from "./drafts";
 
-type Connection = { hostId: string; client: ComputerClient };
-
-type Routes = {
-  Computers: undefined;
-  Tasks: Computer;
-  Chats: { hostId: string; task: Task };
-  Thread: { hostId: string; taskId: string; chat: Chat };
-};
+type Routes = { Computers: undefined; Workspace: Computer };
 const Stack = createNativeStackNavigator<Routes>();
 
 export function Workspace({
@@ -36,7 +29,7 @@ export function Workspace({
 }) {
   const { colors } = useAppearance();
   const [drafts] = useState(() => new Drafts());
-  const [connection, setConnection] = useState<Connection | null>(null);
+
   const [leaving, setLeaving] = useState(false);
   const computers = useCallback(() => account.computers(), [account]);
 
@@ -86,169 +79,97 @@ export function Workspace({
             icon="monitor"
             load={computers}
             empty="Open Traycer on your computer and sign in to see it here."
-            onOpen={(item) => navigation.navigate("Tasks", item)}
+            onOpen={(item) => navigation.navigate("Workspace", item)}
           />
         )}
       </Stack.Screen>
       <Stack.Screen
-        name="Tasks"
-        options={({ route }) => ({ title: route.params.name })}
+        name="Workspace"
+        options={{ headerShown: false, gestureEnabled: false }}
       >
         {({ route, navigation }) => (
-          <Tasks
+          <Connect
             key={route.params.hostId}
             account={account}
             hostId={route.params.hostId}
-            computer={
-              connection?.hostId === route.params.hostId
-                ? connection.client
-                : null
-            }
-            setConnection={setConnection}
-            onOpen={(item) =>
-              navigation.navigate("Chats", {
-                hostId: route.params.hostId,
-                task: item,
-              })
-            }
+            drafts={drafts}
+            switchHost={() => navigation.goBack()}
+            signOut={signOut}
           />
         )}
-      </Stack.Screen>
-      <Stack.Screen
-        name="Chats"
-        options={({ route }) => ({ title: route.params.task.title })}
-      >
-        {({ route, navigation }) =>
-          connection?.hostId === route.params.hostId ? (
-            <Chats
-              computer={connection.client}
-              taskId={route.params.task.id}
-              onOpen={(chat) =>
-                navigation.navigate("Thread", {
-                  hostId: route.params.hostId,
-                  taskId: route.params.task.id,
-                  chat,
-                })
-              }
-            />
-          ) : null
-        }
-      </Stack.Screen>
-      <Stack.Screen
-        name="Thread"
-        options={({ route }) => ({
-          title: route.params.chat.title,
-          headerStyle: { backgroundColor: colors.card },
-        })}
-      >
-        {({ route }) =>
-          connection?.hostId === route.params.hostId ? (
-            <ChatScreen
-              computer={connection.client}
-              drafts={drafts}
-              sample={sample}
-              {...route.params}
-            />
-          ) : null
-        }
       </Stack.Screen>
     </Stack.Navigator>
   );
 }
 
-function Tasks({
+function Connect({
   account,
   hostId,
-  computer,
-  setConnection,
-  onOpen,
+  drafts,
+  switchHost,
+  signOut,
 }: {
   account: Account;
   hostId: string;
-  computer: ComputerClient | null;
-  setConnection: (value: Connection | null) => void;
-  onOpen: (item: Task) => void;
+  drafts: Drafts;
+  switchHost: () => void;
+  signOut: () => void;
 }) {
-  const { colors } = useAppearance();
-  const [attempt, setAttempt] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [computer, connected] = useState<ComputerClient | null>(null);
+  const [attempt, retry] = useState(0);
+  const [failed, fail] = useState(false);
   useEffect(() => {
     let active = true;
-    let connection: ComputerClient | undefined;
+    let client: ComputerClient | undefined;
     void account.connect(hostId).then(
-      (client) => {
+      (value) => {
         if (!active) {
-          client.dispose();
+          value.dispose();
           return;
         }
-        connection = client;
-        setConnection({ hostId, client });
+        client = value;
+        connected(value);
       },
       () => {
-        if (active) setFailed(true);
+        if (active) fail(true);
       },
     );
     return () => {
       active = false;
-      connection?.dispose();
-      setConnection(null);
+      client?.dispose();
     };
-  }, [account, hostId, setConnection, attempt]);
-
-  const load = useCallback(async () => {
-    if (!computer) return [];
-    return computer.tasks();
-  }, [computer]);
-  if (failed) {
+  }, [account, hostId, attempt]);
+  if (!computer)
     return (
-      <View style={common.center}>
-        <Text style={[common.body, { color: colors.text }]}>
-          Couldn’t connect to this computer.
-        </Text>
-        <Action
-          label="Try again"
-          onPress={() => {
-            setFailed(false);
-            setAttempt(attempt + 1);
-          }}
-        />
-      </View>
+      <SafeAreaView style={common.fill}>
+        {failed ? (
+          <View style={common.center}>
+            <Action
+              label="Couldn’t connect. Try again"
+              onPress={() => {
+                fail(false);
+                retry((n) => n + 1);
+              }}
+            />
+          </View>
+        ) : (
+          <Loading label="Connecting…" />
+        )}
+        <Action label="Back to computers" onPress={switchHost} />
+      </SafeAreaView>
     );
-  }
-  if (!computer) return <Loading label="Connecting…" />;
   return (
-    <Directory
-      section="Tasks"
-      icon="layers"
-      load={load}
-      empty="No tasks on this computer yet."
-      onOpen={onOpen}
+    <Shell
+      computer={computer}
+      hostId={hostId}
+      drafts={drafts}
+      switchHost={switchHost}
+      signOut={signOut}
     />
   );
 }
 
-function Chats({
-  computer,
-  taskId,
-  onOpen,
-}: {
-  computer: ComputerClient;
-  taskId: string;
-  onOpen: (item: Chat) => void;
-}) {
-  const load = useCallback(() => computer.chats(taskId), [computer, taskId]);
-  return (
-    <Directory
-      section="Chats"
-      icon="message-square"
-      load={load}
-      empty="No chats in this task yet."
-      onOpen={onOpen}
-    />
-  );
-}
-
-function Directory<T extends Computer | Task | Chat>({
+function Directory({
   section,
   icon,
   load,
@@ -256,13 +177,13 @@ function Directory<T extends Computer | Task | Chat>({
   onOpen,
 }: {
   section: string;
-  icon: "monitor" | "layers" | "message-square";
-  load: () => Promise<readonly T[]>;
+  icon: "monitor";
+  load: () => Promise<readonly Computer[]>;
   empty: string;
-  onOpen: (item: T) => void;
+  onOpen: (item: Computer) => void;
 }) {
   const { colors } = useAppearance();
-  const [items, setItems] = useState<readonly T[]>([]);
+  const [items, setItems] = useState<readonly Computer[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -297,7 +218,7 @@ function Directory<T extends Computer | Task | Chat>({
       <FlatList
         contentContainerStyle={styles.list}
         data={items}
-        keyExtractor={(item) => ("hostId" in item ? item.hostId : item.id)}
+        keyExtractor={(item) => item.hostId}
         refreshing={loading}
         onRefresh={refresh}
         ListHeaderComponent={
@@ -334,7 +255,7 @@ function Directory<T extends Computer | Task | Chat>({
         }
         renderItem={({ item }) => (
           <Pressable
-            accessibilityLabel={"hostId" in item ? item.name : item.title}
+            accessibilityLabel={item.name}
             accessibilityRole="button"
             onPress={() => onOpen(item)}
             style={({ pressed }) => [
@@ -347,7 +268,7 @@ function Directory<T extends Computer | Task | Chat>({
               numberOfLines={2}
               style={[styles.name, { color: colors.text }]}
             >
-              {"hostId" in item ? item.name : item.title}
+              {item.name}
             </Text>
             <Feather name="chevron-right" size={16} color={colors.muted} />
           </Pressable>

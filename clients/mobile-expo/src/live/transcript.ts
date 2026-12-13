@@ -78,6 +78,7 @@ export class Transcript {
       return [
         {
           id: "user:" + item.messageId,
+          timestamp: item.createdAt,
           role: "system",
           text: "Queued · " + text,
         },
@@ -101,6 +102,7 @@ export class Transcript {
           : "system";
       this.put({
         id: "user:" + record.messageId,
+        timestamp: record.timestamp,
         role,
         text: extractPlainTextFromComposerJSONContent(record.message.content),
       });
@@ -117,7 +119,12 @@ export class Transcript {
         };
       }
     }
-    this.put({ id, role: "assistant", text: assistantText(record.blocks) });
+    this.put({
+      id,
+      timestamp: record.timestamp,
+      role: "assistant",
+      text: assistantText(record.blocks),
+    });
   }
 
   delta(event: OpenRuntimeEvent): boolean {
@@ -127,6 +134,7 @@ export class Transcript {
     this.active.blocks = accumulateEvent(this.active.blocks, event);
     this.put({
       id: this.active.id,
+      timestamp: this.rows.get(this.active.id)?.timestamp ?? event.timestamp,
       role: "assistant",
       text: assistantText(this.active.blocks),
     });

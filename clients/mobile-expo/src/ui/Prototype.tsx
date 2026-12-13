@@ -123,7 +123,7 @@ export function Prototype({ client, demo }: { client: Client; demo: Client }) {
                 <Text style={[common.body, { color: colors.muted }]}>
                   {approval
                     ? "Check that the codes match, then approve and return here."
-                    : "Open a task on your computer and continue the chat here."}
+                    : "Start a task or pick up where you left off on your computer."}
                 </Text>
                 {approval && (
                   <Text
@@ -167,7 +167,7 @@ export function Prototype({ client, demo }: { client: Client; demo: Client }) {
                   <Action label="Cancel" onPress={cancel} />
                 ) : (
                   <Action
-                    label="Try sample chat"
+                    label="Try a sample workspace"
                     onPress={() => signIn(true)}
                   />
                 )}

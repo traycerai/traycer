@@ -2,13 +2,21 @@
 
 A separate staging-only Expo client for iPhone. The native application has its own bundle identifier and can stay installed beside Traycer. The existing Capacitor app and host are unchanged.
 
-## What to try
+## Evaluate on an iPhone
 
-- **Try sample chat** opens local examples. Choose Sample Mac, Test the checkout flow and Checkout review. Send a message, scroll during the simulated reply and check that an unsent draft survives going back and reopening the conversation. Exit sample clears the session.
-- **Sign in to staging** starts the mobile device approval flow. Open the approval page, check the code, approve and return to the app. Pick an online personal computer on staging, then an existing task and chat. Messages here are real. Sending can start work on that computer using the chat’s current settings.
-- Compare typing, swipe back, keyboard dismissal, scrolling and background resume in the same conversation on both clients.
+- **Try a sample workspace** → **Sample Mac** opens local examples. In History, open **Test the checkout flow**. Send a message, interrupt the sample reply, then start a draft and reopen the chat. Exit sample clears the session.
+- Tap the menu or swipe from the left edge for open factories and tasks. Use the clock for all recent tasks and the bell for notifications. Tap the row’s list icon for a task summary. Closing a task removes its tab.
+- In a task, tap the title for open tabs or the list icon for **In this task**. Scroll the panel strip or tap the trailing menu to choose any panel. Try Bots, Artifacts, Workers and Threads. Hold a bot name in the top bar to rename it or change its mascot.
+- Use **Settings → Appearance → Themes** to compare Neutral and AMOLED. System mode follows the phone. AMOLED uses true black in dark mode. Appearance preferences are device-local.
+- **Sign in to staging** starts the mobile approval flow. Verify the code, approve in your browser and return to the app. Pick your own connected staging computer. Sending messages, creating tasks, answering requests and changing host settings here can start real work or change real data.
 
-Only the access token is kept in device storage. When it expires, sign out and sign in again. The shared host transport runs on the phone. Host key pins and drafts live in memory for this prototype. The task list shows up to 50 recent tasks on the selected computer. Chats show recent text from the host and queued prompts. Tasks without an eligible chat can appear. Use a current staging host. Use the existing client for older history, approvals, files, tools, terminals, new chats, team computers, push and voice.
+### Scope
+
+The staging client currently connects to personal computers. History loads recent tasks in pages. A task can have no available chats on the selected computer. The app saves the sign-in token, a small list of open task IDs for the most recent account and host, and appearance preferences on device. Recent tasks must still be accessible to reopen. Host key pins and message drafts live in memory.
+
+The chat shows recent text, a subset of structured prompts and individual approvals. Use the existing client for older transcript pages, complex approvals, device attachments, voice and push. Some tool panels show snapshots. Terminal input and browser or simulator management are sample-only. File, diff, pull request, comment and sharing views focus on reading. HTML and canvas artifacts show files and source. Some settings are view-only. See [Settings coverage](src/ui/settings/README.md).
+
+For the simulator build on an Apple silicon Mac, unzip the archive and drag TraycerLab.app onto an open iPhone simulator. A physical iPhone needs a separate signed build for that device. No development server is required for the Release build.
 
 ## Run locally
 
@@ -28,6 +36,13 @@ Run the focused checks individually from this directory.
 
 ```sh
 bun run vitest run src/__tests__/staging.test.ts
+bun run vitest run src/__tests__/demo.test.ts
 bun run vitest run src/live/__tests__/computer.test.ts
 bun run vitest run src/ui/__tests__/drafts.test.ts
+bun run vitest run src/ui/__tests__/navigation.test.ts
+bun run vitest run src/ui/chat/__tests__/format.test.ts
+bun run vitest run src/ui/create/__tests__/creation.test.ts
+bun run vitest run src/ui/resources/__tests__/resources.test.ts
+bun run vitest run src/ui/tools/__tests__/tools.test.ts
+bun run vitest run src/ui/settings/__tests__/settings.test.ts
 ```

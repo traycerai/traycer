@@ -1,7 +1,3 @@
-import {
-  CURRENT_EPIC_VERSION,
-  CURRENT_PHASE_VERSION,
-} from "@traycer-clients/shared/epic/epic-version";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { RemoteHostTransport } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
 import type {
@@ -9,6 +5,7 @@ import type {
   HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { ComputerClient, Thread } from "../client";
+import { listChats, listHistory } from "./tasks";
 import { openThread } from "./thread";
 
 type Remote = RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>;
@@ -23,6 +20,7 @@ export function createComputer(
   { session, streamClient }: ComputerTransport,
   hostId: string,
   userId: string,
+  name: string,
 ): ComputerClient {
   const lifetime = new AbortController();
   const threads = new Set<Thread>();
@@ -38,65 +36,25 @@ export function createComputer(
     session.close();
     throw error;
   }
+  const remote = {
+    session,
+    streamClient,
+    hostId,
+    userId,
+    signal: lifetime.signal,
+  };
   return {
+    name,
+    remote,
     async tasks() {
       assertActive();
-      const page = await session.sendUnary(
-        "epic.listTasks",
-        {
-          limit: 50,
-          filters: {
-            taskType: "epic",
-            chatHostIds: [hostId],
-            chatHostMatchMode: "any",
-          },
-          sort: "recent",
-          extensionEpicVersion: CURRENT_EPIC_VERSION,
-          extensionPhaseVersion: CURRENT_PHASE_VERSION,
-        },
-        null,
-        lifetime.signal,
-        null,
-        undefined,
-        false,
-        null,
-      );
-      assertActive();
-      return page.tasks.flatMap(({ epic }) => {
-        const task = epic?.light;
-        return task
-          ? [{ id: task.id, title: task.title.trim() || "Untitled task" }]
-          : [];
-      });
+      const page = await listHistory(remote, {});
+      return page.tasks;
     },
     async chats(epicId) {
       assertActive();
-      const result = await session.sendUnary(
-        "epic.listChatRecords",
-        { epicId, hasDocReplica: false, knownRevision: null },
-        null,
-        lifetime.signal,
-        null,
-        undefined,
-        false,
-        null,
-      );
-      assertActive();
-      if (result.kind !== "snapshot") throw new Error("Refresh to load chats.");
-      return result.chats
-        .filter(
-          (row) =>
-            row.ownerUserId === userId &&
-            row.origin === "own" &&
-            !row.archived &&
-            !row.pendingMove &&
-            !row.evicted,
-        )
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((row) => ({
-          id: row.chatId,
-          title: row.title.trim() || "Untitled chat",
-        }));
+      const chats = await listChats(remote, epicId);
+      return chats.filter((chat) => !chat.archived);
     },
     open(epicId, chatId, onChange) {
       assertActive();

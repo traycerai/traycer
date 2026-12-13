@@ -1,8 +1,9 @@
-import type { Client, Message, Conversation } from "./client";
+import type { Client, Message, Conversation, Chat, Task } from "./client";
 
-const tasks = [
+const examples = [
   { id: "check", title: "Test the checkout flow", chat: "Checkout review" },
   { id: "search", title: "Improve search on mobile", chat: "Search design" },
+  { id: "factory", title: "Review pull requests", chat: "Review bot" },
   { id: "notes", title: "Draft release notes", chat: "Release writer" },
 ];
 
@@ -57,12 +58,51 @@ export const demo: Client = {
     return null;
   },
   async signIn() {
+    const now = Date.now();
+    const tasks: Task[] = examples.map((t, i) => ({
+      id: t.id,
+      title: t.title,
+      kind: t.id === "factory" ? "factory" : "task",
+      createdAt: now - (i + 4) * 86400000,
+      updatedAt: now - [420000, 3600000, 86400000, 345600000][i],
+    }));
+    const chats = new Map<string, Chat[]>(
+      examples.map((t) => [
+        t.id,
+        [
+          {
+            id: t.id,
+            title: t.chat,
+            kind: "bot",
+            updatedAt: tasks.find((task) => task.id === t.id)?.updatedAt,
+          },
+        ],
+      ]),
+    );
+    chats.get("check")?.push(
+      { id: "layout", kind: "bot", title: "Layout", updatedAt: now - 600000 },
+      {
+        id: "small",
+        kind: "worker",
+        parentId: "check",
+        title: "Test a small screen",
+        updatedAt: now - 1200000,
+      },
+      {
+        id: "cart",
+        kind: "thread",
+        threadOf: "check",
+        title: "Cart totals",
+        updatedAt: now - 1680000,
+      },
+    );
     const sessions = new Map<string, Conversation>();
     const listeners = new Map<string, (state: Conversation) => void>();
-    const timers = new Set<() => void>();
+    const timers = new Map<string, () => void>();
     return {
       async signOut() {
-        for (const stop of timers) stop();
+        for (const stop of timers.values()) stop();
+        timers.clear();
         listeners.clear();
         sessions.clear();
       },
@@ -71,18 +111,70 @@ export const demo: Client = {
       },
       async connect() {
         return {
+          remote: null,
+          name: "Sample Mac",
+          editSample(taskId, chat) {
+            chats.set(
+              taskId,
+              (chats.get(taskId) ?? []).map((c) =>
+                c.id === chat.id ? chat : c,
+              ),
+            );
+          },
+          addSample(task, chat, initial) {
+            const existing = tasks.find((t) => t.id === task.id);
+            if (!existing) tasks.unshift({ ...task, updatedAt: Date.now() });
+            else existing.updatedAt = Date.now();
+            if (!chat) return;
+            chats.set(task.id, [
+              chat,
+              ...(chats.get(task.id) ?? []).filter((c) => c.id !== chat.id),
+            ]);
+            sessions.set(chat.id, {
+              messages: initial
+                ? [
+                    {
+                      id: "prompt",
+                      text: initial,
+                      role: "user",
+                      timestamp: Date.now(),
+                    },
+                    {
+                      id: "reply",
+                      role: "assistant",
+                      timestamp: Date.now(),
+                      text: "This is a sample conversation. You can explore this task and try the composer here.",
+                    },
+                  ]
+                : [],
+              status: "ready",
+              working: false,
+              readOnly: false,
+              error: null,
+            });
+          },
           async tasks() {
             return tasks;
           },
           async chats(id) {
-            return tasks
-              .filter((t) => t.id === id)
-              .map((t) => ({ id, title: t.chat }));
+            return chats.get(id) ?? [];
           },
-          open(id, _chat, notify) {
+          open(taskId, id, notify) {
+            const chat = chats.get(taskId)?.find((c) => c.id === id);
+            if (!chat) throw new Error("Sample chat not found.");
+            const time = chat.updatedAt ?? Date.now();
             if (!sessions.has(id))
               sessions.set(id, {
-                messages: history(id),
+                messages: (taskId === id
+                  ? history(id)
+                  : [
+                      {
+                        id: "start",
+                        role: "assistant" as const,
+                        text: chat.title + " is ready for review.",
+                      },
+                    ]
+                ).map((m, i) => ({ ...m, timestamp: time - (12 - i) * 60000 })),
                 status: "ready",
                 readOnly: false,
                 working: false,
@@ -96,6 +188,12 @@ export const demo: Client = {
             const initial = sessions.get(id);
             if (initial) notify(initial);
             return {
+              stop() {
+                timers.get(id)?.();
+                timers.delete(id);
+                const current = sessions.get(id);
+                if (current) publish({ ...current, working: false });
+              },
               close() {
                 if (listeners.get(id) === notify) listeners.delete(id);
               },
@@ -105,7 +203,12 @@ export const demo: Client = {
                   throw new Error("Wait for the sample reply.");
                 const messages: Message[] = [
                   ...state.messages,
-                  { id: String(state.messages.length + 1), role: "user", text },
+                  {
+                    id: String(state.messages.length + 1),
+                    role: "user",
+                    timestamp: Date.now(),
+                    text,
+                  },
                 ];
                 publish({ ...state, messages, working: true });
                 const words =
@@ -118,6 +221,7 @@ export const demo: Client = {
                   const reply: Message = {
                     id: String(messages.length + 1),
                     role: "assistant",
+                    timestamp: Date.now(),
                     text: words.slice(0, count).join(" "),
                   };
                   publish({
@@ -127,11 +231,11 @@ export const demo: Client = {
                   });
                   if (count === words.length) {
                     clearInterval(timer);
-                    timers.delete(stop);
+                    timers.delete(id);
                   }
                 }, 105);
                 const stop = () => clearInterval(timer);
-                timers.add(stop);
+                timers.set(id, stop);
               },
             };
           },

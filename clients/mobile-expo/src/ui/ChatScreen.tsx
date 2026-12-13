@@ -1,11 +1,17 @@
 import Feather from "@expo/vector-icons/Feather";
-import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ActivityIndicator,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
+  type ComponentRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  Alert,
   FlatList,
   KeyboardAvoidingView,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Platform,
   Pressable,
   StyleSheet,
@@ -22,40 +28,59 @@ import type {
   Message,
   Thread,
 } from "../client";
-import { Action, common, useAppearance } from "./appearance";
+import { common, useAppearance } from "./appearance";
+import { Composer } from "./chat/Composer";
+import { quote, splitReply } from "./chat/reply";
+import { Introduction, MessageRow } from "./chat/Transcript";
 import type { Drafts } from "./drafts";
 
 const connecting: Conversation = {
   messages: [],
   status: "connecting",
-  readOnly: false,
   working: false,
+  readOnly: false,
   error: null,
 };
-
-export function ChatScreen({
-  computer,
-  hostId,
-  taskId,
-  chat,
-  drafts,
-  sample,
-}: {
+interface Props {
   computer: ComputerClient;
   hostId: string;
   taskId: string;
   chat: Chat;
   drafts: Drafts;
   sample: boolean;
-}) {
-  const { colors } = useAppearance();
+}
+
+export function ChatScreen(props: Props) {
+  const key = JSON.stringify([props.hostId, props.taskId, props.chat.id]);
+  return <ConversationView key={key} {...props} draftKey={key} />;
+}
+
+function ConversationView({
+  computer,
+  taskId,
+  chat,
+  drafts,
+  draftKey,
+}: Props & { draftKey: string }) {
+  const { colors, dark } = useAppearance();
   const { height } = useWindowDimensions();
-  const [headerHeight, setHeaderHeight] = useState(0);
+  const [viewport, setViewport] = useState(height);
+  const [now] = useState(Date.now);
   const [state, setState] = useState(connecting);
   const [attempt, setAttempt] = useState(0);
+  const [detailed, setDetailed] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [away, setAway] = useState<{
+    lastId: string | undefined;
+    working: boolean;
+  } | null>(null);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
   const thread = useRef<Thread | null>(null);
-  const key = JSON.stringify([hostId, taskId, chat.id]);
-  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(key));
+  const list = useRef<FlatList<Message>>(null);
+  const following = useRef(true);
+  const canSwitch = chat.kind === "bot" || chat.kind === "thread";
+  const focused = canSwitch && !detailed;
+  const lastId = state.messages.at(-1)?.id;
 
   useEffect(() => {
     let active = true;
@@ -74,26 +99,17 @@ export function ChatScreen({
     };
   }, [computer, taskId, chat.id, attempt]);
 
-  const disabled =
-    state.status !== "ready" ||
-    state.readOnly ||
-    (sample && state.working) ||
-    draft.sending ||
-    !draft.text.trim();
-  const list = useRef<FlatList<Message>>(null);
-  const following = useRef(true);
-  const [jump, setJump] = useState(false);
   function showLatest() {
     following.current = true;
-    setJump(false);
+    setAway(null);
     list.current?.scrollToEnd({ animated: false });
   }
   function followLatest() {
     if (following.current) list.current?.scrollToEnd({ animated: false });
   }
-
-  function pauseFollowing() {
+  function beginScroll() {
     following.current = false;
+    setExpanded(null);
   }
   function finishScroll({
     nativeEvent,
@@ -101,263 +117,195 @@ export function ChatScreen({
     const { contentSize, contentOffset, layoutMeasurement } = nativeEvent;
     following.current =
       contentSize.height - contentOffset.y - layoutMeasurement.height < 56;
-    setJump(!following.current);
+    if (following.current) setAway(null);
+    else setAway((current) => current ?? { lastId, working: state.working });
   }
-
-  const status =
-    state.status === "connecting"
-      ? "Connecting…"
-      : state.status === "reconnecting"
-        ? "Reconnecting…"
-        : state.working
-          ? "Working…"
-          : null;
-
+  const toggle = useCallback(
+    (id: string) => setExpanded((prev) => (prev === id ? null : id)),
+    [],
+  );
+  const clear = useCallback(() => setExpanded(null), []);
+  const details = useCallback(() => {
+    setExpanded(null);
+    setDetailed(true);
+  }, []);
+  const reply = useCallback(
+    (message: Message) => {
+      const draft = drafts.read(draftKey);
+      if (draft.sending) return;
+      const author = message.role === "user" ? "You" : chat.title;
+      const content = splitReply(message.text)?.body ?? message.text;
+      drafts.edit(
+        draftKey,
+        quote(author, content) + (splitReply(draft.text)?.body ?? draft.text),
+      );
+      setExpanded(null);
+      input.current?.focus();
+    },
+    [drafts, draftKey, chat.title],
+  );
+  const [stepSending, setStepSending] = useState(false);
+  const sendStep = useCallback(
+    (prompt: string) => {
+      const stream = thread.current;
+      if (!stream || drafts.read(draftKey).sending) return false;
+      setStepSending(true);
+      void stream
+        .send(prompt)
+        .catch(() => {
+          if (stream === thread.current)
+            Alert.alert(
+              "Delivery unconfirmed",
+              "Check the chat before sending again.",
+            );
+        })
+        .finally(() => setStepSending(false));
+      showLatest();
+      return true;
+    },
+    [drafts, draftKey],
+  );
+  const canStep =
+    state.status === "ready" &&
+    !state.readOnly &&
+    !state.approvals?.length &&
+    !stepSending &&
+    !state.working &&
+    (computer.remote === null || !!state.settings);
+  const empty = state.messages.length === 0;
   return (
     <SafeAreaView
-      edges={["bottom", "left", "right"]}
-      style={[common.fill, { backgroundColor: colors.card }]}
-      onLayout={({ nativeEvent }) =>
-        setHeaderHeight(height - nativeEvent.layout.height)
-      }
+      edges={["bottom"]}
+      style={[
+        common.fill,
+        { backgroundColor: dark ? colors.background : colors.card },
+      ]}
+      onLayout={(event) => setViewport(event.nativeEvent.layout.height)}
     >
       <KeyboardAvoidingView
         style={common.fill}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={headerHeight}
+        keyboardVerticalOffset={height - viewport}
       >
         <View style={common.fill}>
           <FlatList
             ref={list}
-            contentContainerStyle={styles.transcript}
             data={state.messages}
+            contentContainerStyle={[
+              styles.feed,
+              {
+                justifyContent: empty
+                  ? "center"
+                  : focused
+                    ? "flex-end"
+                    : "flex-start",
+              },
+            ]}
             keyExtractor={(item) => item.id}
-            renderItem={({ item }) => <Bubble message={item} />}
+            renderItem={({ item, index }) => (
+              <MessageRow
+                now={now}
+                message={item}
+                previous={state.messages[index - 1]}
+                chat={chat}
+                focused={focused}
+                expanded={expanded === item.id}
+                onToggle={toggle}
+                onReply={focused && !state.readOnly ? reply : null}
+                onDetails={details}
+                onStep={canStep ? sendStep : null}
+                streaming={state.working && item.id === lastId}
+              />
+            )}
+            ListHeaderComponent={
+              state.status === "ready" ? (
+                <Introduction now={now} chat={chat} empty={empty} />
+              ) : undefined
+            }
             keyboardDismissMode={
               Platform.OS === "ios" ? "interactive" : "on-drag"
             }
             keyboardShouldPersistTaps="handled"
             onContentSizeChange={followLatest}
             onLayout={followLatest}
-            onScrollBeginDrag={pauseFollowing}
-            onMomentumScrollBegin={pauseFollowing}
+            onScrollBeginDrag={beginScroll}
+            onMomentumScrollBegin={beginScroll}
             onScrollEndDrag={finishScroll}
             onMomentumScrollEnd={finishScroll}
             onScrollToTop={finishScroll}
-            ListEmptyComponent={
-              state.status === "ready" && !state.working && !state.error ? (
-                <View style={common.center}>
-                  <Feather
-                    name="message-square"
-                    color={colors.muted}
-                    size={26}
-                  />
-                  <Text style={[common.body, { color: colors.muted }]}>
-                    Send a message to start this chat.
-                  </Text>
-                </View>
-              ) : undefined
-            }
-            ListFooterComponent={
-              status ? (
-                <View
-                  style={styles.status}
-                  accessible
-                  accessibilityLiveRegion="polite"
-                >
-                  <ActivityIndicator color={colors.muted} />
-                  <Text style={{ color: colors.muted }}>{status}</Text>
-                </View>
-              ) : undefined
-            }
           />
-          {jump && (
+          {away && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Jump to latest message"
-              style={[
-                common.action,
-                styles.jump,
-                { backgroundColor: colors.text },
-              ]}
+              accessibilityLabel="Scroll to end"
               onPress={showLatest}
+              hitSlop={6}
+              style={[
+                styles.pill,
+                { backgroundColor: colors.card, borderColor: colors.border },
+              ]}
             >
-              <Feather name="arrow-down" color={colors.card} size={20} />
+              <Text
+                style={{ color: colors.text, fontSize: 14, fontWeight: "500" }}
+              >
+                {state.working
+                  ? "Working…"
+                  : away.lastId !== lastId || away.working
+                    ? "New reply"
+                    : "Jump to latest"}
+              </Text>
+              <Feather name="chevron-down" color={colors.muted} size={16} />
             </Pressable>
           )}
         </View>
-        {!!state.error && (
-          <Text
-            accessibilityRole="alert"
-            numberOfLines={3}
-            style={[styles.warning, { color: colors.error }]}
-          >
-            {state.error}
-          </Text>
-        )}
-        {draft.failed && (
-          <Text
-            accessibilityRole="alert"
-            style={[styles.warning, { color: colors.error }]}
-          >
-            Delivery unconfirmed. Check the chat before sending again.
-          </Text>
-        )}
-        {state.status === "closed" && (
-          <View style={styles.notice}>
-            {!state.error && (
-              <Text style={{ color: colors.muted }}>Chat disconnected.</Text>
-            )}
-            <Action
-              label="Reconnect"
-              onPress={() => {
-                setState({ ...connecting, messages: state.messages });
-                setAttempt((value) => value + 1);
-              }}
-            />
-          </View>
-        )}
-        <View
-          style={[
-            styles.composer,
-            { borderColor: colors.border, backgroundColor: colors.background },
-          ]}
-        >
-          <TextInput
-            accessibilityLabel="Message"
-            placeholder={state.readOnly ? "Read-only chat" : "Message…"}
-            placeholderTextColor={colors.muted}
-            style={[
-              styles.input,
-              { color: colors.text, maxHeight: Math.min(144, height * 0.22) },
-            ]}
-            multiline
-            value={draft.text}
-            editable={!state.readOnly && !draft.sending}
-            onChangeText={(text) => drafts.edit(key, text)}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={draft.sending ? "Sending" : "Send message"}
-            accessibilityState={{ disabled, busy: draft.sending }}
-            disabled={disabled}
-            style={({ pressed }) => [common.action, pressed && common.pressed]}
-            onPress={() => {
-              if (thread.current && !disabled) {
-                showLatest();
-                void drafts.send(key, thread.current);
-              }
-            }}
-          >
-            <View
-              style={[
-                styles.send,
-                { backgroundColor: disabled ? colors.border : colors.text },
-              ]}
-            >
-              {draft.sending ? (
-                <ActivityIndicator color={colors.muted} />
-              ) : (
-                <Feather
-                  name="arrow-up"
-                  size={21}
-                  color={disabled ? colors.muted : colors.card}
-                />
-              )}
-            </View>
-          </Pressable>
-        </View>
+        <Composer
+          stepSending={stepSending}
+          computer={computer}
+          taskId={taskId}
+          chat={chat}
+          drafts={drafts}
+          draftKey={draftKey}
+          thread={thread}
+          input={input}
+          state={state}
+          showLatest={showLatest}
+          clearActions={clear}
+          showDetails={detailed}
+          toggleDetails={
+            canSwitch
+              ? () => {
+                  clear();
+                  setDetailed((value) => !value);
+                }
+              : null
+          }
+          reconnect={() => {
+            setState({ ...connecting, messages: state.messages });
+            setAttempt((count) => count + 1);
+          }}
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
-const Bubble = memo(function Bubble({ message }: { message: Message }) {
-  const { colors } = useAppearance();
-  const sent = message.role === "user";
-  if (message.role === "system") {
-    return (
-      <Text selectable style={[styles.system, { color: colors.muted }]}>
-        {message.text}
-      </Text>
-    );
-  }
-  return (
-    <View
-      style={[
-        styles.bubble,
-        sent
-          ? {
-              backgroundColor: colors.sent,
-              alignSelf: "flex-end",
-              maxWidth: "86%",
-            }
-          : { borderColor: colors.border, borderWidth: 1 },
-      ]}
-    >
-      <Text
-        selectable
-        accessibilityLabel={`${sent ? "You" : "Agent"}, ${message.text}`}
-        style={{ color: colors.text, fontSize: 16, lineHeight: 24 }}
-      >
-        {message.text}
-      </Text>
-    </View>
-  );
-});
-
 const styles = StyleSheet.create({
-  transcript: { padding: 16, gap: 10, flexGrow: 1 },
-  bubble: {
-    alignSelf: "flex-start",
-    borderRadius: 16,
-    paddingVertical: 10,
-    paddingHorizontal: 15,
-    maxWidth: "100%",
+  feed: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 16,
+    flexGrow: 1,
   },
-  system: {
-    textAlign: "center",
-    fontSize: 14,
-    lineHeight: 20,
-    paddingVertical: 6,
-  },
-  status: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30 },
-  jump: {
+  pill: {
     position: "absolute",
-    bottom: 12,
+    bottom: 8,
     alignSelf: "center",
-    borderRadius: 24,
-  },
-  notice: {
+    minHeight: 32,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 12,
-    flexWrap: "wrap",
-  },
-  warning: { paddingHorizontal: 16, paddingVertical: 8, textAlign: "center" },
-  composer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
+    gap: 6,
+    borderRadius: 20,
     borderWidth: 1,
-    borderRadius: 24,
-    marginHorizontal: 12,
-    marginVertical: 8,
-    padding: 3,
-  },
-  input: {
-    flex: 1,
-    paddingLeft: 13,
-    paddingRight: 6,
-    paddingVertical: 11,
-    fontSize: 17,
-    minHeight: 44,
-  },
-  send: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    justifyContent: "center",
-    alignItems: "center",
+    paddingHorizontal: 12,
   },
 });

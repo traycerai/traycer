@@ -1,7 +1,16 @@
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatApprovalState,
+  ChatFileEditApprovalState,
+  ChatRequest,
+  ChatRunSettings,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { chatRunSettingsStrictSchema } from "@traycer/protocol/persistence/epic/foundation";
 import type { Conversation, Thread } from "../client";
 import { Transcript } from "./transcript";
 
@@ -23,6 +32,142 @@ const readOnly = "This chat is read-only on this phone.";
 const chatError = "Something went wrong. Check this chat on your computer.";
 const ignore = () => undefined;
 
+type Approval = NonNullable<Conversation["approvals"]>[number];
+type ActionFields = Pick<
+  Extract<ChatSubscribeClientFrame, { kind: "approvalDecision" }>,
+  "epicId" | "chatId" | "hasBinaryPayload" | "clientActionId"
+>;
+interface Card {
+  view: Approval;
+  action?: (fields: ActionFields, option: string) => ChatSubscribeClientFrame;
+}
+
+const desktopOnly = "Open this request on your computer.";
+function onComputer(title: string, detail: string): Card {
+  return {
+    view: {
+      id: globalThis.crypto.randomUUID(),
+      title,
+      detail: [detail, desktopOnly].filter(Boolean).join("\n"),
+      options: [],
+    },
+  };
+}
+
+function permissionCard(
+  card: ChatApprovalState | ChatFileEditApprovalState,
+  requestId: string | null,
+  allowOnce: boolean,
+): Card | null {
+  // A path alone doesn't show the edit. Plans also need their full review UI.
+  if ("paths" in card || card.kind === "plan")
+    return onComputer(card.toolName, card.description);
+  if (card.reviewing != null) return null;
+  const { approvalId } = card;
+  const input = deriveToolInputDetail(card.toolName, card.input);
+  if (!input) return onComputer(card.toolName, card.description);
+  // The shared renderer deliberately omits bulk fields such as file contents.
+  // Do not offer an approval when some of the input is missing from the card.
+  if (
+    input.kind === "fields" &&
+    card.input &&
+    typeof card.input === "object" &&
+    input.entries.length !== Object.keys(card.input).length
+  )
+    return onComputer(card.toolName, card.description);
+  const facts =
+    card.displayFacts?.map(({ label, value }) => label + ": " + value) ?? [];
+  const reason = card.reason ? [card.reason.rule, card.reason.text] : [];
+  const description = [
+    card.description,
+    ...reason,
+    ...facts,
+    ...(input.kind === "command"
+      ? [input.command]
+      : input.entries.map(({ label, value }) => label + ": " + value)),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  if (description.length > 12_000)
+    return onComputer(card.toolName, card.description);
+  const options = [{ id: "deny", label: "Deny" }];
+  if (allowOnce) options.push({ id: "allowOnce", label: "Allow once" });
+  return {
+    view: {
+      id: globalThis.crypto.randomUUID(),
+      title: card.toolName,
+      detail: description,
+      options,
+    },
+    action(fields, option) {
+      if (requestId !== null)
+        return {
+          ...fields,
+          kind: "requestDecide",
+          requestId,
+          decision: option === "allowOnce" ? "allowOnce" : "deny",
+          note: null,
+        };
+      return {
+        ...fields,
+        kind: "approvalDecision",
+        approvalId,
+        decision: { approved: option === "allowOnce" },
+      };
+    },
+  };
+}
+
+function requestCard(request: ChatRequest): Card | null {
+  if (request.settlement !== null) return null;
+  if (request.kind === "permission") {
+    return permissionCard(
+      request.payload.approval.card,
+      request.id,
+      request.payload.allowScopes.includes("once"),
+    );
+  }
+  if (request.kind === "secret") return onComputer("Secret requested", "");
+  const { id: requestId, payload } = request;
+  const title = payload.title || "Question";
+  const [field] = payload.fields;
+  if (payload.fields.length !== 1 || field.type !== "choice")
+    return onComputer(title, "");
+  const { fieldId } = field;
+  const options = field.options.map(({ id, label, description, preview }) => ({
+    id,
+    label: [label, description, preview].filter(Boolean).join("\n"),
+  }));
+  const supported =
+    options.length > 0 &&
+    options.every((option) => option.id && option.label.trim()) &&
+    new Set(options.map((option) => option.id)).size === options.length &&
+    new Set(options.map((option) => option.label.trim())).size ===
+      options.length;
+  if (!supported) return onComputer(title, field.label);
+  return {
+    view: {
+      id: globalThis.crypto.randomUUID(),
+      title,
+      detail: [field.label, field.details].filter(Boolean).join("\n"),
+      options,
+    },
+    action(fields, option) {
+      return {
+        ...fields,
+        kind: "requestAnswer",
+        requestId,
+        answers: [
+          {
+            fieldId,
+            value: { optionIds: [option], text: null },
+          },
+        ],
+      };
+    },
+  };
+}
+
 export function openThread(
   streamClient: IStreamClient<HostStreamRpcRegistry>,
   { epicId, chatId, hostId, userId }: Address,
@@ -38,14 +183,80 @@ export function openThread(
     error: null,
   };
   let closed = false;
+  let activeTurnId: string | null = null;
   let hasSnapshot = false;
-  let settings: ChatRunSettings | null = null;
-  let refused = false;
+  let hostSettings: ChatRunSettings | null = null;
+  let canAct = false;
+  const cards = new Map<string, Card>();
+  const requestApprovals = new Map<string, string>();
+  const deciding = new Map<string, string>();
   let pending: PendingSend | null = null;
   function publish(patch: Partial<Conversation>): void {
     if (closed) return;
     state = { ...state, ...patch };
+    if (state.status !== "ready" || state.readOnly) state.approvals = [];
     onChange(state);
+  }
+  function approvals(): Approval[] {
+    return Array.from(cards)
+      .flatMap(([key, card]) => (deciding.has(key) ? [] : [card.view]))
+      .sort((a, b) => Number(!a.options.length) - Number(!b.options.length));
+  }
+  function updateCard(key: string, card: Card | null): void {
+    if (card) cards.set(key, card);
+    else {
+      cards.delete(key);
+      deciding.delete(key);
+    }
+  }
+  function setRequest(request: ChatRequest): void {
+    const key = "request:" + request.id;
+    // A request may mirror a legacy approval. Only the request carries the
+    // permitted scopes, so it must be the sole way to answer that prompt.
+    if (request.kind === "permission") {
+      const legacyKey = "approval:" + request.payload.approval.card.approvalId;
+      requestApprovals.set(key, legacyKey);
+      cards.delete(legacyKey);
+      const pendingId = deciding.get(legacyKey);
+      if (pendingId) {
+        deciding.delete(legacyKey);
+        deciding.set(key, pendingId);
+      }
+    }
+    updateCard(key, requestCard(request));
+  }
+  function approvalRequested(
+    frame: Pick<Address, "epicId" | "chatId"> & {
+      approval: ChatApprovalState | ChatFileEditApprovalState;
+    },
+  ): void {
+    if (!matches(frame) || !hasSnapshot) return;
+    const key = "approval:" + frame.approval.approvalId;
+    if (Array.from(requestApprovals.values()).includes(key)) return;
+    updateCard(key, permissionCard(frame.approval, null, true));
+    publish({ approvals: approvals() });
+  }
+  function approvalResolved(
+    frame: Pick<Address, "epicId" | "chatId"> & { approvalId: string },
+  ): void {
+    if (!matches(frame) || !hasSnapshot) return;
+    updateCard("approval:" + frame.approvalId, null);
+    publish({ approvals: approvals() });
+  }
+  function decisionFailed(actionId: string): void {
+    for (const [key, id] of deciding) {
+      if (id !== actionId) continue;
+      deciding.delete(key);
+      const card = cards.get(key);
+      if (card)
+        card.view = { ...card.view, id: globalThis.crypto.randomUUID() };
+      publish({
+        approvals: approvals(),
+        error:
+          "Couldn’t confirm your answer. Check the request on your computer.",
+      });
+      return;
+    }
   }
   function matches(frame: { epicId: string; chatId: string }): boolean {
     return (
@@ -79,11 +290,14 @@ export function openThread(
         // fresh access and settings from its own snapshot before sending.
         if (status === "open") {
           if (continuity === "continued" && hasSnapshot)
-            publish({ status: "ready" });
+            publish({ status: "ready", approvals: approvals() });
           return;
         }
         if (continuity !== "held") {
           hasSnapshot = false;
+          cards.clear();
+          requestApprovals.clear();
+          deciding.clear();
           pending?.finish(new Error(uncertain));
         }
         publish({ status });
@@ -107,11 +321,35 @@ export function openThread(
           return;
         }
         if (!transcript.snapshot(snapshot)) return;
+        canAct = access.canAct && access.role === "owner";
+        const blocked =
+          !canAct ||
+          snapshot.chatKind === "agent" ||
+          snapshot.personWriteRefusal != null;
+        // Auxiliary snapshots repeat the committed tuple while the user is
+        // picking settings for a send. A changed host tuple takes precedence.
+        const settings =
+          !blocked &&
+          hasSnapshot &&
+          !state.readOnly &&
+          JSON.stringify(hostSettings) === JSON.stringify(chat.settings)
+            ? (state.settings ?? chat.settings)
+            : chat.settings;
+        hostSettings = chat.settings;
         hasSnapshot = true;
-        settings =
-          access.canAct && access.role === "owner" ? chat.settings : null;
-        refused =
-          snapshot.chatKind === "agent" || snapshot.personWriteRefusal != null;
+        activeTurnId = snapshot.activeTurn?.turnId ?? null;
+        cards.clear();
+        requestApprovals.clear();
+        for (const item of [
+          ...snapshot.pendingApprovals,
+          ...snapshot.pendingFileEditApprovals,
+        ]) {
+          const card = permissionCard(item, null, true);
+          if (card) cards.set("approval:" + item.approvalId, card);
+        }
+        for (const request of snapshot.pendingRequests) setRequest(request);
+        for (const key of deciding.keys())
+          if (!cards.has(key)) deciding.delete(key);
         if (
           pending &&
           snapshot.tail.messages.some(
@@ -123,23 +361,30 @@ export function openThread(
         publish({
           status: "ready",
           messages: transcript.messages(),
+          settings,
           working: snapshot.runStatus !== "idle",
-          readOnly: refused || !settings,
-          error: refused || !settings ? readOnly : null,
+          approvals: approvals(),
+          readOnly: blocked,
+          error: blocked ? readOnly : null,
         });
       },
       onPersonWriteChanged(frame) {
-        if (!matches(frame)) return;
-        refused =
-          frame.chatKind === "agent" || frame.personWriteRefusal !== null;
+        if (!matches(frame) || !hasSnapshot) return;
+        const blocked =
+          !canAct ||
+          frame.chatKind === "agent" ||
+          frame.personWriteRefusal !== null;
         publish({
-          readOnly: refused || !settings,
-          error: refused || !settings ? readOnly : null,
+          readOnly: blocked,
+          settings: blocked ? hostSettings : (state.settings ?? null),
+          approvals: approvals(),
+          error: blocked ? readOnly : null,
         });
       },
       onTurnStateChanged(frame) {
         if (!matches(frame) || !hasSnapshot) return;
-        transcript.turn(frame.activeTurn?.turnId ?? null);
+        activeTurnId = frame.activeTurn?.turnId ?? null;
+        transcript.turn(activeTurnId);
         publish({ working: frame.runStatus !== "idle" });
       },
       onBlockDelta(frame) {
@@ -161,12 +406,16 @@ export function openThread(
         publish({ messages: transcript.messages() });
       },
       onActionAck(frame) {
-        if (
-          !matches(frame) ||
-          frame.action !== "send" ||
-          frame.clientActionId !== pending?.actionId
-        )
+        if (!matches(frame)) return;
+        if (frame.action !== "send") {
+          if (frame.status !== "accepted") {
+            if (frame.action === "stop")
+              publish({ error: "Couldn’t stop the reply. Check the chat." });
+            else decisionFailed(frame.clientActionId);
+          }
           return;
+        }
+        if (frame.clientActionId !== pending?.actionId) return;
         pending.finish(
           frame.status === "accepted"
             ? null
@@ -177,6 +426,8 @@ export function openThread(
         if (!matches(frame) || frame.notice.severity !== "error") return;
         if (pending && frame.notice.clientActionId === pending.actionId)
           pending.finish(new Error(chatError));
+        if (frame.notice.clientActionId)
+          decisionFailed(frame.notice.clientActionId);
         publish({ error: chatError });
       },
       onIndexChanged(frame) {
@@ -201,14 +452,21 @@ export function openThread(
       onRange: ignore,
       onAccumulatedChanges: ignore,
       onMessageDeliveryChanged: ignore,
-      onApprovalRequested: ignore,
-      onApprovalResolved: ignore,
-      onFileEditApprovalRequested: ignore,
-      onFileEditApprovalResolved: ignore,
+      onApprovalRequested: approvalRequested,
+      onApprovalResolved: approvalResolved,
+      onFileEditApprovalRequested: approvalRequested,
+      onFileEditApprovalResolved: approvalResolved,
       onInterviewRequested: ignore,
       onInterviewAnswered: ignore,
       onInterviewErrored: ignore,
-      onRequestFrame: ignore,
+      onRequestFrame(frame) {
+        if (!matches(frame) || !hasSnapshot) return;
+        if (frame.kind === "requestClosed") {
+          requestApprovals.delete("request:" + frame.requestId);
+          updateCard("request:" + frame.requestId, null);
+        } else setRequest(frame.request);
+        publish({ approvals: approvals() });
+      },
       onEventAppended: ignore,
       onRestoreStarted: ignore,
       onRestoreProgress: ignore,
@@ -222,13 +480,77 @@ export function openThread(
   });
 
   const thread: Thread = {
+    selectSettings(next) {
+      if (closed || state.status !== "ready" || state.readOnly) return;
+      const parsed = chatRunSettingsStrictSchema.safeParse(next);
+      if (!parsed.success) {
+        publish({ error: "Choose another model." });
+        return;
+      }
+      publish({ settings: parsed.data, error: null });
+    },
+    answerApproval(id, optionId) {
+      if (closed || state.status !== "ready" || state.readOnly) return;
+      const entry = Array.from(cards).find(([, card]) => card.view.id === id);
+      if (!entry) return;
+      const [key, card] = entry;
+      if (
+        !card.action ||
+        deciding.has(key) ||
+        !card.view.options.some((option) => option.id === optionId)
+      )
+        return;
+      if (key.startsWith("request:") && !stream.requestsProtocolSupported()) {
+        publish({ error: desktopOnly });
+        return;
+      }
+      const clientActionId = globalThis.crypto.randomUUID();
+      deciding.set(key, clientActionId);
+      publish({ approvals: approvals(), error: null });
+      try {
+        const frame = card.action(
+          { epicId, chatId, hasBinaryPayload: false, clientActionId },
+          optionId,
+        );
+        stream.sendAction(
+          guardHostDispatch(
+            frame,
+            () =>
+              !closed &&
+              state.status === "ready" &&
+              !state.readOnly &&
+              cards.get(key) === card &&
+              deciding.get(key) === clientActionId,
+          ),
+        );
+      } catch {
+        decisionFailed(clientActionId);
+      }
+    },
+    stop() {
+      if (closed || state.status !== "ready" || state.readOnly || !activeTurnId)
+        return;
+      try {
+        stream.sendAction({
+          kind: "stop",
+          hasBinaryPayload: false,
+          epicId,
+          chatId,
+          clientActionId: globalThis.crypto.randomUUID(),
+          turnId: activeTurnId,
+        });
+      } catch {
+        publish({ error: "Couldn’t stop the reply. Check the chat." });
+      }
+    },
     async send(text) {
       if (closed || state.status !== "ready")
         throw new Error("Wait for the chat to reconnect.");
-      if (refused || !settings) throw new Error(readOnly);
+      if (state.readOnly) throw new Error(readOnly);
+      if (!state.settings) throw new Error("Choose a model before sending.");
       if (pending) throw new Error("Wait for the last message to send.");
       if (!text.trim()) throw new Error("Enter a message.");
-      const currentSettings = settings;
+      const currentSettings = state.settings;
       const actionId = globalThis.crypto.randomUUID();
       const messageId = globalThis.crypto.randomUUID();
       return new Promise<void>((resolve, reject) => {

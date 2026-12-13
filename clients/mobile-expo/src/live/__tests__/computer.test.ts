@@ -6,20 +6,26 @@ import {
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
 import {
   chatSubscribeClientFrameSchema,
+  chatSubscribeV154,
+  type ChatRunSettings,
   openChatWindowedSnapshotSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { Conversation } from "../../client";
 import { createComputer } from "../computer";
+import { listChats, listHistory } from "../tasks";
 
 const address = { ...IDS, hasBinaryPayload: false };
 const sender = { type: "user", userId: "user-1" };
-const settings = {
+const settings: ChatRunSettings = {
   harnessId: "codex",
   model: "host-model",
   permissionMode: "supervised",
   reasoningEffort: "high",
   agentMode: "epic",
   profileId: "host-profile",
+  serviceTier: null,
+  ultracode: false,
 };
 
 function paragraph(text: string) {
@@ -33,79 +39,203 @@ function connect() {
     { session, streamClient },
     "host-1",
     sender.userId,
+    "Test computer",
   );
   onTestFinished(() => computer.dispose());
-  return { computer, session, streamClient };
+  assert(computer.remote);
+  return { computer, session, streamClient, remote: computer.remote };
 }
 
-function openChat() {
+function openChat(initialSettings: ChatRunSettings | null) {
   const { computer, session, streamClient } = connect();
   const states: Conversation[] = [];
   const thread = computer.open(IDS.epicId, IDS.chatId, (state) =>
     states.push(state),
   );
   const stream = streamClient.sessions[0];
-  stream.negotiatedSchemaVersion =
-    streamClient.subscribesAtVersion[0].schemaVersion;
-  const snapshot = openChatWindowedSnapshotSchema.parse(
+  stream.negotiatedSchemaVersion = chatSubscribeV154.schemaVersion;
+  const base = openChatWindowedSnapshotSchema.parse(
     snapshotEnvelope([], []).snapshot,
   );
-  stream.emit(
-    {
-      ...address,
-      kind: "snapshot",
-      snapshot: { ...snapshot, chat: { ...snapshot.chat, settings } },
-    },
-    null,
-  );
-  return { computer, session, thread, stream, states };
+  const snapshot = {
+    ...base,
+    chat: { ...base.chat, settings: initialSettings },
+  };
+  stream.emit({ ...address, kind: "snapshot", snapshot }, null);
+  function approval() {
+    const cards = states.at(-1)?.approvals;
+    assert(cards && cards.length === 1);
+    return cards[0];
+  }
+  return { computer, session, thread, stream, states, approval, snapshot };
 }
 
-it("lists tasks for this host and only the user's active, locally owned chats", async () => {
+it("defaults to recent account-wide epics and keeps factory metadata and pin order", async () => {
   const { computer, session } = connect();
+  const light = {
+    id: IDS.epicId,
+    title: " Task ",
+    initialUserPrompt: "",
+    createdAt: 1,
+    updatedAt: 5,
+  };
   session.sendUnary.mockResolvedValueOnce({
     tasks: [
       { epic: null },
-      { epic: { light: { id: IDS.epicId, title: " Task " } } },
+      {
+        epic: { light: { ...light, updatedAt: 10 } },
+        kind: "task",
+        recentAt: 2,
+      },
+      { epic: { light: { ...light, title: "Duplicate" } } },
+      {
+        epic: {
+          light: {
+            ...light,
+            id: "factory",
+            title: " ",
+            initialUserPrompt: " Build  a\nwidget ",
+          },
+        },
+        kind: "factory",
+        pinned: true,
+        recentAt: 8,
+      },
     ],
   });
-  expect(await computer.tasks()).toEqual([{ id: IDS.epicId, title: "Task" }]);
-  expect(session.sendUnary.mock.calls[0].slice(0, 2)).toMatchObject([
-    "epic.listTasks",
-    { filters: { chatHostIds: ["host-1"] } },
+  expect(computer.name).toBe("Test computer");
+  expect(await computer.tasks()).toMatchObject([
+    {
+      id: "factory",
+      title: "Build a widget",
+      kind: "factory",
+      pinned: true,
+      createdAt: 1,
+      updatedAt: 5,
+      recentAt: 8,
+    },
+    {
+      id: IDS.epicId,
+      title: "Task",
+      kind: "task",
+      pinned: false,
+      recentAt: 10,
+    },
   ]);
+  expect(session.sendUnary.mock.calls[0].slice(0, 2)).toEqual([
+    "epic.listTasks",
+    expect.objectContaining({
+      sort: "recent",
+      limit: 20,
+      filters: { taskType: "epic" },
+    }),
+  ]);
+});
 
-  const row = {
+it("passes explicit history filters and sort through pagination and stops a repeated cursor", async () => {
+  const { remote, session } = connect();
+  const filters = { query: "  widget ", chatHostIds: ["host-2"] };
+  const facets = {
+    repos: [],
+    workspaces: [],
+    ownershipScopes: [],
+    chatHosts: [{ hostId: "host-2", count: 3 }],
+  };
+  const page = { tasks: [], hasMore: true, nextCursor: "next" };
+  session.sendUnary
+    .mockResolvedValueOnce({ ...page, facets })
+    .mockResolvedValueOnce(page);
+  const first = await listHistory(remote, { filters, sort: "last-viewed" });
+  expect(first).toMatchObject({ nextCursor: "next", facets });
+  const second = await listHistory(remote, {
+    cursor: first.nextCursor,
+    filters,
+    sort: "last-viewed",
+  });
+  expect(session.sendUnary.mock.calls[1][1]).toMatchObject({
+    cursor: "next",
+    filters: { query: "widget", chatHostIds: ["host-2"], taskType: "epic" },
+    sort: "last-viewed",
+  });
+  expect(second.nextCursor).toBeNull();
+});
+
+function chatRow() {
+  return {
     chatId: IDS.chatId,
-    title: " Chat ",
-    updatedAt: 1,
+    title: " ",
+    createdAt: 1,
+    updatedAt: 2,
     ownerUserId: sender.userId,
     origin: "own",
     originHostId: "previous-host",
     archived: false,
     pendingMove: false,
     evicted: false,
+    parentChatId: null,
   };
+}
+
+it("keeps host-stated chat kinds and archives while the picker shows only active owned chats", async () => {
+  const { computer, remote, session } = connect();
+  const row = chatRow();
+  session.sendUnary.mockResolvedValue({
+    kind: "snapshot",
+    chats: [
+      { ...row, chatKind: "bot", title: " Chat ", parentChatId: "artifact" },
+      {
+        ...row,
+        chatId: "archived",
+        chatKind: "thread",
+        archived: true,
+        updatedAt: 4,
+      },
+      { ...row, chatId: "agent", chatKind: "agent", updatedAt: 3 },
+      { ...row, chatId: "other", ownerUserId: "other-user" },
+      { ...row, chatId: "replica", origin: "foreign", originHostId: "host-1" },
+      { ...row, chatId: "evicted", evicted: true },
+      { ...row, chatId: "moving", pendingMove: true },
+    ],
+  });
+  expect(await listChats(remote, IDS.epicId)).toMatchObject([
+    { id: "archived", archived: true, kind: "thread", title: "New thread" },
+    { id: "agent", archived: false, kind: "worker", title: "Untitled worker" },
+    { id: IDS.chatId, kind: "bot", title: "Chat", createdAt: 1, updatedAt: 2 },
+  ]);
+  expect((await computer.chats(IDS.epicId)).map((chat) => chat.id)).toEqual([
+    "agent",
+    IDS.chatId,
+  ]);
+});
+
+it("infers legacy workers only from parents in the same owner's chats", async () => {
+  const { computer, session } = connect();
+  const row = chatRow();
   session.sendUnary.mockResolvedValueOnce({
     kind: "snapshot",
     chats: [
       row,
-      { ...row, chatId: "new", updatedAt: 2, title: " " },
-      { ...row, ownerUserId: "other" },
-      { ...row, origin: "foreign", originHostId: "host-1" },
-      { ...row, archived: true },
-      { ...row, evicted: true },
-      { ...row, pendingMove: true },
+      { ...row, chatId: "worker", parentChatId: row.chatId },
+      {
+        ...row,
+        chatId: "thread",
+        threadOf: row.chatId,
+        parentChatId: row.chatId,
+      },
+      { ...row, chatId: "unknown", parentChatId: "external" },
+      { ...row, chatId: "external", ownerUserId: "other-user" },
     ],
   });
-  expect(await computer.chats(IDS.epicId)).toEqual([
-    { id: "new", title: "Untitled chat" },
-    { id: IDS.chatId, title: "Chat" },
+  expect(await computer.chats(IDS.epicId)).toMatchObject([
+    { id: row.chatId, kind: "bot", title: "New bot" },
+    { id: "thread", kind: "thread", threadOf: row.chatId },
+    { id: "unknown", kind: undefined, title: "Untitled agent" },
+    { id: "worker", kind: "worker", parentId: row.chatId },
   ]);
 });
 
 it("renders an accepted prompt and accumulates only top-level assistant text", () => {
-  const { stream, states } = openChat();
+  const { stream, states } = openChat(settings);
   const content = { type: "doc", content: [paragraph("Hello")] };
   stream.emit(
     {
@@ -138,13 +268,23 @@ it("renders an accepted prompt and accumulates only top-level assistant text", (
     );
   }
   expect(states.at(-1)?.messages).toMatchObject([
-    { role: "user", text: "Hello" },
+    { role: "user", text: "Hello", timestamp: 1 },
     { role: "assistant", text: "Hi there" },
   ]);
 });
 
+const sendAck = {
+  ...address,
+  kind: "actionAck",
+  action: "send",
+  status: "accepted",
+  reason: null,
+  code: null,
+};
+
 it("keeps a send pending across a held connection until the matching ack", async () => {
-  const { thread, stream, states } = openChat();
+  const { thread, stream, states } = openChat(settings);
+  expect(states.at(-1)).toMatchObject({ settings, readOnly: false });
   const sent = thread.send("Hello\r\nthere");
   const frame = chatSubscribeClientFrameSchema.parse(stream.sentFrames[0]);
   assert(frame.kind === "send");
@@ -158,29 +298,246 @@ it("keeps a send pending across a held connection until the matching ack", async
   expect(states.at(-1)?.status).toBe("reconnecting");
   stream.emitContinuityStatus("open", "continued");
   expect(states.at(-1)?.status).toBe("ready");
-  const ack = {
-    ...address,
-    kind: "actionAck",
-    action: "send",
-    status: "accepted",
-    reason: null,
-    code: null,
-  };
-  stream.emit({ ...ack, clientActionId: globalThis.crypto.randomUUID() }, null);
+  stream.emit(
+    { ...sendAck, clientActionId: globalThis.crypto.randomUUID() },
+    null,
+  );
   await expect(thread.send("duplicate")).rejects.toThrow(/last message/);
-  stream.emit({ ...ack, clientActionId: frame.clientActionId }, null);
+  stream.emit({ ...sendAck, clientActionId: frame.clientActionId }, null);
   await expect(sent).resolves.toBeUndefined();
 });
 
+it("keeps the first model selection across a repeated empty snapshot and sends its full settings", async () => {
+  const { thread, stream, states } = openChat(null);
+  expect(states.at(-1)).toMatchObject({
+    status: "ready",
+    readOnly: false,
+    settings: null,
+    error: null,
+  });
+  await expect(thread.send("before selection")).rejects.toThrow(
+    /Choose a model/,
+  );
+  const selected: ChatRunSettings = {
+    ...settings,
+    model: "gpt-5.4",
+    serviceTier: "fast",
+    permissionMode: "auto",
+    agentMode: "regular",
+    profileId: null,
+  };
+  thread.selectSettings?.(selected);
+  stream.emit(snapshotEnvelope([], []), null);
+  expect(states.at(-1)?.settings).toEqual(selected);
+  const sent = thread.send("First message");
+  const frame = chatSubscribeClientFrameSchema.parse(stream.sentFrames[0]);
+  assert(frame.kind === "send");
+  expect(frame.settings).toEqual(selected);
+  stream.emit({ ...sendAck, clientActionId: frame.clientActionId }, null);
+  await expect(sent).resolves.toBeUndefined();
+});
+
+const requestBase = {
+  id: "question",
+  blockId: "block",
+  responders: "owner",
+  settlement: null,
+};
+
+it("answers a single choice once and ignores obsolete cards and unlisted options", () => {
+  const { stream, thread, approval, states } = openChat(settings);
+  const field = {
+    fieldId: "format",
+    type: "choice",
+    label: "Which format?",
+    allowsCustomAnswer: false,
+    pick: null,
+    options: [
+      { id: "csv", label: "CSV" },
+      { id: "text", label: "Text" },
+    ],
+  };
+  const request = {
+    ...requestBase,
+    kind: "input",
+    payload: { title: "Export", fields: [field] },
+  };
+  stream.emit({ ...address, kind: "requestOpened", request }, null);
+  const stale = approval();
+  stream.emit(
+    {
+      ...address,
+      kind: "requestChanged",
+      request: { ...request, responders: "members" },
+    },
+    null,
+  );
+  const current = approval();
+  expect(current).toMatchObject({
+    title: "Export",
+    detail: field.label,
+    options: field.options,
+  });
+  thread.answerApproval?.(stale.id, "csv");
+  thread.answerApproval?.(current.id, "other");
+  thread.answerApproval?.(current.id, "text");
+  thread.answerApproval?.(current.id, "csv");
+  expect(states.at(-1)?.approvals).toEqual([]);
+  expect(stream.sentFrames).toMatchObject([
+    {
+      ...address,
+      kind: "requestAnswer",
+      requestId: request.id,
+      answers: [
+        { fieldId: "format", value: { optionIds: ["text"], text: null } },
+      ],
+    },
+  ]);
+  expect(hostDispatchIsCurrent(stream.sentFrames[0])).toBe(true);
+  stream.emit(
+    { ...address, kind: "requestClosed", requestId: request.id },
+    null,
+  );
+  expect(hostDispatchIsCurrent(stream.sentFrames[0])).toBe(false);
+});
+
+const tool = {
+  approvalId: "tool-1",
+  kind: "tool",
+  planId: null,
+  actions: [],
+  toolName: "Bash",
+  description: "Show the folder",
+  input: { command: "pwd" },
+  requestedAt: 1,
+  reason: null,
+  reviewing: null,
+};
+
+it("offers only one-time permission when the host includes that scope", () => {
+  const { stream, thread, approval } = openChat(settings);
+  const payload = {
+    approval: { kind: "tool", card: tool },
+    allowScopes: ["chat", "always"],
+    linkedRequestId: null,
+  };
+  const request = { ...requestBase, kind: "permission", payload };
+  stream.emit({ ...address, kind: "requestOpened", request }, null);
+  const restricted = approval();
+  expect(restricted.options.map((option) => option.id)).toEqual(["deny"]);
+  thread.answerApproval?.(restricted.id, "allowOnce");
+  stream.emit(
+    {
+      ...address,
+      kind: "requestChanged",
+      request: {
+        ...request,
+        payload: { ...payload, allowScopes: ["once", ...payload.allowScopes] },
+      },
+    },
+    null,
+  );
+  const card = approval();
+  expect(card.detail).toContain("pwd");
+  expect(card.options.map((option) => option.id)).toEqual([
+    "deny",
+    "allowOnce",
+  ]);
+  thread.answerApproval?.(card.id, "allowAlways");
+  thread.answerApproval?.(card.id, "allowInChat");
+  thread.answerApproval?.(card.id, "allowOnce");
+  expect(stream.sentFrames).toMatchObject([
+    {
+      ...address,
+      kind: "requestDecide",
+      requestId: request.id,
+      decision: "allowOnce",
+      note: null,
+    },
+  ]);
+});
+
+it("blocks answers and sends when the owner loses write access", async () => {
+  const { stream, thread, approval, states } = openChat(settings);
+  stream.emit({ ...address, kind: "approvalRequested", approval: tool }, null);
+  const card = approval();
+  stream.emit(
+    {
+      ...address,
+      kind: "personWriteChanged",
+      chatKind: "agent",
+      personWriteRefusal: null,
+    },
+    null,
+  );
+  expect(states.at(-1)).toMatchObject({ readOnly: true, approvals: [] });
+  thread.answerApproval?.(card.id, "allowOnce");
+  await expect(thread.send("blocked")).rejects.toThrow(/read-only/);
+  expect(stream.sentFrames).toEqual([]);
+  stream.emit(
+    {
+      ...address,
+      kind: "personWriteChanged",
+      chatKind: "bot",
+      personWriteRefusal: null,
+    },
+    null,
+  );
+  thread.answerApproval?.(approval().id, "allowOnce");
+  expect(stream.sentFrames).toMatchObject([
+    {
+      kind: "approvalDecision",
+      approvalId: tool.approvalId,
+      decision: { approved: true },
+    },
+  ]);
+});
+
+it("keeps an owner without action rights read-only after a write update", async () => {
+  const { stream, thread, states, snapshot } = openChat(settings);
+  stream.emit(
+    {
+      ...address,
+      kind: "snapshot",
+      snapshot: {
+        ...snapshot,
+        access: { ...snapshot.access, canAct: false },
+        pendingApprovals: [tool],
+      },
+    },
+    null,
+  );
+  stream.emit(
+    {
+      ...address,
+      kind: "personWriteChanged",
+      chatKind: "bot",
+      personWriteRefusal: null,
+    },
+    null,
+  );
+  thread.selectSettings?.({ ...settings, model: "other" });
+  expect(states.at(-1)).toMatchObject({
+    readOnly: true,
+    approvals: [],
+    settings,
+  });
+  await expect(thread.send("blocked")).rejects.toThrow(/read-only/);
+});
+
 it("requires a new snapshot after a cold reconnect and cancels outstanding work on disposal", async () => {
-  const { thread, computer, session, stream } = openChat();
+  const { thread, computer, session, stream, states } = openChat(settings);
   const first = thread.send("first");
   stream.emitStatus("reconnecting");
   await expect(first).rejects.toThrow(/unconfirmed/);
   stream.emitStatus("open");
   await expect(thread.send("too early")).rejects.toThrow(/reconnect/);
   stream.emit(snapshotEnvelope([], []), null);
-  await expect(thread.send("no settings")).rejects.toThrow(/read-only/);
+  expect(states.at(-1)).toMatchObject({
+    status: "ready",
+    settings: null,
+    readOnly: false,
+  });
   session.sendUnary.mockResolvedValueOnce({ tasks: [] });
   const tasks = computer.tasks();
   computer.dispose();

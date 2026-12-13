@@ -1,3 +1,4 @@
+import { createAccountReads } from "./ui/settings/accountReads";
 import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/client-identity";
 import {
   hostRpcRegistry,
@@ -132,7 +133,10 @@ export function accountFor({
         proactiveWakeEligible: true,
       });
       if (transport === null) throw new Error("Couldn’t verify this computer.");
-      return createComputer(transport, hostId, userId);
+      return {
+        ...createComputer(transport, hostId, userId, entry.label),
+        accountReads: createAccountReads(authnBaseUrl, token, lifetime.signal),
+      };
     },
     async signOut() {
       lifetime.abort();

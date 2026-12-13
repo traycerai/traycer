@@ -1,21 +1,51 @@
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { AccountReads } from "./ui/settings/accountReads";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type { RemoteHostTransport } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
+import type {
+  HostRpcRegistry,
+  HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+type Remote = RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>;
 export interface Computer {
   hostId: string;
   name: string;
 }
 export interface Task {
+  kind?: "task" | "factory";
+  createdAt?: number;
+  recentAt?: number;
+  updatedAt?: number;
+  pinned?: boolean;
   id: string;
   title: string;
 }
 export interface Chat {
+  appearance?: ChatAppearance;
+  kind?: "bot" | "worker" | "thread";
+  parentId?: string | null;
+  threadOf?: string | null;
+  archived?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
   id: string;
   title: string;
 }
 export interface Message {
+  timestamp?: number;
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
 }
 export interface Conversation {
+  settings?: ChatRunSettings | null;
+  approvals?: readonly {
+    id: string;
+    title: string;
+    detail: string;
+    options: readonly { id: string; label: string }[];
+  }[];
   messages: readonly Message[];
   status: "connecting" | "ready" | "reconnecting" | "closed";
   working: boolean;
@@ -23,10 +53,24 @@ export interface Conversation {
   error: string | null;
 }
 export interface Thread {
+  selectSettings?: (settings: ChatRunSettings) => void;
+  answerApproval?: (id: string, optionId: string) => void;
+  stop?: () => void;
   send(text: string): Promise<void>;
   close(): void;
 }
 export interface ComputerClient {
+  readonly accountReads?: AccountReads;
+  readonly name: string;
+  readonly remote: {
+    readonly session: Pick<Remote["session"], "sendUnary">;
+    readonly streamClient: IStreamClient<HostStreamRpcRegistry>;
+    readonly hostId: string;
+    readonly userId: string;
+    readonly signal: AbortSignal;
+  } | null;
+  editSample?: (taskId: string, chat: Chat) => void;
+  addSample?: (task: Task, chat: Chat | null, initial: string) => void;
   tasks(): Promise<readonly Task[]>;
   chats(taskId: string): Promise<readonly Chat[]>;
   open(
