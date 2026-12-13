@@ -376,6 +376,35 @@ export class PendingLandingReturnMain {
     finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation already invalidated this proof. */ } }
   }
 
+  /** Record the exact claimed delivery only after its caller has received host acceptance. */
+  recordDriverReceipt(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "record-driver-receipt" }>): "recorded" | "held" | "uncertain" {
+    let attempted = false;
+    try {
+      const evidence = this.slots.read(document, frame, request.pendingId, request.token);
+      if (evidence?.kind !== "driver" || evidence.state !== "claimed" ||
+          !this.driverCurrent(document, frame, windowId, evidence)) return "held";
+      const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+      if (original?.state !== "claimed" || !isFieldRecord(original.raw.dispatch)) return "held";
+      const raw = JSON.stringify({ ...original.raw, dispatch: null, delivery: original.raw.dispatch.delivery });
+      const notify = this.captureNotify(windowId);
+      if (!this.driverCurrent(document, frame, windowId, evidence) ||
+          this.slots.take(document, frame, request.pendingId, request.token) !== evidence ||
+          !this.driverCurrent(document, frame, windowId, evidence)) return "held";
+      attempted = true;
+      const answer = this.sends.call({ kind: "write", clearRevision: evidence.admission.clearRevision,
+        writes: [{ kind: "put", key: evidence.pendingKey, expected: evidence.pendingRaw, value: raw }] }, { windowId });
+      let notified = true;
+      try { notify(answer); } catch { notified = false; }
+      if (answer.response.kind !== "written" || answer.response.revision !== evidence.admission.clearRevision ||
+          answer.response.outcomes[0] !== "written") return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
+      return notified && this.driverCurrent(document, frame, windowId, { ...evidence, pendingRaw: raw })
+        ? "recorded" : "uncertain";
+    } catch { return attempted ? "uncertain" : "held"; }
+    finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation invalidated this proof. */ } }
+  }
+
   private driverCurrent(document: ProofDocument, frame: object, windowId: string, evidence: DriverEvidence): boolean {
     try {
       const { admission } = evidence;

@@ -64,6 +64,7 @@ export const pendingLandingReturnSyncSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("check-driver"), pendingId, token }),
   z.strictObject({ kind: z.literal("claim-driver"), pendingId, token, claimedRaw: z.string().max(64 * 1024 * 1024) }),
   z.strictObject({ kind: z.literal("observe-driver"), pendingId, token }),
+  z.strictObject({ kind: z.literal("record-driver-receipt"), pendingId, token }),
   z.strictObject({ kind: z.literal("finish"), pendingId, token }),
   z.strictObject({ kind: z.literal("cancel"), pendingId, token }),
 ]);
@@ -88,6 +89,8 @@ export const pendingLandingDriverProofResultSchema = z.discriminatedUnion("kind"
   z.strictObject({ kind: z.literal("held") }),
 ]);
 export type PendingLandingDriverProofResult = z.infer<typeof pendingLandingDriverProofResultSchema>;
+export const pendingLandingDriverReceiptResultSchema = z.enum(["recorded", "held", "uncertain"]);
+export type PendingLandingDriverReceiptResult = z.infer<typeof pendingLandingDriverReceiptResultSchema>;
 export const pendingLandingDriverClaimResultSchema = z.enum(["claimed", "held", "uncertain"]);
 export type PendingLandingDriverClaimResult = z.infer<typeof pendingLandingDriverClaimResultSchema>;
 export const pendingLandingDriverObservationResultSchema = z.union([

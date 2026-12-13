@@ -15,9 +15,11 @@ import {
   pendingLandingConfirmSourceResultSchema,
   pendingLandingDriverProofResultSchema,
   pendingLandingDriverClaimResultSchema,
+  pendingLandingDriverReceiptResultSchema,
   pendingLandingDriverObservationResultSchema,
   type PendingLandingDriverObservationResult,
   type PendingLandingDriverClaimResult,
+  type PendingLandingDriverReceiptResult,
   type PendingLandingDriverProofResult,
   type PendingLandingConfirmSourceResult,
   type PendingLandingReturnRequest,
@@ -57,6 +59,7 @@ export interface PendingLandingReturnPort {
   readonly checkDriver: (pendingId: string, token: string) => boolean;
   readonly claimDriver: (pendingId: string, token: string, claimedRaw: string) => PendingLandingDriverClaimResult;
   readonly observeDriver: (pendingId: string, token: string) => PendingLandingDriverObservationResult;
+  readonly recordDriverReceipt: (pendingId: string, token: string) => PendingLandingDriverReceiptResult;
 }
 
 /** Capture the exact main bridge that proved it can remove a staged source. */
@@ -121,6 +124,13 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
     checkDriver(pendingId, token) {
       try { return bridge === current && finish({ kind: "check-driver", pendingId, token }) === "driver-current" && bridge === current; }
       catch { return false; }
+    },
+    recordDriverReceipt(pendingId, token) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverReceiptResultSchema.safeParse(finish({ kind: "record-driver-receipt", pendingId, token }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
     },
     observeDriver(pendingId, token) {
       try {

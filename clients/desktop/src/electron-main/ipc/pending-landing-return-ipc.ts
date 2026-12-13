@@ -52,7 +52,7 @@ export function registerPendingLandingReturnIpc(
     const result = await returns.prepare(event.sender, frame, windowId, request.data);
     return result === null ? { kind: "held" } : { kind: "prepared", ...result };
   });
-  bridge.handleSync(RunnerHostSync.pendingLandingReturn, (event, raw): PendingLandingReturnFinish | PendingLandingConfirmSourceResult | PendingLandingDriverProofResult | PendingLandingDriverObservationResult | "cancelled" | "source-absent" | "driver-current" | "source-current" | "source-retired" | "claimed" => {
+  bridge.handleSync(RunnerHostSync.pendingLandingReturn, (event, raw): PendingLandingReturnFinish | PendingLandingConfirmSourceResult | PendingLandingDriverProofResult | PendingLandingDriverObservationResult | "cancelled" | "source-absent" | "driver-current" | "source-current" | "source-retired" | "claimed" | "recorded" => {
     const request = pendingLandingReturnSyncSchema.safeParse(raw);
     const frame = event.senderFrame;
     const windowId = bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId;
@@ -70,6 +70,8 @@ export function registerPendingLandingReturnIpc(
         return returns.confirmSource(event.sender, frame, windowId, request.data);
       case "prepare-driver":
         return returns.prepareDriver(event.sender, frame, windowId, request.data);
+      case "record-driver-receipt":
+        return returns.recordDriverReceipt(event.sender, frame, windowId, request.data);
       case "observe-driver":
         return returns.observeDriver(event.sender, frame, windowId, request.data);
       case "claim-driver":
