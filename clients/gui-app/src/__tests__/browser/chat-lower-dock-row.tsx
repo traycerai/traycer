@@ -254,10 +254,8 @@ function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
   if (!mixed) {
     return { ...SETTINGS, harnessId: index % 2 === 0 ? "claude" : "codex" };
   }
-  const harnessId = MIXED_HARNESSES[index % 3];
-  return harnessId === null || harnessId === undefined
-    ? null
-    : { ...SETTINGS, harnessId };
+  const harnessId = MIXED_HARNESSES[index % MIXED_HARNESSES.length];
+  return harnessId === null ? null : { ...SETTINGS, harnessId };
 }
 
 /** The bot's chat and the agents it started, as the task's session holds them. */
