@@ -2,9 +2,11 @@ import { use, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatSearchMessageMatch,
+  ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
 import { anchorTextIn } from "@/components/courier/use-thread-anchor-text";
+import { useChatSearchServesPersonView } from "@/hooks/chats/use-chat-search-host";
 import {
   useChatSearchMessageHitsIn,
   type ChatSearchMessageHitsStatus,
@@ -58,15 +60,34 @@ export interface TaskBotsSearch {
 }
 
 const NO_MESSAGES: ReadonlyArray<ChatSearchMessageMatch> = [];
-/** A bot's and a thread's text the bots view draws as the person wrote it. */
-const OWN_WORDS_TIERS: ReadonlyArray<ChatSearchTier> = ["user"];
+
+interface ConversationSearch {
+  readonly tiers: ReadonlyArray<ChatSearchTier>;
+  readonly roleFilter: ChatSearchRoleFilter;
+}
+
+/**
+ * A bot's and a thread's chat as the bots view draws it: what the person
+ * wrote and what the bot sent them. Never the bot's own prose, tool output,
+ * or what other agents sent it.
+ */
+const PERSON_VIEW: ConversationSearch = {
+  tiers: ["user", "reply"],
+  roleFilter: "person",
+};
+
+/**
+ * The same chats on a host that cannot search the bot's replies: the text
+ * the person wrote, as before that host learned to.
+ */
+const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
 
 /**
  * The open task's chats matching `query`: titles here, from one character,
  * and message text on the task's own session host, from two. Messages are
- * asked twice, in the Agents panel's search's request: once in the person's
- * own words, which is all a bot's or a thread's chat is searched in, and once
- * in the host's default text, for every other chat.
+ * asked twice, in the Agents panel's search's request: once in the
+ * conversation the person reads, which is all a bot's or a thread's chat is
+ * searched in, and once in the host's default text, for every other chat.
  */
 export function useTaskBotsSearch(input: {
   readonly epicId: string;
@@ -81,12 +102,16 @@ export function useTaskBotsSearch(input: {
     () => ({ kind: "current-task", epicId }),
     [epicId],
   );
+  const conversation = useChatSearchServesPersonView(sessionHostId)
+    ? PERSON_VIEW
+    : OWN_WORDS;
   const ownWords = useChatSearchMessageHitsIn({
     client,
     hostId: sessionHostId,
     query,
     scope,
-    tiers: OWN_WORDS_TIERS,
+    tiers: conversation.tiers,
+    roleFilter: conversation.roleFilter,
   });
   const allText = useChatSearchMessageHitsIn({
     client,
@@ -94,6 +119,7 @@ export function useTaskBotsSearch(input: {
     query,
     scope,
     tiers: null,
+    roleFilter: "any",
   });
   const chats = useOpenTaskChatRows();
   const chatsSlice = useEpicStore((state) => state.chats);

@@ -276,6 +276,8 @@ export function chatSearchRoleLabels(hit: {
       return { short: "Notice", full: "System notice" };
     case "card":
       return { short: "Action", full: "Action" };
+    case "reply":
+      return { short: "Bot", full: "From the bot" };
   }
 }
 

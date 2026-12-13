@@ -46,10 +46,12 @@ export type TaskSearchSubject =
 
 /**
  * Which message search a match came from. A bot's and a thread's chats are
- * searched in the person's own words only: the host indexes the bot's hidden
- * prose as its reply text, not what the bot sent the person, so their other
- * text would show and land on what the bots view does not draw. Every other
- * chat is searched in all of its text.
+ * searched in what the bots view draws (`own-words`): the person's own
+ * messages and what the bot sent them, or, on a host that cannot search the
+ * bot's replies, the person's own messages alone. Their other text (the
+ * bot's hidden prose, tool output, other agents' messages) would land on
+ * what the bots view does not draw. Every other chat is searched in all of
+ * its text.
  */
 export type TaskSearchMessageSource = "own-words" | "all-text";
 
@@ -102,7 +104,7 @@ export function taskSearchResults(input: {
   readonly showArchived: boolean;
   /** The names of threads with no title that branched from a message. */
   readonly threadTitles: ReadonlyMap<string, string>;
-  /** Matches in the person's own words. */
+  /** Matches in what the bots view draws: the person's words and the bot's replies. */
   readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
   /** Matches in all of a chat's text. */
   readonly allText: ReadonlyArray<ChatSearchMessageMatch>;

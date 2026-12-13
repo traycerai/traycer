@@ -23,6 +23,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import {
   CHAT_SEARCH_MAX_QUERY_CHARS,
   type ChatSearchMessageMatch,
+  type ChatSearchRoleFilter,
   type ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
 import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
@@ -107,7 +108,8 @@ interface MessageHitsArgs {
 export function useChatSearchMessageHits(
   args: MessageHitsArgs,
 ): ChatSearchMessageHitsStatus {
-  return useChatSearchMessageHitsIn({ ...args, tiers: null }).status;
+  return useChatSearchMessageHitsIn({ ...args, tiers: null, roleFilter: "any" })
+    .status;
 }
 
 /** Message hits in `tiers`, and whether the host cannot search messages. */
@@ -122,15 +124,17 @@ export interface ChatSearchMessageHitsIn {
 
 /**
  * {@link useChatSearchMessageHits} for a surface that searches only some
- * kinds of text (`tiers`; `null` is the host's default corpus) and says so
- * when the host cannot search messages at all.
+ * kinds of text (`tiers`; `null` is the host's default corpus) or only some
+ * authors' (`roleFilter`), and says so when the host cannot search messages
+ * at all.
  */
 export function useChatSearchMessageHitsIn(
   args: MessageHitsArgs & {
     readonly tiers: ReadonlyArray<ChatSearchTier> | null;
+    readonly roleFilter: ChatSearchRoleFilter;
   },
 ): ChatSearchMessageHitsIn {
-  const { client, hostId, query, scope, tiers } = args;
+  const { client, hostId, query, scope, tiers, roleFilter } = args;
   const { hostReachable, methodUnsupported } = useChatSearchHost(
     hostId,
     client,
@@ -156,12 +160,19 @@ export function useChatSearchMessageHitsIn(
       query: debouncedQuery,
       scope,
       tiers: tiers === null ? null : [...tiers],
-      roleFilter: "any",
+      roleFilter,
       dateRange: null,
       harness: null,
       mode: "ranked",
     };
-  }, [debouncedQuery, hostReachable, methodUnsupported, scope, tiers]);
+  }, [
+    debouncedQuery,
+    hostReachable,
+    methodUnsupported,
+    roleFilter,
+    scope,
+    tiers,
+  ]);
   // The host is part of the request's identity: a cursor is the answering
   // host's, so a host switch under an unchanged query must reset paging.
   const baseKey = base === null ? "" : JSON.stringify([hostId, base]);
