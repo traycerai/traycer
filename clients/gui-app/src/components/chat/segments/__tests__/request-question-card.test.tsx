@@ -190,6 +190,80 @@ describe("RequestQuestionCard open", () => {
     ).toBeTruthy();
   });
 
+  it("offers Skip and no Send for a field with no recommendation, and Skip sends no answers", () => {
+    const bare = questionInput("Region", [
+      choiceField("region", { label: "Region", pick: null }),
+    ]);
+    const request = inputRequest("open-bare", bare, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, bare, null)}
+        />,
+      ),
+    );
+
+    expect(screen.queryByText("Recommended")).toBeNull();
+    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
+
+    fireEvent.click(press("Skip"));
+
+    expect(session.sent).toContainEqual(
+      expect.objectContaining({
+        kind: "requestAnswer",
+        requestId: request.id,
+        answers: null,
+      }),
+    );
+  });
+
+  it("shows a typed recommendation on a choice field", () => {
+    const typed = questionInput("Region", [
+      choiceField("region", {
+        label: "Region",
+        pick: { optionIds: [], text: "eu-west" },
+      }),
+    ]);
+    const request = inputRequest("open-choice-typed", typed, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, typed, null)}
+        />,
+      ),
+    );
+
+    expect(screen.getByText("Recommended: eu-west")).toBeTruthy();
+  });
+
+  it("describes the recommended option by its badge, and the others by nothing", () => {
+    const request = inputRequest("open-described", CURRENCY, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+
+    expect(
+      press("Original currency").getAttribute("aria-describedby"),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: "Original currency",
+        description: "Recommended",
+      }),
+    ).toBeTruthy();
+    expect(press("US dollars").getAttribute("aria-describedby")).toBeNull();
+  });
+
   it("answers short fields on one page and pages the rest", () => {
     const shortFields = questionInput("Import", [
       choiceField("batch", { label: "Batch" }),
@@ -645,7 +719,19 @@ describe("RequestQuestionCard typed answers", () => {
     expect(liveEditor()).toBeNull();
     expect(
       screen.getByRole("textbox", { name: "Project name" }).textContent,
-    ).toBe("");
+    ).not.toContain("Apollo");
+  });
+
+  it("shows an empty text field as a focusable box that names where to type, and opens the editor on focus", () => {
+    renderCard("empty-text", TYPED_NAME, "open");
+    const box = screen.getByRole("textbox", { name: "Project name" });
+
+    expect(box.tabIndex).toBe(0);
+    expect(within(box).getByText("Type your answer…")).toBeTruthy();
+
+    fireEvent.focus(box);
+
+    expect(document.activeElement).toBe(theLiveEditor().dom);
   });
 
   it("goes live and focused on focus, takes typing, sends on Enter, and ignores Enter while Send is off", () => {

@@ -70,7 +70,7 @@ export function RequestAnswerEditor(props: {
       tabIndex={props.disabled ? -1 : 0}
       className={cn(
         TEXT_CLASS,
-        "min-w-0 flex-1 cursor-text text-foreground outline-none",
+        "min-h-[1lh] min-w-0 flex-1 cursor-text text-foreground outline-none",
         props.disabled && "cursor-not-allowed opacity-60",
       )}
       onFocus={() => {
