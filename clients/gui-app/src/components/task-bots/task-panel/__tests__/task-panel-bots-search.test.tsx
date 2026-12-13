@@ -106,7 +106,7 @@ let requests: Array<{
 
 function messageMatch(
   chatId: string,
-  tier: "user" | "assistant",
+  tier: "user" | "assistant" | "reply",
   text: string,
 ): ChatSearchMessageMatch {
   return {
@@ -423,6 +423,29 @@ describe("TaskPanelBotsTab task search", () => {
         (tile) => tile?.id === BOT_ID,
       ),
     ).toBe(true);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, BOT_ID)
+      ]?.target,
+    ).toEqual({ kind: "message", messageId: `${BOT_ID}-message` });
+  });
+
+  it("opens a bot's reply hit on a 1.1 host and stores its transcript jump to the bot's message", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "reply", "the release shipped")],
+      [],
+    );
+    renderPanel();
+    await user.type(searchInput(), "shipped");
+    const line = await screen.findByTestId("task-panel-bots-search-message");
+    expect(line.getAttribute("aria-label")).toBe(
+      "From the bot: the release shipped",
+    );
+    await user.click(line);
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[
         chatTranscriptJumpKey(HOST_ID, BOT_ID)
