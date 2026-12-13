@@ -2511,20 +2511,26 @@ export function useLandingComposerActions(
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
-      const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
-      if (hostRefusal !== null) return hostRefusal;
-      const attachTeamId =
-        args.sandboxTeamId !== null && args.sandboxTeamId !== args.owner?.teamId
-          ? args.sandboxTeamId
-          : null;
-      const attachmentHostId = attachClient?.getActiveHostId() ?? null;
-      if (
-        attachTeamId !== null &&
-        (attachmentHostId === null ||
-          (args.owner !== null && attachmentHostId === placement.hostId))
-      ) {
-        return { message: ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY };
-      }
+      const taskHostRefusal = (): LandingPlacementRefusal | null => {
+        const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+        if (hostRefusal !== null) return hostRefusal;
+        const attachTeamId =
+          args.sandboxTeamId !== null &&
+          args.sandboxTeamId !== args.owner?.teamId
+            ? args.sandboxTeamId
+            : null;
+        const attachmentHostId = attachClient?.getActiveHostId() ?? null;
+        if (
+          attachTeamId !== null &&
+          (attachmentHostId === null ||
+            (args.owner !== null && attachmentHostId === placement.hostId))
+        ) {
+          return { message: ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY };
+        }
+        return null;
+      };
+      const refusal = taskHostRefusal();
+      if (refusal !== null) return refusal;
       const hostId = placement.hostId;
       const epicId = uuidv4();
       const desktopAtPress = args.stagedDesktop === true;
@@ -2536,7 +2542,10 @@ export function useLandingComposerActions(
         desktopLandingSends() ||
         desktopUndeliveredSends() ||
         accountPreferencesServedByMainProcess();
-      if (desktopAtPress ? !desktopNow() : anyDesktop()) return null;
+      /** The desktop surface no longer answers the way it did at the press. */
+      const surfaceMoved = (): boolean =>
+        desktopAtPress ? !desktopNow() : anyDesktop();
+      if (surfaceMoved()) return null;
       const browser = desktopAtPress ? null : args.hand(epicId);
       if (!desktopAtPress && browser === null) return null;
       const dispatchUserId = useAuthStore.getState().profile?.userId ?? null;
@@ -2561,16 +2570,14 @@ export function useLandingComposerActions(
         args.owner,
         hostId,
       );
-      if (
-        desktopAtPress &&
-        (args.draftId === null ||
-          args.onTransferStopped === undefined ||
-          args.stagedRecoveryCurrent === undefined ||
-          args.stagedConsumeCurrent === undefined ||
-          !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent) ||
-          args.stagedCurrent?.() !== true)
-      )
-        return null;
+      const desktopPressUnready = (): boolean =>
+        args.draftId === null ||
+        args.onTransferStopped === undefined ||
+        args.stagedRecoveryCurrent === undefined ||
+        args.stagedConsumeCurrent === undefined ||
+        !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent) ||
+        args.stagedCurrent?.() !== true;
+      if (desktopAtPress && desktopPressUnready()) return null;
       const handed = desktopAtPress ? args.hand(epicId) : browser;
       if (handed === null) return null;
       const desktop = handed.desktop;
@@ -2603,7 +2610,19 @@ export function useLandingComposerActions(
       };
       let finishLaunch: (() => void) | null = null;
       let discardUnissued: (() => boolean) | null = null;
-      if (desktopAtPress || desktop !== undefined) {
+      /** Opens the task's tab, or on desktop hands the source to main; false when it cannot. */
+      const placeTask = (): boolean => {
+        if (!desktopAtPress && desktop === undefined) {
+          if (anyDesktop()) return false;
+          publish();
+          finishLaunch = openEpicBeforeCreate(navigate, {
+            epicId,
+            tabId,
+            epicTitle,
+            draftId: args.draftId,
+          });
+          return true;
+        }
         try {
           if (
             !desktopAtPress ||
@@ -2612,7 +2631,7 @@ export function useLandingComposerActions(
             dispatchUserId === null ||
             !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent)
           )
-            return null;
+            return false;
           discardUnissued = placeStagedDesktopTask({
             desktop,
             navigate,
@@ -2625,7 +2644,7 @@ export function useLandingComposerActions(
             originCurrent,
             publish,
           });
-          if (discardUnissued === null) return null;
+          return discardUnissued !== null;
         } finally {
           if (discardUnissued === null) {
             if (
@@ -2636,16 +2655,8 @@ export function useLandingComposerActions(
             else reportHeld();
           }
         }
-      } else {
-        if (anyDesktop()) return null;
-        publish();
-        finishLaunch = openEpicBeforeCreate(navigate, {
-          epicId,
-          tabId,
-          epicTitle,
-          draftId: args.draftId,
-        });
-      }
+      };
+      if (!placeTask()) return null;
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
         desktop.consumptionState() === "consumed" &&
@@ -2728,6 +2739,37 @@ export function useLandingComposerActions(
           if (authorized()) toast(returnedSandboxMessageLine(true));
         }
       };
+      /** The team sandbox to attach after create, unless the created task already has that team. */
+      const attachTeamAfterCreate = (
+        createdOwner: EpicCreateOwner | null,
+      ): string | null =>
+        args.sandboxTeamId !== null &&
+        args.sandboxTeamId !==
+          (createdOwner?.kind === "team" ? createdOwner.teamId : null)
+          ? args.sandboxTeamId
+          : null;
+      const reportAttachRefusal = (error: unknown): void => {
+        if (desktop === undefined) {
+          attachRefused(error);
+          return;
+        }
+        if (!currentDesktopIssue()) return;
+        const line = landingAttachRefusalLine(classifySendRefusal(error), null);
+        if (line !== null) toastSendRefusal(error, line);
+      };
+      const landDesktopCreate = (): void => {
+        if (!currentDesktopIssue()) return;
+        landIntroDraftWithoutChat({ intro, epicId, hostId });
+        if (currentDesktopIssue()) args.onCreated?.(epicId);
+      };
+      const landBrowserCreate = (): void => {
+        if (finishLaunch === null || !sameAccount() || !handed.isCurrent())
+          return;
+        landIntroDraftWithoutChat({ intro, epicId, hostId });
+        handed.confirm();
+        finishLaunch();
+        args.onCreated?.(epicId);
+      };
       const launch = async (): Promise<void> => {
         if (desktop !== undefined) {
           let ready = false;
@@ -2791,13 +2833,9 @@ export function useLandingComposerActions(
               return;
             // The task stays on its placement, with its chosen owner. Its team
             // sandbox may serve it only after this personal-host attachment.
-            const createdOwner = response.createdOwner;
-            const settledAttachTeamId =
-              args.sandboxTeamId !== null &&
-              args.sandboxTeamId !==
-                (createdOwner?.kind === "team" ? createdOwner.teamId : null)
-                ? args.sandboxTeamId
-                : null;
+            const settledAttachTeamId = attachTeamAfterCreate(
+              response.createdOwner,
+            );
             if (settledAttachTeamId !== null) {
               try {
                 await attachEnvironmentAsync({
@@ -2807,14 +2845,7 @@ export function useLandingComposerActions(
                 });
               } catch (error) {
                 if (!isAttachEnvironmentUnsupported(error)) {
-                  if (desktop === undefined) attachRefused(error);
-                  else if (currentDesktopIssue()) {
-                    const line = landingAttachRefusalLine(
-                      classifySendRefusal(error),
-                      null,
-                    );
-                    if (line !== null) toastSendRefusal(error, line);
-                  }
+                  reportAttachRefusal(error);
                   return;
                 }
               }
@@ -2826,19 +2857,8 @@ export function useLandingComposerActions(
                 return;
               }
               // The confirmation itself can publish a new owner.
-              if (!currentDesktopIssue()) return;
-              landIntroDraftWithoutChat({ intro, epicId, hostId });
-              if (currentDesktopIssue()) args.onCreated?.(epicId);
-            } else if (
-              finishLaunch !== null &&
-              sameAccount() &&
-              handed.isCurrent()
-            ) {
-              landIntroDraftWithoutChat({ intro, epicId, hostId });
-              handed.confirm();
-              finishLaunch();
-              args.onCreated?.(epicId);
-            }
+              landDesktopCreate();
+            } else landBrowserCreate();
           },
           async (error: unknown) => {
             if (desktop === undefined) {
@@ -2858,7 +2878,7 @@ export function useLandingComposerActions(
             try {
               saved = await desktop.recoverUnissued();
             } finally {
-              if (args.stagedRecoveryCurrent?.()) {
+              if (args.stagedRecoveryCurrent()) {
                 if (saved) presentReturn();
                 else reportHeld();
               }
