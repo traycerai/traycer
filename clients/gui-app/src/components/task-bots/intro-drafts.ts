@@ -526,10 +526,18 @@ function landedBadgeColor(intro: LandingDraftIntro): TaskListBadgeColor | null {
   return listedFactoryBadgeColor(intro.environment.id) ?? intro.badgeColor;
 }
 
+/**
+ * The open draft of `kind` a press of that kind opens again, `null` for none.
+ * Not one the mirror holds with nothing in it (`landingDraftLeftToMirror`, a
+ * marked draft an older version saved after syncing it): it cannot take the
+ * press's environment, so the press opens a fresh draft instead, as a press
+ * of the other kind does, and the mirror keeps that one.
+ */
 function openIntroDraftId(kind: IntroDraftKind): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (!isOpenLandingDraft(draft) || draft.intro?.kind !== kind) continue;
+    if (landingDraftLeftToMirror(draft)) continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;
