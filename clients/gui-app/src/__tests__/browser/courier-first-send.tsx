@@ -25,6 +25,7 @@ import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { noteTaskBotCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
 import {
@@ -71,6 +72,9 @@ interface FirstSendFrameSample {
   readonly present: boolean;
   readonly rowTop: number | null;
   readonly bubbleTop: number | null;
+  readonly bubbleBorderRadius: string | null;
+  readonly bubbleBackgroundColor: string | null;
+  readonly bubbleWidth: number | null;
   readonly scrollTop: number;
   readonly scrollHeight: number;
   readonly clientHeight: number;
@@ -390,6 +394,7 @@ if (ORDER === "record-first") {
   applyBotRecord();
 } else {
   markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ID);
+  noteTaskBotCreatedHere(CHAT_ID);
 }
 
 recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
@@ -480,15 +485,51 @@ export function RequestContext(props: {
   return ready ? props.children : null;
 }
 
+function readBubbleGeometry(
+  scrollerRect: DOMRect,
+): Pick<
+  FirstSendFrameSample,
+  | "present"
+  | "rowTop"
+  | "bubbleTop"
+  | "bubbleBorderRadius"
+  | "bubbleBackgroundColor"
+  | "bubbleWidth"
+> {
+  const absent = {
+    present: false,
+    rowTop: null,
+    bubbleTop: null,
+    bubbleBorderRadius: null,
+    bubbleBackgroundColor: null,
+    bubbleWidth: null,
+  };
+  const row = document.querySelector<HTMLElement>(
+    `[data-message-id="${PROMPT_ID}"][data-row-key]`,
+  );
+  if (row === null) return absent;
+  const bubble = row.querySelector<HTMLElement>("[data-user-message-display]");
+  if (bubble === null) return absent;
+  const rowRect = row.getBoundingClientRect();
+  const bubbleRect = bubble.getBoundingClientRect();
+  if (rowRect.height <= 0 || bubbleRect.height <= 0) return absent;
+  const bubbleBox =
+    row.querySelector<HTMLElement>("[data-courier-bubble-box]") ?? bubble;
+  const bubbleBoxStyle = getComputedStyle(bubbleBox);
+  return {
+    present: true,
+    rowTop: rowRect.top - scrollerRect.top,
+    bubbleTop: bubbleRect.top - scrollerRect.top,
+    bubbleBorderRadius: bubbleBoxStyle.borderRadius,
+    bubbleBackgroundColor: bubbleBoxStyle.backgroundColor,
+    bubbleWidth: bubbleBox.getBoundingClientRect().width,
+  };
+}
+
 function readSample(): FirstSendFrameSample {
   const scroller = document.querySelector<HTMLElement>(
     '[data-testid="chat-messages-scroll"]',
   );
-  const row = document.querySelector<HTMLElement>(
-    `[data-message-id="${PROMPT_ID}"][data-row-key]`,
-  );
-  const bubble =
-    row?.querySelector<HTMLElement>("[data-user-message-display]") ?? null;
   const courier =
     document.querySelector(
       '[data-testid="courier-detailed-view-toggle"][aria-label="Detailed view"]',
@@ -498,24 +539,17 @@ function readSample(): FirstSendFrameSample {
       present: false,
       rowTop: null,
       bubbleTop: null,
+      bubbleBorderRadius: null,
+      bubbleBackgroundColor: null,
+      bubbleWidth: null,
       scrollTop: 0,
       scrollHeight: 0,
       clientHeight: 0,
       courier,
     };
   }
-  const scrollerRect = scroller.getBoundingClientRect();
-  const rowRect = row?.getBoundingClientRect() ?? null;
-  const bubbleRect = bubble?.getBoundingClientRect() ?? null;
-  const present =
-    rowRect !== null &&
-    rowRect.height > 0 &&
-    bubbleRect !== null &&
-    bubbleRect.height > 0;
   return {
-    present,
-    rowTop: present ? rowRect.top - scrollerRect.top : null,
-    bubbleTop: present ? bubbleRect.top - scrollerRect.top : null,
+    ...readBubbleGeometry(scroller.getBoundingClientRect()),
     scrollTop: scroller.scrollTop,
     scrollHeight: scroller.scrollHeight,
     clientHeight: scroller.clientHeight,

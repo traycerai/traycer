@@ -1,5 +1,9 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import {
   chatProjection,
@@ -9,7 +13,9 @@ import {
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
+  noteTaskBotCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -26,6 +32,7 @@ afterEach(() => {
   cleanup();
   forgetChatCreatedHere(CHAT);
   coolAllEpics();
+  resetNegotiatedManifests();
 });
 
 function Probe(): string {
@@ -109,5 +116,76 @@ describe("useIsCourierChat", () => {
         kindlessAreUpdating: true,
       }),
     ).toBe("classic");
+  });
+
+  describe("before the task lists the chat's record", () => {
+    function mountWithoutRecord() {
+      warmEpic(EPIC_ID, []);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      handleHostIds.set(handle, HOST);
+      const rendered = render(
+        <EpicSessionContext value={handle}>
+          <Probe />
+        </EpicSessionContext>,
+      );
+      return { handle, container: rendered.container };
+    }
+
+    it("opens a task bot created here as a conversation", () => {
+      noteTaskBotCreatedHere(CHAT);
+
+      expect(mountWithoutRecord().container.textContent).toBe("conversation");
+    });
+
+    it("keeps a chat noted only by noteChatCreatedHere in the classic view", () => {
+      noteChatCreatedHere(CHAT);
+
+      expect(mountWithoutRecord().container.textContent).toBe("classic");
+    });
+
+    it("keeps an unnoted chat in the classic view", () => {
+      expect(mountWithoutRecord().container.textContent).toBe("classic");
+    });
+
+    it("lets an arriving record decide once listed: agent becomes classic, bot stays conversation", () => {
+      noteTaskBotCreatedHere(CHAT);
+      const { handle, container } = mountWithoutRecord();
+      expect(container.textContent).toBe("conversation");
+
+      act(() => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT],
+            byId: {
+              [CHAT]: chatProjection(CHAT, {
+                hostId: HOST,
+                chatKind: "agent",
+              }),
+            },
+          },
+        });
+      });
+      expect(container.textContent).toBe("classic");
+
+      act(() => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT],
+            byId: {
+              [CHAT]: chatProjection(CHAT, { hostId: HOST, chatKind: "bot" }),
+            },
+          },
+        });
+      });
+      expect(container.textContent).toBe("conversation");
+    });
+
+    it("keeps a task bot created here classic when the lane host runs an older Traycer", () => {
+      noteTaskBotCreatedHere(CHAT);
+      recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
+
+      expect(mountWithoutRecord().container.textContent).toBe("classic");
+    });
   });
 });

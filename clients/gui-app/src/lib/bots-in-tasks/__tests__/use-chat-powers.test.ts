@@ -15,6 +15,7 @@ import {
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
+  noteTaskBotCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
 import {
   chatPowersIn,
@@ -225,6 +226,48 @@ describe("useChatPowers with no task open", () => {
     const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST));
 
     expect(result.current).toBe("full");
+  });
+});
+
+describe("useChatPowers in an open task before the chat record arrives", () => {
+  const EPIC_ID = "epic-unlisted-powers";
+
+  function InTask(props: { readonly children: ReactNode }): ReactNode {
+    return createElement(
+      EpicSessionContext,
+      { value: __getOpenEpicRegistryForTests().peek(EPIC_ID) },
+      props.children,
+    );
+  }
+
+  beforeEach(() => {
+    warmEpic(EPIC_ID, []);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, LANE_HOST);
+  });
+
+  afterEach(() => {
+    forgetChatCreatedHere(CHAT);
+    coolAllEpics();
+  });
+
+  it("gives full powers to a task bot created here with no record yet", () => {
+    noteTaskBotCreatedHere(CHAT);
+
+    const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+      wrapper: InTask,
+    });
+
+    expect(result.current).toBe("full");
+  });
+
+  it("stays unknown for a chat with no record that was not created here", () => {
+    const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+      wrapper: InTask,
+    });
+
+    expect(result.current).toBe("unknown");
   });
 });
 

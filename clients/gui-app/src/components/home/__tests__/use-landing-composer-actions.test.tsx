@@ -30,6 +30,10 @@ import {
   useInitialChatLanded,
 } from "@/lib/epics/landed-initial-chats";
 import {
+  forgetChatCreatedHere,
+  useTaskBotCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
+import {
   useLandingComposerActions,
   type LandingComposerActions,
   type LandingPlacementRefusal,
@@ -698,9 +702,12 @@ describe("useLandingComposerActions", () => {
     const onOtherHost = renderHook(() =>
       useInitialChatLanded("host-elsewhere", epicId, chatId),
     );
+    const notedAsTaskBot = renderHook(() => useTaskBotCreatedHere(chatId));
     expect(onCreateHost.result.current).toBe(true);
     expect(onOtherHost.result.current).toBe(false);
+    expect(notedAsTaskBot.result.current).toBe(true);
 
+    forgetChatCreatedHere(chatId);
     clearLandedInitialChats();
     queryClient.clear();
   });
