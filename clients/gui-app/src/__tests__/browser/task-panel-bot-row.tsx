@@ -76,6 +76,8 @@ interface BotRowProbe {
   readonly settingsOpenFor: () => string | null;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;
+  /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
+  readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
 }
 
@@ -664,6 +666,18 @@ function buildProbe(): BotRowProbe {
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
+    renameSurfaceBot: (title) => {
+      SESSION.store.setState((state) => {
+        if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;
+        const chat = state.chats.byId[SURFACE_BOT_ID];
+        return {
+          chats: {
+            ...state.chats,
+            byId: { ...state.chats.byId, [SURFACE_BOT_ID]: { ...chat, title } },
+          },
+        };
+      });
+    },
     reset: () => {
       useEpicCanvasStore.setState(seededCanvas, true);
       closeBotSettings();

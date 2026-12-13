@@ -749,3 +749,135 @@ for (const form of SURFACE_FORMS) {
     });
   }
 }
+
+/** A bot's name beside its marks: what is painted, the floor it carries, what its text takes. */
+interface NameBox {
+  readonly text: string;
+  readonly painted: number;
+  /** The inline `min-width` the name carries, in px; 0 when it carries none. */
+  readonly minWidth: number;
+  /** The width of the text itself, measured over a range, not the box. */
+  readonly textWidth: number;
+  readonly floor: number;
+  readonly fit: string | null;
+}
+
+function readNameBox(item: Locator): Promise<NameBox> {
+  return item.evaluate((element) => {
+    const name = element.querySelector<HTMLElement>(
+      '[data-testid="bot-name-beside-marks"]',
+    );
+    const marks = element.querySelector('[data-testid="bot-state-marks"]');
+    if (name === null || marks === null) throw new Error("no name and marks");
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    return {
+      text: name.textContent,
+      painted: name.getBoundingClientRect().width,
+      minWidth: Number.parseFloat(name.style.minWidth) || 0,
+      textWidth: range.getBoundingClientRect().width,
+      floor: 6 * rem,
+      fit: marks.getAttribute("data-marks-fit"),
+    };
+  });
+}
+
+const LONG_TITLE = "Quarterly changelog and release notes writer";
+
+/** The bot is retitled in the task's store while its card or menu is drawn. */
+function rename(page: Page, title: string): Promise<unknown> {
+  return page.evaluate(
+    `window.__botRowProbe.renameSurfaceBot(${JSON.stringify(title)})`,
+  );
+}
+
+test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    colorScheme: "dark",
+  });
+
+  const SURFACES = [
+    {
+      name: "hover card",
+      query: `surface=card&drawer=1&col=${String(drawerWidth(390))}`,
+      open: (page: Page): Promise<Locator> =>
+        Promise.resolve(page.getByTestId("task-hover-card-bot")),
+    },
+    {
+      name: "phone menu",
+      query: "surface=menu",
+      open: async (page: Page): Promise<Locator> => {
+        await page.getByRole("button", { name: "Open tabs" }).click();
+        const menu = page.getByTestId("mobile-open-tabs");
+        await expect(menu).toBeVisible();
+        return menu.getByRole("menuitemradio").first();
+      },
+    },
+  ] as const;
+
+  for (const surface of SURFACES) {
+    test(`on the ${surface.name}, a long name renamed to "A" drops its 6rem floor and the marks keep their words`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(LONG_TITLE)}`,
+      );
+      await page.waitForFunction("window.__botRowProbe?.ready === true");
+      const item = await surface.open(page);
+      await expect(item.getByTestId("bot-state-marks")).toBeVisible();
+      await nextFrames(page, 6);
+
+      const before = await readNameBox(item);
+      expect(before.text).toBe(LONG_TITLE);
+      expect(
+        before.minWidth,
+        "a long name carries the floor",
+      ).toBeGreaterThanOrEqual(before.floor - 1);
+
+      await rename(page, "A");
+
+      await expect.poll(async () => (await readNameBox(item)).text).toBe("A");
+      await nextFrames(page, 6);
+      const after = await readNameBox(item);
+      expect(after.painted).toBeLessThanOrEqual(after.textWidth + 2);
+      expect(after.painted).toBeLessThan(after.floor / 2);
+      expect(
+        after.minWidth,
+        "the old floor is gone, not stuck at 6rem",
+      ).toBeLessThanOrEqual(after.textWidth + 1);
+      expect(after.fit, "the marks keep every word").toBe("full");
+    });
+
+    test(`on the ${surface.name}, "A" renamed to a long title gets the 6rem floor again`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=A`,
+      );
+      await page.waitForFunction("window.__botRowProbe?.ready === true");
+      const item = await surface.open(page);
+      await expect(item.getByTestId("bot-state-marks")).toBeVisible();
+      await nextFrames(page, 6);
+      const before = await readNameBox(item);
+      expect(before.text).toBe("A");
+      expect(before.minWidth).toBeLessThanOrEqual(before.textWidth + 1);
+
+      await rename(page, LONG_TITLE);
+
+      await expect
+        .poll(async () => (await readNameBox(item)).text)
+        .toBe(LONG_TITLE);
+      await nextFrames(page, 6);
+      const after = await readNameBox(item);
+      expect(after.minWidth, "the floor is back").toBeGreaterThanOrEqual(
+        after.floor - 1,
+      );
+      expect(after.minWidth).toBeLessThanOrEqual(after.floor + 1);
+      expect(after.painted).toBeGreaterThanOrEqual(after.floor - 1);
+    });
+  }
+});
