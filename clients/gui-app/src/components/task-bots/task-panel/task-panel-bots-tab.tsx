@@ -1070,6 +1070,32 @@ function ArchivedThreadRow(props: {
     sessionHostId: props.sessionHostId,
   });
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const powers = useChatRowPowers(thread.id, thread.hostId);
+  // Set aside: Report is all it offers, archived or not, as a live row.
+  if (powers === "set-aside") {
+    return (
+      <div
+        data-testid="task-panel-archived-thread-row"
+        data-chat-id={thread.id}
+        data-chat-powers={powers}
+        className={cn(
+          THREAD_ROW_ELBOW_CLASS,
+          THREAD_ROW_BODY_CLASS,
+          "text-muted-foreground",
+        )}
+      >
+        <ThreadMark className="size-3.5" />
+        <Lock className="size-3 shrink-0" aria-hidden />
+        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        <ReportIssueAction
+          context={SET_ASIDE_REPORT_CONTEXT}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      </div>
+    );
+  }
   return (
     <ManagedThreadRow
       epicId={props.epicId}
