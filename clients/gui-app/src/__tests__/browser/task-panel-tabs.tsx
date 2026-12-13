@@ -69,7 +69,7 @@ import "@/index.css";
  * the layout (so they sit under More), `?theme=dark` draws the dark theme,
  * `?panel=<panel>` opens on a rail panel, `?showall=1` shows File Tree too and
  * `?rail=reversed` reverses the rail. The task
- * holds two artifacts (their rows show a time and a menu), one skill and one
+ * holds two artifacts (their rows show a time and a menu) and one
  * running terminal (the Open tab).
  */
 interface TaskPanelProbe {
@@ -338,17 +338,6 @@ const ARTIFACTS = [
     parentId: null,
     layout: "folder",
   }),
-  // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
-  // Artifacts leaves out.
-  {
-    ...artifact("task-panel-tabs-skill", "SKILL.md", {
-      age: 10_800_000,
-      kind: "spec",
-      parentId: null,
-      layout: "folder",
-    }),
-    relativePath: "skills/greeter/SKILL.md",
-  },
 ];
 
 // `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
@@ -489,9 +478,7 @@ const SEEDED_CHATS = {
 };
 
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
-  ...SEEDED_ARTIFACTS.filter(
-    (entry) => entry.relativePath?.startsWith("skills/") !== true,
-  ).map((entry): FixtureTreeEntry => ({
+  ...SEEDED_ARTIFACTS.map((entry): FixtureTreeEntry => ({
     id: entry.id,
     parentId: entry.parentId,
     title: entry.title,

@@ -160,10 +160,7 @@ describe("<TabSwitcherSheet />", () => {
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
       ...reversed
-        .filter(
-          (panelId) =>
-            panelId !== "bots" && panelId !== "threads" && panelId !== "skills",
-        )
+        .filter((panelId) => panelId !== "bots" && panelId !== "threads")
         .map((panelId) => `mobile-switcher-tab-${panelId}`),
     ]);
   });
@@ -257,7 +254,7 @@ describe("<TabSwitcherSheet />", () => {
     expect(screen.getByTestId("mock-artifacts-list")).toBeTruthy();
   });
 
-  it.each(["bots", "threads", "skills"] as const)(
+  it.each(["bots", "threads"] as const)(
     "shows its first panel, with one selected tab and one visible body, when the drawer left %s chosen, and keeps that choice for the drawer",
     (chosen) => {
       useLeftPanelStore.getState().setActivePanelId(TAB_ID, chosen);

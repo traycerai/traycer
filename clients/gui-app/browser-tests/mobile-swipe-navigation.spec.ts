@@ -77,7 +77,7 @@ test("the selector swipe preserves the pane engaged before edge contact", async 
   await page.screenshot({ path: testInfo.outputPath("split-selector.png") });
 });
 
-for (const panel of ["Bots", "Threads", "Skills"] as const) {
+for (const panel of ["Bots", "Threads"] as const) {
   test(`a panel picked in the drawer (${panel}) leaves the wider sheet on one selected tab and one body, and the drawer shows it again`, async ({
     page,
   }) => {

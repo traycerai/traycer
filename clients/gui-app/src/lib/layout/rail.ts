@@ -54,7 +54,6 @@ export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
   "railBots",
   "railArtifacts",
   "railThreads",
-  "railSkills",
   "railTerminals",
   "railBrowsers",
   "railSimulators",
@@ -75,7 +74,6 @@ export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
 const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, RailPanelId>> = {
   railBots: "bots",
   railThreads: "threads",
-  railSkills: "skills",
   railArtifacts: "artifacts",
   railTerminals: "terminals",
   railBrowsers: "browsers",
@@ -96,7 +94,6 @@ export const RAIL_REGION_BY_PANEL: Readonly<Record<RailPanelId, RailRegionId>> =
   {
     bots: "railBots",
     threads: "railThreads",
-    skills: "railSkills",
     artifacts: "railArtifacts",
     terminals: "railTerminals",
     browsers: "railBrowsers",

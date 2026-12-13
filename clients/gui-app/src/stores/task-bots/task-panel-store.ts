@@ -9,7 +9,6 @@ import type { RailPanelId } from "@/lib/left-panel-ids";
 export type TaskPanelView =
   | "bots"
   | "artifacts"
-  | "skills"
   | "threads"
   | "changes"
   | "open"
@@ -84,7 +83,6 @@ const RAIL_PANELS_FOR_VIEW: Readonly<
 > = {
   bots: ["bots"],
   artifacts: ["artifacts"],
-  skills: ["skills", "artifacts"],
   threads: ["threads", "bots"],
   changes: ["git-diff", "pull-requests"],
   open: ["terminals", "browsers", "simulators"],

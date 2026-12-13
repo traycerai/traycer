@@ -20,7 +20,6 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
-import { TaskPanelSkillsTab } from "@/components/task-bots/task-panel/task-panel-skills-tab";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -36,10 +35,7 @@ import { stackRailPanels } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type {
-  ArtifactProjection,
-  ChatProjection,
-} from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -56,19 +52,6 @@ vi.mock(
       typeof import("@/components/task-bots/new-conversation-actions")
     >()),
     startNewBot,
-  }),
-);
-
-// Opening a bot with a draft reaches the canvas and a chat session; the
-// Skills add button's claim is which bot it asks.
-const openBotWithDraft = vi.hoisted(() => vi.fn());
-vi.mock(
-  "@/components/task-bots/task-panel/task-panel-open",
-  async (original) => ({
-    ...(await original<
-      typeof import("@/components/task-bots/task-panel/task-panel-open")
-    >()),
-    openBotWithDraft,
   }),
 );
 
@@ -155,41 +138,12 @@ function bot(id: string, title: string) {
   });
 }
 
-function skill(name: string): ArtifactProjection {
-  return {
-    id: `skill-${name}`,
-    kind: "spec",
-    title: "SKILL.md",
-    layout: "file",
-    folderName: name,
-    parentId: null,
-    artifactRoomId: `skill-${name}-room`,
-    createdAt: 1,
-    updatedAt: 1,
-    status: null,
-    createdManually: false,
-    relativePath: `skills/${name}/SKILL.md`,
-  };
-}
-
 function putBots(bots: ReadonlyArray<ChatProjection>): void {
   act(() => {
     handle.store.setState({
       chats: {
         allIds: bots.map((chat) => chat.id),
         byId: Object.fromEntries(bots.map((chat) => [chat.id, chat])),
-      },
-    });
-  });
-}
-
-function putSkills(names: ReadonlyArray<string>): void {
-  const skills = names.map(skill);
-  act(() => {
-    handle.store.setState({
-      artifacts: {
-        allIds: skills.map((entry) => entry.id),
-        byId: Object.fromEntries(skills.map((entry) => [entry.id, entry])),
       },
     });
   });
@@ -211,7 +165,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function mountColumn(panelId: "bots" | "skills"): void {
+function mountColumn(panelId: "bots"): void {
   useLayoutStore.getState().setRegionValues("railArtifacts", {
     shown: "hidden",
   });
@@ -230,16 +184,16 @@ function mountColumn(panelId: "bots" | "skills"): void {
 }
 
 /** The desktop column's open panel, with the others of its stack off. */
-function renderColumnPanel(panelId: "bots" | "skills"): HTMLElement {
+function renderColumnPanel(panelId: "bots"): HTMLElement {
   mountColumn(panelId);
   return screen.getByTestId(`epic-left-panel-section-${panelId}`);
 }
 
-/** Bots and Skills as one stack, so each section can fold. */
-function renderBotsSkillsStack(): void {
+/** Bots and Threads as one stack, so the Bots section can fold. */
+function renderBotsThreadsStack(): void {
   act(() => {
     applyRail(
-      stackRailPanels(currentLayoutArrangement(), "skills", "bots", "stack")
+      stackRailPanels(currentLayoutArrangement(), "threads", "bots", "stack")
         .rail,
     );
   });
@@ -268,7 +222,6 @@ beforeEach(() => {
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   startNewBot.mockReset();
   teammateRows.value = [];
-  openBotWithDraft.mockReset();
 });
 
 afterEach(() => {
@@ -370,65 +323,21 @@ describe("the task column's Bots panel", () => {
   });
 });
 
-describe("the task column's Skills panel", () => {
-  it("names the list once: the header holds the count and the ask button, and the body draws no heading", () => {
-    putSkills(["greeter", "reviewer"]);
-    const section = renderColumnPanel("skills");
-
-    expect(headerTitleRow(section, "Skills")).toBe("Skills2");
-    expect(
-      within(section).getAllByText("Skills", { exact: true }),
-    ).toHaveLength(1);
-    expect(
-      screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
-    ).toHaveLength(1);
-  });
-
-  it("asks the task's bot to add a skill, and has no ask button while the task has no bot", () => {
-    renderColumnPanel("skills");
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Ask a bot to add a skill" }),
-    );
-    expect(openBotWithDraft).toHaveBeenCalledOnce();
-    expect(openBotWithDraft.mock.calls[0][1]).toMatchObject({ id: "bot-1" });
-
-    putBots([]);
-
-    expect(
-      screen.queryByRole("button", { name: "Ask a bot to add a skill" }),
-    ).toBeNull();
-  });
-});
-
 describe("a folded section in the task column", () => {
   // Folding reparents the section, so each check reads the live page.
-  const askToAddSkill = { name: "Ask a bot to add a skill" };
-
   it("keeps its count and drops its add button from the tab order until it is expanded", () => {
-    putSkills(["greeter"]);
-    renderBotsSkillsStack();
+    renderBotsThreadsStack();
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
     expect(
       screen.getByRole("button", { name: "Bots 1", expanded: false }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
-    expect(screen.getAllByRole("button", askToAddSkill)).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Expand Bots" }));
     expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
       1,
     );
-
-    fireEvent.click(screen.getByRole("button", { name: "Collapse Skills" }));
-    expect(
-      screen.getByRole("button", { name: "Skills 1", expanded: false }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", askToAddSkill)).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Expand Skills" }));
-    expect(screen.getAllByRole("button", askToAddSkill)).toHaveLength(1);
   });
 });
 
@@ -436,26 +345,17 @@ describe("the phone drawer's lists", () => {
   function Lists(): ReactNode {
     const bots = useOpenTaskBots(EPIC_ID);
     return (
-      <>
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={tabId}
-          sessionHostId={HOST_ID}
-          bots={bots}
-          frontBotId={null}
-        />
-        <TaskPanelSkillsTab
-          epicId={EPIC_ID}
-          sessionHostId={HOST_ID}
-          bots={bots}
-          frontBotId={null}
-        />
-      </>
+      <TaskPanelBotsTab
+        epicId={EPIC_ID}
+        tabId={tabId}
+        sessionHostId={HOST_ID}
+        bots={bots}
+        frontBotId={null}
+      />
     );
   }
 
-  it("keeps each list's own heading, with its count and add button", () => {
-    putSkills(["greeter"]);
+  it("keeps the list's own heading, with its count and add button", () => {
     render(<Lists />, { wrapper: Providers });
 
     const botsHeading = screen.getByText("Bots", { exact: true });
@@ -463,10 +363,5 @@ describe("the phone drawer's lists", () => {
     expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
       1,
     );
-    const skillsHeading = screen.getByText("Skills", { exact: true });
-    expect(skillsHeading.parentElement?.textContent).toContain("1");
-    expect(
-      screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
-    ).toHaveLength(1);
   });
 });

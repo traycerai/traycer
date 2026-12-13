@@ -8,7 +8,6 @@ describe("the panel the phone's drawer shows for a requested view", () => {
   it.each([
     ["bots", "bots"],
     ["threads", "threads"],
-    ["skills", "skills"],
     ["artifacts", "artifacts"],
     ["changes", "git-diff"],
     ["open", "terminals"],

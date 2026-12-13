@@ -22,10 +22,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { taskPanelChatList } from "../../chat-rows";
-import {
-  revealChatInTaskPanel,
-  revealSkillInTaskPanel,
-} from "../task-panel-reveal";
+import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 const viewport = vi.hoisted(() => ({ mobile: false }));
 
@@ -177,33 +174,7 @@ function setAside(chatId: string): void {
   });
 }
 
-const SKILL_ARTIFACT_ID = "skill-artifact";
-
-function addSkill(): void {
-  handleOf().store.setState({
-    artifacts: {
-      allIds: [SKILL_ARTIFACT_ID],
-      byId: {
-        [SKILL_ARTIFACT_ID]: {
-          id: SKILL_ARTIFACT_ID,
-          kind: "spec",
-          title: "SKILL",
-          folderName: "SKILL.md",
-          relativePath: "skills/helper/SKILL.md",
-          layout: "file",
-          parentId: null,
-          artifactRoomId: null,
-          createdAt: 1,
-          updatedAt: 1,
-          status: null,
-          createdManually: false,
-        },
-      },
-    },
-  });
-}
-
-function switchOff(region: "railBots" | "railThreads" | "railSkills"): void {
+function switchOff(region: "railBots" | "railThreads"): void {
   useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
 }
 
@@ -417,10 +388,9 @@ describe("a reveal leaves the Bots filter as it was", () => {
   });
 
   it.each([false, true])(
-    "for a worker, an archived chat, a bot, a thread, a thread with Threads off and a skill (phone: %s)",
+    "for a worker, an archived chat, a bot, a thread, a thread with Threads off (phone: %s)",
     (mobile) => {
       viewport.mobile = mobile;
-      addSkill();
 
       revealChatInTaskPanel(handleOf(), TAB, "agent-1");
       revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
@@ -428,7 +398,6 @@ describe("a reveal leaves the Bots filter as it was", () => {
       revealChatInTaskPanel(handleOf(), TAB, "thread-1");
       switchOff("railThreads");
       revealChatInTaskPanel(handleOf(), TAB, "thread-1");
-      revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID);
 
       expect(chosenView()).toBe(CHAT_ARCHIVE_VISIBILITY.All);
     },
@@ -520,45 +489,5 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
 
     revealChatInTaskPanel(handleOf(), TAB, "thread-1");
     expect(activePanel()).toBe("threads");
-  });
-});
-
-describe("revealSkillInTaskPanel", () => {
-  beforeEach(() => {
-    addSkill();
-  });
-
-  it("opens the Skills panel on the desktop column", () => {
-    expect(revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID)).toBe(
-      true,
-    );
-
-    expect(activePanel()).toBe("skills");
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
-    ).toBe(SKILL_ARTIFACT_ID);
-  });
-
-  it("returns false and moves nothing on the desktop column while Skills is switched off", () => {
-    switchOff("railSkills");
-
-    expect(revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID)).toBe(
-      false,
-    );
-
-    expect(activePanel()).toBe("artifacts");
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toBeUndefined();
-  });
-
-  it("shows the Skills panel in the phone's drawer", () => {
-    viewport.mobile = true;
-
-    expect(revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID)).toBe(
-      true,
-    );
-
-    expect(activePanel()).toBe("skills");
   });
 });

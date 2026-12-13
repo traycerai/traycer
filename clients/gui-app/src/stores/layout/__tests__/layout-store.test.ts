@@ -519,6 +519,42 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().arrangement.taskTabLayout).toBe("scroll");
     });
 
+    it("loads a version-11 rail that names the removed Skills entry, dropping the panel and the whole stack that names it", async () => {
+      // The stack id names Skills, which this build cannot read, so the join
+      // is not kept: Bots and Artifacts come back standing alone. The Skills
+      // override is a key this build does not read.
+      const botsWithArtifacts = railStackId(["railBots", "railArtifacts"]);
+      const storedRail = DEFAULT_RAIL.flatMap(
+        (entry): ReadonlyArray<{ kind: string; id: string }> =>
+          entry.id === botsWithArtifacts
+            ? [
+                {
+                  kind: "stack",
+                  id: "stack:railBots+railArtifacts+railSkills",
+                },
+                { kind: "panel", id: "railSkills" },
+              ]
+            : [entry],
+      );
+
+      await rehydrateFrom({
+        basePreset: "default",
+        overrides: {
+          railSkills: { shown: "hidden" },
+          railThreads: { shown: "hidden" },
+        },
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
+      });
+
+      const snapshot = getLayoutSnapshot();
+      expect(snapshot.arrangement.rail).toEqual(
+        DEFAULT_RAIL.filter((entry) => entry.id !== botsWithArtifacts),
+      );
+      expect(snapshot.overrides).toEqual({
+        railThreads: { shown: "hidden" },
+      });
+    });
+
     it("takes another window's write through the storage event", async () => {
       writeLayoutRecord({
         basePreset: "detailed",
@@ -610,7 +646,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
         "artifacts",
         "terminals",
         "threads",
-        "skills",
         "browsers",
         "simulators",
         "git-diff",
@@ -657,7 +692,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       "browsers",
       "simulators",
       "threads",
-      "skills",
       "git-diff",
       "pull-requests",
       "file-tree",
@@ -993,7 +1027,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       "artifacts",
       "git-diff",
       "threads",
-      "skills",
       "pull-requests",
     ]);
     expect(railStacks(state.arrangement.rail)).toEqual([
@@ -1448,7 +1481,7 @@ describe("the defaults that changed for a new install only", () => {
     const migrated = migrateLayoutPersistedState(
       {
         basePreset: "default",
-        overrides: { railSkills: { shown: "hidden" } },
+        overrides: { railThreads: { shown: "hidden" } },
         arrangement: { ...DEFAULT_ARRANGEMENT, rail: ARRANGED_V10_RAIL },
       },
       10,
@@ -1459,7 +1492,6 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "panel", id: "railTerminals" },
       { kind: "divider", id: "divider:1" },
       { kind: "panel", id: "railBrowsers" },
@@ -1470,7 +1502,7 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "panel", id: "railSharing" },
       { kind: "panel", id: "railComments" },
     ]);
-    expect(migrated.overrides.railSkills).toEqual({ shown: "hidden" });
+    expect(migrated.overrides.railThreads).toEqual({ shown: "hidden" });
   });
 
   it("drops the Workers panel from an arranged rail that had it alone, keeping the order of the rest", () => {
@@ -1495,7 +1527,6 @@ describe("the defaults that changed for a new install only", () => {
       "bots",
       "artifacts",
       "threads",
-      "skills",
       "comments",
       "terminals",
       "browsers",
@@ -1611,7 +1642,7 @@ describe("the defaults that changed for a new install only", () => {
       ).toEqual(OWN_PANEL_IDS);
       expect(everyRailPanelId(loaded)).not.toContain("chats");
       expect(everyRailPanelId(loaded)).toEqual(
-        expect.arrayContaining(["bots", "threads", "skills"]),
+        expect.arrayContaining(["bots", "threads"]),
       );
       expect(railStacks(loaded)).toEqual(stacks);
     },

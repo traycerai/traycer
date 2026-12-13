@@ -38,11 +38,10 @@ describe("HideableRegionId (checked indirectly, since it is a compile-time type)
 });
 
 describe("what each preset ships", () => {
-  it("shows Bots, Threads and Skills in every preset and round-trips a hidden override", () => {
+  it("shows Bots and Threads in every preset and round-trips a hidden override", () => {
     for (const preset of Object.values(PRESET_VALUES)) {
       expect(preset.railBots).toEqual({ shown: "shown" });
       expect(preset.railThreads).toEqual({ shown: "shown" });
-      expect(preset.railSkills).toEqual({ shown: "shown" });
     }
 
     expect(

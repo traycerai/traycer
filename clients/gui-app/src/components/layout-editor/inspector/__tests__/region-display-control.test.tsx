@@ -229,7 +229,6 @@ describe("Bots cannot be switched off (T3)", () => {
     "railArtifacts",
     "railTerminals",
     "railThreads",
-    "railSkills",
     "railBrowsers",
     "railGitDiff",
     "railFileTree",
