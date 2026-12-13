@@ -540,7 +540,7 @@ function awaitsLandingReturnAdmission(send: PendingSandboxSend | undefined): boo
     send.delivery === null && send.dispatch === null && send.ended !== true &&
     (send.stopRequested !== true || (send.epicConfirmed && Object.hasOwn(send, "landingSource"))) &&
     send.returnRequested?.saveInDrafts === true &&
-    (send.returnRequested.destination != null || (send.epicConfirmed && Object.hasOwn(send, "landingSource")));
+    (send.returnRequested.destination != null || Object.hasOwn(send, "landingSource"));
 }
 
 function PendingMessageReturnDriver(props: {
@@ -2057,7 +2057,8 @@ function claimPendingDispatch(
 /**
  * A marked send's claim: main writes it under a fresh proof, in the owner's
  * reservation. A claim main refused is reported not sent, as legacy reports
- * a claim it could not save; one main may have written is reloaded.
+ * a claim it could not save; one main may have written is reloaded; one that
+ * was never asked (no proof yet) reports nothing.
  */
 function claimMarkedPendingSend(
   send: PendingSandboxSend,

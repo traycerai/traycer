@@ -170,15 +170,17 @@ function captureMarkedPendingDriverProof(
     const stageKey = recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surface);
     const pending = readUndeliveredSendAt(key);
     const storedStage = readUndeliveredSendAt(stageKey);
-    if (pending.value === null || (storedStage.value === null) !== (stage === null) ||
-        pending.revision !== revision || storedStage.revision !== revision ||
+    // Main serves a removed stage as its tombstone; a key it never held cannot be proved gone.
+    const stageGone = storedStage.value === UNDELIVERED_SEND_TOMBSTONE;
+    if (pending.value === null || pending.value === UNDELIVERED_SEND_TOMBSTONE || storedStage.value === null ||
+        stageGone !== (stage === null) || pending.revision !== revision || storedStage.revision !== revision ||
         pendingSandboxSendRecordText(send) !== pending.value) return null;
-    if (stage !== null && storedStage.value !== null) {
+    if (stage !== null) {
       const { retryRequest: _retry, ...stageForStorage } = stage;
       if (!jsonValuesEqual(JSON.parse(storedStage.value), stageForStorage)) return null;
     }
     const raw = pending.value;
-    const stageRaw = storedStage.value ?? UNDELIVERED_SEND_TOMBSTONE;
+    const stageRaw = storedStage.value;
     const selectedStageRaw = JSON.stringify(stage);
     const authority = (): boolean => {
       const now = desktopWriteAdmission();

@@ -311,18 +311,20 @@ function settleMarkedLatch(settle: MarkedLatchSettle, delayMs: number): void {
 /**
  * Main writes a marked send's claim. Whatever it answered, this window then
  * reloads the record: main tells no window about that window's own write.
- * `operationCurrent` has the same contract as the dispatch's.
+ * `operationCurrent` has the same contract as the dispatch's. `unproved`:
+ * nothing was asked of main (no proof, or the kernel did not claim), so no
+ * claim failed.
  */
 export async function claimMarkedPendingDispatch(
   send: PendingSandboxSend,
   input: PendingSandboxSendDispatch["input"],
   delivery: PendingSandboxSendDispatch["delivery"],
   operationCurrent: () => boolean,
-): Promise<"claimed" | "held" | "uncertain"> {
-  if (dispatchesInFlight.has(send.id)) return "held";
+): Promise<"claimed" | "held" | "uncertain" | "unproved"> {
+  if (dispatchesInFlight.has(send.id)) return "unproved";
   const proof = captureMarkedIssueProof(send, operationCurrent);
-  if (proof === null) return "held";
-  let result: "claimed" | "held" | "uncertain" = "held";
+  if (proof === null) return "unproved";
+  let result: "claimed" | "held" | "uncertain" | "unproved" = "unproved";
   try {
     const stage = readStagedSandbox(pendingSendSurfaceKey(send.id));
     const decision = transitionPendingSend(
@@ -352,7 +354,7 @@ export async function claimMarkedPendingDispatch(
   } finally {
     proof.release();
   }
-  if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
+  if (result !== "held" && result !== "unproved") await usePendingSandboxSendStore.persist.rehydrate();
   return result;
 }
 

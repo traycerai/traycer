@@ -555,6 +555,11 @@ export class PendingLandingReturnMain {
       (original) => {
         const prior = original.raw.createdSandbox;
         const priorId = isFieldRecord(prior) && typeof prior.sandboxId === "string" ? prior.sandboxId : null;
+        // A presence names the stage's own created sandbox once the stage
+        // names one; before that, only an unclaimed creating stage takes it.
+        const stageId = original.stage?.createdSandboxId ?? null;
+        if (stageId !== null ? stageId !== request.sandboxId
+          : original.state !== "unclaimed" || original.stage?.phase !== "creating") return null;
         if (request.rowSeen && priorId !== request.sandboxId &&
             !(priorId === null && original.stage?.createdSandboxId === request.sandboxId)) return null;
         const presence = { sandboxId: request.sandboxId, rowSeen: request.rowSeen };

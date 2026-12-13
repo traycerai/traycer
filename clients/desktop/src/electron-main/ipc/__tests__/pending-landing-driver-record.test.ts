@@ -96,6 +96,15 @@ describe("marked pending driver record", () => {
     expect(read({ ...pending, dispatch: { ...dispatch, blocker: "host" } })).toBeNull();
   });
 
+  it("lets a create's presence run ahead of a creating stage only while unclaimed", () => {
+    const creating = { ...stage, phase: "creating", createdHostId: null, createdSandboxId: null,
+      target: { ...stage.target, kind: "existing" } };
+    const ahead = { ...pending, createdSandbox: { sandboxId: "sandbox-1", rowSeen: false } };
+    expect(read(ahead, creating)?.state).toBe("unclaimed");
+    expect(read(ahead, { ...stage, createdSandboxId: "sandbox-2" })).toBeNull();
+    expect(read({ ...ahead, dispatch }, { ...stage, createdSandboxId: "sandbox-2" })).toBeNull();
+  });
+
   it("accepts exactly the claim a refused wake leaves, and nothing wider", () => {
     expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake" } })?.state).toBe("claimed");
     expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake", wakeFailureCode: "credits" } })?.state)

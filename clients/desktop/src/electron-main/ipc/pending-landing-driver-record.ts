@@ -124,7 +124,10 @@ export function pendingLandingDriverRecord(
       stopStage: _stopStage, ...rest } = value;
     const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify({ ...rest, dispatch: null }), id, accountId, clearRevision);
     if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId) ||
-        (isFieldRecord(value.createdSandbox) && value.createdSandbox.sandboxId !== stage.createdSandboxId)) return null;
+        // A create's presence is recorded before the stage names it (legacy's
+        // order), so an unclaimed record may hold it ahead of a creating stage.
+        (isFieldRecord(value.createdSandbox) && value.createdSandbox.sandboxId !== stage.createdSandboxId &&
+         !(dispatch === null && stage.createdSandboxId === null && stage.phase === "creating"))) return null;
     if (dispatch === null) return { raw: value, source: base.landingSource, stage, state: "unclaimed" };
     if (!isFieldRecord(dispatch) || !claimedDispatchShape(dispatch) ||
         (dispatch.status !== "sending" && dispatch.status !== "uncertain") ||

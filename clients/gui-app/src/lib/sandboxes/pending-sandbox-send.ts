@@ -81,6 +81,7 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import {
   desktopUndeliveredSends,
+  desktopPendingLandingReturn,
   captureDesktopStagedLandingRemovalCapability,
   readUndeliveredSendAt,
   requestUndeliveredSendsReload,
@@ -114,7 +115,7 @@ import {
   type DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
-import { currentDesktopClearRevision, saveDurableDeviceEdit } from "@/lib/persist/preference-storage";
+import { currentDesktopClearRevision, desktopWriteAdmission, saveDurableDeviceEdit } from "@/lib/persist/preference-storage";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   landingDraftContentFingerprint,
@@ -744,11 +745,31 @@ export function canCancelMarkedPendingSandboxSend(id: string): boolean {
   const send = sends[id];
   if (!Object.hasOwn(send, "landingSource") || (send.dispatch ?? null) !== null ||
       send.returnRequested !== undefined || pendingDispatchInFlight(id)) return false;
+  // Before confirmation the landing still owns its source: only once main
+  // proves that source gone may a Cancel take the message back.
+  if (!send.epicConfirmed && !markedUnconfirmedSourceAbsent(send)) return false;
   return transitionPendingSend(
     pendingSendState(send, "none"),
     "return",
     markedPendingSendFacts(id, UNKNOWN_PENDING_SEND_FACTS, "served"),
   ).effects.includes("remove");
+}
+
+/** Main's proof that an unconfirmed marked send's landing source is gone, for its served record. */
+function markedUnconfirmedSourceAbsent(send: PendingSandboxSend): boolean {
+  try {
+    const port = desktopPendingLandingReturn();
+    const admission = desktopWriteAdmission();
+    const writeAdmissionId = admission?.writeAdmissionId ?? admission?.admissionId;
+    if (port === null || send.userId === null || send.landingSource === undefined || writeAdmissionId === undefined ||
+        admission?.accountId !== send.userId) return false;
+    const read = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
+    if (read.value === null || read.value !== pendingSandboxSendRecordText(send)) return false;
+    return port.unclaimedSourceAbsent({ kind: "unclaimed-source-absence", pendingId: send.id, accountId: send.userId,
+      clearRevision: send.landingSource.clearRevision, expectedRaw: read.value, writeAdmissionId });
+  } catch {
+    return false;
+  }
 }
 
 /** Ends an undispatched send; a host request already sent remains accountable. */
@@ -899,7 +920,11 @@ async function finishUnissuedLandingSandboxSend(
       return await finishConfirmedMarkedReturn(send, stage, accountId, originalText, originalRevision,
         current, reservationCurrent, settlement, marked);
     if (stage === null) return "held";
-    const destination = stagedSandboxDestination(stage);
+    // The landing unwind keeps the stage's own destination; a marked action
+    // before confirmation (Change shape, Choose another host, a Stop) names its own.
+    const destination = marked !== null && marked.destination !== undefined
+      ? marked.destination
+      : stagedSandboxDestination(stage);
     const requested = { saveInDrafts: true, destination };
     const next: PendingSandboxSend = { ...send, returnRequested: requested };
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
@@ -1062,8 +1087,10 @@ export function holdMarkedPendingStop(id: string): boolean {
     if (proof === null) return false;
     let written: "recorded" | "held" | "uncertain";
     try { written = proof.stop(); } finally { proof.release(); }
-    if (written !== "held") void usePendingSandboxSendStore.persist.rehydrate();
-    return written === "recorded";
+    if (written === "held") return false;
+    // An uncertain answer stands if main kept the intent: the reload shows it.
+    void usePendingSandboxSendStore.persist.rehydrate();
+    return written === "recorded" || usePendingSandboxSendStore.getState().sends[id]?.stopRequested === true;
   } catch {
     return false;
   }
@@ -1085,9 +1112,10 @@ export function returnMarkedPendingSandboxSend(
       return Promise.resolve(false);
     const before = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
     if (before.value === null) return Promise.resolve(false);
-    // Before its task is confirmed, a marked send goes back by the landing's own unissued return.
+    // Before its task is confirmed, a marked send goes back by the landing's
+    // own unissued return, to the destination its action names.
     return returnUnissuedLandingSandboxSend(id, send.epicId, send.userId, before.value, before.revision, current,
-      send.epicConfirmed ? marked : null);
+      send.epicConfirmed ? marked : { ended: null, ...(marked.destination === undefined ? {} : { destination: marked.destination }) });
   } catch {
     return Promise.resolve(false);
   }
@@ -1517,7 +1545,7 @@ function returnBoundMessageOnce(
     if (!desktopUndeliveredSends() || send.request.parentId !== null ||
         send.request.placement !== null || (send.request.browserAnnotations?.length ?? 0) !== 0 ||
         send.returnRequested?.saveInDrafts !== true ||
-        (send.returnRequested.destination == null && !(marked && send.epicConfirmed)) ||
+        (send.returnRequested.destination == null && !marked) ||
         (send.epicConfirmed && !marked) || send.delivery !== null || send.dispatch !== null)
       return marked ? { kind: "none" } as const : returnCapturedChat(id);
     return waitPendingSandboxSendReservation(id).then(async (current) => {

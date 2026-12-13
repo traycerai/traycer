@@ -51,10 +51,12 @@ export function pendingLandingReturnRecord(
       !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
       raw.returnRequested.saveInDrafts !== true ||
       !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings")) return null;
-  // Only a confirmed marked record may go back with no sandbox, or after a Stop.
-  const confirmedMarked = raw.epicConfirmed === true && Object.hasOwn(raw, "landingSource");
+  // Only a marked record may go back with no sandbox (another host); only a
+  // confirmed one after a Stop.
+  const marked = Object.hasOwn(raw, "landingSource");
+  const confirmedMarked = raw.epicConfirmed === true && marked;
   const destination = raw.returnRequested.destination;
-  if (destination === null ? !confirmedMarked
+  if (destination === null ? !marked
     : !isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) return null;
   if ((Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") || Object.hasOwn(raw, "stopStage")) &&
       (!confirmedMarked || raw.stopRequested !== true || typeof raw.stopRequestedAt !== "number" ||
