@@ -5,19 +5,23 @@
  * sub-page stack); its leaves open into the bound target group via
  * `openTileIntoTargetGroup`.
  *
- * Open fills Workers / Terminals / Artifacts (live projection + pinned
- * creation leaves, default-host bound). It fills Files / Diff (two-step
- * workspace → file).
+ * The visual root layout (Conversations, Workspace, Tools) is defined once by
+ * stable item IDs in `OPENER_ROOT_GROUPS`, including both direct leaves
+ * (`open:comm-graph` and `open:deleted-artifacts`).
  */
+import {
+  useAgentsOpenerItems,
+  useBotsOpenerItems,
+  useThreadsOpenerItems,
+} from "@/lib/commands/sources/open/agents-subpage";
 import { useArtifactsOpenerItems } from "@/lib/commands/sources/open/artifacts-subpage";
 import { useBrowserOpenerItems } from "@/lib/commands/sources/open/browser-subpage";
-import { useAgentsOpenerItems } from "@/lib/commands/sources/open/agents-subpage";
+import { commGraphOpenerItem } from "@/lib/commands/sources/open/comm-graph-leaf";
 import { useDiffOpenerItems } from "@/lib/commands/sources/open/diff-subpage";
 import { useFilesOpenerItems } from "@/lib/commands/sources/open/files-subpage";
 import { useSearchOpenerItems } from "@/lib/commands/sources/open/search-subpage";
 import { useSimulatorsOpenerItems } from "@/lib/commands/sources/open/simulators-subpage";
 import { useTerminalsOpenerItems } from "@/lib/commands/sources/open/terminals-subpage";
-import { commGraphOpenerItem } from "@/lib/commands/sources/open/comm-graph-leaf";
 import type {
   CommandContext,
   CommandItem,
@@ -32,21 +36,26 @@ interface OpenerCategory {
   readonly useItems: (ctx: CommandContext) => ReadonlyArray<CommandItem>;
 }
 
-export interface OpenerRootGroupSpec {
+interface OpenerRootGroup {
   readonly id: "conversations" | "workspace" | "tools";
   readonly heading: string;
   readonly itemIds: ReadonlyArray<string>;
 }
 
 /**
- * Visual ordering of the empty-pane opener's categorized two-column root grid,
- * declared once by stable command IDs (including both direct leaves).
+ * Single source of truth for the pane opener's categorized two-column root
+ * layout, ordered left-to-right across each row, then down.
  */
-export const OPENER_ROOT_GROUPS: ReadonlyArray<OpenerRootGroupSpec> = [
+export const OPENER_ROOT_GROUPS: ReadonlyArray<OpenerRootGroup> = [
   {
     id: "conversations",
     heading: "Conversations",
-    itemIds: ["open:category:agents", "open:comm-graph"],
+    itemIds: [
+      "open:category:bots",
+      "open:category:threads",
+      "open:category:agents",
+      "open:comm-graph",
+    ],
   },
   {
     id: "workspace",
@@ -70,73 +79,26 @@ export const OPENER_ROOT_GROUPS: ReadonlyArray<OpenerRootGroupSpec> = [
   },
 ];
 
-const OPENER_ROOT_RANK_BY_ID: ReadonlyMap<string, number> = new Map(
-  OPENER_ROOT_GROUPS.flatMap((group) => group.itemIds).map((id, index) => [
-    id,
-    index,
-  ]),
-);
-
-/**
- * Orders a list of opener root items into the canonical categorized grid
- * sequence (`Conversations`, `Workspace`, `Tools`), preserving the relative
- * order of any synthetic or unrecognized items after them.
- */
-export function orderOpenerRootItems(
-  items: ReadonlyArray<CommandItem>,
-): ReadonlyArray<CommandItem> {
-  return [...items].sort((left, right) => {
-    const leftRank = OPENER_ROOT_RANK_BY_ID.get(left.id);
-    const rightRank = OPENER_ROOT_RANK_BY_ID.get(right.id);
-    if (leftRank !== undefined && rightRank !== undefined) {
-      return leftRank - rightRank;
-    }
-    if (leftRank !== undefined) return -1;
-    if (rightRank !== undefined) return 1;
-    return 0;
-  });
-}
-
 const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
   {
-    // ONE Workers category. `agent`/`agents`/`chat`/`chats` stay as keywords
-    // so users who learned the old vocabulary still land here.
+    id: "bots",
+    title: "Bots",
+    keywords: ["bot", "bots", "chat", "chats", "agent", "agents"],
+    useItems: useBotsOpenerItems,
+  },
+  {
+    id: "threads",
+    title: "Threads",
+    keywords: ["thread", "threads", "chat", "chats"],
+    useItems: useThreadsOpenerItems,
+  },
+  {
+    // Stable id `open:category:agents` / `open:agents` kept for Workers;
+    // `agent`/`agents`/`chat`/`chats` stay as synonyms.
     id: "agents",
     title: "Workers",
     keywords: ["worker", "workers", "agent", "agents", "chat", "chats"],
     useItems: useAgentsOpenerItems,
-  },
-  {
-    id: "terminals",
-    title: "Terminals",
-    keywords: ["terminal", "terminals", "shell"],
-    useItems: useTerminalsOpenerItems,
-  },
-  {
-    id: "browser",
-    title: "Browser",
-    keywords: ["browser", "web", "page"],
-    useItems: useBrowserOpenerItems,
-  },
-  {
-    id: "simulators",
-    title: "Mobile simulators",
-    keywords: [
-      "simulator",
-      "emulator",
-      "mobile",
-      "ios",
-      "android",
-      "phone",
-      "device",
-    ],
-    useItems: useSimulatorsOpenerItems,
-  },
-  {
-    id: "artifacts",
-    title: "Artifacts",
-    keywords: ["artifact", "spec", "ticket", "story", "review"],
-    useItems: useArtifactsOpenerItems,
   },
   {
     id: "files",
@@ -151,10 +113,42 @@ const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
     useItems: useDiffOpenerItems,
   },
   {
+    id: "artifacts",
+    title: "Artifacts",
+    keywords: ["artifact", "spec", "ticket", "story", "review"],
+    useItems: useArtifactsOpenerItems,
+  },
+  {
+    id: "terminals",
+    title: "Terminals",
+    keywords: ["terminal", "terminals", "shell"],
+    useItems: useTerminalsOpenerItems,
+  },
+  {
+    id: "browser",
+    title: "Browser",
+    keywords: ["browser", "web", "page"],
+    useItems: useBrowserOpenerItems,
+  },
+  {
     id: "search",
     title: "Text search",
     keywords: ["search", "text", "grep", "find", "content", "code"],
     useItems: useSearchOpenerItems,
+  },
+  {
+    id: "simulators",
+    title: "Mobile simulators",
+    keywords: [
+      "simulator",
+      "emulator",
+      "mobile",
+      "ios",
+      "android",
+      "phone",
+      "device",
+    ],
+    useItems: useSimulatorsOpenerItems,
   },
 ];
 
@@ -181,16 +175,54 @@ function makeCategoryEntry(category: OpenerCategory): CommandItem {
   };
 }
 
-const CATEGORY_ENTRIES: ReadonlyArray<CommandItem> =
-  OPENER_CATEGORIES.map(makeCategoryEntry);
+const CATEGORY_ENTRY_BY_ID = new Map<string, CommandItem>(
+  OPENER_CATEGORIES.map((category) => {
+    const entry = makeCategoryEntry(category);
+    return [entry.id, entry];
+  }),
+);
+
+/**
+ * Orders root opener items in visual reading order (left-to-right across each
+ * row, then down), placing `open:deleted-artifacts` into its Workspace slot
+ * and preserving any extra items at the end.
+ */
+export function orderOpenerRootItems(
+  items: ReadonlyArray<CommandItem>,
+): ReadonlyArray<CommandItem> {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const placedIds = new Set<string>();
+  const ordered: CommandItem[] = [];
+  for (const group of OPENER_ROOT_GROUPS) {
+    for (const id of group.itemIds) {
+      const item = byId.get(id);
+      if (item === undefined) continue;
+      placedIds.add(id);
+      ordered.push(item);
+    }
+  }
+  for (const item of items) {
+    if (!placedIds.has(item.id)) ordered.push(item);
+  }
+  return ordered;
+}
 
 export const openSource: CommandSource = {
   id: "open",
-  getItems: (ctx) =>
-    ctx.targetGroupId === null
-      ? []
-      : // The communication graph is a LEAF, not a category: there is exactly
-        // one graph per epic, so a sub-page listing one row would be a wasted
-        // step. It also needs no host pick - the tile fans in across hosts.
-        orderOpenerRootItems([...CATEGORY_ENTRIES, commGraphOpenerItem(ctx)]),
+  getItems: (ctx) => {
+    if (ctx.targetGroupId === null) return [];
+    const commGraph = commGraphOpenerItem(ctx);
+    const items: CommandItem[] = [];
+    for (const group of OPENER_ROOT_GROUPS) {
+      for (const id of group.itemIds) {
+        if (id === commGraph.id) {
+          items.push(commGraph);
+          continue;
+        }
+        const entry = CATEGORY_ENTRY_BY_ID.get(id);
+        if (entry !== undefined) items.push(entry);
+      }
+    }
+    return items;
+  },
 };
