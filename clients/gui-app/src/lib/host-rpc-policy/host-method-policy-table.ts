@@ -2875,6 +2875,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // The tab refetches on mount and on its own refresh; a cadence here would
   // wake the host for a log that grows only while an Auto mode turn runs.
   "autoJudge.listRecent": { ...LATEST_SCHEDULING, poll: null },
+  // The host's live "Allow in this chat" passes (Permissions ▸ Allowed). Not
+  // polled here: the tab re-reads on its own only while the host is still
+  // filling the list.
+  "permissionAllows.list": { ...LATEST_SCHEDULING, poll: null },
+  "permissionAllows.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "autoPolicy.get": { ...LATEST_SCHEDULING, poll: null },
   // Last-write-wins on the server, so ordering is the client's job: rapid
   // saves must reach the host in the order the user made them. `fifo` is not
