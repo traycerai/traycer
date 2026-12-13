@@ -559,6 +559,22 @@ export function useChatMessageActions(
         : NO_EDITABLE_MESSAGES,
     [canModifyMessages, messages, profile],
   );
+  // A Delete armed on a message that no longer offers it (another person's
+  // message has loaded below it) is disarmed. While nothing can be changed
+  // the set is empty on purpose, so an armed Delete waits out that window.
+  useEffect(() => {
+    if (!canModifyMessages || confirmingDeleteMessageId === null) return;
+    if (editableMessageIds.has(confirmingDeleteMessageId)) return;
+    dispatchUi({
+      type: "setConfirmingDeleteMessageId",
+      confirmingDeleteMessageId: null,
+    });
+  }, [
+    canModifyMessages,
+    confirmingDeleteMessageId,
+    dispatchUi,
+    editableMessageIds,
+  ]);
 
   /** A pending reply an edit in flight clears once the host takes it. */
   const replyClearOnTakeRef = useRef<ReplyClearOnTake | null>(null);
@@ -1074,7 +1090,9 @@ export function useChatMessageActions(
 
   const deleteMessageSuffix = useCallback(
     (messageId: string) => {
-      if (!canModifyMessages) return;
+      // An older host does not refuse a cut holding another person's message,
+      // so a confirm that outlived the gate sends nothing.
+      if (!editableMessageIds.has(messageId)) return;
       if (chatActions.deleteMessageSuffix(messageId) !== null) {
         dispatchUi({
           type: "setConfirmingDeleteMessageId",
@@ -1082,7 +1100,7 @@ export function useChatMessageActions(
         });
       }
     },
-    [canModifyMessages, chatActions, dispatchUi],
+    [chatActions, dispatchUi, editableMessageIds],
   );
 
   // Open the fork dialog seeded to branch the source chat through

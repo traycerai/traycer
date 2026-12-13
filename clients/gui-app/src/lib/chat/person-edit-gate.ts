@@ -42,9 +42,11 @@ export function ownEditableMessageIds(input: {
 }
 
 /**
- * Whether another person wrote this row. A Slack post's row carries the bot's
- * own sender, so its author is the Slack user's Traycer account, and one with
- * none is someone else's.
+ * Whether another person wrote this row, by the rule the host applies to an
+ * edit or a delete. A Slack post's row carries the bot's own sender, so its
+ * author is the Slack user's Traycer account, and one with none is someone
+ * else's. A row whose sender id is empty (rebuilt without a readable sender)
+ * names nobody, as "system" does.
  */
 function writtenByAnotherPerson(
   message: OpenUserMessage,
@@ -53,6 +55,9 @@ function writtenByAnotherPerson(
   if (message.message.kind === "slack") {
     const authorId = message.message.author.traycerUserId;
     return authorId === null || authorId !== profile?.userId;
+  }
+  if (message.sender.type === "user" && message.sender.userId === "") {
+    return false;
   }
   return otherPersonSenderId(message.sender, profile) !== null;
 }
