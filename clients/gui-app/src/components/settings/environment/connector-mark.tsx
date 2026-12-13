@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -82,10 +82,6 @@ const MARK_SIZES: Readonly<Record<string, string>> = {
   stripe: "size-8",
 };
 
-export type ConnectorMarkSubject =
-  | { readonly kind: "catalogue"; readonly id: string }
-  | { readonly kind: "custom"; readonly url: string | null };
-
 function markUrl(file: string): string {
   const key = `/src/assets/connector-marks/${file}`;
   if (!Object.hasOwn(MARK_URLS, key))
@@ -115,42 +111,24 @@ export function ConnectorMarkImage(props: {
 }
 
 /**
- * A custom server shows its site's icon, as Remote MCP servers did: the
- * favicon of its host without an `mcp.` prefix, or its initial.
+ * A row's mark: the service's own, or the row's initial. A custom server
+ * shows its initial; nothing asks a third party for its host's icon.
  */
-function faviconUrl(url: string | null): string | null {
-  if (url === null) return null;
-  try {
-    const host = new URL(url).hostname.replace(/^mcp\./iu, "");
-    return host
-      ? `https://www.google.com/s2/favicons?sz=32&domain_url=${encodeURIComponent(`https://${host}`)}`
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-/** A row's mark: the service's own, a custom server's site icon, or its initial. */
 export function ConnectorMark(props: {
   readonly name: string;
-  readonly subject: ConnectorMarkSubject;
+  readonly catalogueId: string | null;
 }): ReactNode {
-  const initial = props.name.trim().slice(0, 1).toUpperCase();
-  const id = props.subject.kind === "catalogue" ? props.subject.id : null;
-  let content: ReactNode = initial;
-  if (id !== null && Object.hasOwn(MARKS, id)) {
-    content = (
+  const id = props.catalogueId;
+  const content =
+    id !== null && Object.hasOwn(MARKS, id) ? (
       <ConnectorMarkImage
         id={id}
         className={Object.hasOwn(MARK_SIZES, id) ? MARK_SIZES[id] : "size-6"}
         fallback={null}
       />
+    ) : (
+      props.name.trim().slice(0, 1).toUpperCase()
     );
-  } else if (props.subject.kind === "custom") {
-    const favicon = faviconUrl(props.subject.url);
-    if (favicon !== null)
-      content = <SiteIcon key={favicon} src={favicon} initial={initial} />;
-  }
   return (
     <span
       aria-hidden
@@ -163,24 +141,5 @@ export function ConnectorMark(props: {
     >
       {content}
     </span>
-  );
-}
-
-function SiteIcon(props: {
-  readonly src: string;
-  readonly initial: string;
-}): ReactNode {
-  const [failed, setFailed] = useState(false);
-  if (failed) return props.initial;
-  return (
-    <img
-      alt=""
-      src={props.src}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      draggable={false}
-      className="size-5 object-contain"
-      onError={() => setFailed(true)}
-    />
   );
 }

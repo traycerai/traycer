@@ -4297,7 +4297,7 @@ describe("connector marks", () => {
     }
   });
 
-  it("shows the service marks and a custom server's site icon", async () => {
+  it("shows the service marks and only a custom server's initial", async () => {
     negotiateMethods(ALL_METHODS);
     const custom = declaredServer({
       serverId: "srv-team-tools",
@@ -4350,10 +4350,8 @@ describe("connector marks", () => {
       expectBundledMark(dark);
     }
     await screen.findByText("Team tools", { exact: true });
-    expect(themedMarks(serverRow("Team tools"))).toEqual({
-      light:
-        "https://www.google.com/s2/favicons?sz=32&domain_url=https%3A%2F%2Ftools.example",
-      dark: "https://www.google.com/s2/favicons?sz=32&domain_url=https%3A%2F%2Ftools.example",
-    });
+    const customRow = serverRow("Team tools");
+    expect(customRow.querySelectorAll("img")).toHaveLength(0);
+    expect(within(customRow).getByText("T", { exact: true })).toBeTruthy();
   });
 });

@@ -1302,10 +1302,7 @@ function EnvironmentMcpServers({
                 className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
               >
                 <span className="flex min-w-0 items-center gap-3">
-                  <ConnectorMark
-                    name={entry.name}
-                    subject={{ kind: "catalogue", id: entry.id }}
-                  />
+                  <ConnectorMark name={entry.name} catalogueId={entry.id} />
                   <span>{entry.name}</span>
                 </span>
                 {connected ? <span role="status">Connected</span> : null}
@@ -1424,10 +1421,7 @@ function ServiceOnlyRows(props: {
             className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
           >
             <span className="flex min-w-0 items-center gap-3">
-              <ConnectorMark
-                name={entry.name}
-                subject={{ kind: "catalogue", id: entry.id }}
-              />
+              <ConnectorMark name={entry.name} catalogueId={entry.id} />
               <span>{entry.name}</span>
             </span>
             {connected ? <span role="status">Connected</span> : null}
@@ -1662,7 +1656,7 @@ function McpServerRow(props: {
 }): ReactNode {
   const { server } = props;
   const catalogueId =
-    props.fence?.stamp.catalogueId ?? catalogueEntry(server.url)?.id;
+    props.fence?.stamp.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
   const source = useConfigurationSource();
   const name = useConfigurationName();
   const { remove, setEnabled } = useConfigurationMcpServerMutations();
@@ -1695,14 +1689,7 @@ function McpServerRow(props: {
             setOpen((current) => !current);
           }}
         >
-          <ConnectorMark
-            name={props.displayName}
-            subject={
-              catalogueId === undefined
-                ? { kind: "custom", url: server.url }
-                : { kind: "catalogue", id: catalogueId }
-            }
-          />
+          <ConnectorMark name={props.displayName} catalogueId={catalogueId} />
           <span className="min-w-0">
             <span className="block truncate text-ui-sm font-medium">
               {props.displayName}
