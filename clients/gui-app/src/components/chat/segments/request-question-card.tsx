@@ -19,6 +19,7 @@ import {
   OtherAnswerFrame,
   OtherPickRow,
 } from "@/components/chat/segments/pending-interview/question-page";
+import { focusAnswerOnFramePress } from "@/components/chat/segments/answer-frame-press";
 import {
   RequestAnswerEditor,
   type AnswerMentionRoots,
@@ -701,6 +702,8 @@ function FieldControl(props: {
       <div className="flex flex-col gap-1.5">
         {label}
         <div
+          role="presentation"
+          onMouseDown={focusAnswerOnFramePress}
           className={cn(
             "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
             props.disabled && "bg-input/50 dark:bg-input/80",

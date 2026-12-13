@@ -11,7 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { Editor } from "@tiptap/core";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ChatRequestSettlement,
+  ChatRequestStamp,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -528,6 +531,41 @@ describe("RequestQuestionCard settled", () => {
           .getByRole("button", { name: "Skipped" })
           .querySelector(".lucide-check"),
       ).not.toBeNull();
+    },
+  );
+
+  it.each<[string, ChatRequestSettlement["answers"], string, string]>([
+    [
+      "the answer the agent recorded",
+      [{ fieldId: "currency", value: { optionIds: ["usd"], text: null } }],
+      "true",
+      "Currency US dollars",
+    ],
+    ["no recorded answer", [], "false", "Currency"],
+  ])(
+    "shows %s on a question answered in chat, still labelled as answered in chat",
+    (_label, answers, usdPressed, subject) => {
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(
+              "opened",
+              CURRENCY,
+              settlement({ outcome: "answeredInChat", by: "agent", answers }),
+            )}
+          />,
+        ),
+      );
+      const toggle = screen.getByRole("button", { expanded: false });
+      expect(within(toggle).getByText("Answered in chat")).toBeDefined();
+      expect(toggle.textContent).toContain(subject);
+      fireEvent.click(toggle);
+
+      expect(frozenOptions()[1]).toEqual({
+        name: "US dollars",
+        pressed: usdPressed,
+      });
     },
   );
 

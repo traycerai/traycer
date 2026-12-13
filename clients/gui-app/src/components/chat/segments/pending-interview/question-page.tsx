@@ -16,6 +16,7 @@ import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview
 import { ChatLoadAutofocusContext } from "@/components/chat/chat-load-focus-hold";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { isMobileApp } from "@/lib/mobile-app";
+import { focusAnswerOnFramePress } from "../answer-frame-press";
 import { cn } from "@/lib/utils";
 import type { DraftAnswer } from "./interview-draft";
 import { QUESTION_TRANSITION } from "./use-interview-card";
@@ -246,7 +247,11 @@ export function OtherAnswerFrame(props: {
   children: ReactNode;
 }) {
   return (
-    <div className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
+    <div
+      role="presentation"
+      onMouseDown={focusAnswerOnFramePress}
+      className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40"
+    >
       <OtherIconBadge selected />
       {props.children}
       {props.recommendedTag}
