@@ -1,5 +1,5 @@
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
-import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger } from "@/lib/logger";
 import { captureMarkedPendingDriverProof } from "@/lib/sandboxes/marked-pending-driver-proof";
 import { ownsPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send-ownership";
@@ -226,8 +226,7 @@ export async function runMarkedPendingDispatch(
       try {
         response = await execution.create(issue.current);
       } catch (error: unknown) {
-        if (error instanceof HostRequestAbortedError && !error.mayHaveDispatched)
-          mayHaveLeft = false;
+        if (!mayHaveReachedHost(error)) mayHaveLeft = false;
         appLogger.errorWithFields("[pending-send] marked create did not answer", {
           pendingId: send.id,
           mayHaveDispatched: mayHaveLeft,

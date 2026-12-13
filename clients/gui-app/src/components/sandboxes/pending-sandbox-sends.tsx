@@ -1,4 +1,8 @@
-import { pendingDispatchInFlight, runPendingDispatch } from "@/lib/sandboxes/pending-sandbox-dispatch";
+import {
+  pendingDispatchInFlight,
+  runMarkedPendingDispatch,
+  runPendingDispatch,
+} from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { appLogger } from "@/lib/logger";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
@@ -29,6 +33,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -231,6 +236,7 @@ import {
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import {
+  capturePendingSandboxSendReservation,
   holdPendingSandboxSendOwnership,
   ownsPendingSandboxSend,
   ownsPendingSandboxSendExclusively,
@@ -279,6 +285,7 @@ import {
   type PendingSandboxSendRequest,
   pendingSandboxSendFacts,
   pendingSandboxDispatchCurrent,
+  markedPendingSendFacts,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -461,8 +468,10 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
   );
   if (send?.returnRequested !== undefined)
     return <PendingMessageReturnDriver send={send} />;
-  // The source must be proved absent before this record can drive a create.
-  if (send !== null && Object.hasOwn(send, "landingSource")) return null;
+  // An unclaimed marked record drives nothing yet. A claimed one is driven
+  // only under main's proof at each step.
+  if (send !== null && Object.hasOwn(send, "landingSource") && (send.dispatch ?? null) === null)
+    return null;
   return <ActivePendingSendDriver {...props} />;
 }
 
@@ -1925,6 +1934,15 @@ function PendingDispatchDriver(props: {
   const { send, dispatch } = props;
   const client = useHostClientForHostId(dispatch.input.hostId);
   const policy = usePendingDispatchLifecycle(send, dispatch, client === null);
+  if (Object.hasOwn(send, "landingSource"))
+    return send.request.kind === "chat" ? (
+      <MarkedPendingDispatchDriver
+        send={send}
+        dispatch={dispatch}
+        client={client}
+        environment={policy.environment}
+      />
+    ) : null;
   return send.request.kind === "message" ? (
     <PendingMessageDispatchDriver
       send={send}
@@ -1960,7 +1978,7 @@ function PendingCreateDispatchDriver(props: {
       if (!disposed && granted) {
         return runPendingDispatch(send, dispatch, {
           environment: policy.environment,
-          create: () => createSandboxChat(send, dispatch.input, createChatAsync),
+          create: () => createSandboxChat(send, dispatch.input, createChatAsync, null),
           register: () => registerDispatchHandoff(send, dispatch),
           refuse: () => refusePendingDispatch(send, dispatch),
           finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
@@ -1980,6 +1998,82 @@ function PendingCreateDispatchDriver(props: {
     navigateNestedFocus,
     policy.dispatchAllowed,
     policy.environment,
+    send,
+  ]);
+  return null;
+}
+
+/**
+ * A marked send's claimed create. Main writes its record, so a run starts
+ * only while this window holds main's bytes, and proves them at each step.
+ */
+function MarkedPendingDispatchDriver(props: {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly environment: PendingSendFacts;
+}): ReactNode {
+  const { send, dispatch, client, environment } = props;
+  const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
+  const createChatAsync = createChat.mutateAsync;
+  const navigateNestedFocus = useEpicNestedFocusNavigation();
+  // The committed client for this host and account. A client replaced while a
+  // create waits, or during its attachment upload, must not carry its frame.
+  const liveClient = useRef<HostClient<HostRpcRegistry> | null>(null);
+  useLayoutEffect(() => {
+    liveClient.current = client;
+    return () => {
+      liveClient.current = null;
+    };
+  }, [client]);
+  const scheduled =
+    client !== null &&
+    transitionPendingSend(
+      pendingSendState(send, "none"),
+      "observe",
+      markedPendingSendFacts(
+        send.id,
+        { ...environment, inFlight: pendingDispatchInFlight(send.id) },
+        "served",
+      ),
+    ).effects.includes("dispatch");
+  useEffect(() => {
+    if (!scheduled || client === null) return;
+    const captured = client;
+    let disposed = false;
+    const ownership = holdPendingSandboxSendOwnership(send.id);
+    void ownership.ready.then((granted) => {
+      if (disposed || !granted) return;
+      const reservation = capturePendingSandboxSendReservation(send.id);
+      if (reservation === null) return;
+      const clientCurrent = (): boolean => liveClient.current === captured;
+      return runMarkedPendingDispatch(send, dispatch, {
+        environment,
+        operationCurrent: () => reservation() && clientCurrent(),
+        create: (issueCurrent) =>
+          createSandboxChat(send, dispatch.input, createChatAsync, (executing) =>
+            executing === captured &&
+            clientCurrent() &&
+            captured.getActiveHostId() === dispatch.input.hostId &&
+            issueCurrent(),
+          ),
+        register: () => registerDispatchHandoff(send, dispatch),
+        finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
+      });
+    }).catch(() => {
+      appLogger.errorWithFields("[pending-send] dispatch did not finish", { pendingId: send.id });
+    });
+    return () => {
+      disposed = true;
+      ownership.release();
+    };
+  }, [
+    client,
+    createChatAsync,
+    dispatch,
+    environment,
+    navigateNestedFocus,
+    scheduled,
     send,
   ]);
   return null;
@@ -2435,6 +2529,7 @@ async function createSandboxChat(
   send: PendingSandboxSend,
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
+  issueCurrent: PendingChatMutationInput["issueCurrent"],
 ): Promise<CreateChatResponseV12> {
   const { initialMessage, hostId, epicId, chatId } = input;
   const accountId = send.userId;
@@ -2444,7 +2539,7 @@ async function createSandboxChat(
     initialMessage === undefined ||
     initialMessage === null
   )
-    return createChat({ request: input, issueCurrent: null });
+    return createChat({ request: input, issueCurrent });
   const scope =
     accountId === null ? null : { hostId, epicId, chatId, accountId };
   const { messageId } = initialMessage;
@@ -2464,7 +2559,7 @@ async function createSandboxChat(
   )
     throw new Error("Draft send association was not saved");
 
-  const response = await createChat({ request: input, issueCurrent: null });
+  const response = await createChat({ request: input, issueCurrent });
   // The host has answered. A draft receipt that fails now stays owed to main;
   // it must not read as a failed create, which would offer Retry.
   try {

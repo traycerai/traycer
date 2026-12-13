@@ -280,7 +280,8 @@ export function pendingSandboxSendFacts(
 /**
  * A marked send's record is written only by main. It is current under a main
  * driver proof checked now, or after main recorded its receipt and this
- * window reloaded the delivered bytes.
+ * window reloaded the delivered bytes. `served` only schedules a run: this
+ * window holds main's current bytes, and the run must still prove them.
  */
 export function markedPendingSendFacts(
   id: string,
@@ -290,6 +291,7 @@ export function markedPendingSendFacts(
         readonly state: "unclaimed" | "claimed";
         readonly current: () => boolean;
       }
+    | "served"
     | "recorded",
 ): PendingSendFacts {
   return sendFacts(id, environment, (send, stored) => {
@@ -299,6 +301,15 @@ export function markedPendingSendFacts(
       !Object.hasOwn(send, "landingSource")
     )
       return { current: false, claim: false };
+    if (authority === "served") {
+      const served =
+        JSON.stringify(stored) ===
+        JSON.stringify(pendingSandboxSendStorageRecord(send));
+      return {
+        current: served,
+        claim: served && (send.dispatch ?? null) !== null,
+      };
+    }
     if (authority === "recorded")
       return {
         current:
