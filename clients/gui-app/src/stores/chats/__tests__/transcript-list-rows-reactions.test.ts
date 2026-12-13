@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { courierHidesUnloadedRow } from "@/components/courier/courier-transcript-projection";
 import {
   chatTurnMinimapItems,
   createChatTurnMinimapItemsCache,
@@ -200,5 +202,77 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
 
     expect(refresh.list).toEqual(["H:u-0", "P:1", "P:2", "P:3"]);
     expect(refresh.minimapKeys).toEqual(["u-0", "u-1", "u-2"]);
+  });
+});
+
+describe("a person's reaction that ends a new bot's greeting turn", () => {
+  const GREETING: RowSkeletonEntry = {
+    ...skeletonEntry(botGreetingMessageId("chat-1")),
+    role: "user",
+    sentByAgent: true,
+  };
+
+  /** The greeting, its turn, a reaction ending it, a reply's turn, then a later reaction. */
+  const SKELETON: readonly RowSkeletonEntry[] = [
+    GREETING,
+    skeletonEntry("t-1"),
+    reactionEntry("end-reaction"),
+    skeletonEntry("t-2"),
+    reactionEntry("later-reaction"),
+  ];
+
+  function listOf(invalidated: boolean): readonly TranscriptListRow[] {
+    return transcriptListRows({
+      splitLongTurns: true,
+      window: windowOf({
+        rowCount: SKELETON.length,
+        spans: [],
+        skeleton: SKELETON,
+        skeletonComplete: true,
+        invalidated,
+      }),
+      rendered: [],
+      oldHistory: null,
+    });
+  }
+
+  it.each([
+    ["settled", false],
+    ["refreshing", true],
+  ] as const)(
+    "keeps its placeholder and no other reaction's, in a %s list",
+    (_name, invalidated) => {
+      expect(shape(listOf(invalidated))).toEqual(["P:0", "P:1", "P:2", "P:3"]);
+    },
+  );
+
+  it("stays in the bots view's list until it loads", () => {
+    const shown = transcriptRowsForView(listOf(false), {
+      withheldRowIds: new Set(),
+      hidesUnloadedRow: courierHidesUnloadedRow,
+    });
+
+    expect(shape(shown)).toEqual(["P:0", "P:1", "P:2", "P:3"]);
+  });
+
+  it("is omitted like any other reaction when the index does not open with the greeting", () => {
+    const rows = transcriptListRows({
+      splitLongTurns: true,
+      window: windowOf({
+        rowCount: 3,
+        spans: [],
+        skeleton: [
+          { ...skeletonEntry("u-0"), role: "user" },
+          skeletonEntry("t-1"),
+          reactionEntry("first-reaction"),
+        ],
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      rendered: [],
+      oldHistory: null,
+    });
+
+    expect(shape(rows)).toEqual(["P:0", "P:1"]);
   });
 });
