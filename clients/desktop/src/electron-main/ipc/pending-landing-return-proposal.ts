@@ -15,7 +15,8 @@ export function pendingLandingReturnProposal(
   if (!Number.isFinite(now) || !pendingLandingIntroAdmitted(record.raw.intro, record.accountId) ||
       pendingLandingRunExpectation(record.settings) === null) return null;
   const content = parseJsonValue(record.content);
-  const returnedSandbox = parseJsonValue({
+  // A confirmed marked send can go back with no sandbox: its draft keeps none.
+  const returnedSandbox = record.target === null ? null : parseJsonValue({
     target: record.target, clientRequestId: record.clientRequestId, userId: record.accountId,
   });
   const setup = pendingLandingSetup(record.raw);
@@ -38,7 +39,7 @@ export function pendingLandingReturnProposal(
     workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
     workspaceSeedPending: false,
     closed: true,
-    returnedSandbox,
+    ...(returnedSandbox === null ? {} : { returnedSandbox }),
     ...(origin === undefined ? {} : { sandboxSetupOrigin: origin }),
     ...(stage === undefined ? {} : { sandboxSetupStage: stage }),
     ...(fix === undefined ? {} : { sandboxSetupFixFile: fix }),

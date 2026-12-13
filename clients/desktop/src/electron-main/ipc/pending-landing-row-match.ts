@@ -23,9 +23,11 @@ export function pendingLandingRowMatch(
       saved.runSettingsKey !== undefined || saved.namedHostId !== undefined ||
       saved.accountFollowsDefault === true ||
       !jsonValuesEqual(saved.workspace, { folders: [], folderInfoByPath: {}, primaryPath: null }) ||
-      !jsonValuesEqual(saved.returnedSandbox, {
-        target: source.target, clientRequestId: source.clientRequestId, userId: source.accountId,
-      }) || !pendingLandingMarkerMatch(source.raw, saved.content, saved.deviceOnly, source.accountId)) return null;
+      !(source.target === null
+        ? saved.returnedSandbox === undefined
+        : jsonValuesEqual(saved.returnedSandbox, {
+          target: source.target, clientRequestId: source.clientRequestId, userId: source.accountId,
+        })) || !pendingLandingMarkerMatch(source.raw, saved.content, saved.deviceOnly, source.accountId)) return null;
   const setup = pendingLandingSetup(source.raw);
   if (setup === null || !jsonValuesEqual(saved.sandboxSetupOrigin, setup.sandboxSetupOrigin) ||
       !jsonValuesEqual(saved.sandboxSetupStage, setup.sandboxSetupStage) ||

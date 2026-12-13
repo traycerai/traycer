@@ -15,7 +15,13 @@ import {
   pendingLandingConfirmSourceResultSchema,
   pendingLandingDriverProofResultSchema,
   pendingLandingDriverClaimResultSchema,
+  pendingLandingDriverReceiptResultSchema,
+  pendingLandingDriverOutcomeResultSchema,
+  pendingLandingDriverObservationResultSchema,
+  type PendingLandingDriverObservationResult,
   type PendingLandingDriverClaimResult,
+  type PendingLandingDriverReceiptResult,
+  type PendingLandingDriverOutcomeResult,
   type PendingLandingDriverProofResult,
   type PendingLandingConfirmSourceResult,
   type PendingLandingReturnRequest,
@@ -54,6 +60,18 @@ export interface PendingLandingReturnPort {
   readonly prepareDriver: (request: Extract<PendingLandingReturnSync, { kind: "prepare-driver" }>) => PendingLandingDriverProofResult;
   readonly checkDriver: (pendingId: string, token: string) => boolean;
   readonly claimDriver: (pendingId: string, token: string, claimedRaw: string) => PendingLandingDriverClaimResult;
+  readonly observeDriver: (pendingId: string, token: string, strict: boolean) => PendingLandingDriverObservationResult;
+  readonly presenceDriver: (pendingId: string, token: string, sandboxId: string,
+    rowSeen: boolean) => PendingLandingDriverOutcomeResult;
+  readonly recordDriverReceipt: (pendingId: string, token: string) => PendingLandingDriverReceiptResult;
+  readonly refuseDriver: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
+  readonly markDriverUncertain: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
+  readonly markDriverWakeFailed: (pendingId: string, token: string,
+    failureCode: string | null) => PendingLandingDriverOutcomeResult;
+  readonly retryDriver: (pendingId: string, token: string, requestId: string) => PendingLandingDriverOutcomeResult;
+  readonly returnDriver: (pendingId: string, token: string, reason: "cancel" | "sandbox-ended" | "task-deleted",
+    returnedRaw: string) => PendingLandingDriverOutcomeResult;
+  readonly stopDriver: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
 }
 
 /** Capture the exact main bridge that proved it can remove a staged source. */
@@ -118,6 +136,73 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
     checkDriver(pendingId, token) {
       try { return bridge === current && finish({ kind: "check-driver", pendingId, token }) === "driver-current" && bridge === current; }
       catch { return false; }
+    },
+    recordDriverReceipt(pendingId, token) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverReceiptResultSchema.safeParse(finish({ kind: "record-driver-receipt", pendingId, token }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    refuseDriver(pendingId, token) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(finish({ kind: "refuse-driver", pendingId, token }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    markDriverUncertain(pendingId, token) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(finish({ kind: "uncertain-driver", pendingId, token }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    markDriverWakeFailed(pendingId, token, failureCode) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(
+          finish({ kind: "wake-failed-driver", pendingId, token, failureCode }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    retryDriver(pendingId, token, requestId) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(finish({ kind: "retry-driver", pendingId, token, requestId }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    returnDriver(pendingId, token, reason, returnedRaw) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(
+          finish({ kind: "return-driver", pendingId, token, reason, returnedRaw }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    stopDriver(pendingId, token) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(finish({ kind: "stop-driver", pendingId, token }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    observeDriver(pendingId, token, strict) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverObservationResultSchema.safeParse(
+          finish({ kind: "observe-driver", pendingId, token, ...(strict ? { strict: true as const } : {}) }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    presenceDriver(pendingId, token, sandboxId, rowSeen) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(
+          finish({ kind: "presence-driver", pendingId, token, sandboxId, rowSeen }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
     },
     claimDriver(pendingId, token, claimedRaw) {
       try {

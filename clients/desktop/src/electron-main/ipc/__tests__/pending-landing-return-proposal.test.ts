@@ -66,6 +66,28 @@ describe("pending landing return proposal", () => {
     }
   });
 
+  it("admits a confirmed return only for a marked record with no claim", () => {
+    const content = { type: "doc", content: [
+      { type: "paragraph", content: [{ type: "text", text: "please fix" }] },
+    ] };
+    const parsed: unknown = JSON.parse(source(content, marker, "please fix"));
+    if (!isFieldRecord(parsed)) throw new Error("expected the existing return fixture");
+    const reference = { draftId: "original", windowId: "w1", ownershipEpoch: null, clearRevision: 0 };
+    const confirmed = { ...parsed, epicConfirmed: true, landingSource: reference,
+      observationRequestedAt: 5, retryHandledId: "retry-1" };
+    expect(pendingLandingReturnRecord(JSON.stringify(confirmed), "send-1", "alice")?.landingSource)
+      .toEqual(reference);
+    const { landingSource: _source, ...legacyConfirmed } = confirmed;
+    expect(pendingLandingReturnRecord(JSON.stringify({ ...legacyConfirmed, retryHandledId: undefined }),
+      "send-1", "alice")).toBeNull();
+    expect(pendingLandingReturnRecord(JSON.stringify({ ...confirmed, dispatch: { status: "uncertain" } }),
+      "send-1", "alice")).toBeNull();
+    expect(pendingLandingReturnRecord(JSON.stringify({ ...confirmed, retryHandledId: "" }), "send-1", "alice"))
+      .toBeNull();
+    expect(pendingLandingReturnRecord(JSON.stringify({ ...parsed, landingSource: reference, retryHandledId: "r" }),
+      "send-1", "alice")).toBeNull();
+  });
+
   it("carries marked content, settled file and hash-only image without changing their attributes", () => {
     const content = { type: "doc", content: [
       { type: "paragraph", content: [{ type: "text", text: "please fix" }, image, file] },

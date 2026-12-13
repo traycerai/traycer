@@ -1,4 +1,8 @@
-import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
+  isFieldRecord,
+  type PreferenceFieldRecord,
+  type PreferenceFieldValue,
+} from "@traycer-clients/shared/preference-field-edits";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import { parsePendingLandingSourceRef, type PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
@@ -11,7 +15,8 @@ export interface PendingLandingReturnRecord {
   readonly epicId: string;
   readonly content: unknown;
   readonly settings: unknown;
-  readonly target: StagedSandboxTarget;
+  /** `null`: the draft keeps no sandbox (a confirmed marked send's own choice). */
+  readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
   readonly landingSource?: PendingLandingSourceRef;
   readonly raw: Readonly<Record<string, unknown>>;
@@ -21,13 +26,17 @@ const fields = new Set([
   "id", "userId", "epicId", "request", "content", "text", "settings", "createdAt",
   "epicConfirmed", "delivery", "dispatch", "returnRequested", "createdSandbox",
   "observationRequestedAt", "sandboxSetupFixFile", "sandboxSetupOrigin", "sandboxSetupStage", "intro", "landingSource",
+  "retryHandledId", "stopRequested", "stopRequestedAt", "stopStage",
 ]);
 
 function exactKeys(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
   return Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));
 }
 
-/** Only the recorded, unconfirmed landing return can use this recovery route. */
+/**
+ * Only a recorded landing return can use this recovery route: an unconfirmed
+ * one, or a confirmed marked one whose claim main ended or never made.
+ */
 export function pendingLandingReturnRecord(
   text: string,
   id: string,
@@ -39,13 +48,14 @@ export function pendingLandingReturnRecord(
       Object.keys(raw).some((key) => !fields.has(key)) || raw.id !== id || raw.userId !== accountId ||
       typeof raw.epicId !== "string" || raw.epicId.trim().length === 0 ||
       typeof raw.text !== "string" || typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt) ||
-      raw.epicConfirmed !== false || raw.delivery !== null || raw.dispatch !== null ||
+      raw.delivery !== null || raw.dispatch !== null ||
       !isFieldRecord(raw.request) || !exactKeys(raw.request, ["kind", "parentId", "placement"]) ||
       raw.request.kind !== "chat" || raw.request.parentId !== null || raw.request.placement !== null ||
       !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
-      raw.returnRequested.saveInDrafts !== true || !isFieldRecord(raw.returnRequested.destination) ||
-      !exactKeys(raw.returnRequested.destination, ["target", "clientRequestId"]) ||
-      !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings")) return null;
+      raw.returnRequested.saveInDrafts !== true ||
+      !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings") ||
+      !markedReturnFieldsAdmitted(raw, raw.returnRequested.destination)) return null;
+  const destination = raw.returnRequested.destination;
   const landingSource = Object.hasOwn(raw, "landingSource") ? parsePendingLandingSourceRef(raw.landingSource) : undefined;
   if (landingSource === null || !pendingLandingDisplayMatches(raw.content, raw.text, Object.hasOwn(raw, "intro"))) return null;
   if (Object.hasOwn(raw, "createdSandbox") &&
@@ -54,15 +64,52 @@ export function pendingLandingReturnRecord(
        typeof raw.createdSandbox.rowSeen !== "boolean")) return null;
   if (Object.hasOwn(raw, "observationRequestedAt") &&
       (typeof raw.observationRequestedAt !== "number" || !Number.isFinite(raw.observationRequestedAt))) return null;
-  const destination = raw.returnRequested.destination;
+  const returned = destination === null ? { target: null, clientRequestId: null } : returnDestination(destination);
+  if (returned === null) return null;
+  return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
+    ...returned, ...(landingSource === undefined ? {} : { landingSource }), raw };
+}
+
+/** The sandbox a returned draft keeps, exactly as the GUI reader would read it back. */
+function returnDestination(
+  destination: PreferenceFieldValue,
+): { readonly target: StagedSandboxTarget; readonly clientRequestId: string | null } | null {
+  if (!isFieldRecord(destination)) return null;
   const clientRequestId = destination.clientRequestId;
   if (clientRequestId !== null && (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0))
     return null;
   const target = parseStagedTarget(destination.target);
   if (target === null || !jsonValuesEqual(target, destination.target) ||
       !pendingLandingTargetValid(target) || (target.kind === "existing" && clientRequestId !== null)) return null;
-  return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
-    target, clientRequestId, ...(landingSource === undefined ? {} : { landingSource }), raw };
+  return { target, clientRequestId };
+}
+
+/**
+ * A confirmed record goes back only if marked. Only a marked record may go
+ * back with no sandbox (another host); only a confirmed one after a Stop, or
+ * after main handled its Retry.
+ */
+function markedReturnFieldsAdmitted(raw: PreferenceFieldRecord, destination: PreferenceFieldValue): boolean {
+  const marked = Object.hasOwn(raw, "landingSource");
+  if (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && marked)) return false;
+  // Past the check above, a confirmed record is a marked one.
+  const confirmedMarked = raw.epicConfirmed;
+  if (destination === null) {
+    if (!marked) return false;
+  } else if (!isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) {
+    return false;
+  }
+  if (!stopFieldsAdmitted(raw, confirmedMarked)) return false;
+  return !Object.hasOwn(raw, "retryHandledId") ||
+    (confirmedMarked && typeof raw.retryHandledId === "string" && raw.retryHandledId.trim().length > 0);
+}
+
+/** A Stop's intent: all three fields, on a confirmed marked record only. */
+function stopFieldsAdmitted(raw: PreferenceFieldRecord, confirmedMarked: boolean): boolean {
+  const stopped = Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") ||
+    Object.hasOwn(raw, "stopStage");
+  return !stopped || (confirmedMarked && raw.stopRequested === true && typeof raw.stopRequestedAt === "number" &&
+    Number.isFinite(raw.stopRequestedAt) && isFieldRecord(raw.stopStage));
 }
 
 /** Reject identities and numeric values that the permissive GUI reader can normalize. */
