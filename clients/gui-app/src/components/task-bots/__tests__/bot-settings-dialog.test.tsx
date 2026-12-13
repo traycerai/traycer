@@ -52,10 +52,9 @@ import {
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
- * The bot settings dialog, on a host that supports the old Memory methods and
- * the run-settings methods: a bot has no memory any more, and its model is
- * changed below the composer, so the dialog reads and writes neither. Name,
- * Mascot and Slack are what it holds.
+ * The bot settings dialog, on a host that supports the run-settings methods: a
+ * bot has no memory, and its model is changed below the composer, so the dialog
+ * reads and writes neither. Name, Mascot and Slack are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -93,8 +92,6 @@ const HOST_ID = mockLocalHostEntry.hostId;
 
 const MANIFEST = {
   "epic.getChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
-  "epic.setChatMemory": { major: 1, minor: 0, supportedMajors: [1] },
-  "epic.getChatMemory": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatAppearance": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.updateChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.renameChat": { major: 1, minor: 1, supportedMajors: [1] },
@@ -250,12 +247,6 @@ function mountScenario(scenario: Scenario): Mounted {
     registry: hostRpcRegistry,
     requestId: () => `bot-settings-${String(requested.length)}`,
     handlers: {
-      // A read that never answers: nothing in the dialog may wait on it.
-      "epic.getChatMemory": () => {
-        requested.push("epic.getChatMemory");
-        return new Promise<never>(() => undefined);
-      },
-      "epic.setChatMemory": record("epic.setChatMemory", { updated: true }),
       "epic.getChatRunSettings": () => {
         requested.push("epic.getChatRunSettings");
         return new Promise<never>(() => undefined);
@@ -340,8 +331,7 @@ let viewerBefore: AuthContextMetadata | null = null;
 
 beforeEach(() => {
   closeBotSettings();
-  // The old memory read needs a viewer: with none, it never ran, whether or not
-  // the dialog still asked for it. The bot's owner is the one looking.
+  // The bot's owner is the one looking.
   viewerBefore = useAuthStore.getState().contextMetadata;
   useAuthStore.setState({
     contextMetadata: { userId: OWNER_ID, username: "Owner" },
@@ -359,7 +349,7 @@ afterEach(() => {
   useAuthStore.setState({ contextMetadata: viewerBefore });
 });
 
-describe("a bot's settings dialog, on a host that supports the Memory methods", () => {
+describe("a bot's settings dialog, with no Memory field", () => {
   it("draws no Memory label, box or caption", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
@@ -409,7 +399,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   }
 
-  it("saves an edited name and mascot: the dialog closes once both land, with no memory or run-settings request and no error toast", async () => {
+  it("saves an edited name and mascot: the dialog closes once both land, with no run-settings request and no error toast", async () => {
     const mounted = mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
 
@@ -421,7 +411,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     });
     expect(mounted.renames).toEqual(["Release captain"]);
     // Every request the host saw, opening included: the host supports the
-    // memory and run-settings methods, and none of them was sent.
+    // run-settings methods, and none of them was sent.
     expect([...mounted.requested].sort()).toEqual([
       "epic.renameChat",
       "epic.setChatAppearance",

@@ -1528,7 +1528,7 @@ describe("<QueuedMessagePanel />", () => {
     ).toBeNull();
   });
 
-  it("renders a memory-curation item as a describable, dismissable Memory chip", () => {
+  it("renders a received memory-curation item as plain text with a Dismiss notice button", () => {
     renderPanel({
       queue: queueState([
         queuedItem("queue-user", "User prompt", "pending"),
@@ -1539,25 +1539,26 @@ describe("<QueuedMessagePanel />", () => {
       onReorder: null,
     });
 
-    const memoryRow = screen.getAllByTestId("queued-message-row")[1];
+    const noticeRow = screen.getAllByTestId("queued-message-row")[1];
 
-    expect(within(memoryRow).getByText("Memory over its limit")).not.toBeNull();
+    expect(within(noticeRow).getByText("Memory over its limit")).not.toBeNull();
     expect(
-      within(memoryRow).getByTestId("queued-memory-curation-badge").textContent,
-    ).toBe("Memory");
+      within(noticeRow).queryByTestId("queued-memory-curation-badge"),
+    ).toBeNull();
+    expect(within(noticeRow).queryByText("Memory")).toBeNull();
 
     // Never editable, never hand-steerable.
     expect(
-      within(memoryRow).queryByRole("button", { name: "Edit queued message" }),
+      within(noticeRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
     expect(
-      within(memoryRow).queryByRole("button", {
+      within(noticeRow).queryByRole("button", {
         name: "Steer queued message now",
       }),
     ).toBeNull();
 
     fireEvent.click(
-      within(memoryRow).getByRole("button", { name: "Dismiss memory notice" }),
+      within(noticeRow).getByRole("button", { name: "Dismiss notice" }),
     );
     expect(onCancelSpy).toHaveBeenCalledTimes(1);
     expect(onCancelSpy.mock.calls[0]?.[0]).toMatchObject({
@@ -1601,45 +1602,7 @@ describe("<QueuedMessagePanel />", () => {
     });
   });
 
-  it("keeps the Memory chip off the other host-authored rows, and theirs off its row", () => {
-    renderPanel({
-      queue: queueState([
-        taskCheckinQueuedItem("queue-checkin", "Check-in on 2 tasks"),
-        taskOverdueQueuedItem("queue-overdue", "Task overdue notice"),
-        memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
-      ]),
-      readOnly: false,
-      canAct: true,
-      onReorder: null,
-    });
-
-    const [checkinRow, overdueRow, memoryRow] =
-      screen.getAllByTestId("queued-message-row");
-    expect(screen.getAllByTestId("queued-memory-curation-badge")).toHaveLength(
-      1,
-    );
-    expect(
-      within(memoryRow).getByTestId("queued-memory-curation-badge"),
-    ).not.toBeNull();
-    expect(
-      within(checkinRow).queryByRole("button", {
-        name: "Dismiss memory notice",
-      }),
-    ).toBeNull();
-    expect(
-      within(overdueRow).queryByRole("button", {
-        name: "Dismiss memory notice",
-      }),
-    ).toBeNull();
-    expect(
-      within(memoryRow).queryByTestId("queued-task-checkin-badge"),
-    ).toBeNull();
-    expect(
-      within(memoryRow).queryByTestId("queued-task-overdue-badge"),
-    ).toBeNull();
-  });
-
-  it("labels a steering memory-curation item Steer and closes its dismiss lever", () => {
+  it("labels a steering memory-curation item Steer and closes its Dismiss notice lever", () => {
     renderPanel({
       queue: queueState([
         {
@@ -1664,7 +1627,7 @@ describe("<QueuedMessagePanel />", () => {
   it.each([
     ["read-only mode", { readOnly: true, canAct: true }],
     ["a viewer who cannot act", { readOnly: false, canAct: false }],
-  ])("hides the memory-curation dismiss action in %s", (_name, access) => {
+  ])("hides the memory-curation Dismiss notice action in %s", (_name, access) => {
     renderPanel({
       queue: queueState([
         memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
@@ -1675,7 +1638,7 @@ describe("<QueuedMessagePanel />", () => {
 
     expect(
       within(screen.getByTestId("queued-message-row")).queryByRole("button", {
-        name: "Dismiss memory notice",
+        name: "Dismiss notice",
       }),
     ).toBeNull();
   });
