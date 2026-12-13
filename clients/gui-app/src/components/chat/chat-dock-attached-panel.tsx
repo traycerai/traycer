@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -505,10 +506,14 @@ export function ChatDockAttachedPanelSlot(props: {
    * L-148 removed from the pill strip.
    */
   readonly settled: boolean;
+  /** Called when Escape is pressed inside the panel (and not cancelling a resize drag). */
+  readonly onEscape?: () => void;
   readonly children: ReactNode;
 }): ReactNode {
+  const { onEscape } = props;
   const motionEnabled = useMotionEnabled();
   const present = useIsPresent();
+  const slotRef = useRef<HTMLDivElement | null>(null);
   const storedRatio = useSettingsStore((state) => state.chatDockPanelHeight);
   const setStoredRatio = useSettingsStore(
     (state) => state.setChatDockPanelHeight,
@@ -582,8 +587,10 @@ export function ChatDockAttachedPanelSlot(props: {
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape") {
-      event.preventDefault();
-      endDrag();
+      if (dragStart.current !== null) {
+        event.preventDefault();
+        endDrag();
+      }
       return;
     }
     if (event.key === "ArrowUp") {
@@ -607,6 +614,26 @@ export function ChatDockAttachedPanelSlot(props: {
     }
   };
 
+  useEffect(() => {
+    const slotNode = slotRef.current;
+    if (slotNode === null || !present || onEscape === undefined) {
+      return undefined;
+    }
+    // Listened to on the slot DOM node alone, matching `WorkerListPanel`: a
+    // portalled dialog or menu in `document.body` keeps its own Escape, while
+    // an active resize drag cancels via the handle's own handler.
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (dragStart.current !== null) return;
+      event.preventDefault();
+      onEscape();
+    };
+    slotNode.addEventListener("keydown", onKeyDown);
+    return () => {
+      slotNode.removeEventListener("keydown", onKeyDown);
+    };
+  }, [present, onEscape]);
+
   const sectionName = CHAT_DOCK_SECTION_NAME[props.section];
   // Spelled out rather than keyed by `CHAT_DOCK_PANEL_HEIGHT_PROPERTY`, the
   // same way the class below spells it: a computed key is a style object the
@@ -619,6 +646,7 @@ export function ChatDockAttachedPanelSlot(props: {
   } as CSSProperties;
   return (
     <m.div
+      ref={slotRef}
       id={props.panelId}
       role="region"
       aria-label={sectionName}

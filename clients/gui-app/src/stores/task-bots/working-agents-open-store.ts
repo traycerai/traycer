@@ -1,90 +1,102 @@
-import { create } from "zustand";
+import {
+  selectWorkerListEntry,
+  useChatDockOpenStore,
+  type WorkerList,
+  type WorkerListEntry,
+} from "@/stores/chats/chat-dock-open-store";
 
-/**
- * Which of a bot or thread chat's two worker lists above its message box is
- * open: the workers working or waiting, or the workers that failed.
- */
-export type WorkerList = "working" | "failed";
+export type {
+  WorkerList,
+  WorkerListEntry,
+} from "@/stores/chats/chat-dock-open-store";
 
-/**
- * A chat's open list, and whether it has had something to list since it was
- * opened. The panel opens a bot's chat with its working list asked for
- * before the workers have arrived, which is not yet shown; a list that has
- * shown workers and has none left is closed, wherever and whenever that is
- * seen, so it never opens again by itself with the next worker.
- */
-export interface WorkerListEntry {
-  readonly list: WorkerList;
-  readonly shown: boolean;
+/** The chat's open worker list, or `null` (task-scoped). */
+export function useScopedWorkerListOpen(
+  epicId: string,
+  chatId: string,
+): WorkerList | null {
+  return useChatDockOpenStore(
+    (state) =>
+      selectWorkerListEntry(state.openByChat, chatId, epicId)?.list ?? null,
+  );
 }
 
-interface WorkingAgentsOpenState {
-  readonly openLists: Readonly<Record<string, WorkerListEntry>>;
-}
-
-const useWorkingAgentsOpenStore = create<WorkingAgentsOpenState>()(() => ({
-  openLists: {},
-}));
-
-function entryIn(
-  state: WorkingAgentsOpenState,
+/** The chat's open list and whether it has shown workers, or `null` (task-scoped). */
+export function useScopedWorkerListEntry(
+  epicId: string,
   chatId: string,
 ): WorkerListEntry | null {
-  return Object.hasOwn(state.openLists, chatId)
-    ? state.openLists[chatId]
-    : null;
+  return useChatDockOpenStore((state) =>
+    selectWorkerListEntry(state.openByChat, chatId, epicId),
+  );
 }
 
-function writeEntry(chatId: string, entry: WorkerListEntry | null): void {
-  useWorkingAgentsOpenStore.setState((state) => {
-    const current = entryIn(state, chatId);
-    if (
-      current === entry ||
-      (current !== null &&
-        entry !== null &&
-        current.list === entry.list &&
-        current.shown === entry.shown)
-    ) {
-      return state;
-    }
-    if (entry !== null) {
-      return { openLists: { ...state.openLists, [chatId]: entry } };
-    }
-    const next = { ...state.openLists };
-    delete next[chatId];
-    return { openLists: next };
-  });
+/**
+ * Opens `list` in the chat from its chip, closing whichever dock section or
+ * worker list was open; `null` closes an open worker list without disturbing
+ * a dock section. Task-scoped to `chatDockKey(epicId, chatId)`.
+ */
+export function setScopedWorkerListOpen(
+  epicId: string,
+  chatId: string,
+  list: WorkerList | null,
+): void {
+  useChatDockOpenStore
+    .getState()
+    .setWorkerList(
+      chatId,
+      list === null ? null : { list, shown: true },
+      epicId,
+    );
+}
+
+/** Records that the chat's open list now has workers to show (task-scoped). */
+export function markScopedWorkerListShown(
+  epicId: string,
+  chatId: string,
+): void {
+  const state = useChatDockOpenStore.getState();
+  const entry = selectWorkerListEntry(state.openByChat, chatId, epicId);
+  if (entry === null || entry.shown) return;
+  state.setWorkerList(chatId, { list: entry.list, shown: true }, epicId);
 }
 
 /** The chat's open worker list, or `null`. */
 export function useWorkerListOpen(chatId: string): WorkerList | null {
-  return useWorkingAgentsOpenStore(
-    (state) => entryIn(state, chatId)?.list ?? null,
+  return useChatDockOpenStore(
+    (state) =>
+      selectWorkerListEntry(state.openByChat, chatId, null)?.list ?? null,
   );
 }
 
 /** The chat's open list and whether it has shown workers, or `null`. */
 export function useWorkerListEntry(chatId: string): WorkerListEntry | null {
-  return useWorkingAgentsOpenStore((state) => entryIn(state, chatId));
+  return useChatDockOpenStore((state) =>
+    selectWorkerListEntry(state.openByChat, chatId, null),
+  );
 }
 
 /**
- * Opens `list` in the chat from its chip, closing the other; `null` closes
- * both. A chip stands only while its list has workers, so the list opens
- * shown.
+ * Opens `list` in the chat from its chip, closing whichever dock section or
+ * worker list was open; `null` closes an open worker list without disturbing
+ * a dock section. A chip stands only while its list has workers, so the list
+ * opens shown.
  */
 export function setWorkerListOpen(
   chatId: string,
   list: WorkerList | null,
 ): void {
-  writeEntry(chatId, list === null ? null : { list, shown: true });
+  useChatDockOpenStore
+    .getState()
+    .setWorkerList(chatId, list === null ? null : { list, shown: true }, null);
 }
 
 /** Records that the chat's open list now has workers to show. */
 export function markWorkerListShown(chatId: string): void {
-  const entry = entryIn(useWorkingAgentsOpenStore.getState(), chatId);
+  const state = useChatDockOpenStore.getState();
+  const entry = selectWorkerListEntry(state.openByChat, chatId, null);
   if (entry === null || entry.shown) return;
-  writeEntry(chatId, { list: entry.list, shown: true });
+  state.setWorkerList(chatId, { list: entry.list, shown: true }, null);
 }
 
 /** Whether the chat's working list is the one open. */
@@ -94,13 +106,17 @@ export function useWorkingAgentsOpen(chatId: string): boolean {
 
 /**
  * Asks for the chat's working list before its chat is drawn, as the panel
- * does, or closes it; closing leaves an open failed list as it is.
+ * does, or closes it; closing leaves an open failed list (or dock section) as
+ * it is.
  */
 export function setWorkingAgentsOpen(chatId: string, open: boolean): void {
+  const state = useChatDockOpenStore.getState();
   if (open) {
-    writeEntry(chatId, { list: "working", shown: false });
+    state.setWorkerList(chatId, { list: "working", shown: false }, null);
     return;
   }
-  const entry = entryIn(useWorkingAgentsOpenStore.getState(), chatId);
-  if (entry?.list === "working") writeEntry(chatId, null);
+  const entry = selectWorkerListEntry(state.openByChat, chatId, null);
+  if (entry?.list === "working") {
+    state.setWorkerList(chatId, null, null);
+  }
 }

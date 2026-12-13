@@ -36,8 +36,8 @@ import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
-  setWorkerListOpen,
-  useWorkerListOpen,
+  setScopedWorkerListOpen,
+  useScopedWorkerListOpen,
   type WorkerList,
 } from "@/stores/task-bots/working-agents-open-store";
 
@@ -83,7 +83,7 @@ export function CourierWorkingLine(props: {
   readonly working: boolean;
 }) {
   const { epicId, chatId, workers } = props;
-  const open = useWorkerListOpen(chatId);
+  const open = useScopedWorkerListOpen(epicId, chatId);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const botDoing = useCourierBotDoing();
   const workingChipRef = useRef<HTMLSpanElement | null>(null);
@@ -100,11 +100,11 @@ export function CourierWorkingLine(props: {
     workers.working.length,
   );
   const onOpenWorker = (worker: CourierWorker): void => {
-    setWorkerListOpen(chatId, null);
+    setScopedWorkerListOpen(epicId, chatId, null);
     openTaskChat(epicId, worker.id, mobileTarget);
   };
   const toggle = (list: WorkerList): void => {
-    setWorkerListOpen(chatId, shownList === list ? null : list);
+    setScopedWorkerListOpen(epicId, chatId, shownList === list ? null : list);
   };
   return (
     // `contents`, so the line, the chips and the list lay out in the row
@@ -346,8 +346,8 @@ function WorkerListPanel(props: {
   readonly chip: RefObject<HTMLSpanElement | null>;
   readonly onOpenWorker: (worker: CourierWorker) => void;
 }) {
-  const { chatId, chip: chipRef, list } = props;
-  const { doing } = useEpicAgentActivity(props.epicId);
+  const { epicId, chatId, chip: chipRef, list } = props;
+  const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const listNode = listRef.current;
@@ -358,7 +358,7 @@ function WorkerListPanel(props: {
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setWorkerListOpen(chatId, null);
+      setScopedWorkerListOpen(epicId, chatId, null);
       chip.querySelector("button")?.focus();
     };
     listNode.addEventListener("keydown", onKeyDown);
@@ -367,7 +367,7 @@ function WorkerListPanel(props: {
       listNode.removeEventListener("keydown", onKeyDown);
       chip.removeEventListener("keydown", onKeyDown);
     };
-  }, [chatId, chipRef, list]);
+  }, [epicId, chatId, chipRef, list]);
   return (
     <div
       ref={listRef}

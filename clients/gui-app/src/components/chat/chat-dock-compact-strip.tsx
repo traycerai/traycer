@@ -1,7 +1,13 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import * as m from "motion/react-m";
 import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
@@ -9,7 +15,10 @@ import {
   ChatDockChipArrival,
   ChatDockCompactChip,
 } from "@/components/chat/chat-dock-compact-chip";
-import { CHAT_DOCK_SECTION_NAME } from "@/lib/chat/chat-dock-sections";
+import {
+  CHAT_DOCK_SECTION_NAME,
+  type ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
@@ -253,6 +262,51 @@ function ChatDockCompactPill(props: {
   );
 }
 
+function ChatDockCompactPillItem(props: {
+  readonly chip: ChatDockCompactChipModel;
+  readonly editing: boolean;
+  readonly expanded: boolean;
+  readonly controls: string | null;
+  readonly motionEnabled: boolean;
+  readonly settled: boolean;
+  readonly onToggle: (section: ChatDockSection) => void;
+}): ReactNode {
+  const { chip, expanded, onToggle } = props;
+  const itemRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    const node = itemRef.current;
+    if (node === null || !expanded) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onToggle(chip.section);
+    };
+    node.addEventListener("keydown", onKeyDown);
+    return () => {
+      node.removeEventListener("keydown", onKeyDown);
+    };
+  }, [expanded, onToggle, chip.section]);
+  return (
+    <m.span
+      ref={itemRef}
+      className="pointer-events-auto inline-flex shrink-0 items-center"
+      initial={props.motionEnabled && props.settled ? PILL_HIDDEN : false}
+      animate={PILL_SHOWN}
+      transition={PILL_ENTER_TRANSITION}
+    >
+      <ChatDockCompactPill
+        chip={chip}
+        editing={props.editing}
+        expanded={expanded}
+        controls={props.controls}
+        onToggle={() => {
+          onToggle(chip.section);
+        }}
+      />
+    </m.span>
+  );
+}
+
 /**
  * The compact chips, side by side ABOVE the composer at its left edge (A12,
  * L-97) - the one thing the owner kept from the artifact's compact composer.
@@ -368,25 +422,18 @@ export function ChatDockCompactStrip(props: {
               `flex-wrap` directly above the composer, so a layout animation
               across a wrap boundary would move the input. */}
           {value.chips.map((chip) => (
-            <m.span
+            <ChatDockCompactPillItem
               key={chip.section}
-              className="pointer-events-auto inline-flex shrink-0 items-center"
-              initial={motionEnabled && settled ? PILL_HIDDEN : false}
-              animate={PILL_SHOWN}
-              transition={PILL_ENTER_TRANSITION}
-            >
-              <ChatDockCompactPill
-                chip={chip}
-                editing={editing}
-                expanded={value.openSection === chip.section}
-                controls={
-                  value.openSection === chip.section ? value.panelId : null
-                }
-                onToggle={() => {
-                  value.onToggle(chip.section);
-                }}
-              />
-            </m.span>
+              chip={chip}
+              editing={editing}
+              expanded={value.openSection === chip.section}
+              controls={
+                value.openSection === chip.section ? value.panelId : null
+              }
+              motionEnabled={motionEnabled}
+              settled={settled}
+              onToggle={value.onToggle}
+            />
           ))}
         </ChatDockChipArrival>
         {/* Always mounted, empty while nothing is open: `ml-auto` on an empty
