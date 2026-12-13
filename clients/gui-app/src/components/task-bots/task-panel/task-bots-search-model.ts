@@ -50,10 +50,9 @@ export type TaskSearchSubject =
  * messages and what the bot sent them, or, on a host that cannot search the
  * bot's replies, the person's own messages alone. Their other text (the
  * bot's hidden prose, tool output, other agents' messages) would land on
- * what the bots view does not draw. Every other chat is searched in all of
- * its text.
+ * what the bots view does not draw.
  */
-export type TaskSearchMessageSource = "own-words" | "all-text";
+export type TaskSearchMessageSource = "own-words";
 
 export interface TaskSearchMessageHit {
   readonly match: ChatSearchMessageMatch;
@@ -90,8 +89,7 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
  * unless `showArchived`, threads someone has written in or that branched from
  * a message (by `threadTitles`, the names their rows show), and teammates'
  * bots and threads. A message match is kept whatever its chat's state, as the
- * host answers it: from `ownWords` for a bot or a thread, from `allText` for
- * any other chat, so each chat's messages come from one answer only.
+ * host answers it, from `ownWords`, for a bot or a thread.
  */
 export function taskSearchResults(input: {
   readonly query: string;
@@ -106,8 +104,6 @@ export function taskSearchResults(input: {
   readonly threadTitles: ReadonlyMap<string, string>;
   /** Matches in what the bots view draws: the person's words and the bot's replies. */
   readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
-  /** Matches in all of a chat's text. */
-  readonly allText: ReadonlyArray<ChatSearchMessageMatch>;
 }): TaskSearchResults {
   const subjects = taskSearchSubjects(input);
   const candidates = titleCandidates(input, subjects);
@@ -176,13 +172,11 @@ function isBotOrThread(subject: TaskSearchSubject): boolean {
 }
 
 /**
- * Each chat's message hit, from the one answer its kind is searched in, in
- * the order the host ranked them: the own-words answer's first.
+ * Each bot's and thread's message hit, in the order the host ranked them.
  */
 function messageHitsByChat(
   input: {
     readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
-    readonly allText: ReadonlyArray<ChatSearchMessageMatch>;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
 ): ReadonlyMap<string, TaskSearchMessageHit> {
@@ -191,11 +185,6 @@ function messageHitsByChat(
     const subject = subjects.get(match.chatId);
     if (subject === undefined || !searchedInOwnWords(subject)) continue;
     hits.set(match.chatId, { match, source: "own-words" });
-  }
-  for (const match of input.allText) {
-    const subject = subjects.get(match.chatId);
-    if (subject !== undefined && searchedInOwnWords(subject)) continue;
-    hits.set(match.chatId, { match, source: "all-text" });
   }
   return hits;
 }
