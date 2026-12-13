@@ -751,6 +751,33 @@ function useCourierReplyQuote(
   );
 }
 
+/** What the line under a person's bubble in a bot's conversation draws from. */
+function userMessageCourierLine(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+  shown: {
+    readonly copyText: string;
+    readonly bubble: HTMLElement | null;
+    readonly column: HTMLElement | null;
+  },
+): Omit<UserMessageCourierInput, "place"> {
+  return {
+    messageId: message.id,
+    occurrenceId: message.occurrenceId,
+    at: message.sentAt ?? message.createdAt,
+    // The host has stored no message for it yet: in a bot's conversation it
+    // offers only to copy its text.
+    unstored: isUnstoredLocalSend(message),
+    steered: message.steerBadge?.status === "steered",
+    copyText: shown.copyText,
+    structuredContent: message.structuredContent,
+    onEdit: courierEditAction(actions),
+    author: courierBubbleAuthor(message),
+    bubble: shown.bubble,
+    column: shown.column,
+  };
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -830,21 +857,11 @@ function UserMessageDisplayView({
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
   // The line under the bubble in a bot's conversation, which draws on the
   // bubble's edge or below it.
-  const courierLine: Omit<UserMessageCourierInput, "place"> = {
-    messageId: message.id,
-    occurrenceId: message.occurrenceId ?? null,
-    at: message.sentAt ?? message.createdAt,
-    // The host has stored no message for it yet: in a bot's conversation it
-    // offers only to copy its text.
-    unstored: isUnstoredLocalSend(message),
-    steered: message.steerBadge?.status === "steered",
+  const courierLine = userMessageCourierLine(message, actions, {
     copyText,
-    structuredContent: message.structuredContent,
-    onEdit: courierEditAction(actions),
-    author: courierBubbleAuthor(message),
     bubble,
     column,
-  };
+  });
 
   return (
     <div
@@ -1029,8 +1046,8 @@ interface UserMessageCourierInput {
   /** On the bubble's edge, inside its frame, or below it and its thread. */
   readonly place: "edge" | "below";
   readonly messageId: string;
-  /** This appearance of the message, or `null` when its row carries none. */
-  readonly occurrenceId: string | null;
+  /** This appearance of the message, absent when its row carries none. */
+  readonly occurrenceId: string | undefined;
   readonly at: number;
   /** The host has stored no message for it yet: it offers only copying. */
   readonly unstored: boolean;
@@ -1148,7 +1165,10 @@ function userMessageCourierLineActions(
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
-        appearance: { kind: "person", occurrenceId: props.occurrenceId },
+        appearance: {
+          kind: "person",
+          occurrenceId: props.occurrenceId ?? null,
+        },
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
       details={

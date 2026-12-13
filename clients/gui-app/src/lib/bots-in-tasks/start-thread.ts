@@ -183,6 +183,26 @@ function anchorOccurrenceOf(
 }
 
 /**
+ * What a thread started from `anchor` sends as its `anchorOccurrence`: named
+ * only to a host whose `epic.createChat` reads it (an older one would strip
+ * it), and `null` for a fresh thread.
+ */
+function threadAnchorOccurrence(
+  anchor: BotThreadAnchor | null,
+  createChatVersion: NegotiatedMethodVersion,
+  bot: {
+    readonly taskId: string;
+    readonly botChatId: string;
+    readonly hostId: string;
+  },
+): CreateChatThreadAnchorOccurrence | null {
+  if (anchor === null || !namesAnchorOccurrence(createChatVersion)) {
+    return null;
+  }
+  return anchorOccurrenceOf(anchor, bot.taskId, bot.botChatId, bot.hostId);
+}
+
+/**
  * A message's first line with text in it, without the mark that starts a
  * heading, quote or list item. The marks inside the line stay, for
  * `mentionNamesInText` to take out around the mentions and `@` words they
@@ -343,11 +363,11 @@ export function createBotThread(
     // The host files a thread under its bot either way; naming the bot here
     // keeps a host that reads `parentId` from filing it at the top level.
     parentId: botChatId,
-    // Named only to a host that reads it; an older one would strip it.
-    anchorOccurrence:
-      anchor === null || !namesAnchorOccurrence(createChatVersion)
-        ? null
-        : anchorOccurrenceOf(anchor, taskId, botChatId, hostId),
+    anchorOccurrence: threadAnchorOccurrence(anchor, createChatVersion, {
+      taskId,
+      botChatId,
+      hostId,
+    }),
     thread: {
       botChatId,
       anchorMessageId,
