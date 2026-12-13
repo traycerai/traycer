@@ -5,6 +5,15 @@ import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
@@ -51,6 +60,10 @@ import { useSandboxStaging } from "@/components/composer/use-sandbox-staging";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  draftRuntimeRegistry,
+  type DraftRuntimeSourceDraft,
+} from "@/stores/home/draft-runtime-registry";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
 import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
@@ -339,6 +352,12 @@ vi.mock("@/stores/home/landing-draft-store", () => {
   return {
     useLandingDraftStore,
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
+    // Every draft in this suite is this window's own: none is another
+    // host's replica, so an edit never forks it.
+    landingRowIsForeign: () => false,
+    // No desktop projection bridge is installed: the draft mirror's sign-in
+    // watcher reads this when a case signs the window in.
+    landingDraftsUseDesktopProjection: () => false,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
     // Off desktop no draft holds an account-scoped run selection.
@@ -1000,18 +1019,73 @@ vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
   useRefreshProvidersListOnTurn: () => undefined,
 }));
 
+/** The window's host binding while a case has signed it in. */
+let signedInBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
+
 // `useDraftAuthorityControl` no longer claims anything (the fork rule is a
 // synchronous local re-key, no host RPC) - the Query client here is kept
 // for the other host-RPC hooks `LandingComposer` still uses. Shadows RTL's
-// `render` so each case below keeps reading as a plain render.
+// `render` so each case below keeps reading as a plain render, under the
+// signed-in binding when a case has one.
 function render(ui: ReactElement): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const binding = signedInBinding;
   return renderComponent(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        {binding === null ? (
+          children
+        ) : (
+          <HostRuntimeContext.Provider value={binding}>
+            {children}
+          </HostRuntimeContext.Provider>
+        )}
+      </QueryClientProvider>
     ),
+  });
+}
+
+/**
+ * Signs this window in as `user-a` on a real `AuthService`, with its account
+ * stores bound to that account, as the app is before a person can press Send.
+ * A staged handoff resubmits, and Send Again retries, only under the sign-in
+ * that pressed Send, so a case that reaches either needs it. Undone when the
+ * case finishes.
+ */
+async function signInWindow(): Promise<void> {
+  const previousAuth = useAuthStore.getState();
+  const previousTarget = boundAccountPreferences();
+  const signIn = await createRealSignInBinding();
+  onTestFinished(() => {
+    signedInBinding = null;
+    signIn.dispose();
+    vi.unstubAllGlobals();
+    bindAccountPreferences(previousTarget);
+    useAuthStore.setState(previousAuth, true);
+  });
+  bindAccountPreferences({
+    accountId: "user-a",
+    legacyEmail: "user-a@example.com",
+  });
+  signedInBinding = signIn.binding;
+}
+
+/**
+ * The Start page's first edit creates its draft under the pending id, as the
+ * real store does, and that draft is open: a staged handoff prepares and
+ * resubmits only a draft that is still open.
+ */
+function openPendingDraft(): void {
+  const createDraftWithId = vi.mocked(
+    useLandingDraftStore.getState().createDraftWithId,
+  );
+  createDraftWithId.mockImplementationOnce((id) => id);
+  landingDrafts.drafts = [{ id: "pending-test", closed: false }];
+  onTestFinished(() => {
+    createDraftWithId.mockReset();
+    landingDrafts.drafts = [];
   });
 }
 
@@ -1021,14 +1095,41 @@ function recordUncaughtError(event: ErrorEvent): void {
   uncaughtErrors.push(event.error);
 }
 
+/**
+ * The durable rows a bound draft's runtime reads and writes. The landing draft
+ * store is mocked here, so it never wires the registry: without this source a
+ * bound draft has no runtime and the composer refuses its edits.
+ */
+const boundDraftRows = new Map<string, DraftRuntimeSourceDraft>();
+
+/** Opens a durable, empty row for a draft id a case mounts the composer on. */
+function openBoundDraftRow(draftId: string): void {
+  boundDraftRows.set(draftId, {
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+    selection: null,
+  });
+}
+
 beforeEach(() => {
   uncaughtErrors.length = 0;
   window.addEventListener("error", recordUncaughtError);
   testState.refetchAuthUser.mockResolvedValue({ data: null, isError: false });
+  draftRuntimeRegistry.configure({
+    read: (draftId) => boundDraftRows.get(draftId) ?? null,
+    write: (draftId, content, selection) => {
+      boundDraftRows.set(draftId, { content, selection });
+    },
+    writeSelection: (draftId, selection) => {
+      const row = boundDraftRows.get(draftId);
+      if (row !== undefined) boundDraftRows.set(draftId, { ...row, selection });
+    },
+  });
 });
 
 afterEach(() => {
   cleanup();
+  draftRuntimeRegistry.resetForTesting();
+  boundDraftRows.clear();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   testState.startTask.mockClear();
@@ -1314,6 +1415,7 @@ describe("LandingComposer direct submit gate", () => {
         "Workstation is offline. Start this from another device, or try again once it's back.",
     });
     testState.submit.mockReturnValue(null);
+    openBoundDraftRow("named-draft");
 
     const view = render(landingComposerForDraft("named-draft"));
     const installEditor = testState.installEditor;
@@ -1614,6 +1716,7 @@ describe("LandingComposer direct submit gate", () => {
       sendTaken: false,
     });
 
+    openBoundDraftRow("draft-b");
     const draftB = (
       <LandingComposer
         draftId="draft-b"
@@ -1789,6 +1892,8 @@ describe("LandingComposer direct submit gate", () => {
     // No host at all, or only a resting sandbox: the placement refuses a
     // task, and the stage is the host the send needs.
     it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
+      await signInWindow();
+      openPendingDraft();
       testState.placementAdmits = false;
       testState.submit.mockImplementationOnce(
         (args: LandingComposerSubmitArgs) => {
@@ -1937,10 +2042,8 @@ describe("LandingComposer direct submit gate", () => {
     });
 
     it("re-reads empty named and harness catalogs on Send Again and creates with the captured account", async () => {
-      landingDrafts.drafts = [{ id: "pending-test", closed: false }];
-      onTestFinished(() => {
-        landingDrafts.drafts = [];
-      });
+      await signInWindow();
+      openPendingDraft();
       testState.placementAdmits = false;
       testState.submit.mockImplementationOnce(
         (args: LandingComposerSubmitArgs) => {
@@ -2420,6 +2523,7 @@ describe("LandingComposer direct submit gate", () => {
     await sibling.updateWindowState({
       landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
     });
+    openBoundDraftRow("draft-held");
     const view = render(
       <LandingComposer
         draftId="draft-held"

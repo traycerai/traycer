@@ -12,7 +12,15 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
@@ -33,6 +41,10 @@ import type {
   IntroDraftEnvironment,
   IntroDraftSpec,
 } from "@/components/task-bots/intro-drafts";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
@@ -466,6 +478,15 @@ describe("a held Send whose composer is gone, and one on a staged sandbox", () =
   });
 
   it("sends a staged team sandbox's task under the answered environment's team, the owner read when the hold ends", async () => {
+    // The harness signs user-a in; a staged send is handed to its task only
+    // while this window's account stores are that account's too, as they are
+    // once a person is signed in.
+    const previousTarget = boundAccountPreferences();
+    bindAccountPreferences({
+      accountId: "user-a",
+      legacyEmail: "user-a@example.com",
+    });
+    onTestFinished(() => bindAccountPreferences(previousTarget));
     world.owner = TEAM_OWNER;
     await provisionalNewTask();
     vi.useRealTimers();

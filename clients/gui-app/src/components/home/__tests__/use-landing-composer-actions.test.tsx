@@ -112,10 +112,9 @@ import * as cloudImageRecovery from "@/lib/drafts/cloud-draft-image-recovery";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import { z } from "zod";
 import {
-  startHeldLandingSends,
   startLandingSendDeadline,
-  type HeldLandingSendClient,
   type LandingSendDeadline,
 } from "@/lib/epics/held-landing-sends";
 import {
@@ -5455,7 +5454,7 @@ describe("useLandingComposerActions", () => {
     });
   });
 
-  it("keeps a stamped repair from uploading late bytes after deadline or Clear", async ({ signal }) => {
+  it("keeps a held repair from uploading late bytes after its deadline or a Clear", async ({ signal }) => {
     const session = new DesktopStateTestAuthSession();
     session.set({
       status: "signed-in",
@@ -5475,8 +5474,7 @@ describe("useLandingComposerActions", () => {
     let desktop: LandingSendsTestMain | null = null;
     let stopAccountEdge: (() => void) | null = null;
     let stopAccountWatch: (() => void) | null = null;
-    let stopDriver: (() => void) | null = null;
-    let stopStampWatch: (() => void) | null = null;
+    let stopAttemptWatch: (() => void) | null = null;
     let stopMutationWatch: (() => void) | null = null;
     let deadline: LandingSendDeadline | null = null;
     let unmount: (() => void) | null = null;
@@ -5485,7 +5483,7 @@ describe("useLandingComposerActions", () => {
     let lateBytes = deferred<Uint8Array | undefined>();
     const lookupStarted = deferred<void>();
     const releaseLookup = deferred<void>();
-    const driverSettled = deferred<void>();
+    const attemptSettled = deferred<void>();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -5513,8 +5511,7 @@ describe("useLandingComposerActions", () => {
         stopMutationWatch?.();
         releaseLookup.resolve();
         lateBytes.resolve(undefined);
-        stopDriver?.();
-        stopStampWatch?.();
+        stopAttemptWatch?.();
         stopAccountEdge?.();
         stopAccountWatch?.();
         unmount?.();
@@ -5552,7 +5549,6 @@ describe("useLandingComposerActions", () => {
         throw error;
       });
       const origin = desktop.openWindow("origin");
-      const sibling = desktop.openWindow("deadline-driver");
       installDesktopLandingSends(origin.landingSends);
       setLandingDraftDesktopProjectionBridge(
         createDesktopPerWindowProjectionBridge({
@@ -5572,6 +5568,12 @@ describe("useLandingComposerActions", () => {
         .getState()
         .setDraftContent(draftId, jsonContentForPrompt("keep this draft"), null);
       await untilAborted(flushLandingDraftProjection(), signal);
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected the live draft");
+      stopAttemptWatch = runtime.store.subscribe((state, previous) => {
+        if (previous.isSubmitting && !state.isSubmitting)
+          attemptSettled.resolve();
+      });
 
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const pressedAt = Date.now() - HELD_LANDING_SEND_DEADLINE_MS + 1_000;
@@ -5586,20 +5588,34 @@ describe("useLandingComposerActions", () => {
         repairReadStarted.resolve();
         return lateBytes.promise;
       });
-      landingMocks.request.mockImplementation((method) => {
-        if (method === "drafts.putBlob") return Promise.resolve({ ok: true });
+      landingMocks.request.mockImplementation(async (method, params) => {
+        if (method === "drafts.putBlob") return { ok: true };
+        if (method === "epic.getTaskContexts") {
+          // The Send's own deadline decision looks the task up on its host.
+          const { taskIds } = z
+            .object({ taskIds: z.array(z.string()) })
+            .parse(params);
+          lookedUpEpicIds.push(...taskIds);
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+          return {
+            tasks: Object.fromEntries(
+              taskIds.map((taskId) => [taskId, { status: "confirmed-absent" }]),
+            ),
+          };
+        }
         if (method === "epic.create") {
           epicCreateCalls += 1;
-          return Promise.resolve({
+          return {
             roomInfo: null,
             refusal: {
               kind: "missing-attachment-bytes",
               message: "The image bytes are missing.",
               remedy: "Re-upload the image and try again.",
             },
-          });
+          };
         }
-        return Promise.resolve({});
+        return {};
       });
 
       const rendered = renderHook(
@@ -5619,43 +5635,11 @@ describe("useLandingComposerActions", () => {
         });
       });
       await untilAborted(repairReadStarted.promise, signal);
-      expect(desktop.stamps()[draftId]).toBeDefined();
       const { epicId } = foldedCreateIds();
       const mutationFinished = watchCreateError(epicId);
       expect(epicCreateCalls).toBe(1);
       expect(imageReads).toBeGreaterThan(1);
-
-      installDesktopLandingSends(sibling.landingSends);
-      const stampWatch = sibling.landingSends.onChange((view) => {
-        if (view?.stamps[draftId] === undefined) driverSettled.resolve();
-      });
-      stopStampWatch = () => stampWatch.dispose();
-      const lookup = (async (
-        _method: string,
-        params: { readonly taskIds: readonly string[] },
-      ) => {
-        lookupStarted.resolve();
-        lookedUpEpicIds.push(...params.taskIds);
-        await releaseLookup.promise;
-        return {
-          tasks: Object.fromEntries(
-            params.taskIds.map((taskId) => [
-              taskId,
-              { status: "confirmed-absent" },
-            ]),
-          ),
-        };
-      }) as HostRequester<HostRpcRegistry>["request"];
-      stopDriver = startHeldLandingSends({
-        windowStartedAt: pressedAt,
-        clientFor: (hostId) =>
-          hostId === TEST_HOST_ID
-            ? {
-                request: lookup,
-                requestWithSignal: lookup as HeldLandingSendClient["requestWithSignal"],
-              }
-            : null,
-      });
+      expect(sendDeadline.signal.aborted).toBe(false);
 
       await untilAborted(vi.advanceTimersByTimeAsync(1_000), signal);
       await untilAborted(lookupStarted.promise, signal);
@@ -5666,7 +5650,9 @@ describe("useLandingComposerActions", () => {
         await untilAborted(vi.advanceTimersByTimeAsync(1), signal);
       });
       expect(rendered.result.current.isPending).toBe(false);
-      expect(desktop.stamps()[draftId]).toBeDefined();
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().isSubmitting,
+      ).toBe(true);
       expect(
         landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
       ).toHaveLength(1);
@@ -5686,10 +5672,9 @@ describe("useLandingComposerActions", () => {
       ).toHaveLength(1);
 
       releaseLookup.resolve();
-      await untilAborted(driverSettled.promise, signal);
+      await untilAborted(attemptSettled.promise, signal);
       expect(toast.error).toHaveBeenCalledOnce();
       expect(toast.error).toHaveBeenCalledWith("Couldn't create task.");
-      expect(desktop.stamps()[draftId]).toBeUndefined();
       expect(
         useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId),
       ).toBe(true);
@@ -5710,14 +5695,6 @@ describe("useLandingComposerActions", () => {
         Promise.all([desktop.disk.flush(), clearProjection]),
         signal,
       );
-      installDesktopLandingSends(origin.landingSends);
-      setLandingDraftDesktopProjectionBridge(
-        createDesktopPerWindowProjectionBridge({
-          update: origin.updateWindowState,
-        }),
-      );
-      applyLandingDraftDesktopProjection(origin.firstSnapshot());
-      origin.onSnapshot(applyLandingDraftDesktopProjection);
 
       const clearDeadline = startLandingSendDeadline(Date.now());
       deadline = clearDeadline;
@@ -5737,7 +5714,6 @@ describe("useLandingComposerActions", () => {
         });
       });
       await untilAborted(repairReadStarted.promise, signal);
-      expect(desktop.stamps()[clearDraftId]).toBeDefined();
       const clearCreateCall = landingMocks.request.mock.calls.filter(
         (call) => call[0] === "epic.create",
       ).at(-1);
@@ -5757,7 +5733,6 @@ describe("useLandingComposerActions", () => {
       expect(rendered.result.current.isPending).toBe(false);
       expect(clearDeadline.signal.aborted).toBe(false);
       expect(clearResult.revision).toBeGreaterThan(0);
-      expect(desktop.stamps()[clearDraftId]).toBeUndefined();
       expect(
         landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
       ).toHaveLength(2);

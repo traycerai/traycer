@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -23,6 +23,10 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -72,9 +76,7 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       vi.useFakeTimers();
       vi.setSystemTime(10_000);
 
-      fireEvent.click(
-        screen.getByRole("button", { name: "Submit landing" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       await flushStarted.promise;
 
       await act(async () => {
@@ -301,6 +303,15 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
   });
 
   it("holds a staged send on an uncached source error until the named account is available", async () => {
+    // The harness signs user-a in; a staged send is handed to its task only
+    // while this window's account stores are that account's too, as they are
+    // once a person is signed in.
+    const previousTarget = boundAccountPreferences();
+    bindAccountPreferences({
+      accountId: "user-a",
+      legacyEmail: "user-a@example.com",
+    });
+    onTestFinished(() => bindAccountPreferences(previousTarget));
     updateProvidersQuery({
       providers: undefined,
       status: "error",
