@@ -3,6 +3,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import { deleteLandingDraftRow } from "@/lib/drafts/draft-inventory-actions";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
@@ -96,6 +98,7 @@ function markedDraft(): LandingDraftTab {
 }
 
 function reset(): void {
+  useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   draftRuntimeRegistry.resetForTesting();
   resetLandingDraftRetirementsForTests();
@@ -177,5 +180,40 @@ describe("deleting a draft with work still on its way in", () => {
     expect(useLandingDraftStore.getState().drafts.at(0)?.content).toEqual(
       COMPLETE_FILE,
     );
+  });
+});
+
+describe("deleting a draft whose send waits for a starting sandbox", () => {
+  const SURFACE = "landing:window-test";
+
+  it("is refused while the stage holds its send, and works once the stage lets go", () => {
+    const listed = markedDraft();
+    const staged = useStagedSandboxStore.getState();
+    staged.stage(SURFACE, STAGED_NEW_TARGET);
+    staged.report(SURFACE, { sendTaken: true, ownerId: listed.id });
+    const before = useLandingDraftStore.getState().drafts;
+
+    expect(deleteLandingDraftRow(listed, null, null)).toEqual({
+      deleted: false,
+      busy: true,
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual(before);
+    expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toMatchObject({
+      sendTaken: true,
+      ownerId: listed.id,
+    });
+
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { sendTaken: false, ownerId: null });
+    const outcome = deleteLandingDraftRow(listed, null, null);
+    if (!outcome.deleted || outcome.undo === null) {
+      throw new Error("expected an undoable delete");
+    }
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(outcome.undo(press())).toBe(true);
+    const restored = useLandingDraftStore.getState().drafts.at(0);
+    expect(restored?.content).toEqual(words("first"));
+    expect(restored?.intro).toEqual(MARKER);
   });
 });
