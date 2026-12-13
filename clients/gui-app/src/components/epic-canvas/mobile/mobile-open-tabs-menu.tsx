@@ -15,7 +15,10 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
-import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
+import {
+  BotNameBesideMarks,
+  BotStateMarks,
+} from "@/components/task-bots/task-panel/bot-state-marks";
 import type {
   TaskBotState,
   TaskBotSummary,
@@ -245,19 +248,11 @@ function TaskTabRow(props: {
             className="min-w-0 flex-1 gap-2"
           >
             {label.icon}
-            <span
-              className={cn(
-                "truncate",
-                // Beside a bot's marks the name keeps a readable floor and
-                // gives the rest of the line to them; they fold before it
-                // narrows.
-                props.state?.kind === "bot"
-                  ? "min-w-24 shrink"
-                  : "min-w-0 flex-1",
-              )}
-            >
-              {label.title}
-            </span>
+            {props.state?.kind === "bot" ? (
+              <BotNameBesideMarks title={label.title} className={undefined} />
+            ) : (
+              <span className="min-w-0 flex-1 truncate">{label.title}</span>
+            )}
             <TaskTabState state={props.state} />
           </DropdownMenuRadioItem>
           <Button

@@ -260,3 +260,64 @@ function marksFitFor(width: number, full: number, noTime: number): MarksFit {
   if (width >= noTime) return "no-time";
   return "glyphs";
 }
+
+/** The name's floor beside the marks: 6rem, or the name's own width. */
+const NAME_FLOOR_REM = 6;
+
+/**
+ * A bot's name on the line it shares with its marks, truncating at its end.
+ * It keeps a readable floor, 6rem or its own full width when that is less,
+ * and gives the rest of the line to the marks, which fold before it narrows.
+ * A short name reserves no more than it needs. Where nothing is laid out it
+ * keeps no floor.
+ */
+export function BotNameBesideMarks(props: {
+  readonly title: string;
+  readonly className: string | undefined;
+}): ReactNode {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const floor = useNameFloor(ref, props.title);
+  return (
+    <span
+      ref={ref}
+      data-testid="bot-name-beside-marks"
+      className={cn("min-w-0 shrink truncate", props.className)}
+      style={floor === null ? undefined : { minWidth: floor }}
+    >
+      {props.title}
+    </span>
+  );
+}
+
+/**
+ * The least of 6rem and the full width of `ref`'s text, read again whenever
+ * the element changes size; `null` until it is laid out.
+ */
+function useNameFloor(
+  ref: RefObject<HTMLSpanElement | null>,
+  title: string,
+): number | null {
+  const [floor, setFloor] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const update = (): void => {
+      const natural = element.scrollWidth;
+      if (natural === 0) return;
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const next = Math.min(natural, NAME_FLOOR_REM * rem);
+      setFloor((previous) => (previous === next ? previous : next));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, [ref, title]);
+  return floor;
+}

@@ -12,7 +12,10 @@ import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import type { TaskListBadgeColor } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
-import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
+import {
+  BotNameBesideMarks,
+  BotStateMarks,
+} from "@/components/task-bots/task-panel/bot-state-marks";
 import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
@@ -579,18 +582,18 @@ function CardBotRow(props: {
           appearance={bot.chat.appearance ?? null}
           size="xs"
         />
-        <span
-          className={cn(
-            "flex items-center gap-1.5",
-            // Beside the marks the name keeps a readable floor and gives the
-            // rest of the line to them; they fold before it narrows.
-            props.reason === null ? "min-w-24 shrink" : "min-w-0 flex-1",
-          )}
-        >
-          <span className="min-w-0 truncate text-ui-sm text-foreground">
-            {displayTitle(bot.chat.title, "bot")}
+        {props.reason === null ? (
+          <BotNameBesideMarks
+            title={displayTitle(bot.chat.title, "bot")}
+            className="text-ui-sm text-foreground"
+          />
+        ) : (
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span className="min-w-0 truncate text-ui-sm text-foreground">
+              {displayTitle(bot.chat.title, "bot")}
+            </span>
           </span>
-        </span>
+        )}
         {props.reason !== null ? (
           <span className="flex min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
             <Lock className="size-3 shrink-0" aria-hidden />
