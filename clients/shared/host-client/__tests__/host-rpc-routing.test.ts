@@ -240,6 +240,7 @@ const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.secrets.list",
   "environment.secrets.replaceValue",
   "environment.secrets.rotation",
+  "environment.secrets.setSandboxDefault",
   "environment.secrets.undo",
   "environment.secrets.verify",
   "environment.secrets.versions",
@@ -338,7 +339,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(50);
+    ).toHaveLength(51);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -396,14 +397,14 @@ describe("decideHostRpcDispatch", () => {
       current,
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
-    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 23]);
-    expect(accountWideMethods).toHaveLength(50);
+    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 24]);
+    expect(accountWideMethods).toHaveLength(51);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([6, 46, 15]);
+    ).toEqual([6, 46, 16]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(

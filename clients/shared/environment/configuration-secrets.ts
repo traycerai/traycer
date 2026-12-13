@@ -9,6 +9,7 @@ import {
   environmentSecretsDestroyResponseSchemaV11,
   environmentSecretsListResponseSchemaV12,
   environmentSecretsRotationResponseSchema,
+  environmentSecretsSetSandboxDefaultResponseSchema,
   environmentSecretsUndoResponseSchema,
   environmentSecretsVerifyResponseSchema,
   environmentSecretsVersionsResponseSchemaV11,
@@ -25,6 +26,8 @@ import {
   type EnvironmentSecretsReplaceValueResponse,
   type EnvironmentSecretsRotationRequestV11,
   type EnvironmentSecretsRotationResponse,
+  type EnvironmentSecretsSetSandboxDefaultRequest,
+  type EnvironmentSecretsSetSandboxDefaultResponse,
   type EnvironmentSecretsUndoRequestV11,
   type EnvironmentSecretsUndoResponse,
   type EnvironmentSecretsVerifyRequestV11,
@@ -87,6 +90,9 @@ const authnPatchSchema = lazySchema(() =>
       .nullable(),
   }),
 );
+const authnSecretDefaultPatchSchema = lazySchema(() =>
+  z.object({ secret: z.object({ sandboxesByDefault: z.boolean() }) }),
+);
 const authnStaleSchema = lazySchema(() =>
   z.object({
     code: z.literal("secret_version_stale"),
@@ -117,6 +123,7 @@ function listRowOf(row: AuthnSecretRow): EnvironmentSecretV12 {
   return {
     ...secretOf(row),
     variables: row.variables.map((variable) => variable.name),
+    sandboxesByDefault: row.sandboxesByDefault,
     providerVariables: [...RETIRED_PROVIDER_VARIABLES],
   };
 }
@@ -349,6 +356,28 @@ export async function replaceSecretValue(
     rotationId: patched.rotation.rotationId,
     versionId: patched.rotation.versionId,
   };
+}
+
+/** "Every sandbox gets it" on a saved secret: the setting alone, never a value. */
+export async function setSecretSandboxDefault(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  request: EnvironmentSecretsSetSandboxDefaultRequest,
+): Promise<EnvironmentSecretsSetSandboxDefaultResponse> {
+  const patched = answerAs(
+    await send(
+      cloud,
+      environmentId,
+      "PATCH",
+      id(request.secretId),
+      { sandboxesByDefault: request.sandboxesByDefault },
+      null,
+    ),
+    authnSecretDefaultPatchSchema,
+  );
+  return environmentSecretsSetSandboxDefaultResponseSchema.parse({
+    sandboxesByDefault: patched.secret.sandboxesByDefault,
+  });
 }
 
 export async function readSecretVersions(

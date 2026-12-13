@@ -1172,7 +1172,11 @@ Local pick, so a host that has not moved its settings still reads Personal's. A
 read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
 by you 24 Oct" ("replaced by you" after a replacement, from the current version)
 with **Replace**, **Remove** and **Details**; Details holds **Verify**
-(`environment.secrets.verify` by id), the rotation, **Versions** (Undo, Restore
+(`environment.secrets.verify` by id), the "Every sandbox gets it" switch (the
+add dialog's own, written by `environment.secrets.setSandboxDefault` as authn's
+`PATCH` of `sandboxesByDefault`; shown when the list carries the setting, never
+for a GitHub or model-connection secret, which authn manages itself; MCP
+credentials take the same switch), the rotation, **Versions** (Undo, Restore
 on a revoked secret sent with `regrant`, Destroy behind a confirmation, refusals
 read by `secretChangeRefusalLine`) and the recovery order for a leaked secret,
 open beside the versions: "If this secret leaked", four steps, and "If Traycer

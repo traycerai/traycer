@@ -37,6 +37,7 @@ import {
   readSecretRotation,
   readSecretVersions,
   replaceSecretValue,
+  setSecretSandboxDefault,
   undoSecretVersion,
   verifySecret,
 } from "@traycer-clients/shared/environment/configuration-secrets";
@@ -76,6 +77,7 @@ type EnvironmentCloudWriteMethod =
   | "environment.secrets.replaceValue"
   | "environment.secrets.undo"
   | "environment.secrets.destroy"
+  | "environment.secrets.setSandboxDefault"
   | "environment.secrets.consent";
 
 /** Each answers the protocol's response for that method, so a screen keeps its data contract. */
@@ -174,6 +176,12 @@ const WRITE_CALLS: {
       namedEnvironment(request.environmentId),
       request,
       true,
+    ),
+  "environment.secrets.setSandboxDefault": (cloud, request) =>
+    setSecretSandboxDefault(
+      cloud,
+      namedEnvironment(request.environmentId),
+      request,
     ),
   "environment.secrets.consent": (cloud, request) =>
     consentToSecret(cloud, namedEnvironment(request.environmentId), request),

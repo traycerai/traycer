@@ -47,6 +47,7 @@ vi.mock("@traycer-clients/shared/environment/configuration-secrets", () => {
       "readSecretRotation",
       "readSecretVersions",
       "replaceSecretValue",
+      "setSecretSandboxDefault",
       "undoSecretVersion",
       "verifySecret",
     ].map((name) => [name, fn]),
@@ -77,6 +78,7 @@ const methods: Record<EnvironmentCloudMethod, "read" | "write"> = {
   "environment.secrets.replaceValue": "write",
   "environment.secrets.undo": "write",
   "environment.secrets.destroy": "write",
+  "environment.secrets.setSandboxDefault": "write",
   "environment.secrets.consent": "write",
 };
 const cloud: EnvironmentCloud = {

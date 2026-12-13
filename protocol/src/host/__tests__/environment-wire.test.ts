@@ -109,6 +109,11 @@ const ENVIRONMENT_METHODS_WITH_MINOR_1_1: ReadonlySet<string> = new Set([
   "environment.review",
 ]);
 
+/** Secret methods that opened at `@1.0` already naming the environment. */
+const ENVIRONMENT_SECRET_METHODS_BORN_ADDRESSED: ReadonlySet<string> = new Set([
+  "environment.secrets.setSandboxDefault",
+]);
+
 const JWT_SHAPED_GRANT =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyIiwiaG9zdCI6ImgxIn0.c2lnbmF0dXJl";
 
@@ -2100,11 +2105,44 @@ describe("environment.secrets.* @1.1 requests gain environmentId: null through t
   it("covers every environment.secrets.* method", () => {
     expect(cases.map((c) => c.method).sort()).toEqual(
       [
-        ...ENVIRONMENT_METHOD_NAMES.filter((name) =>
-          name.startsWith("environment.secrets."),
+        ...ENVIRONMENT_METHOD_NAMES.filter(
+          (name) =>
+            name.startsWith("environment.secrets.") &&
+            !ENVIRONMENT_SECRET_METHODS_BORN_ADDRESSED.has(name),
         ),
       ].sort(),
     );
+  });
+
+  it("environment.secrets.setSandboxDefault: the setting alone, for one secret, in the named environment or the host's own", () => {
+    const request = { secretId: "s1", sandboxesByDefault: false };
+    expect(
+      env.environmentSecretsSetSandboxDefaultRequestSchema.parse(request),
+    ).toEqual({ ...request, environmentId: null });
+    expect(
+      env.environmentSecretsSetSandboxDefaultRequestSchema.parse({
+        ...request,
+        environmentId: "env_team_1",
+      }),
+    ).toHaveProperty("environmentId", "env_team_1");
+    for (const bad of [
+      { secretId: "s1" },
+      { secretId: "", sandboxesByDefault: true },
+      { ...request, environmentId: "" },
+      { ...request, sandboxesByDefault: "yes" },
+    ]) {
+      expect(
+        accepts(env.environmentSecretsSetSandboxDefaultRequestSchema, bad),
+      ).toBe(false);
+    }
+    expect(
+      accepts(env.environmentSecretsSetSandboxDefaultResponseSchema, {
+        sandboxesByDefault: true,
+      }),
+    ).toBe(true);
+    expect(
+      accepts(env.environmentSecretsSetSandboxDefaultResponseSchema, {}),
+    ).toBe(false);
   });
 
   it("answers environment.secrets.versions with the removal that follows, null from an @1.0 host", () => {

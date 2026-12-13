@@ -803,6 +803,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.secrets.list": "account-wide",
   "environment.secrets.replaceValue": "account-wide",
   "environment.secrets.rotation": "account-wide",
+  "environment.secrets.setSandboxDefault": "account-wide",
   "environment.secrets.undo": "account-wide",
   "environment.secrets.verify": "account-wide",
   "environment.secrets.versions": "account-wide",

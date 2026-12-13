@@ -118,6 +118,7 @@ export const CURRENT_ACCOUNT_WIDE_METHODS = [
   "environment.configuration.skills.setPolicy",
   "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
+  "environment.secrets.setSandboxDefault",
 ] as const;
 
 export function accountWideManifestFixtures(): {

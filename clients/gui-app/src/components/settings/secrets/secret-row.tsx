@@ -1,14 +1,21 @@
 import { useState, type ReactNode } from "react";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { UseMutationResult } from "@tanstack/react-query";
+import type {
+  HostRpcError,
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   EnvironmentSecretsVerifyResponse,
   EnvironmentSecretRemovalV12,
   EnvironmentSecret,
+  EnvironmentSecretV12,
 } from "@traycer/protocol/host/environment-schemas";
 import { ReplaceSecretValueDialog } from "@/components/settings/secrets/replace-secret-value-dialog";
 import { SecretRotationStatus } from "@/components/settings/secrets/secret-rotation-status";
 import { SecretVersionsList } from "@/components/settings/secrets/secret-versions-list";
+import { SecretSandboxDefault } from "@/components/settings/secrets/secret-sandbox-default";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,6 +47,12 @@ import { useConfigurationSource } from "@/components/settings/environment/config
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
+
+/** Kinds authn manages through their own flows: their default is not editable here. */
+const SANDBOX_DEFAULT_MANAGED_KINDS: ReadonlySet<string> = new Set([
+  "github",
+  "harness",
+]);
 
 const VERIFY_TONE: Readonly<Record<SecretVerifyLine["tone"], string>> = {
   success: "text-success-foreground",
@@ -195,12 +208,21 @@ function SecretRowReplacement(props: {
   );
 }
 
+interface SandboxDefaultControl {
+  readonly pending: boolean;
+  /** The value being written while it is on its way, else null. */
+  readonly pendingValue: boolean | null;
+  readonly error: string | null;
+  readonly onChange: (next: boolean) => void;
+}
+
 /**
- * What a secret's Details holds besides its status: Verify, the current
- * rotation, the versions with Undo and Destroy, and the recovery order.
+ * What a secret's Details holds besides its status: Every sandbox gets it,
+ * Verify, the current rotation, the versions with Undo and Destroy, and the recovery order.
  */
 function SecretDetailsControls(props: {
-  readonly secret: EnvironmentSecret;
+  readonly secret: EnvironmentSecret &
+    Pick<EnvironmentSecretV12, "sandboxesByDefault">;
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string | null;
   readonly onChanged: () => void;
@@ -208,12 +230,25 @@ function SecretDetailsControls(props: {
   readonly verifying: boolean;
   readonly verifyLine: SecretVerifyLine | null;
   readonly onVerify: () => void;
+  readonly sandboxDefault: SandboxDefaultControl;
 }): ReactNode {
+  const { sandboxesByDefault } = props.secret;
   return (
     <div
       className="flex flex-col gap-3 py-3"
       data-testid="secret-details-controls"
     >
+      {sandboxesByDefault === undefined ||
+      props.revoked ||
+      SANDBOX_DEFAULT_MANAGED_KINDS.has(props.secret.kind) ? null : (
+        <SecretSandboxDefault
+          secretId={props.secret.secretId}
+          on={props.sandboxDefault.pendingValue ?? sandboxesByDefault}
+          pending={props.sandboxDefault.pending}
+          error={props.sandboxDefault.error}
+          onChange={props.sandboxDefault.onChange}
+        />
+      )}
       {props.revoked ? null : (
         <div className="flex flex-col items-start gap-1">
           <Button
@@ -257,6 +292,26 @@ function SecretDetailsControls(props: {
   );
 }
 
+function sandboxDefaultOf(
+  mutation: UseMutationResult<
+    ResponseOfMethod<HostRpcRegistry, "environment.secrets.setSandboxDefault">,
+    HostRpcError,
+    RequestOfMethod<HostRpcRegistry, "environment.secrets.setSandboxDefault">
+  >,
+  secretId: string,
+  environmentId: string | null,
+): SandboxDefaultControl {
+  return {
+    pending: mutation.isPending,
+    pendingValue: mutation.isPending
+      ? mutation.variables.sandboxesByDefault
+      : null,
+    error: mutation.error?.message ?? null,
+    onChange: (next) =>
+      mutation.mutate({ secretId, sandboxesByDefault: next, environmentId }),
+  };
+}
+
 /**
  * One secret on Settings ▸ Personal ▸ Secrets: "STRIPE_KEY · Set · sent to
  * api.stripe.com · added by you 24 Oct" with Replace, Remove and Details.
@@ -287,7 +342,8 @@ function secretRowVersions(answer: SecretVersionsAnswer | undefined): {
 }
 
 export function SecretRow(props: {
-  readonly secret: EnvironmentSecret;
+  readonly secret: EnvironmentSecret &
+    Pick<EnvironmentSecretV12, "sandboxesByDefault">;
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string | null;
   readonly hostName: (hostId: string) => string;
@@ -379,6 +435,11 @@ export function SecretRow(props: {
                       environmentId: actions.environmentId,
                     })
                   }
+                  sandboxDefault={sandboxDefaultOf(
+                    actions.setSandboxDefault,
+                    secret.secretId,
+                    actions.environmentId,
+                  )}
                 />
               }
             />
