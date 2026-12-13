@@ -12,6 +12,7 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import {
   __getOpenEpicRegistryForTests,
@@ -183,6 +184,9 @@ const router: KeybindingRouter = {
   canGoForward: () => false,
 };
 
+const fixtureRemoteFetcher: RemoteHostFetcher = () =>
+  Promise.resolve({ kind: "hosts", entries: [] });
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
@@ -191,7 +195,12 @@ function Pane() {
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );
-  if (canvas?.root.kind !== "pane") return null;
+  if (
+    canvas === undefined ||
+    canvas.root === null ||
+    canvas.root.kind !== "pane"
+  )
+    return null;
   const pane = canvas.root;
   const tabs = pane.tabInstanceIds.flatMap((instanceId) => {
     const tile = canvas.tilesByInstanceId[instanceId];
@@ -249,7 +258,7 @@ createRoot(container).render(
           messengerFactory={fixtureMessengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={fixtureRemoteFetcher}
           fallback={<div data-testid="fixture-runtime-fallback" />}
         >
           <TooltipProvider>

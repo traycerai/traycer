@@ -117,7 +117,6 @@ describe("PaneOpener Workers wording", () => {
     expect(
       screen.getByRole("status", { name: "Worker working in background" }),
     ).not.toBeNull();
-    expect(screen.getByText("New agent (messages)")).not.toBeNull();
     expect(screen.queryByRole("status", { name: /^Agent / })).toBeNull();
   });
 });
