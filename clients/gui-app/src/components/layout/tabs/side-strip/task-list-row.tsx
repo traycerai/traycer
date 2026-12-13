@@ -1,8 +1,10 @@
 import {
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentPropsWithRef,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -118,8 +120,12 @@ export function TaskListRow(props: {
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
   const card = useRowCard();
+  // The least width the marks hold, which the cell around them keeps;
+  // `null` while no label shows, when the marks keep their own width.
+  const [marksMin, setMarksMin] = useState<number | null>(null);
   const markNode = props.withFailed((failed) => (
     <RowState
+      onMarksMin={setMarksMin}
       contentId={contentId}
       selected={props.selected}
       agents={props.agents}
@@ -162,6 +168,7 @@ export function TaskListRow(props: {
               className={box.title}
             />
             <RowTrailing
+              marksMin={marksMin}
               leaderBadge={props.leaderBadge}
               // In the drawer the close is in the card.
               close={inDrawer ? null : props.close}
@@ -169,6 +176,7 @@ export function TaskListRow(props: {
                 inDrawer ? (
                   <CardOpener
                     selected={props.selected}
+                    marksMin={marksMin}
                     open={card.open}
                     describedBy={contentId}
                     onOpen={card.openFromOpener}
@@ -220,12 +228,13 @@ function RowTitle(props: {
   readonly className: string;
 }): ReactNode {
   const ref = useRef<HTMLSpanElement | null>(null);
-  // The name keeps a readable floor beside the marks, which fold before it
-  // narrows past it; a rename input keeps none.
+  // The name keeps a readable floor beside the marks, which fold to their
+  // glyphs before it gives any of it up; a rename input keeps none.
   const floor = useNameFloor(
     ref,
     typeof props.title === "string" ? props.title : "",
   );
+  const kept = floor !== null && typeof props.title === "string";
   return (
     <>
       {props.row.kind === "factory" ? (
@@ -234,11 +243,7 @@ function RowTitle(props: {
       <span
         ref={ref}
         data-testid="task-list-row-name"
-        style={
-          floor === null || typeof props.title !== "string"
-            ? undefined
-            : { minWidth: floor }
-        }
+        style={kept ? nameFloorStyle(floor) : undefined}
         className={cn(
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
@@ -255,6 +260,18 @@ function RowTitle(props: {
       </span>
     </>
   );
+}
+
+/**
+ * The name's floor as its flex basis, which it gives up only after the marks
+ * beside it have shrunk to their least width: its share of any shrinking is
+ * a thousandth of theirs, so while they can still fold, they fold. Where the
+ * line holds neither the floor nor the marks' least width (the selected row
+ * of a 192px list, with the meter and both labels), the name narrows rather
+ * than the meter being cut.
+ */
+function nameFloorStyle(floor: number): CSSProperties {
+  return { flexBasis: floor, flexShrink: 0.001 };
 }
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
@@ -310,30 +327,37 @@ function useRowCard(): {
  * focused, or the leader badge in its place.
  */
 function RowTrailing(props: {
+  /** The marks' least width, or `null` for a mark that keeps its own. */
+  readonly marksMin: number | null;
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
   readonly mark: ReactNode;
 }): ReactNode {
   if (props.leaderBadge !== null) return props.leaderBadge;
-  const { close, mark } = props;
+  const { close, mark, marksMin } = props;
   if (close === null) return mark;
   return (
     <span
       className={cn(
-        // The marks' column may narrow, so their labels fold.
-        "grid min-w-0 grid-cols-[minmax(0,auto)] items-center justify-items-end",
+        "grid grid-cols-[minmax(0,auto)] items-center justify-items-stretch",
+        // Marks with a label narrow down to their least width, so the labels
+        // fold; any other mark keeps its own width.
+        marksMin === null ? "shrink-0" : "min-w-0",
         SIDE_TAB_TRAILING_CLASS,
       )}
+      style={marksMin === null ? undefined : { minWidth: marksMin }}
     >
       <span
         className={cn(
-          "col-start-1 row-start-1 flex min-w-0 items-center",
+          "col-start-1 row-start-1 flex min-w-0 items-center justify-end",
           YIELD_TO_CLOSE_CLASS,
         )}
       >
         {mark}
       </span>
-      <span className={cn("col-start-1 row-start-1 flex", REVEAL_CLASS)}>
+      <span
+        className={cn("col-start-1 row-start-1 flex justify-end", REVEAL_CLASS)}
+      >
         <Button
           type="button"
           size="icon-sm"
@@ -423,6 +447,8 @@ const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
  */
 function CardOpener(props: {
   readonly selected: boolean;
+  /** The marks' least width, or `null` for a mark that keeps its own. */
+  readonly marksMin: number | null;
   readonly open: boolean;
   /** The id of what it holds: the row's marks or the selected row's words. */
   readonly describedBy: string;
@@ -438,11 +464,20 @@ function CardOpener(props: {
       data-testid="task-list-row-card-opener"
       className={cn(
         "flex h-8.5 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        props.marksMin === null ? "shrink-0" : "min-w-0",
         // The selected row's opener holds its state words, and every other
         // row's the mark alone; each is at least 34px wide so a finger can
         // take it, words or none.
         props.selected ? "min-w-8.5 px-1" : "min-w-8.5 pr-2 pl-1",
       )}
+      // Its padding beside the marks' least width, and never under 34px.
+      style={
+        props.marksMin === null
+          ? undefined
+          : {
+              minWidth: `max(2.125rem, calc(${String(props.marksMin)}px + ${props.selected ? "0.5rem" : "0.75rem"}))`,
+            }
+      }
       onPointerDown={(event) => {
         event.stopPropagation();
       }}
@@ -571,6 +606,8 @@ function needsYouWords(count: number | null, selected: boolean): string | null {
  * the selected row says its idle words in place of the time.
  */
 function RowState(props: {
+  /** Told the marks' least width, or `null` while no label shows. */
+  readonly onMarksMin: (width: number | null) => void;
   /** The id the drawer's card opener is described by. */
   readonly contentId: string;
   readonly selected: boolean;
@@ -585,6 +622,7 @@ function RowState(props: {
   if (hasLiveAgents(props.agents) || needsYou !== null || props.failed) {
     return (
       <TaskRowMarks
+        onMarksMin={props.onMarksMin}
         id={props.contentId}
         agents={props.agents}
         needsYou={needsYou}
@@ -620,6 +658,7 @@ function RowState(props: {
  * background").
  */
 function TaskRowMarks(props: {
+  readonly onMarksMin: (width: number | null) => void;
   readonly id: string;
   readonly agents: SideTabLiveAgents;
   readonly needsYou: string | null;
@@ -646,6 +685,14 @@ function TaskRowMarks(props: {
     meter ? leadRef : null,
   );
   const glyphs = fit === "glyphs";
+  const least = labels ? minWidth : null;
+  const { onMarksMin } = props;
+  useLayoutEffect(() => {
+    onMarksMin(least);
+    return () => {
+      onMarksMin(null);
+    };
+  }, [least, onMarksMin]);
   return (
     <span
       ref={boxRef}
