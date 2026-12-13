@@ -346,9 +346,9 @@ export class PendingLandingReturnMain {
       if (evidence?.kind !== "driver" || evidence.state !== "unclaimed" || evidence.unissued ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
       const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
-        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision, false);
       const candidate = pendingLandingDriverRecord(request.claimedRaw, evidence.stageRaw,
-        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision, false);
       // The first boundary is the renderer's, so main bounds it: never ahead
       // of main's clock, never behind a boundary the record already holds.
       const boundary = candidate?.raw.observationRequestedAt;
@@ -522,7 +522,7 @@ export class PendingLandingReturnMain {
   private writeClaimedDriver(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string,
     next: (original: PendingLandingDriverRecord, evidence: DriverEvidence) =>
       { readonly stageRaw: string | null; readonly pendingRaw: string } | null): "recorded" | "held" | "uncertain" {
-    return this.writeDriver(document, frame, windowId, pendingId, token, CLAIMED_ONLY, next);
+    return this.writeDriver(document, frame, windowId, pendingId, token, CLAIMED_ONLY, next, false);
   }
 
   /**
@@ -539,7 +539,7 @@ export class PendingLandingReturnMain {
       if (prior !== undefined && (typeof prior !== "number" || at <= prior)) return null;
       planned.raw = JSON.stringify({ ...original.raw, observationRequestedAt: at });
       return { stageRaw: null, pendingRaw: planned.raw };
-    });
+    }, false);
     if (result !== "recorded") return result;
     return planned.raw === null ? "uncertain" : { kind: "observed", raw: planned.raw };
   }
@@ -565,7 +565,7 @@ export class PendingLandingReturnMain {
         const presence = { sandboxId: request.sandboxId, rowSeen: request.rowSeen };
         if (isFieldRecord(prior) && jsonValuesEqual(prior, presence)) return null;
         return { stageRaw: null, pendingRaw: JSON.stringify({ ...original.raw, createdSandbox: presence }) };
-      });
+      }, false);
   }
 
   /**
@@ -588,7 +588,7 @@ export class PendingLandingReturnMain {
           pendingRaw: JSON.stringify({ ...original.raw, stopRequested: true, stopRequestedAt: at,
             observationRequestedAt: at, stopStage: stage }),
         };
-      });
+      }, false);
   }
 
   /**
@@ -628,7 +628,7 @@ export class PendingLandingReturnMain {
     accept: (evidence: DriverEvidence) => boolean,
     next: (original: PendingLandingDriverRecord, evidence: DriverEvidence) =>
       { readonly stageRaw: string | null; readonly pendingRaw: string } | null,
-    stageless = false): "recorded" | "held" | "uncertain" {
+    stageless: boolean): "recorded" | "held" | "uncertain" {
     let attempted = false;
     try {
       const evidence = this.slots.read(document, frame, pendingId, token);
@@ -704,7 +704,7 @@ export class PendingLandingReturnMain {
         !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
         pendingLandingRunExpectation(record.raw.settings) === null) return null;
     const future = pendingLandingDriverRecord(JSON.stringify({ ...record.raw, epicConfirmed: true }),
-      request.expectedStageRaw, request.pendingId, admission.accountId, admission.clearRevision);
+      request.expectedStageRaw, request.pendingId, admission.accountId, admission.clearRevision, false);
     if (future?.state !== "unclaimed") return null;
     const images = pendingLandingSourceMatch(record.raw, admission.accountId, expected, request.command);
     if (images === null) return null;

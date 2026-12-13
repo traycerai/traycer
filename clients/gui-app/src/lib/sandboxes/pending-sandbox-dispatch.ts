@@ -6,7 +6,11 @@ import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { readUndeliveredSendAt } from "@/lib/persist/undelivered-sends-port";
-import { captureMarkedIssueProof, captureMarkedRecordProof } from "@/lib/sandboxes/marked-pending-driver-proof";
+import {
+  captureMarkedIssueProof,
+  captureMarkedRecordProof,
+  type MarkedRecordProof,
+} from "@/lib/sandboxes/marked-pending-driver-proof";
 import {
   capturePendingSandboxSendReservation,
   ownsPendingSandboxSend,
@@ -25,6 +29,7 @@ import {
   pendingSandboxSendFacts,
   pendingSandboxSendRecordText,
   pendingSendSurfaceKey,
+  readPendingSandboxSend,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
   type PendingSandboxSendDispatch,
@@ -185,7 +190,7 @@ function recordMarkedDispatchOutcome(
   let result: "recorded" | "held" | "uncertain" = "held";
   let reportNotSent = false;
   const send = usePendingSandboxSendStore.getState().sends[id];
-  const proof = sameDispatch(send, dispatch) ? captureMarkedRecordProof(send, recordCurrent) : null;
+  const proof = sameDispatch(send, dispatch) ? captureMarkedRecordProof(send, recordCurrent, false) : null;
   if (proof !== null) {
     try {
       const stored = pendingSendState(send, "none");
@@ -232,8 +237,8 @@ function servedMarkedDispatch(
   if (read.value === null || read.value === UNDELIVERED_SEND_TOMBSTONE) return { state: "settled", raw: null };
   const served: unknown = JSON.parse(read.value);
   if (!isFieldRecord(served) || served.observationRequestedAt !== boundary) return { state: "settled", raw: read.value };
-  if (served.dispatch === null || served.dispatch === undefined) {
-    if (served.returnRequested !== undefined) return { state: "settled", raw: read.value };
+  if (!Object.hasOwn(served, "dispatch") || served.dispatch === null) {
+    if (Object.hasOwn(served, "returnRequested")) return { state: "settled", raw: read.value };
     return { state: served.delivery === null ? "refused" : "delivered", raw: read.value };
   }
   if (!isFieldRecord(served.dispatch) ||
@@ -273,39 +278,49 @@ function settleMarkedLatch(settle: MarkedLatchSettle, delayMs: number): void {
       if (!dispatchesInFlight.has(id)) return;
       const served = servedMarkedDispatch(id, dispatch, boundary);
       if (served.state !== "sending") {
-        dispatchesInFlight.delete(id);
-        if (served.state !== "uncertain" && served.state !== "refused" && served.state !== "delivered") return;
-        await reloadMarkedRecords(served.state === "refused");
-        if (served.state === "refused") settle.onRefused?.(event === "known-refusal");
-        if (served.state === "delivered") settle.onDelivered?.();
+        await settleServedMarkedLatch(settle, served.state);
         return;
       }
-      const reservation = capturePendingSandboxSendReservation(id);
-      let result: MarkedDispatchOutcome["result"] = "held";
-      let reportNotSent = false;
-      if (reservation !== null) {
-        const memory = usePendingSandboxSendStore.getState().sends[id];
-        if (memory === undefined || pendingSandboxSendRecordText(memory) !== served.raw)
-          await usePendingSandboxSendStore.persist.rehydrate();
-        const latest = usePendingSandboxSendStore.getState().sends[id];
-        if (latest?.observationRequestedAt === boundary) {
-          const outcome = recordMarkedDispatchOutcome(id, dispatch, event, reservation);
-          result = outcome.result;
-          reportNotSent = outcome.reportNotSent;
-        }
-      }
-      if (result === "recorded") {
+      const outcome = await recordLatchedMarkedOutcome(settle, served.raw);
+      if (outcome.result === "recorded") {
         dispatchesInFlight.delete(id);
         await reloadMarkedRecords(event === "known-refusal");
-        if (event === "known-refusal") settle.onRefused?.(reportNotSent);
+        if (event === "known-refusal") settle.onRefused?.(outcome.reportNotSent);
         return;
       }
-      if (result === "uncertain") await reloadMarkedRecords(event === "known-refusal");
+      if (outcome.result === "uncertain") await reloadMarkedRecords(event === "known-refusal");
       settleMarkedLatch(settle, Math.min(SETTLE_MAX_MS, delayMs * 2));
     })().catch(() => {
       settleMarkedLatch(settle, Math.min(SETTLE_MAX_MS, delayMs * 2));
     });
   }, delayMs);
+}
+
+/** Main serves this claim other than sending: the latch goes, with legacy's report or finish. */
+async function settleServedMarkedLatch(
+  settle: MarkedLatchSettle,
+  state: "uncertain" | "refused" | "delivered" | "settled",
+): Promise<void> {
+  dispatchesInFlight.delete(settle.id);
+  if (state === "settled") return;
+  await reloadMarkedRecords(state === "refused");
+  if (state === "refused") settle.onRefused?.(settle.event === "known-refusal");
+  if (state === "delivered") settle.onDelivered?.();
+}
+
+/** Record the latched outcome again, when this window owns the send and holds main's claim. */
+async function recordLatchedMarkedOutcome(
+  settle: MarkedLatchSettle,
+  servedRaw: string | null,
+): Promise<MarkedDispatchOutcome> {
+  const { id, dispatch, boundary, event } = settle;
+  const reservation = capturePendingSandboxSendReservation(id);
+  if (reservation === null) return { result: "held", reportNotSent: false };
+  const memory = readPendingSandboxSend(id);
+  if (memory === null || pendingSandboxSendRecordText(memory) !== servedRaw)
+    await usePendingSandboxSendStore.persist.rehydrate();
+  if (readPendingSandboxSend(id)?.observationRequestedAt !== boundary) return { result: "held", reportNotSent: false };
+  return recordMarkedDispatchOutcome(id, dispatch, event, reservation);
 }
 
 /**
@@ -368,163 +383,234 @@ export async function runMarkedPendingDispatch(
   dispatch: PendingSandboxSendDispatch,
   execution: MarkedPendingDispatchExecution,
 ): Promise<void> {
-  const { environment, operationCurrent } = execution;
   if (dispatchesInFlight.has(send.id)) return;
   dispatchesInFlight.add(send.id);
-  let mayHaveLeft = false;
-  // A kept latch settles from what main serves; see settleMarkedLatch.
-  let settle: Omit<MarkedLatchSettle, "id" | "dispatch" | "boundary"> | null = null;
-  let boundary: number | null = null;
+  const latch: MarkedRunLatch = { mayHaveLeft: false, settle: null, boundary: null };
   try {
-    const proof = captureMarkedIssueProof(send, operationCurrent);
-    if (proof === null) return;
-    let plan: PendingSendTransition;
-    try {
-      plan = transitionPendingSend(
-        pendingSendState(send, "none"),
-        "observe",
-        markedPendingSendFacts(send.id, { ...environment, inFlight: false }, proof),
-      );
-    } catch (error: unknown) {
-      proof.release();
-      throw error;
-    }
-    if (proof.state !== "claimed" || !sameDispatch(send, dispatch) || !plan.effects.includes("dispatch")) {
-      proof.release();
-      return;
-    }
-    const observed = proof.observe();
-    // A held observation wrote nothing; reloading for it could only ask again.
-    if (observed === "held") return;
-    await usePendingSandboxSendStore.persist.rehydrate();
-    if (typeof observed === "string") return;
-    const observedSend = usePendingSandboxSendStore.getState().sends[send.id];
-    if (!sameDispatch(observedSend, dispatch)) return;
-    boundary = observedSend.observationRequestedAt ?? null;
-    const issue = captureMarkedIssueProof(observedSend, operationCurrent);
-    if (issue === null) return;
-    let answer:
-      | { readonly answered: true; readonly response: CreateChatResponseV12 }
-      | { readonly answered: false; readonly error: unknown };
-    try {
-      // The observation reply is data: only a fresh claimed proof over those
-      // exact bytes may issue.
-      if (issue.state !== "claimed" || issue.raw !== observed.raw || !issue.current()) return;
-      mayHaveLeft = true;
-      try {
-        answer = { answered: true, response: await execution.create(issue.current) };
-      } catch (error: unknown) {
-        if (!mayHaveReachedHost(error)) mayHaveLeft = false;
-        appLogger.errorWithFields("[pending-send] marked create did not answer", {
-          pendingId: send.id,
-          mayHaveDispatched: mayHaveLeft,
-        });
-        answer = { answered: false, error };
-      }
-    } finally {
-      issue.release();
-    }
+    const observed = await observeMarkedRun(send, dispatch, execution);
+    if (observed === null) return;
+    latch.boundary = observed.send.observationRequestedAt ?? null;
+    const answer = await issueMarkedCreate(observed, execution, latch);
+    if (answer === null) return;
     if (!answer.answered || answer.response.refusal !== undefined) {
-      // A definite refusal is not sent; every other failure, the fence's
-      // not-sent included, is uncertain until the person's Retry.
-      const error = answer.answered ? null : answer.error;
-      const refused = answer.answered || execution.refusal(error);
-      if (answer.answered)
-        appLogger.errorWithFields("[pending-send] marked create was refused", { pendingId: send.id });
-      const event = refused ? "known-refusal" : "transport-fail";
-      const onRefused = refused
-        ? (reportNotSent: boolean): void => execution.reportRefusal(error, reportNotSent)
-        : null;
-      const outcome = recordMarkedDispatchOutcome(send.id, dispatch, event, execution.recordCurrent);
-      if (outcome.result === "recorded") {
-        // Released before the reload, so the reloaded row offers its Retry.
-        mayHaveLeft = false;
-        dispatchesInFlight.delete(send.id);
-      } else if (mayHaveLeft) {
-        settle = { event, onRefused, onDelivered: null };
-      }
-      if (outcome.result !== "held") await reloadMarkedRecords(refused);
-      if (outcome.result === "recorded") onRefused?.(outcome.reportNotSent);
+      await recordMarkedCreateFailure({ send, dispatch, execution, latch }, answer);
       return;
     }
-    const { response } = answer;
-    let handoffFailed = false;
-    try { execution.register(); } catch { handoffFailed = true; }
+    await recordMarkedCreateReceipt({ send, dispatch, execution, latch }, answer.response, observed.plan);
+  } finally {
+    releaseMarkedRun(send.id, dispatch, latch);
+  }
+}
+
+/** What a run may have left behind it, for the latch it keeps. */
+interface MarkedRunLatch {
+  mayHaveLeft: boolean;
+  /** A kept latch settles from what main serves; see settleMarkedLatch. */
+  settle: Omit<MarkedLatchSettle, "id" | "dispatch" | "boundary"> | null;
+  boundary: number | null;
+}
+
+interface MarkedRun {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly execution: MarkedPendingDispatchExecution;
+  readonly latch: MarkedRunLatch;
+}
+
+type MarkedCreateAnswer =
+  | { readonly answered: true; readonly response: CreateChatResponseV12 }
+  | { readonly answered: false; readonly error: unknown };
+
+/** The run's boundary, written by main for a claim the kernel dispatches, and the record it reloaded. */
+async function observeMarkedRun(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  execution: MarkedPendingDispatchExecution,
+): Promise<{ readonly plan: PendingSendTransition; readonly send: PendingSandboxSend; readonly raw: string } | null> {
+  const proof = captureMarkedIssueProof(send, execution.operationCurrent);
+  if (proof === null) return null;
+  let plan: PendingSendTransition;
+  try {
+    plan = transitionPendingSend(
+      pendingSendState(send, "none"),
+      "observe",
+      markedPendingSendFacts(send.id, { ...execution.environment, inFlight: false }, proof),
+    );
+  } catch (error: unknown) {
+    proof.release();
+    throw error;
+  }
+  if (proof.state !== "claimed" || !sameDispatch(send, dispatch) || !plan.effects.includes("dispatch")) {
+    proof.release();
+    return null;
+  }
+  const observed = proof.observe();
+  // A held observation wrote nothing; reloading for it could only ask again.
+  if (observed === "held") return null;
+  await usePendingSandboxSendStore.persist.rehydrate();
+  if (typeof observed === "string") return null;
+  const observedSend = usePendingSandboxSendStore.getState().sends[send.id];
+  return sameDispatch(observedSend, dispatch) ? { plan, send: observedSend, raw: observed.raw } : null;
+}
+
+/**
+ * The observation reply is data: only a fresh claimed proof over those exact
+ * bytes may issue. `null` when nothing was issued.
+ */
+async function issueMarkedCreate(
+  observed: { readonly send: PendingSandboxSend; readonly raw: string },
+  execution: MarkedPendingDispatchExecution,
+  latch: MarkedRunLatch,
+): Promise<MarkedCreateAnswer | null> {
+  const issue = captureMarkedIssueProof(observed.send, execution.operationCurrent);
+  if (issue === null) return null;
+  try {
+    if (issue.state !== "claimed" || issue.raw !== observed.raw || !issue.current()) return null;
+    latch.mayHaveLeft = true;
     try {
-      const receiptOwnership = ownsPendingSandboxSend(send.id);
-      const accepted = usePendingSandboxSendStore.getState().sends[send.id];
-      const receiptProof = sameDispatch(accepted, dispatch)
-        ? captureMarkedRecordProof(accepted, execution.recordCurrent)
-        : null;
-      let recorded: "recorded" | "held" | "uncertain" = "held";
-      if (receiptProof !== null) {
-        try { recorded = receiptProof.receipt(); } finally { receiptProof.release(); }
-      }
-      if (recorded !== "recorded") {
-        // Accepted, but its receipt is not recorded: uncertain with Retry, as
-        // legacy falls back. The Retry repeats the same IDs, which the host
-        // answers for the chat it already holds. A latch kept here settles
-        // from what main serves.
-        if (recorded === "uncertain") await usePendingSandboxSendStore.persist.rehydrate();
-        const outcome = recordMarkedDispatchOutcome(send.id, dispatch, "receipt-write-failed", execution.recordCurrent);
-        if (outcome.result === "recorded") {
-          mayHaveLeft = false;
-          dispatchesInFlight.delete(send.id);
-        } else {
-          settle = {
-            event: "receipt-write-failed",
-            onRefused: null,
-            // A receipt main kept though it answered uncertain finishes as legacy's readback does.
-            onDelivered: () => {
-              if (!ownsPendingSandboxSend(send.id)) return;
-              useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
-              execution.finish(response);
-            },
-          };
-        }
-        if (outcome.result !== "held") await reloadMarkedRecords(false);
-        return;
-      }
-      mayHaveLeft = false;
-      await usePendingSandboxSendStore.persist.rehydrate();
-      const receipt = transitionPendingSend(
-        { ...plan.state, phase: "accepted" },
-        "receipt-saved",
-        {
-          ...markedPendingSendFacts(
-            send.id,
-            {
-              ...environment,
-              host: "awake",
-              observation: {
-                kind: "dispatch-result",
-                chatId: dispatch.input.chatId,
-                hostId: dispatch.input.hostId,
-              },
-            },
-            "recorded",
-          ),
-          owns: receiptOwnership,
-        },
-      );
-      if (!receipt.effects.includes("finish-ui")) return;
-      useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
-      execution.finish(response);
-    } finally {
-      if (handoffFailed)
-        appLogger.errorWithFields("[pending-send] chat handoff publication failed", { pendingId: send.id });
+      return { answered: true, response: await execution.create(issue.current) };
+    } catch (error: unknown) {
+      if (!mayHaveReachedHost(error)) latch.mayHaveLeft = false;
+      appLogger.errorWithFields("[pending-send] marked create did not answer", {
+        pendingId: observed.send.id,
+        mayHaveDispatched: latch.mayHaveLeft,
+      });
+      return { answered: false, error };
     }
   } finally {
-    if (!mayHaveLeft) dispatchesInFlight.delete(send.id);
-    else if (dispatchesInFlight.has(send.id) && boundary !== null)
-      // A throw before the outcome was chosen still settles: as uncertain.
-      settleMarkedLatch({
-        id: send.id,
-        dispatch,
-        boundary,
-        ...(settle ?? { event: "transport-fail", onRefused: null, onDelivered: null }),
-      }, SETTLE_FIRST_MS);
+    issue.release();
   }
+}
+
+/**
+ * A definite refusal is not sent; every other failure, the fence's not-sent
+ * included, is uncertain until the person's Retry.
+ */
+async function recordMarkedCreateFailure(run: MarkedRun, answer: MarkedCreateAnswer): Promise<void> {
+  const { send, dispatch, execution, latch } = run;
+  const error = answer.answered ? null : answer.error;
+  const refused = answer.answered || execution.refusal(error);
+  if (answer.answered)
+    appLogger.errorWithFields("[pending-send] marked create was refused", { pendingId: send.id });
+  const event = refused ? "known-refusal" : "transport-fail";
+  const onRefused = refused
+    ? (reportNotSent: boolean): void => execution.reportRefusal(error, reportNotSent)
+    : null;
+  const outcome = recordMarkedDispatchOutcome(send.id, dispatch, event, execution.recordCurrent);
+  if (outcome.result === "recorded") {
+    // Released before the reload, so the reloaded row offers its Retry.
+    latch.mayHaveLeft = false;
+    dispatchesInFlight.delete(send.id);
+  } else if (latch.mayHaveLeft) {
+    latch.settle = { event, onRefused, onDelivered: null };
+  }
+  if (outcome.result !== "held") await reloadMarkedRecords(refused);
+  if (outcome.result === "recorded") onRefused?.(outcome.reportNotSent);
+}
+
+/** The host accepted the claim: main records its receipt, and the UI finishes as legacy's does. */
+async function recordMarkedCreateReceipt(
+  run: MarkedRun,
+  response: CreateChatResponseV12,
+  plan: PendingSendTransition,
+): Promise<void> {
+  const { send, dispatch, execution, latch } = run;
+  let handoffFailed = false;
+  try { execution.register(); } catch { handoffFailed = true; }
+  try {
+    const receiptOwnership = ownsPendingSandboxSend(send.id);
+    const recorded = recordMarkedReceipt(send, dispatch, execution.recordCurrent);
+    if (recorded !== "recorded") {
+      await recordUnsavedMarkedReceipt(run, response, recorded);
+      return;
+    }
+    latch.mayHaveLeft = false;
+    await usePendingSandboxSendStore.persist.rehydrate();
+    const receipt = transitionPendingSend(
+      { ...plan.state, phase: "accepted" },
+      "receipt-saved",
+      {
+        ...markedPendingSendFacts(
+          send.id,
+          {
+            ...execution.environment,
+            host: "awake",
+            observation: {
+              kind: "dispatch-result",
+              chatId: dispatch.input.chatId,
+              hostId: dispatch.input.hostId,
+            },
+          },
+          "recorded",
+        ),
+        owns: receiptOwnership,
+      },
+    );
+    if (!receipt.effects.includes("finish-ui")) return;
+    useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
+    execution.finish(response);
+  } finally {
+    if (handoffFailed)
+      appLogger.errorWithFields("[pending-send] chat handoff publication failed", { pendingId: send.id });
+  }
+}
+
+function recordMarkedReceipt(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  recordCurrent: () => boolean,
+): "recorded" | "held" | "uncertain" {
+  const accepted = usePendingSandboxSendStore.getState().sends[send.id];
+  const proof = sameDispatch(accepted, dispatch) ? captureMarkedRecordProof(accepted, recordCurrent, false) : null;
+  if (proof === null) return "held";
+  try { return proof.receipt(); } finally { proof.release(); }
+}
+
+/**
+ * Accepted, but its receipt is not recorded: uncertain with Retry, as legacy
+ * falls back. The Retry repeats the same IDs, which the host answers for the
+ * chat it already holds. A latch kept here settles from what main serves.
+ */
+async function recordUnsavedMarkedReceipt(
+  run: MarkedRun,
+  response: CreateChatResponseV12,
+  recorded: "held" | "uncertain",
+): Promise<void> {
+  const { send, dispatch, execution, latch } = run;
+  if (recorded === "uncertain") await usePendingSandboxSendStore.persist.rehydrate();
+  const outcome = recordMarkedDispatchOutcome(send.id, dispatch, "receipt-write-failed", execution.recordCurrent);
+  if (outcome.result === "recorded") {
+    latch.mayHaveLeft = false;
+    dispatchesInFlight.delete(send.id);
+  } else {
+    latch.settle = {
+      event: "receipt-write-failed",
+      onRefused: null,
+      // A receipt main kept though it answered uncertain finishes as legacy's readback does.
+      onDelivered: () => {
+        if (!ownsPendingSandboxSend(send.id)) return;
+        useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
+        execution.finish(response);
+      },
+    };
+  }
+  if (outcome.result !== "held") await reloadMarkedRecords(false);
+}
+
+/** The run's guard goes, unless a create may have left: that latch settles from what main serves. */
+function releaseMarkedRun(id: string, dispatch: PendingSandboxSendDispatch, latch: MarkedRunLatch): void {
+  if (!latch.mayHaveLeft) {
+    dispatchesInFlight.delete(id);
+    return;
+  }
+  if (!dispatchesInFlight.has(id) || latch.boundary === null) return;
+  // A throw before the outcome was chosen still settles: as uncertain.
+  settleMarkedLatch({
+    id,
+    dispatch,
+    boundary: latch.boundary,
+    ...(latch.settle ?? { event: "transport-fail", onRefused: null, onDelivered: null }),
+  }, SETTLE_FIRST_MS);
 }
 
 /**
@@ -548,7 +634,7 @@ export async function retryMarkedPendingDispatch(
   let result: "recorded" | "held" | "uncertain" = "held";
   let wake = false;
   try {
-    const proof = captureMarkedRecordProof(send, recordCurrent);
+    const proof = captureMarkedRecordProof(send, recordCurrent, false);
     if (proof === null) return { result: "held", wake: false };
     try {
       const decision = transitionPendingSend(
@@ -576,87 +662,85 @@ export async function retryMarkedPendingDispatch(
 
 /** A claim the person may Retry: uncertain, or held by its refused wake (a latched blocker). */
 export function markedDispatchRetryable(dispatch: PendingSandboxSendDispatch): boolean {
-  return dispatch.status === "uncertain" || (dispatch.status === "sending" && dispatch.blocker === "wake");
+  return dispatch.status === "uncertain" || dispatch.blocker === "wake";
+}
+
+/** An observed claim main records under a fresh record proof, never mid-run. */
+export interface MarkedClaimRecord {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly environment: PendingSendFacts;
+  readonly recordCurrent: () => boolean;
+}
+
+async function writeObservedMarkedClaim(
+  claim: MarkedClaimRecord,
+  write: (proof: MarkedRecordProof) => "recorded" | "held" | "uncertain",
+): Promise<"recorded" | "held" | "uncertain"> {
+  const { send, dispatch, recordCurrent } = claim;
+  if (!sameDispatch(send, dispatch) || dispatchesInFlight.has(send.id)) return "held";
+  dispatchesInFlight.add(send.id);
+  let result: "recorded" | "held" | "uncertain" = "held";
+  try {
+    const proof = captureMarkedRecordProof(send, recordCurrent, false);
+    if (proof === null) return "held";
+    try { result = write(proof); } finally { proof.release(); }
+  } finally {
+    dispatchesInFlight.delete(send.id);
+  }
+  if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
+  return result;
 }
 
 /**
  * The wake a marked Retry asked for was refused: main records the claim held
  * by the wake, with the server's code for its line, as the legacy lifecycle
- * does on `wake-failed`, under a fresh record proof.
+ * does on `wake-failed`.
  */
-export async function recordMarkedWakeFailure(
-  send: PendingSandboxSend,
-  dispatch: PendingSandboxSendDispatch,
-  environment: PendingSendFacts,
-  requestedAt: number,
-  failureCode: string | undefined,
-  recordCurrent: () => boolean,
+export function recordMarkedWakeFailure(
+  claim: MarkedClaimRecord,
+  wake: { readonly requestedAt: number; readonly failureCode: string | undefined },
 ): Promise<"recorded" | "held" | "uncertain"> {
-  if (!sameDispatch(send, dispatch) || dispatch.blocker !== undefined || dispatchesInFlight.has(send.id)) return "held";
-  dispatchesInFlight.add(send.id);
-  let result: "recorded" | "held" | "uncertain" = "held";
-  try {
-    const proof = captureMarkedRecordProof(send, recordCurrent);
-    if (proof === null) return "held";
-    try {
-      const decision = transitionPendingSend(
-        pendingSendState(send, "none"),
-        "wake-failed",
-        markedPendingSendFacts(
-          send.id,
-          { ...environment, inFlight: false, wakeInFlight: true,
-            observation: { kind: "wake-result", requestedAt, failureCode } },
-          { state: proof.state, current: proof.proved },
-        ),
-      );
-      if (proof.state === "claimed" && decision.state.blocker === "wake" && decision.effects.includes("report-not-sent"))
-        result = proof.wakeFailed(failureCode ?? null);
-    } finally {
-      proof.release();
-    }
-  } finally {
-    dispatchesInFlight.delete(send.id);
-  }
-  if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
-  return result;
+  const { send, dispatch, environment } = claim;
+  if (dispatch.blocker !== undefined) return Promise.resolve("held");
+  return writeObservedMarkedClaim(claim, (proof) => {
+    const decision = transitionPendingSend(
+      pendingSendState(send, "none"),
+      "wake-failed",
+      markedPendingSendFacts(
+        send.id,
+        { ...environment, inFlight: false, wakeInFlight: true,
+          observation: { kind: "wake-result", requestedAt: wake.requestedAt, failureCode: wake.failureCode } },
+        { state: proof.state, current: proof.proved },
+      ),
+    );
+    return proof.state === "claimed" && decision.state.blocker === "wake" && decision.effects.includes("report-not-sent")
+      ? proof.wakeFailed(wake.failureCode ?? null)
+      : "held";
+  });
 }
 
 /**
  * The legacy owner records an observed claim as uncertain when its sandbox
- * rests or its client is gone, so the row offers Retry. A marked claim's
- * record is written by main, under a fresh record proof, and never mid-run.
+ * rests or its client is gone, so the row offers Retry; main records a marked one.
  */
-export async function recordObservedMarkedUncertainty(
-  send: PendingSandboxSend,
-  dispatch: PendingSandboxSendDispatch,
-  environment: PendingSendFacts,
+export function recordObservedMarkedUncertainty(
+  claim: MarkedClaimRecord,
   event: PendingSendEvent,
-  recordCurrent: () => boolean,
 ): Promise<"recorded" | "held" | "uncertain"> {
-  if (!sameDispatch(send, dispatch) || dispatchesInFlight.has(send.id)) return "held";
-  dispatchesInFlight.add(send.id);
-  let result: "recorded" | "held" | "uncertain" = "held";
-  try {
-    const proof = captureMarkedRecordProof(send, recordCurrent);
-    if (proof === null) return "held";
-    try {
-      const decision = transitionPendingSend(
-        pendingSendState(send, "none"),
-        event,
-        markedPendingSendFacts(
-          send.id,
-          { ...environment, inFlight: false },
-          { state: proof.state, current: proof.proved },
-        ),
-      );
-      if (proof.state === "claimed" && decision.state.phase === "uncertain" && decision.effects.includes("uncertain"))
-        result = proof.uncertain();
-    } finally {
-      proof.release();
-    }
-  } finally {
-    dispatchesInFlight.delete(send.id);
-  }
-  if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
-  return result;
+  const { send, environment } = claim;
+  return writeObservedMarkedClaim(claim, (proof) => {
+    const decision = transitionPendingSend(
+      pendingSendState(send, "none"),
+      event,
+      markedPendingSendFacts(
+        send.id,
+        { ...environment, inFlight: false },
+        { state: proof.state, current: proof.proved },
+      ),
+    );
+    return proof.state === "claimed" && decision.state.phase === "uncertain" && decision.effects.includes("uncertain")
+      ? proof.uncertain()
+      : "held";
+  });
 }

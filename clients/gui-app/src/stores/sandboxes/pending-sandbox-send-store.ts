@@ -430,6 +430,12 @@ export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
   };
 }
 
+/** This window's copy of a pending send, or `null` when it holds none. */
+export function readPendingSandboxSend(id: string): PendingSandboxSend | null {
+  const { sends } = usePendingSandboxSendStore.getState();
+  return Object.hasOwn(sends, id) ? sends[id] : null;
+}
+
 /**
  * The exact text stored under this send's record key. A Retry request is a
  * separate mailbox register that hydration merges in, never part of it.

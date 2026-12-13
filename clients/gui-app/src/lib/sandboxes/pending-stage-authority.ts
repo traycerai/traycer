@@ -19,6 +19,7 @@ import {
   markPendingSandboxStageRowSeen as markLegacyStageRowSeen,
   pendingSandboxStageObservation,
   pendingSandboxStageRunAllowed as legacyStageRunAllowed,
+  readPendingSandboxSend,
   recordPendingSandboxStageCreated as recordLegacyStageCreated,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
@@ -35,8 +36,8 @@ export { pendingSandboxStageObservation };
  */
 function markedSendFor(surfaceKey: string): PendingSandboxSend | null {
   if (!surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)) return null;
-  const send = usePendingSandboxSendStore.getState().sends[surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length)];
-  return send !== undefined && Object.hasOwn(send, "landingSource") ? send : null;
+  const send = readPendingSandboxSend(surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length));
+  return send !== null && Object.hasOwn(send, "landingSource") ? send : null;
 }
 
 /** The kernel's stage-run decision for a marked send, on the record main serves. */
@@ -94,7 +95,7 @@ function holdMarkedBoundary(send: PendingSandboxSend, strict: boolean): number |
     if (reservation === null) return null;
     const proof = captureMarkedStageProof(send, reservation);
     if (proof === null) return null;
-    let observed: ReturnType<typeof proof.boundary>;
+    let observed: { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
     try { observed = proof.boundary(strict); } finally { proof.release(); }
     // A held boundary wrote nothing; reloading for it could only ask again.
     if (observed === "held") return null;
@@ -161,8 +162,8 @@ export function markPendingSandboxRowSeen(
   sandboxId: string,
   observation: PendingSandboxObservation,
 ): boolean {
-  const send = usePendingSandboxSendStore.getState().sends[id];
-  if (send === undefined || !Object.hasOwn(send, "landingSource"))
+  const send = readPendingSandboxSend(id);
+  if (send === null || !Object.hasOwn(send, "landingSource"))
     return usePendingSandboxSendStore.getState().markSandboxRowSeen(id, sandboxId, observation);
   try {
     const surfaceKey = `${PENDING_SEND_SURFACE_PREFIX}${id}`;

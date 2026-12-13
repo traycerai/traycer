@@ -60,7 +60,7 @@ export interface PendingLandingReturnPort {
   readonly prepareDriver: (request: Extract<PendingLandingReturnSync, { kind: "prepare-driver" }>) => PendingLandingDriverProofResult;
   readonly checkDriver: (pendingId: string, token: string) => boolean;
   readonly claimDriver: (pendingId: string, token: string, claimedRaw: string) => PendingLandingDriverClaimResult;
-  readonly observeDriver: (pendingId: string, token: string, strict?: boolean) => PendingLandingDriverObservationResult;
+  readonly observeDriver: (pendingId: string, token: string, strict: boolean) => PendingLandingDriverObservationResult;
   readonly presenceDriver: (pendingId: string, token: string, sandboxId: string,
     rowSeen: boolean) => PendingLandingDriverOutcomeResult;
   readonly recordDriverReceipt: (pendingId: string, token: string) => PendingLandingDriverReceiptResult;
@@ -188,7 +188,7 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
         return bridge === current && result.success ? result.data : "uncertain";
       } catch { return "uncertain"; }
     },
-    observeDriver(pendingId, token, strict = false) {
+    observeDriver(pendingId, token, strict) {
       try {
         if (bridge !== current) return "held";
         const result = pendingLandingDriverObservationResultSchema.safeParse(

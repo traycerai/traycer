@@ -87,7 +87,7 @@ function claimedDispatchShape(dispatch: Readonly<Record<string, unknown>>): bool
  * whose stage failed; a claim never can.
  */
 export function pendingLandingDriverRecord(
-  text: string, stageText: string, id: string, accountId: string, clearRevision: number, unissued = false,
+  text: string, stageText: string, id: string, accountId: string, clearRevision: number, unissued: boolean,
 ): PendingLandingDriverRecord | null {
   try {
     const value: unknown = JSON.parse(text);

@@ -21,6 +21,16 @@ import {
 /** Why a marked record goes back: a Cancel, its claimed sandbox ended, or its task was deleted. */
 export type MarkedReturnReason = "cancel" | "sandbox-ended" | "task-deleted";
 
+/** A Cancel returns an unclaimed record, an ended sandbox a claim, a deleted task either. */
+function returnProofState(
+  reason: MarkedReturnReason,
+  proved: "unclaimed" | "claimed",
+): "unclaimed" | "claimed" {
+  if (reason === "cancel") return "unclaimed";
+  if (reason === "sandbox-ended") return "claimed";
+  return proved;
+}
+
 /** One main-proved snapshot. Writes consume it; every subsequent action needs a fresh proof. */
 interface MarkedPendingDriverProof {
   readonly state: "unclaimed" | "claimed";
@@ -106,7 +116,7 @@ export function captureMarkedIssueProof(
 export function captureMarkedRecordProof(
   send: PendingSandboxSend,
   recordCurrent: () => boolean,
-  unissued = false,
+  unissued: boolean,
 ): MarkedRecordProof | null {
   const proof = captureMarkedPendingDriverProof(send, recordCurrent, unissued);
   if (proof === null) return null;
@@ -228,13 +238,13 @@ function captureMarkedPendingDriverProof(
       const owned = token;
       token = null;
       try {
-        const result = port.observeDriver(send.id, owned);
+        const result = port.observeDriver(send.id, owned, false);
         return typeof result !== "string" && !authority() ? "uncertain" : result;
       } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
     };
     // Each write consumes the token, as the receipt does.
     const record = (write: (owned: string) => "recorded" | "held" | "uncertain",
-      state: "unclaimed" | "claimed" = "claimed"): "recorded" | "held" | "uncertain" => {
+      state: "unclaimed" | "claimed"): "recorded" | "held" | "uncertain" => {
       if (prepared.state !== state || unissued !== (state === "unclaimed") || !current() || token === null) return "held";
       const owned = token;
       token = null;
@@ -243,16 +253,17 @@ function captureMarkedPendingDriverProof(
         return result === "recorded" && !authority() ? "uncertain" : result;
       } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
     };
-    const receipt = (): "recorded" | "held" | "uncertain" => record((owned) => port.recordDriverReceipt(send.id, owned));
-    const refuse = (): "recorded" | "held" | "uncertain" => record((owned) => port.refuseDriver(send.id, owned));
-    const uncertain = (): "recorded" | "held" | "uncertain" => record((owned) => port.markDriverUncertain(send.id, owned));
+    const receipt = (): "recorded" | "held" | "uncertain" =>
+      record((owned) => port.recordDriverReceipt(send.id, owned), "claimed");
+    const refuse = (): "recorded" | "held" | "uncertain" => record((owned) => port.refuseDriver(send.id, owned), "claimed");
+    const uncertain = (): "recorded" | "held" | "uncertain" =>
+      record((owned) => port.markDriverUncertain(send.id, owned), "claimed");
     const retry = (requestId: string): "recorded" | "held" | "uncertain" =>
-      record((owned) => port.retryDriver(send.id, owned, requestId));
+      record((owned) => port.retryDriver(send.id, owned, requestId), "claimed");
     const wakeFailed = (failureCode: string | null): "recorded" | "held" | "uncertain" =>
-      record((owned) => port.markDriverWakeFailed(send.id, owned, failureCode));
+      record((owned) => port.markDriverWakeFailed(send.id, owned, failureCode), "claimed");
     const returnIntent = (reason: MarkedReturnReason, returnedRaw: string): "recorded" | "held" | "uncertain" =>
-      record((owned) => port.returnDriver(send.id, owned, reason, returnedRaw),
-        reason === "cancel" ? "unclaimed" : reason === "sandbox-ended" ? "claimed" : prepared.state);
+      record((owned) => port.returnDriver(send.id, owned, reason, returnedRaw), returnProofState(reason, prepared.state));
     const stop = (): "recorded" | "held" | "uncertain" => record((owned) => port.stopDriver(send.id, owned), "unclaimed");
     // Stage writes take a claimed proof or an unissued proof of an unclaimed record.
     const stageWrite = <T>(write: (owned: string) => T): T | "held" => {

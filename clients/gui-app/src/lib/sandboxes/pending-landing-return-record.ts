@@ -1,4 +1,8 @@
-import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
+  isFieldRecord,
+  type PreferenceFieldRecord,
+  type PreferenceFieldValue,
+} from "@traycer-clients/shared/preference-field-edits";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import { parsePendingLandingSourceRef, type PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
@@ -44,23 +48,14 @@ export function pendingLandingReturnRecord(
       Object.keys(raw).some((key) => !fields.has(key)) || raw.id !== id || raw.userId !== accountId ||
       typeof raw.epicId !== "string" || raw.epicId.trim().length === 0 ||
       typeof raw.text !== "string" || typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt) ||
-      (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && Object.hasOwn(raw, "landingSource"))) ||
       raw.delivery !== null || raw.dispatch !== null ||
       !isFieldRecord(raw.request) || !exactKeys(raw.request, ["kind", "parentId", "placement"]) ||
       raw.request.kind !== "chat" || raw.request.parentId !== null || raw.request.placement !== null ||
       !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
       raw.returnRequested.saveInDrafts !== true ||
-      !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings")) return null;
-  // Only a marked record may go back with no sandbox (another host); only a
-  // confirmed one after a Stop.
-  const marked = Object.hasOwn(raw, "landingSource");
-  const confirmedMarked = raw.epicConfirmed === true && marked;
+      !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings") ||
+      !markedReturnFieldsAdmitted(raw, raw.returnRequested.destination)) return null;
   const destination = raw.returnRequested.destination;
-  if (destination === null ? !marked
-    : !isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) return null;
-  if ((Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") || Object.hasOwn(raw, "stopStage")) &&
-      (!confirmedMarked || raw.stopRequested !== true || typeof raw.stopRequestedAt !== "number" ||
-       !Number.isFinite(raw.stopRequestedAt) || !isFieldRecord(raw.stopStage))) return null;
   const landingSource = Object.hasOwn(raw, "landingSource") ? parsePendingLandingSourceRef(raw.landingSource) : undefined;
   if (landingSource === null || !pendingLandingDisplayMatches(raw.content, raw.text, Object.hasOwn(raw, "intro"))) return null;
   if (Object.hasOwn(raw, "createdSandbox") &&
@@ -69,9 +64,6 @@ export function pendingLandingReturnRecord(
        typeof raw.createdSandbox.rowSeen !== "boolean")) return null;
   if (Object.hasOwn(raw, "observationRequestedAt") &&
       (typeof raw.observationRequestedAt !== "number" || !Number.isFinite(raw.observationRequestedAt))) return null;
-  if (Object.hasOwn(raw, "retryHandledId") &&
-      (raw.epicConfirmed !== true || typeof raw.retryHandledId !== "string" || raw.retryHandledId.trim().length === 0))
-    return null;
   if (destination === null)
     return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
       target: null, clientRequestId: null, ...(landingSource === undefined ? {} : { landingSource }), raw };
@@ -84,6 +76,28 @@ export function pendingLandingReturnRecord(
       !pendingLandingTargetValid(target) || (target.kind === "existing" && clientRequestId !== null)) return null;
   return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
     target, clientRequestId, ...(landingSource === undefined ? {} : { landingSource }), raw };
+}
+
+/**
+ * A confirmed record goes back only if marked. Only a marked record may go
+ * back with no sandbox (another host); only a confirmed one after a Stop, or
+ * after main handled its Retry.
+ */
+function markedReturnFieldsAdmitted(raw: PreferenceFieldRecord, destination: PreferenceFieldValue): boolean {
+  const marked = Object.hasOwn(raw, "landingSource");
+  if (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && marked)) return false;
+  const confirmedMarked = raw.epicConfirmed;
+  if (destination === null) {
+    if (!marked) return false;
+  } else if (!isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) {
+    return false;
+  }
+  const stopped = Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") ||
+    Object.hasOwn(raw, "stopStage");
+  if (stopped && (!confirmedMarked || raw.stopRequested !== true || typeof raw.stopRequestedAt !== "number" ||
+      !Number.isFinite(raw.stopRequestedAt) || !isFieldRecord(raw.stopStage))) return false;
+  return !Object.hasOwn(raw, "retryHandledId") ||
+    (confirmedMarked && typeof raw.retryHandledId === "string" && raw.retryHandledId.trim().length > 0);
 }
 
 /** Reject identities and numeric values that the permissive GUI reader can normalize. */

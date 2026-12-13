@@ -28,7 +28,7 @@ const dispatch = {
   delivery: { chatId, hostId: "host-1", sandboxId: "sandbox-1", readySeconds: 1 },
 };
 const read = (record: unknown, stageValue: unknown = stage) => pendingLandingDriverRecord(
-  JSON.stringify(record), JSON.stringify(stageValue), id, accountId, 4,
+  JSON.stringify(record), JSON.stringify(stageValue), id, accountId, 4, false,
 );
 
 describe("marked pending driver record", () => {
