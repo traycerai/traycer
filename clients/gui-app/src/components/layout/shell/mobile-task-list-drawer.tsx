@@ -16,6 +16,7 @@ import { SIDE_STRIP_INSET_CLASS } from "@/components/layout/tabs/side-strip/side
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import { TaskList } from "@/components/layout/tabs/side-strip/task-list";
 import { TaskListEnvironmentSwitcher } from "@/components/layout/tabs/side-strip/task-list-environment-switcher";
+import { TaskListLoneSectionNew } from "@/components/layout/tabs/side-strip/task-list-section-new";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
 import { TabStripIndicatorScope } from "@/components/layout/tabs/tab-strip-indicator-scope";
@@ -193,9 +194,10 @@ function DrawerScope(props: { readonly children: ReactNode }): ReactNode {
 }
 
 /**
- * The list's one row of controls: the environment switcher, the bell and
- * History, then back and forward where the shell has them. The bell and
- * History open over the task, so the drawer gives way to them.
+ * The list's one row of controls: the environment switcher, the "+" of the
+ * list's only section while it draws no heading, the bell and History, then
+ * back and forward where the shell has them. The bell and History open over
+ * the task, so the drawer gives way to them.
  */
 function MobileTaskListTop(props: { readonly onClose: () => void }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -217,6 +219,7 @@ function MobileTaskListTop(props: { readonly onClose: () => void }) {
       }}
     >
       <TaskListEnvironmentSwitcher rowRef={rowRef} />
+      <TaskListLoneSectionNew buttonClassName="size-8.5" />
       <MobileNotificationsButton />
       <HistoryButton />
       <div aria-hidden className="min-w-0 flex-1" />

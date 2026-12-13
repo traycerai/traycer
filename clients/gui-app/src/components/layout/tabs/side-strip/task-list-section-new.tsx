@@ -13,6 +13,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useTaskListLoneSectionStore } from "./task-list-lone-section";
 import type { TaskListSection } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { useComputerOwnedByViewer } from "./use-computer-owned-by-viewer";
@@ -106,3 +107,29 @@ export function TaskListSectionNew(props: {
 /** A section header's "+". */
 const SECTION_HEADER_ICON_BUTTON_CLASS =
   "flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
+
+/**
+ * The "+" of the task list's only section, which has no heading to carry it,
+ * for the environment switcher's row: directly after the switcher, or at the
+ * row's end where the switcher is alone on it (`data-switcher-alone` on the
+ * row). Its slot is always there, empty and not drawn while the list draws no
+ * section or several, so the row's measured children stay the same.
+ */
+export function TaskListLoneSectionNew(props: {
+  readonly buttonClassName: string;
+}): ReactNode {
+  const section = useTaskListLoneSectionStore((state) => state.section);
+  return (
+    <span
+      data-testid="task-list-switcher-row-new"
+      className="flex shrink-0 empty:hidden in-data-[switcher-alone]:ms-auto"
+    >
+      {section === null ? null : (
+        <TaskListSectionNew
+          section={section}
+          buttonClassName={props.buttonClassName}
+        />
+      )}
+    </span>
+  );
+}

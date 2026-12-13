@@ -17,6 +17,7 @@ import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import { TaskListSectionHeading } from "./task-list-section-heading";
 import { TaskListSectionNew } from "./task-list-section-new";
+import { useTaskListLoneSectionStore } from "./task-list-lone-section";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import {
   botsForPane,
@@ -198,6 +199,7 @@ export function TaskList(props: {
     [controller.activeItemId, foldedSectionKeys, model],
   );
   const { keys, offsets } = useMemo(() => visualOrderOf(drawn), [drawn]);
+  useLoneSectionPublished(drawn);
   useEffect(() => {
     useTabVisualOrderStore.setState({ keys });
     return () => {
@@ -270,6 +272,7 @@ export function TaskList(props: {
             key={section.key}
             section={section}
             first={index === 0}
+            headed={drawn.length > 1}
             context={context}
           />
         ))}
@@ -286,7 +289,9 @@ export function TaskList(props: {
 
 /**
  * A section as the list draws it: folded, only the active tab's row, so the
- * person still sees where they are.
+ * person still sees where they are. The only section is never folded: it has
+ * no heading to unfold it by. Its stored fold is kept, and applies again once
+ * a second section is drawn.
  */
 interface DrawnSection {
   readonly key: string;
@@ -307,8 +312,9 @@ function drawnSections(
   foldedKeys: readonly string[],
   activeItemId: string | null,
 ): readonly DrawnSection[] {
+  const lone = model.sections.length === 1;
   return model.sections.map((section) => {
-    const folded = foldedKeys.includes(section.key);
+    const folded = !lone && foldedKeys.includes(section.key);
     const shown = (rows: readonly TaskListTabRow[]) =>
       folded ? rows.filter((row) => row.itemId === activeItemId) : rows;
     const factories = shown(section.factories);
@@ -331,6 +337,31 @@ function drawnSections(
   });
 }
 
+/**
+ * Publishes the list's only section, for the environment switcher's row to
+ * draw its "+"; `null` while the list draws none or several, and once the list
+ * is gone.
+ */
+function useLoneSectionPublished(drawn: readonly DrawnSection[]): void {
+  const lone = drawn.length === 1 ? (drawn[0] ?? null) : null;
+  const key = lone?.key ?? null;
+  const heading = lone?.heading ?? null;
+  const bucket = lone?.bucket ?? null;
+  const hostId = lone?.hostId ?? null;
+  useEffect(() => {
+    const section =
+      key === null || heading === null || bucket === null
+        ? null
+        : { key, heading, bucket, hostId };
+    useTaskListLoneSectionStore.setState({ section });
+    return () => {
+      if (useTaskListLoneSectionStore.getState().section === section) {
+        useTaskListLoneSectionStore.setState({ section: null });
+      }
+    };
+  }, [bucket, heading, hostId, key]);
+}
+
 /** The drawn tabs' keys in order, and the tabs drawn before each item. */
 function visualOrderOf(sections: readonly DrawnSection[]): {
   readonly keys: ReadonlyArray<string>;
@@ -351,11 +382,13 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
  * One environment's section, as the task sidebar draws its stacked
  * sections: a header that folds it and starts something in it, then its
  * factories and its tasks, each a drag lane of its own. A line parts it from
- * the section above.
+ * the section above. The only section has no header (`headed` false): its
+ * "+" is in the environment switcher's row.
  */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
+  readonly headed: boolean;
   readonly context: RowContext;
 }): ReactNode {
   const { section, context } = props;
@@ -367,7 +400,9 @@ function TaskListSectionBlock(props: {
         !props.first && "mt-1 border-t border-border/60",
       )}
     >
-      <TaskListSectionHeader section={section} context={context} />
+      {props.headed ? (
+        <TaskListSectionHeader section={section} context={context} />
+      ) : null}
       <TaskListLaneRows
         rows={section.factories}
         lane={`${section.key}:factory`}

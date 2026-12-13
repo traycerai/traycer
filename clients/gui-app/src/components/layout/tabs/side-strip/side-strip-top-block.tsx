@@ -34,6 +34,7 @@ import {
 import type { SideTabRowVariant } from "./side-tab-row";
 import { useLiveAgentsInStrip, useSectionedStrip } from "./strip-agents-mode";
 import { TaskListEnvironmentSwitcher } from "./task-list-environment-switcher";
+import { TaskListLoneSectionNew } from "./task-list-section-new";
 import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
@@ -333,14 +334,17 @@ function BelowBandRow({
     <div
       ref={place}
       data-testid="side-strip-list-controls-below-band"
+      data-switcher-alone
       className="flex min-w-0 items-center"
     />
   );
 }
 
 /**
- * The environment filter. Alone on its row, the group gives way before it
- * spills out of the list: the filter's label truncates.
+ * The environment filter, and the "+" of the list's only section while it
+ * draws no heading. Alone on its row, the group spans it, the "+" at its end,
+ * and gives way before it spills out of the list: the filter's label
+ * truncates.
  */
 function ListStartControls(props: {
   readonly rowRef: RefObject<HTMLDivElement | null>;
@@ -350,9 +354,10 @@ function ListStartControls(props: {
     <div
       ref={props.groupRef ?? undefined}
       data-testid="side-strip-list-controls-start"
-      className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]"
+      className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag] in-data-[switcher-alone]:flex-1"
     >
       <TaskListEnvironmentSwitcher rowRef={props.rowRef} />
+      <TaskListLoneSectionNew buttonClassName="size-7" />
     </div>
   );
 }
@@ -556,9 +561,7 @@ function useTitleBandFit(): TitleBandControls {
       const flexGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
       const needed = fits
         ? TITLE_BAND_MIN_DRAG_PX
-        : start.getBoundingClientRect().width +
-          flexGap +
-          TITLE_BAND_MIN_DRAG_PX;
+        : contentWidthOf(start) + flexGap + TITLE_BAND_MIN_DRAG_PX;
       setFits(free >= needed);
     };
     measure();
@@ -566,11 +569,30 @@ function useTitleBandFit(): TitleBandControls {
     observer.observe(row);
     observer.observe(gap);
     observer.observe(start);
+    // The group spans the row below the band, so its own box does not
+    // change as its controls do.
+    for (const child of start.children) observer.observe(child);
     return () => {
       observer.disconnect();
     };
   }, [row, gap, start, fits]);
   return { fits, setRow, setGap, setStart };
+}
+
+/**
+ * The width a group's drawn controls take side by side with its gaps: its
+ * own box is wider where it spans the row below the band.
+ */
+function contentWidthOf(group: HTMLElement): number {
+  const widths = Array.from(
+    group.children,
+    (child) => child.getBoundingClientRect().width,
+  ).filter((width) => width > 0);
+  const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
+  return (
+    widths.reduce((sum, width) => sum + width, 0) +
+    gap * Math.max(0, widths.length - 1)
+  );
 }
 
 /** The expanded first row: the arrows at the start, the collapse toggle at the end. */
