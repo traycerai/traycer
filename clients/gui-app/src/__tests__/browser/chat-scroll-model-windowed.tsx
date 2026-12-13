@@ -10,6 +10,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -722,7 +724,8 @@ class WindowedHostDouble {
           toOrdinal: rows.length - 1,
         }
       : requested;
-    this.siblingFirst = false;
+    if (this.siblingFirst === "then-hold") this.holdRanges();
+    this.siblingFirst = null;
     const slice = sliceTranscriptRange(
       rows,
       buildTranscriptRecordLookup(this.records, []),
@@ -1165,15 +1168,18 @@ class WindowedHostDouble {
    * sender is an agent. The host accepts it (`messageAccepted`, so the client
    * holds the record at once) and then republishes the append.
    */
-  appendAgentMessage(text: string): void {
-    const { messageId } = this.nextBurstId();
+  appendAgentMessage(text: string, answer: boolean): void {
+    const messageId = answer
+      ? requestAnswerMessageId("interview-1")
+      : this.nextBurstId().messageId;
+    const sender = answer ? TRAYCER_SYSTEM_SENDER_AGENT_ID : "other-agent";
     const record: UserRecord = {
       role: "user",
       messageId,
       sender: {
         type: "agent",
         harnessId: "claude",
-        agentId: "other-agent",
+        agentId: sender,
         displayName: "Other agent",
         reply: { expectsReply: false },
         inReplyTo: null,
@@ -1181,7 +1187,7 @@ class WindowedHostDouble {
       message: {
         kind: "agent",
         content: promptContent(text),
-        fromAgentId: "other-agent",
+        fromAgentId: sender,
         senderTitle: null,
         senderHarnessId: null,
         reply: { expectsReply: false },
@@ -1190,7 +1196,7 @@ class WindowedHostDouble {
       sessionAnchor: null,
     };
     this.records.push(record);
-    this.hiddenAgentRowIds.push(record.messageId);
+    if (!answer) this.hiddenAgentRowIds.push(record.messageId);
     this.note(`messageAccepted ${record.messageId} (agent)`);
     this.cb().onMessageAccepted({
       kind: "messageAccepted",
@@ -1212,12 +1218,11 @@ class WindowedHostDouble {
     this.appendToolTurnRecord(messageId, turnId, sendToPerson);
   }
 
-  private appendToolTurnRecord(
+  private toolBlocks(
     messageId: string,
-    turnId: string,
+    timestamp: number,
     sendToPerson: string | null,
-  ): void {
-    const timestamp = this.now();
+  ) {
     const blockId = `${messageId}:tool`;
     const toolName =
       sendToPerson === null ? "Bash" : "mcp__traycer_a2a__traycer_send_message";
@@ -1230,7 +1235,7 @@ class WindowedHostDouble {
             responseId: null,
             expectReply: false,
           };
-    const blocks = accumulateEvent(
+    return accumulateEvent(
       accumulateEvent([], {
         type: "tool_call.started" as const,
         blockId,
@@ -1254,6 +1259,15 @@ class WindowedHostDouble {
         imageResults: [],
       },
     );
+  }
+
+  private appendToolTurnRecord(
+    messageId: string,
+    turnId: string,
+    sendToPerson: string | null,
+  ): void {
+    const timestamp = this.now();
+    const blocks = this.toolBlocks(messageId, timestamp, sendToPerson);
     this.records.push({
       ...assistantRecord(messageId, turnId, timestamp),
       blocks,
@@ -1291,7 +1305,7 @@ class WindowedHostDouble {
    * which carries the steered record without drawing its row. The message's
    * own row is served by the range the client asks for next.
    */
-  appendSteeredTurn(text: string): void {
+  appendSteeredTurn(text: string, afterSend: boolean): void {
     const { messageId, turnId } = this.nextBurstId();
     const timestamp = this.now();
     const completedText = (blockId: string, body: string) =>
@@ -1304,11 +1318,20 @@ class WindowedHostDouble {
       promptContent(text),
       timestamp + 1,
     );
+    if (afterSend) {
+      this.activeTurnId = turnId;
+      this.activeUserMessageId =
+        this.records.findLast((record) => record.role === "user")?.messageId ??
+        null;
+      this.sendTurnState();
+    }
     const reply = assistantRecord(messageId, turnId, timestamp);
     this.records.push({
       ...reply,
       blocks: [
-        ...completedText(`${messageId}:before`, "Working on it."),
+        ...(afterSend
+          ? this.toolBlocks(messageId, timestamp, "Earlier bot reply")
+          : completedText(`${messageId}:before`, "Working on it.")),
         {
           type: "steer" as const,
           blockId: `${messageId}:steer`,
@@ -1333,11 +1356,11 @@ class WindowedHostDouble {
       message: acceptedCopy(user),
     });
     this.sendIndexDelta();
-    this.siblingFirst = true;
+    this.siblingFirst = afterSend ? "then-hold" : "once";
   }
 
   /** The next range request is answered for the last row alone. */
-  private siblingFirst = false;
+  private siblingFirst: "then-hold" | "once" | null = null;
 
   /**
    * The stream drops and resumes: the connection reports `reconnecting`, and
@@ -1398,10 +1421,12 @@ interface BurstStep {
   readonly atMs: number;
   readonly op:
     | "agent"
+    | "answer"
     | "tool"
     | "bot-send"
     | "person"
     | "steer"
+    | "steer-after-send"
     | "drop"
     | "reindex"
     | "turn-start"
@@ -1411,8 +1436,9 @@ interface BurstStep {
 
 function runBurstStep(step: BurstStep): void {
   switch (step.op) {
+    case "answer":
     case "agent":
-      host.appendAgentMessage(step.text);
+      host.appendAgentMessage(step.text, step.op === "answer");
       return;
     case "tool":
       host.appendToolTurn(null);
@@ -1425,8 +1451,9 @@ function runBurstStep(step: BurstStep): void {
       window.setTimeout(() => host.accept(), 80);
       window.setTimeout(() => host.finishTurn(false), 300);
       return;
+    case "steer-after-send":
     case "steer":
-      host.appendSteeredTurn(step.text);
+      host.appendSteeredTurn(step.text, step.op === "steer-after-send");
       return;
     case "reindex":
       host.reindex();

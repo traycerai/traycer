@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   skeletonEntry,
@@ -19,6 +21,7 @@ import {
   type Mounted,
   scene,
   settle,
+  userRow,
 } from "./chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "./legend-list-test-environment";
 
@@ -174,4 +177,79 @@ it("keeps an unknown old row in the fold without showing an unknown appended tai
   expect(foldToggle().getAttribute("data-state")).toBe("open");
   expect(placeholderOrdinals()).toContain("0");
   expect(placeholderOrdinals()).not.toContain("4");
+});
+
+it("hides an indexed interview answer until delivery while keeping a human send placeholder", async () => {
+  const answerId = requestAnswerMessageId("interview-1");
+  const answer: ChatMessage = {
+    ...userRow(4, "An interview answer", 6_000),
+    id: answerId,
+    persistentMessageId: answerId,
+    agentSenderInfo: {
+      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+      senderTitle: null,
+      expectReply: false,
+      responseId: null,
+    },
+  };
+  const humanId = "message-5";
+  const skeleton = [
+    ...TRANSCRIPT.map((row) => ({
+      ...skeletonEntry(row.id),
+      role: row.role,
+      createdAt: row.createdAt,
+    })),
+    { ...skeletonEntry(answerId), role: "user" as const, sentByAgent: true },
+    { ...skeletonEntry(humanId), role: "user" as const, sentByAgent: false },
+  ];
+  const held = span(
+    0,
+    TRANSCRIPT.map((row) => row.id),
+  );
+  const view = mount({
+    ...scene(null, TRANSCRIPT),
+    transcriptWindow: windowOf({
+      rowCount: TRANSCRIPT.length,
+      spans: [held],
+      skeleton: skeleton.slice(0, TRANSCRIPT.length),
+      skeletonComplete: true,
+      invalidated: false,
+    }),
+  });
+  await settle();
+  expect(screen.getByTestId("mock-message-message-2")).not.toBeNull();
+
+  view.update({
+    transcriptWindow: windowOf({
+      rowCount: skeleton.length,
+      spans: [held],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    }),
+  });
+  await settle();
+  const placeholderOrdinals = (): (string | null)[] =>
+    screen
+      .queryAllByTestId("chat-transcript-placeholder-row")
+      .map((row) => row.getAttribute("data-ordinal"));
+  expect(placeholderOrdinals()).not.toContain("4");
+  expect(placeholderOrdinals()).toContain("5");
+  expect(screen.queryByTestId(`mock-message-${answerId}`)).toBeNull();
+
+  view.update({
+    messages: [...TRANSCRIPT, answer],
+    transcriptWindow: windowOf({
+      rowCount: skeleton.length,
+      spans: [held, span(4, [answerId])],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    }),
+  });
+  await settle();
+  const drawnAnswer = screen.getByTestId(`mock-message-${answerId}`);
+  expect(getComputedStyle(drawnAnswer).visibility).toBe("visible");
+  expect(getComputedStyle(drawnAnswer).display).not.toBe("none");
+  expect(placeholderOrdinals()).toContain("5");
 });

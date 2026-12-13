@@ -1,3 +1,4 @@
+import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
   act,
@@ -459,6 +460,24 @@ function makeCompletedTranscript(count: number): ChatMessageModel[] {
       runState: null,
     };
   });
+}
+
+function completeWindow(rows: readonly ChatMessageModel[]): TranscriptWindow {
+  return {
+    ...emptyTranscriptWindow(),
+    epoch: 1,
+    rowCount: rows.length,
+    skeleton: rows.map((message) => ({
+      rowId: message.id,
+      createdAt: message.createdAt,
+      role: message.role,
+      byteLength: 80,
+      bodyDigest: message.id,
+    })),
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: rows.length,
+    indexRevisionRebuilding: false,
+  };
 }
 
 function assistantTextSegment(
@@ -1064,6 +1083,7 @@ interface RenderChatMessagesOptions {
   /** What a hosted record provides: whether a concealed box keeps its area. */
   readonly concealmentKeepsBox?: () => boolean;
   readonly transcriptWindow?: TranscriptWindow | null;
+  readonly holdTranscriptOrdinal?: (ordinal: number) => () => void;
   readonly onVisibleOrdinalRangeChange?: (range: OrdinalRange | null) => void;
   /** `ChatMessages.onScrollRequestSettled`; only the scrollRequest coverage
    *  suite passes a spy here, so this defaults to `null` (no-op) for every
@@ -1087,6 +1107,7 @@ interface ChatMessagesRenderState {
   tileActive: boolean;
   composerOverlayHeight: number;
   transcriptWindow: TranscriptWindow | null;
+  transcriptJumpPending: boolean;
   onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
   onScrollRequestSettled:
     | ((requestId: number, outcome: ChatScrollRequestOutcome) => void)
@@ -1139,6 +1160,7 @@ function initialRenderState(
     composerOverlayHeight:
       options.composerOverlayHeight ?? DEFAULT_COMPOSER_OVERLAY_HEIGHT_PX,
     transcriptWindow: options.transcriptWindow ?? null,
+    transcriptJumpPending: false,
     onVisibleOrdinalRangeChange:
       options.onVisibleOrdinalRangeChange ?? noOpOnVisibleOrdinalRangeChange,
     onScrollRequestSettled: options.onScrollRequestSettled ?? null,
@@ -1225,6 +1247,8 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
             layoutHandleRef={layoutHandleRef}
             composerOverlayHeight={state.composerOverlayHeight}
             transcriptWindow={state.transcriptWindow}
+            holdTranscriptOrdinal={options.holdTranscriptOrdinal}
+            transcriptJumpPending={state.transcriptJumpPending}
             onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
             onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
             coldRewrittenMessageIds={state.coldRewrittenMessageIds}
@@ -5223,6 +5247,78 @@ describe("ChatMessages scroll policy", () => {
         if (list === null) throw new Error("LegendList ref is not mounted");
         return vi.spyOn(list, "cancelPendingScroll");
       }
+
+      it.each([
+        { kind: "hydrated", named: false, action: "jump" },
+        { kind: "placeholder", named: false, action: "jump" },
+        { kind: "hydrated", named: true, action: "jump" },
+        { kind: "placeholder", named: true, action: "jump" },
+        { kind: "placeholder", named: false, action: "wheel" },
+      ])(
+        "retires a phone restore during $kind placement on $action (saved row named at mount $named)",
+        async ({ kind, named, action }) => {
+          const phone = vi
+            .spyOn(mobileViewport, "useIsMobileViewport")
+            .mockReturnValue(true);
+          const held = holdListCommands();
+          try {
+            const messages = makeCompletedTranscript(40);
+            const instanceId = `phone-jump-during-restore-${kind}-${String(named)}`;
+            const identity = makeDefaultTestIdentity(instanceId);
+            saveChatTabState({
+              identity,
+              mode: "free-scrolling",
+              anchorMessageId: messages[8].id,
+              anchorIndex: 8,
+              offset: -12,
+            });
+            tileLiveness.live = true;
+            const view = renderChatMessages({
+              instanceId,
+              messages: named ? [] : messages.slice(24),
+              transcriptWindow: named ? completeWindow(messages) : null,
+              holdTranscriptOrdinal: () => () => undefined,
+            });
+            await settleLegendList();
+            expect(pendingHydrationRestore(identity)).not.toBeNull();
+            const list = requireList();
+            const scroll = vi
+              .spyOn(list, "scrollToIndex")
+              .mockImplementation(held.hold);
+            view.rerenderWith(
+              kind === "hydrated"
+                ? { messages, transcriptWindow: null }
+                : {
+                    messages: [],
+                    transcriptWindow: completeWindow(messages),
+                  },
+            );
+            expect(scroll).toHaveBeenCalledWith(
+              expect.objectContaining({
+                index: 8,
+                viewOffset: kind === "hydrated" ? -12 : 0,
+              }),
+            );
+            const issued = scroll.mock.calls.length;
+            const cancel = spyCancelPendingScroll();
+            if (action === "wheel") {
+              const node = getScrollNode();
+              fireEvent.wheel(node, { deltaY: node.scrollTop > 0 ? -40 : 40 });
+            } else {
+              view.rerenderWith({ transcriptJumpPending: true });
+            }
+            expect(pendingHydrationRestore(identity)).toBeNull();
+            expect(cancel).toHaveBeenCalledTimes(1);
+            held.settleAll();
+            await settleLegendList();
+            expect(scroll).toHaveBeenCalledTimes(issued);
+            view.unmount();
+          } finally {
+            held.settleAll();
+            phone.mockRestore();
+          }
+        },
+      );
 
       it("cancels the command a restore still holds when the reader wheels", () => {
         const view = mountWithSavedFreePosition();
@@ -12478,23 +12574,6 @@ describe("ChatMessages scroll policy", () => {
           offset: 12,
           readerAnchorFallbacks: [{ key: messages[neighborIndex].id, offset }],
         });
-        const completeWindow = (
-          rows: readonly ChatMessageModel[],
-        ): TranscriptWindow => ({
-          ...emptyTranscriptWindow(),
-          epoch: 1,
-          rowCount: rows.length,
-          skeleton: rows.map((message) => ({
-            rowId: message.id,
-            createdAt: message.createdAt,
-            role: message.role,
-            byteLength: 80,
-            bodyDigest: message.id,
-          })),
-          skeletonComplete: true,
-          skeletonStreamCoveredThrough: rows.length,
-          indexRevisionRebuilding: false,
-        });
         let adapter: TileFindAdapter | null = null;
         const tileFindContext: TileFindContextValue = {
           tileInstanceId: key,
@@ -14052,7 +14131,7 @@ describe("ChatMessages scroll policy", () => {
           heightCap: 4000,
         });
         const scroller = legendListRefHolder.current?.getScrollableNode();
-        if (scroller === null || scroller === undefined) {
+        if (scroller === undefined) {
           throw new Error("Expected the mounted list's scroller");
         }
         await settleLegendList();
