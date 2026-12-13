@@ -4524,6 +4524,11 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       decisions yet. Update it to see them." for Activity, and "This host
       doesn't list allowed actions yet. Update it to see and remove them." for
       Allowed.
+    - A write inside a mounted body is its own optional method and is gated
+      on it too: Rules' Save on `autoPolicy.set`, Allowed's Remove on
+      `permissionAllows.remove`. A host that lists allows but lacks remove
+      keeps the rows, disables every Remove, and says "This host can't remove
+      allowed actions. Update it to remove them."
   - **The open intent** (`stores/tabs/settings-open-intent-store.ts`) carries
     `tab`, `draft` and `hostId`. The panel applies it during render, so the
     first frame shows the requested tab. A `draft` always means Rules. The
