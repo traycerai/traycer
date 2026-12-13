@@ -1125,11 +1125,10 @@ test.describe("phone 390x844", () => {
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    // The button's middle: the strip, where a tight stack leaves it no clear
-    // edge, may hold the button's top edge.
-    const y = (box.top + box.bottom) / 2;
-    expect(await hitIsIn(trigger, x, y)).toBe(true);
-    const events = await touchAt(page, x, y, testInfo);
+    // Its top edge: the strip never stands over a control, so a tap there
+    // reaches the control.
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
 
     // The press and the release both land on the approval's own button.
     expect(events).toEqual([
@@ -1139,6 +1138,47 @@ test.describe("phone 390x844", () => {
       "click:BUTTON:Approved 1 request",
     ]);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+test.describe("phone 390x844, a clipped tight stack", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("with the bubble's upper edge under the list's top, a tap at the approval's top edge fires the approval, not Reply", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const trigger = nextOf(subject).getByRole("button").first();
+    // The bubble's top 16px are above the list's top edge.
+    const list = await boxOf(page.locator(SCROLLER));
+    const bubble = await boxOf(subject.bubble);
+    await page
+      .locator(SCROLLER)
+      .evaluate(
+        (el, by) => el.scrollBy({ top: by }),
+        bubble.top - (list.top - 16),
+      );
+    await nextFrames(page, 12);
+    const now = await boxOf(subject.bubble);
+    await page.touchscreen.tap(now.left + 24, list.top + 40);
+    await nextFrames(page, 12);
+
+    const box = await boxOf(trigger);
+    const x = box.left + 30;
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
+
+    expect(events).toEqual([
+      "pointerdown:BUTTON:Approved 1 request",
+      "mousedown:BUTTON:Approved 1 request",
+      "mouseup:BUTTON:Approved 1 request",
+      "click:BUTTON:Approved 1 request",
+    ]);
   });
 });
 
@@ -1177,10 +1217,9 @@ test.describe("tablet 820x1180, touch", () => {
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    const y = (box.top + box.bottom) / 2;
-    expect(await hitIsIn(trigger, x, y)).toBe(true);
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
 
-    const events = await touchAt(page, x, y, testInfo);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
 
     // The press and the release both land on the approval's own button.
     expect(events).toEqual([
