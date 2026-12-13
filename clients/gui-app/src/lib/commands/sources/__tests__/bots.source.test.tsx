@@ -130,6 +130,31 @@ describe("botsSource", () => {
     ]);
   });
 
+  it("names each row's chat, with the host that serves it", () => {
+    warmTask();
+
+    const items = itemsOf(ctxFor(TASK_ID, null));
+
+    expect(items.map((item) => item.botChat)).toEqual([
+      { taskId: TASK_ID, chatId: "chat-bot-docs", hostId: TEST_HOST_ID },
+      { taskId: TASK_ID, chatId: "chat-bot-release", hostId: TEST_HOST_ID },
+    ]);
+  });
+
+  it("names a bot of a legacy record with no host as served by none", () => {
+    warmEpic(TASK_ID, [
+      chatProjection("chat-bot-legacy", {
+        title: "Legacy helper",
+        chatKind: "bot",
+        hostId: null,
+      }),
+    ]);
+
+    expect(
+      rowFor(itemsOf(ctxFor(TASK_ID, null)), "chat-bot-legacy").botChat,
+    ).toEqual({ taskId: TASK_ID, chatId: "chat-bot-legacy", hostId: null });
+  });
+
   it("lists nothing when no task is open", () => {
     warmTask();
 

@@ -28,6 +28,21 @@ import {
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { toast } from "sonner";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  BOT_MARK,
+  expectSavedLook,
+  markCounts,
+  MarkTask,
+  NO_MARK,
+  THREAD_ID,
+  THREAD_MARK,
+  warmMarkTask,
+  WORKER_ID,
+  WORKER_MARK,
+  type MarkCounts,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { BrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
 import { useBrowserPanelStore } from "@/stores/epics/browser-panel-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -179,8 +194,12 @@ vi.mock(
   }),
 );
 
+const DEFAULT_CHAT_RECORDS = [{ id: "chat-driver", title: "Checkout agent" }];
+const chatRecords = vi.hoisted(() => ({
+  value: [{ id: "chat-driver", title: "Checkout agent" }],
+}));
 vi.mock("@/lib/epic-selectors", () => ({
-  useEpicChatRecords: () => [{ id: "chat-driver", title: "Checkout agent" }],
+  useEpicChatRecords: () => chatRecords.value,
 }));
 
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
@@ -641,6 +660,87 @@ describe("SwitcherBrowsersList", () => {
     expect(screen.getByRole("button", { name: /^Guide/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  describe("the driver action's mark", () => {
+    afterEach(() => {
+      chatRecords.value = DEFAULT_CHAT_RECORDS;
+      coolAllEpics();
+    });
+
+    function renderDriven(chatIds: readonly string[]): HTMLElement {
+      const handle = warmMarkTask("epic-1", "host-1");
+      chatRecords.value = chatIds.map((id) => ({ id, title: `Chat ${id}` }));
+      replaceSessions(
+        [
+          session({
+            sessionId: "sess-1",
+            profile: "primary",
+            tabs: [
+              tab({
+                tabId: "tab-1",
+                url: "https://shop.example/cart",
+                title: "Cart",
+                drivenBy: chatIds.map((chatId) => ({
+                  chatId,
+                  agentRunId: null,
+                  requestId: `req-${chatId}`,
+                })),
+              }),
+            ],
+          }),
+        ],
+        "live",
+      );
+      vi.useFakeTimers();
+      render(
+        <QueryClientProvider client={testQueryClient}>
+          <TooltipProvider delayDuration={0}>
+            <MarkTask handle={handle}>
+              <SwitcherBrowsersList
+                epicId="epic-1"
+                tabId={TAB_ID}
+                onClose={() => undefined}
+              />
+            </MarkTask>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      act(() => {
+        vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
+      });
+      vi.useRealTimers();
+      return screen.getByTestId("switcher-browser-driver-tab-1");
+    }
+
+    it.each<readonly [string, string, MarkCounts]>([
+      ["a bot", BOT_ID, BOT_MARK],
+      ["a thread", THREAD_ID, THREAD_MARK],
+      ["a worker", WORKER_ID, WORKER_MARK],
+    ])("is the mark of %s when it alone drives the tab", (_name, id, mark) => {
+      const button = renderDriven([id]);
+
+      expect(markCounts(button)).toEqual(mark);
+      expect(button.querySelector(".lucide-bot")).toBeNull();
+    });
+
+    it("draws the driving bot's saved look", () => {
+      expectSavedLook(renderDriven([BOT_ID]));
+    });
+
+    it("keeps the Bot glyph for a driver the task does not place", () => {
+      const button = renderDriven(["chat-driver"]);
+
+      expect(markCounts(button)).toEqual(NO_MARK);
+      expect(button.querySelector(".lucide-bot")).not.toBeNull();
+    });
+
+    it("keeps the Bot glyph when several chats drive the tab", () => {
+      const button = renderDriven([BOT_ID, WORKER_ID]);
+
+      expect(markCounts(button)).toEqual(NO_MARK);
+      expect(button.querySelector(".lucide-bot")).not.toBeNull();
+    });
   });
 });
 
