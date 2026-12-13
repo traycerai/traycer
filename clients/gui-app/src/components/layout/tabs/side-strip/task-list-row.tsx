@@ -637,8 +637,7 @@ function RowState(props: {
       />
     );
   }
-  if (props.draft) return <DraftMark />;
-  if (props.selected) {
+  if (props.selected && !props.draft) {
     return (
       <span
         id={props.contentId}
@@ -648,8 +647,24 @@ function RowState(props: {
       </span>
     );
   }
-  if (!knownTime(props.recentAt)) return null;
-  return <TaskListWhen at={props.recentAt} />;
+  // A draft or a time says nothing more about the task: the drawer's opener
+  // is described by an empty target rather than an id nothing holds.
+  const empty = <span id={props.contentId} hidden />;
+  if (props.draft) {
+    return (
+      <>
+        <DraftMark />
+        {empty}
+      </>
+    );
+  }
+  if (!knownTime(props.recentAt)) return empty;
+  return (
+    <>
+      <TaskListWhen at={props.recentAt} />
+      {empty}
+    </>
+  );
 }
 
 /**
