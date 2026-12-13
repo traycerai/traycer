@@ -363,6 +363,8 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     runSandboxVerb: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    runSandboxHandoff: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     // As a server without the route answers: no Automations entry anywhere.
     getSandboxAutomation: () =>
       Promise.resolve({

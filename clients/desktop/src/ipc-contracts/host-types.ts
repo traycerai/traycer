@@ -116,6 +116,8 @@ export type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCostsFetchResult,
+  SandboxHandoffFetchResult,
+  SandboxHandoffRequest,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,

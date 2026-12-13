@@ -203,6 +203,7 @@ import {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  runSandboxHandoffViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -212,6 +213,8 @@ import {
   type SandboxCostFetchResult,
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
+  type SandboxHandoffFetchResult,
+  type SandboxHandoffRequest,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
@@ -1640,6 +1643,18 @@ export class MobileRunnerHost implements IRunnerHost {
       bearerToken,
       await this.iapProxyToken(),
       sandboxId,
+    );
+  }
+
+  async runSandboxHandoff(
+    bearerToken: string,
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult> {
+    return runSandboxHandoffViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      request,
     );
   }
 

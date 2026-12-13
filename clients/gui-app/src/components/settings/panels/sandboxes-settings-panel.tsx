@@ -24,6 +24,8 @@ import type {
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { SandboxDestroyAllIdleDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import { SandboxHandoffAcceptButton } from "@/components/hosts/sandbox-handoff-dialog";
+import { sandboxHandoffsServed } from "@/lib/sandboxes/sandbox-handoff-copy";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -573,6 +575,9 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             />
           </div>
           <SandboxFilterMenu filter={filter} onChange={setFilter} />
+          <SandboxHandoffAcceptButton
+            offered={sandboxHandoffsServed(allRows)}
+          />
           {!destroyAllOffered ? null : (
             <Button
               type="button"

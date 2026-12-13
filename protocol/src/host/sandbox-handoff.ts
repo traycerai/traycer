@@ -10,8 +10,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * traycer-server's handoff routes answer these shapes and authn's approvals
  * sign {@link SandboxHandoffBinding} by its hash.
- * Revisions here are the allocation's active-pointer version: every write
- * carries the `expectedRevision` it read, and a stale one is refused.
+ * Revisions here are the allocation's active-pointer version. A plan reads
+ * the current one into its binding's `expectedRevision`; every later write
+ * (accept, execute, cancel) carries that revision, and a stale one is refused.
  *
  * ⚠️ CROSS-REPO MIRROR of the internal
  * `packages/common/src/environments/sandbox-handoff-wire.ts`, which
@@ -242,7 +243,11 @@ export type SandboxHandoffFailureCode = z.infer<
 >;
 
 /**
- * The reply of every handoff route, to a party of the operation only.
+ * The reply of every handoff route, to a party of the operation only, and
+ * projected for that party: never the binding, whose ids belong to both
+ * owners. Each sandbox id goes only to the side that owns that row and is
+ * `null` to the other. A client consents by echoing `revision` and
+ * `bindingHash`; authn reads the binding from the server, never a client.
  * Tolerant, unlike the bodies: a server may add a field without a lockstep
  * client release. The closed vocabularies still refuse a value this build
  * does not know. Times are epoch milliseconds.
@@ -254,13 +259,15 @@ export const sandboxHandoffStatusSchema = lazySchema(() =>
     phase: sandboxHandoffPhaseSchema,
     allocationId: rowIdSchema,
     revision: revisionSchema,
-    binding: sandboxHandoffBindingSchema,
     bindingHash: sandboxHandoffBindingHashSchema,
+    quote: sandboxHandoffQuoteSchema,
+    expiresAt: z.number().int().positive(),
+    destinationMode: z.enum(["fresh", "reopen-retained"]),
     approvals: z.object({
       source: z.boolean(),
       destination: z.boolean(),
     }),
-    sourceSandboxId: rowIdSchema,
+    sourceSandboxId: rowIdSchema.nullable(),
     destinationSandboxId: rowIdSchema.nullable(),
     failure: z
       .object({
@@ -279,7 +286,8 @@ export type SandboxHandoffStatus = z.infer<typeof sandboxHandoffStatusSchema>;
  *
  *  - `allocationId` and `tenure` fold the active row and the private copy a
  *    giver left behind (`retained`) into one card; `revision` is the
- *    allocation's, the `expectedRevision` a plan starts from;
+ *    allocation's current one, which the server reads into a new plan's
+ *    binding;
  *  - `retainedUntil`: when a retained row's giver-paid hold ends (epoch
  *    milliseconds); `null` on the active row;
  *  - `offer`: the verb this viewer may start now, `null` while admissions

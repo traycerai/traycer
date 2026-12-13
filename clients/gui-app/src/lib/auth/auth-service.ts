@@ -100,6 +100,8 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxHandoffFetchResult,
+  SandboxHandoffRequest,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -4323,6 +4325,19 @@ export class AuthService
       throw new Error("Sign in to keep this sandbox.");
     }
     return this.runnerHost.keepSandbox(bearer, sandboxId);
+  }
+
+  /**
+   * One step of a Give or Return. Only the person's own sign-in reaches the
+   * routes, so a signed-out app answers `unauthorized` rather than throwing:
+   * the dialog reads it as an outcome.
+   */
+  async runSandboxHandoff(
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    return this.runnerHost.runSandboxHandoff(bearer, request);
   }
 
   /**

@@ -47,6 +47,7 @@ import {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  runSandboxHandoffViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -56,6 +57,8 @@ import {
   type SandboxCostFetchResult,
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
+  type SandboxHandoffFetchResult,
+  type SandboxHandoffRequest,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
@@ -1019,6 +1022,18 @@ export class MockRunnerHost implements IRunnerHost {
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult> {
     return keepSandboxViaHttp(this.serverBaseUrl, bearerToken, null, sandboxId);
+  }
+
+  runSandboxHandoff(
+    bearerToken: string,
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult> {
+    return runSandboxHandoffViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      request,
+    );
   }
 
   runSandboxVerb(

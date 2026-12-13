@@ -60,6 +60,8 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxHandoffFetchResult,
+  SandboxHandoffRequest,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -669,6 +671,15 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult>;
+  /**
+   * One step of a Give or Return (`host-client/sandbox-control.ts`
+   * {@link SandboxHandoffRequest}), with the person's own bearer. Run where
+   * `keepSandbox` runs. Never throws.
+   */
+  runSandboxHandoff(
+    bearerToken: string,
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult>;
   runSandboxVerb(
     bearerToken: string,
     sandboxId: string,

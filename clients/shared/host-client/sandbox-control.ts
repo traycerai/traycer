@@ -36,6 +36,16 @@ import {
   type UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  SANDBOX_HANDOFF_ERROR_CODES,
+  sandboxHandoffAcceptBodySchema,
+  sandboxHandoffCancelBodySchema,
+  sandboxHandoffExecuteBodySchema,
+  sandboxHandoffOperationKeySchema,
+  sandboxHandoffPlanBodySchema,
+  sandboxHandoffStatusSchema,
+  type SandboxHandoffStatus,
+} from "@traycer/protocol/host/sandbox-handoff";
+import {
   agentReasoningEffortOptionSchema,
   type GuiAgentModelOption,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
@@ -965,6 +975,161 @@ export async function keepSandboxViaHttp(
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
   return { kind: "ok", settled: raw.status !== 202 };
+}
+
+/**
+ * One step of a Give or Return, as the signed-in person sends it. `plan`
+ * names the source sandbox; every later step names the operation the plan
+ * minted. A host or agent credential is refused by the server: only the
+ * person's own sign-in reaches these routes.
+ */
+export const sandboxHandoffRequestSchema = z.discriminatedUnion("verb", [
+  z.object({
+    verb: z.literal("plan"),
+    sandboxId: z.string().regex(SANDBOX_ID_PATTERN),
+    body: sandboxHandoffPlanBodySchema,
+  }),
+  z.object({
+    verb: z.literal("accept"),
+    operationKey: sandboxHandoffOperationKeySchema,
+    body: sandboxHandoffAcceptBodySchema,
+  }),
+  z.object({
+    verb: z.literal("execute"),
+    operationKey: sandboxHandoffOperationKeySchema,
+    body: sandboxHandoffExecuteBodySchema,
+  }),
+  z.object({
+    verb: z.literal("cancel"),
+    operationKey: sandboxHandoffOperationKeySchema,
+    body: sandboxHandoffCancelBodySchema,
+  }),
+  z.object({
+    verb: z.literal("status"),
+    operationKey: sandboxHandoffOperationKeySchema,
+  }),
+]);
+
+export type SandboxHandoffRequest = z.infer<typeof sandboxHandoffRequestSchema>;
+
+/**
+ * Every handoff route answers the caller's own view of the operation.
+ * `accepted` is `true` for `202`: execute has journaled the operation and the
+ * server finishes it in the background, so the caller reads status again.
+ */
+export type SandboxHandoffFetchResult =
+  | {
+      readonly kind: "ok";
+      readonly status: SandboxHandoffStatus;
+      readonly accepted: boolean;
+    }
+  | SandboxControlFailure;
+
+/** Accept forwards the person's sign-in to authn, so a write waits longer than a read. */
+const SANDBOX_HANDOFF_WRITE_TIMEOUT_MS = 30_000;
+
+const handoffRefusalSchema = z.object({ code: z.string().min(1) });
+
+/** Every handoff refusal code shares it (see `SANDBOX_HANDOFF_ERROR_CODES`). */
+const SANDBOX_HANDOFF_CODE_PREFIX = "handoff_";
+
+function handoffPathOf(request: SandboxHandoffRequest): string {
+  switch (request.verb) {
+    case "plan":
+      return `/${request.sandboxId}/handoff`;
+    case "status":
+      return `/handoffs/${request.operationKey}`;
+    default:
+      return `/handoffs/${request.operationKey}/${request.verb}`;
+  }
+}
+
+/**
+ * A handoff refusal keeps its code at any status: the shared classifier reads
+ * a typed `403` as a lost sign-in, but `403 handoff_refused` carries the
+ * reason the person may not take that side (a missing seat), which the dialog
+ * says. A `404` with no typed body is
+ * a server from before these routes, answered like admissions being off.
+ */
+function handoffFailureOf(
+  status: number,
+  body: unknown,
+): SandboxControlFailure {
+  const typed = handoffRefusalSchema.safeParse(body);
+  if (
+    status !== 401 &&
+    typed.success &&
+    typed.data.code.startsWith(SANDBOX_HANDOFF_CODE_PREFIX)
+  ) {
+    const refusal = sandboxRefusalBodySchema.safeParse(body);
+    return {
+      kind: "refused",
+      status,
+      code: typed.data.code,
+      reason: refusal.success ? (refusal.data.reason ?? null) : null,
+      shortfallMc: null,
+      newRateMcPerHour: null,
+      currentAwakeBurnMcPerHour: null,
+      message: refusal.success ? (refusal.data.message ?? null) : null,
+    };
+  }
+  if (status === 404 && !typed.success) {
+    return {
+      kind: "refused",
+      status,
+      code: SANDBOX_HANDOFF_ERROR_CODES.unavailable,
+      reason: null,
+      shortfallMc: null,
+      newRateMcPerHour: null,
+      currentAwakeBurnMcPerHour: null,
+      message: null,
+    };
+  }
+  return failureOf(status, body);
+}
+
+/**
+ * The five Give and Return routes:
+ *  - `POST /api/sandboxes/:id/handoff` plans one and answers its quote;
+ *  - `POST /api/sandboxes/handoffs/:operationKey/{accept,execute,cancel}`;
+ *  - `GET /api/sandboxes/handoffs/:operationKey` reads the caller's view.
+ * While the server's admissions are off every write answers
+ * `404 handoff_unavailable`.
+ */
+export async function runSandboxHandoffViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  request: SandboxHandoffRequest,
+): Promise<SandboxHandoffFetchResult> {
+  const id = request.verb === "plan" ? request.sandboxId : request.operationKey;
+  if (!SANDBOX_ID_PATTERN.test(id)) return INVALID_SANDBOX_ID;
+  const raw = await call(
+    sandboxesUrl(serverBaseUrl, handoffPathOf(request)),
+    request.verb === "status"
+      ? {
+          method: "GET",
+          body: null,
+          timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+        }
+      : {
+          method: "POST",
+          body: JSON.stringify(request.body),
+          timeoutMs: SANDBOX_HANDOFF_WRITE_TIMEOUT_MS,
+        },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return handoffFailureOf(raw.status, raw.body);
+  const parsed = sandboxHandoffStatusSchema.safeParse(raw.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the handoff answer did not match the contract",
+    };
+  }
+  return { kind: "ok", status: parsed.data, accepted: raw.status === 202 };
 }
 
 /**

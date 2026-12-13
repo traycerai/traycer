@@ -72,7 +72,9 @@ import {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  runSandboxHandoffViaHttp,
   runSandboxVerbViaHttp,
+  sandboxHandoffRequestSchema,
   updateSandboxVersionPolicyViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -983,6 +985,21 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bearerToken,
         await iapProxyToken(),
         sandboxId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.runSandboxHandoff,
+    async (_event, bearerToken: unknown, request: unknown) => {
+      assertString(bearerToken, "runSandboxHandoff.bearerToken");
+      // The contract's own bodies, so this guard cannot drift from them.
+      const parsedRequest = sandboxHandoffRequestSchema.parse(request);
+      return runSandboxHandoffViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        parsedRequest,
       );
     },
   );

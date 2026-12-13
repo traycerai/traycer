@@ -27,6 +27,7 @@ import {
 } from "@/components/hosts/sandbox-confirm-dialogs";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
+import { SandboxHandoffDialog } from "@/components/hosts/sandbox-handoff-dialog";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
@@ -61,6 +62,12 @@ import {
   alreadyDestroyedLine,
   sandboxVerbPendingLine,
 } from "@/lib/sandboxes/sandbox-strings";
+import {
+  SANDBOX_HANDOFF_PENDING_LABEL,
+  sandboxHandoffActionLabel,
+  sandboxHandoffKeptLine,
+} from "@/lib/sandboxes/sandbox-handoff-copy";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
@@ -316,6 +323,7 @@ function SandboxLifecycleRowActions(
       >
         {DETAILS}
       </Button>
+      <SandboxHandoffRowAction summary={summary} busy={busy} />
       <SandboxRowMenu
         actions={menuActions}
         name={summary.displayName}
@@ -370,6 +378,54 @@ function SandboxLifecycleRowActions(
         onOpenChange={(open) => setDialog(open ? "idle" : null)}
       />
     </div>
+  );
+}
+
+/**
+ * Give or Return, only where the server offers it to this person (no offer
+ * while its admissions are off), and a move already under way. The giver's
+ * kept copy says until when it is kept; a Return that comes back to it is
+ * accepted from here.
+ */
+function SandboxHandoffRowAction(props: {
+  readonly summary: SandboxSummary;
+  readonly busy: boolean;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const handoff = props.summary.handoff ?? null;
+  if (handoff === null) return null;
+  const retained = handoff.tenure === "retained";
+  const pending = handoff.pendingOperationKey !== null;
+  const kind = handoff.offer ?? (retained ? "return" : "give");
+  if (!pending && handoff.offer === null) {
+    return retained && handoff.retainedUntil !== null ? (
+      <p className="text-ui-xs text-muted-foreground">
+        {sandboxHandoffKeptLine(formatSandboxDate(handoff.retainedUntil, true))}
+      </p>
+    ) : null;
+  }
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={props.busy}
+        data-testid="sandbox-row-handoff"
+        onClick={() => setOpen(true)}
+      >
+        {pending
+          ? SANDBOX_HANDOFF_PENDING_LABEL
+          : sandboxHandoffActionLabel(kind)}
+      </Button>
+      <SandboxHandoffDialog
+        sandbox={props.summary}
+        kind={kind}
+        side={retained ? "destination" : "source"}
+        open={open}
+        onOpenChange={setOpen}
+      />
+    </>
   );
 }
 

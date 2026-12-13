@@ -43,6 +43,8 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxHandoffFetchResult,
+  SandboxHandoffRequest,
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -263,6 +265,10 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult>;
+  runSandboxHandoff(
+    bearerToken: string,
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult>;
   runSandboxVerb(
     bearerToken: string,
     sandboxId: string,
@@ -581,6 +587,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         sandboxId,
       ) as Promise<SandboxVerbFetchResult>,
+
+    runSandboxHandoff: (bearerToken, request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.runSandboxHandoff,
+        bearerToken,
+        request,
+      ) as Promise<SandboxHandoffFetchResult>,
 
     runSandboxVerb: (bearerToken, sandboxId, verb, gesture, timeoutMs) =>
       invokeRunnerHost(

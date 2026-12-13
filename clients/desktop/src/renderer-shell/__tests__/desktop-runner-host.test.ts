@@ -224,6 +224,7 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    runSandboxHandoff: async () => ({ kind: "unauthorized" as const }),
     keepSandbox: async () => ({
       kind: "network-error" as const,
       detail: "test",

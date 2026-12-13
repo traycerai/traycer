@@ -190,6 +190,8 @@ import type {
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,
+  SandboxHandoffFetchResult,
+  SandboxHandoffRequest,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -364,6 +366,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult>;
+  runSandboxHandoff(
+    bearerToken: string,
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult>;
   runSandboxVerb(
     bearerToken: string,
     sandboxId: string,
@@ -1587,6 +1593,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult> {
     return this.bridge.keepSandbox(bearerToken, sandboxId);
+  }
+
+  runSandboxHandoff(
+    bearerToken: string,
+    request: SandboxHandoffRequest,
+  ): Promise<SandboxHandoffFetchResult> {
+    return this.bridge.runSandboxHandoff(bearerToken, request);
   }
 
   runSandboxVerb(
