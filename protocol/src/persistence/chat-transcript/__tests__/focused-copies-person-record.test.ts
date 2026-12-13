@@ -739,17 +739,19 @@ describe("focused-copies person records", () => {
     const copy = assertParsesAsUserMessage(personRecordCopy(record));
     const snapshot = JSON.stringify(copy);
 
-    if (record.message.kind === "user") {
-      record.message.content.content?.push({
-        type: "paragraph",
-        content: [{ type: "text", text: "mutated" }],
-      });
-      const ann = record.message.browserAnnotations[0];
-      if (ann !== undefined && !("tabId" in ann)) {
-        ann.counts.elements = 999;
-        ann.elements.pop();
-      }
+    if (record.message.kind !== "user") {
+      throw new Error("expected user message in independence fixture");
     }
+    record.message.content.content?.push({
+      type: "paragraph",
+      content: [{ type: "text", text: "mutated" }],
+    });
+    const ann = record.message.browserAnnotations[0];
+    if (ann === undefined || "tabId" in ann) {
+      throw new Error("expected canvas annotation in independence fixture");
+    }
+    ann.counts.elements = 999;
+    ann.elements.pop();
 
     expect(JSON.stringify(copy)).toBe(snapshot);
   });
