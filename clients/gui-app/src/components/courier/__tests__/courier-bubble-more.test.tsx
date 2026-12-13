@@ -208,7 +208,12 @@ describe("on a phone", () => {
           <CourierBubbleActions
             scope={SCOPE}
             author="You"
-            anchor={{ messageId: "m-1", at: null, text: "hello" }}
+            anchor={{
+              messageId: "m-1",
+              at: null,
+              text: "hello",
+              appearance: { kind: "person", occurrenceId: null },
+            }}
             quoted={{ kind: "message", messageId: "m-1" }}
             details={null}
             more={[copyEntry(false)]}
@@ -256,7 +261,12 @@ function FloatOnEdge(): ReactNode {
           <CourierBubbleActions
             scope={SCOPE}
             author="You"
-            anchor={{ messageId: "m-1", at: null, text: "hello" }}
+            anchor={{
+              messageId: "m-1",
+              at: null,
+              text: "hello",
+              appearance: { kind: "person", occurrenceId: null },
+            }}
             quoted={{ kind: "message", messageId: "m-1" }}
             details={null}
             more={[copyEntry(false)]}
