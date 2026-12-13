@@ -19,10 +19,6 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import {
-  FailedMark,
-  NeedsYouLabel,
-} from "@/components/task-bots/task-panel/bot-state-marks";
-import {
   useMarksFit,
   useNameFloor,
 } from "@/components/task-bots/task-panel/marks-fit";
@@ -32,6 +28,7 @@ import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
+import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
@@ -772,6 +769,54 @@ function PanelToggle(props: {
 export function FailedIcon(): ReactNode {
   const { Icon, className } = FAILURE_TONE;
   return <Icon aria-hidden className={cn("size-3.5 shrink-0", className)} />;
+}
+
+/**
+ * The Needs you label: the amber dot and its words, folded to the dot with
+ * the words kept for a screen reader, and what is asked, when it is known,
+ * for a screen reader alone. A surface that names what is asked gives the
+ * label its tooltip.
+ */
+export function NeedsYouLabel(props: {
+  /** "Needs you", or a count's words ("2 need you"). */
+  readonly words: string;
+  readonly ask: string | null;
+  readonly glyph: boolean;
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <span
+      data-testid={props.testId}
+      data-glyph={props.glyph ? true : undefined}
+      className="flex shrink-0 items-center gap-1 whitespace-nowrap text-warning-foreground"
+    >
+      <NeedsYouDot />
+      <span className={props.glyph ? "sr-only" : undefined}>{props.words}</span>
+      {props.ask === null ? null : (
+        <span className="sr-only">{`: ${props.ask}`}</span>
+      )}
+    </span>
+  );
+}
+
+/** The Failed chip, or folded to the failure icon with its word kept unseen. */
+export function FailedMark(props: {
+  readonly glyph: boolean;
+  readonly glyphTestId: string;
+}): ReactNode {
+  if (!props.glyph) {
+    return (
+      <span className="flex shrink-0">
+        <SideTabFailedChip />
+      </span>
+    );
+  }
+  return (
+    <span data-testid={props.glyphTestId} className="flex shrink-0">
+      <FailedIcon />
+      <span className="sr-only">Failed</span>
+    </span>
+  );
 }
 
 export function NeedsYouDot(): ReactNode {
