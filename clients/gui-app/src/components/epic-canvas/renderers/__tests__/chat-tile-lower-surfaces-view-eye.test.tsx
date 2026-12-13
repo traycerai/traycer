@@ -88,6 +88,12 @@ import {
   CourierViewEyeScope,
   VIEW_EYE_WORDS_AFTER_SWITCH_MS,
 } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  RestoredChatComposerOwner,
+  RestoredChatComposerSnapshot,
+} from "@/components/chat/composer/restored-chat-composer";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   PaneActivationFocusIntentContext,
@@ -167,7 +173,15 @@ afterEach(() => {
   coolAllEpics();
 });
 
-function render(ui: ReactElement, chatKind: "bot" | "agent" = "bot") {
+/**
+ * `outside` wraps the chat's eye scope, as the restored draft's owner does in
+ * the app: its dock draws the composer beside the chat, not inside the scope.
+ */
+function render(
+  ui: ReactElement,
+  chatKind: "bot" | "agent" = "bot",
+  outside: (inner: ReactNode) => ReactNode = (inner) => inner,
+) {
   warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind })]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
@@ -178,9 +192,11 @@ function render(ui: ReactElement, chatKind: "bot" | "agent" = "bot") {
         <TooltipProvider delayDuration={0}>
           <LazyMotion features={domAnimation}>
             <PaneActivationFocusIntentContext value={FOCUS_INTENT}>
-              <CourierViewEyeScope chatId={CHAT} loaded hasMessages>
-                <SkinFollowsView>{ui}</SkinFollowsView>
-              </CourierViewEyeScope>
+              {outside(
+                <CourierViewEyeScope chatId={CHAT} loaded hasMessages>
+                  <SkinFollowsView>{ui}</SkinFollowsView>
+                </CourierViewEyeScope>,
+              )}
             </PaneActivationFocusIntentContext>
           </LazyMotion>
         </TooltipProvider>
@@ -586,6 +602,56 @@ describe("the view eye in a chat's lower surface", () => {
       expect(eyes()).toHaveLength(0);
       expect(bareRow()).toBeNull();
     });
+  });
+
+  it("is one eye in the footer row of a restored draft's composer, with no row of its own", () => {
+    const tile = {
+      epicId: EPIC_ID,
+      chatId: CHAT,
+      viewTabId: "tab-1",
+      tileInstanceId: "tile-1",
+    };
+    const binding: BoundRestoredChatDraft = {
+      tile,
+      hostId: HOST,
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+
+    render(
+      <ComposerStartupTileContext value={tile}>
+        <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
+        <ChatLowerInteractionSurfaces {...props({}, {})} />
+      </ComposerStartupTileContext>,
+      "bot",
+      (inner) => (
+        <RestoredChatComposerOwner
+          binding={binding}
+          showPending
+          liveRouteMatches
+          livePresented
+          maySettle
+          liveReadOnly={false}
+          composing={false}
+        >
+          {inner}
+        </RestoredChatComposerOwner>
+      ),
+    );
+
+    expect(eyes()).toHaveLength(1);
+    const [eye] = eyes();
+    expect(
+      within(screen.getByTestId("composer-stub")).getByTestId(
+        "courier-detailed-view-toggle",
+      ),
+    ).toBe(eye);
+    expect(
+      eye.compareDocumentPosition(screen.getByTestId("ring")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(bareRow()).toBeNull();
   });
 
   describe("on a phone's one-row keyboard layout", () => {
