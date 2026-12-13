@@ -1997,7 +1997,7 @@ const ACTIVE_ROW_AGENTS_PROBE = `(() => {
     row: box(row),
     title: box(tab?.firstElementChild ?? null),
     words: box(words),
-    wordsText: (words?.textContent ?? "").trim(),
+    wordsText: (words?.textContent ?? "").trim() || (words?.querySelector('[role="img"][aria-label]')?.getAttribute("aria-label") ?? ""),
     toggle: box(row?.querySelector('[data-testid="task-row-panel-toggle"]') ?? null),
   };
 })()`;
