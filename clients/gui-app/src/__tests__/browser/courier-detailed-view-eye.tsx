@@ -3,10 +3,13 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
-import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
-import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
+import {
+  CourierRowEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
+import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -22,14 +25,13 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * THE DETAILED-VIEW EYE, in real Chrome.
+ * THE VIEW EYE, in real Chrome.
  *
- * The real `CourierDetailedViewToggle` at the top right of a bot's chat, over
- * the person's right-aligned bubbles, as the chat tile draws it. `?header=bot`
- * names the chat in `MobileHeaderChatContext`, as the phone's tile view does
- * for the tile its header is for: the task's panel drawer carries the switch
- * and the eye is not drawn. Without it, the tile is a pane's, whose own bar
- * has no switch.
+ * The real eye in the real composer footer row (`ComposerWorkspaceRow` with
+ * `ChatDockWorkspaceControls`), beside a context ring stand-in. `?w=320`: the
+ * row in a box that wide, as in a narrow tile. `?detailed=1`: the chat is in
+ * Detailed view. `?header=bot` is the phone's form of the tile, which draws the
+ * eye all the same.
  */
 const EPIC_ID = "eye-epic";
 const HOST_ID = "eye-host";
@@ -103,29 +105,9 @@ SESSION.store.setState({
   },
 });
 
-// The phone shell engages the tile it shows, a pane's included; only the
-// context says whether the panel drawer's switch is for it.
-useEngagedMobileTileStore.setState({
-  byTabId: new Map([
-    [
-      "eye-tab",
-      taskChatTileRef({
-        taskId: EPIC_ID,
-        chatId: BOT_ID,
-        name: "Release helper",
-        ownerHostId: HOST_ID,
-        ownerUserId: null,
-        sessionHostId: HOST_ID,
-      }),
-    ],
-  ]),
-});
-
-/** `?header=bot` is the phone's header form of the tile; no param, the pane form. */
-const HEADER_CHAT =
-  new URLSearchParams(window.location.search).get("header") === "bot"
-    ? BOT_ID
-    : null;
+const PARAMS = new URLSearchParams(window.location.search);
+const WIDTH = PARAMS.get("w") === null ? null : Number(PARAMS.get("w"));
+setCourierDetailedView(BOT_ID, PARAMS.get("detailed") === "1");
 
 export function EyeFixture(): ReactNode {
   return (
@@ -136,14 +118,37 @@ export function EyeFixture(): ReactNode {
     >
       <EpicSessionContext value={SESSION}>
         <div
-          className="relative flex h-safe-dvh w-full flex-col items-end gap-2 bg-background p-4 pt-4 text-foreground"
+          className="flex h-safe-dvh w-full flex-col justify-end bg-background p-4 text-foreground"
           data-testid="eye-chat"
         >
-          <MobileHeaderChatContext value={HEADER_CHAT}>
-            <CourierDetailedViewToggle chatId={BOT_ID} loaded hasMessages />
-          </MobileHeaderChatContext>
-          <div className="mt-1 max-w-[86%] rounded-2xl bg-muted px-3 py-2 text-ui-sm">
-            A bubble of the person's own, at the right edge of the column.
+          <div
+            data-testid="eye-row-box"
+            style={WIDTH === null ? undefined : { width: `${WIDTH}px` }}
+          >
+            <CourierViewEyeScope chatId={BOT_ID} loaded hasMessages>
+              <ComposerWorkspaceRow
+                workspaceControls={
+                  <ChatDockWorkspaceControls
+                    hostWorkspaceSelector={
+                      <>
+                        <span className="truncate rounded border px-2 py-0.5 text-ui-sm">
+                          This computer
+                        </span>
+                        <span className="truncate rounded border px-2 py-0.5 text-ui-sm">
+                          a-long-workspace-folder-name / main
+                        </span>
+                      </>
+                    }
+                    usageChip={
+                      <span
+                        data-testid="eye-ring"
+                        className="block size-5 rounded-full border-2"
+                      />
+                    }
+                  />
+                }
+              />
+            </CourierViewEyeScope>
           </div>
         </div>
       </EpicSessionContext>

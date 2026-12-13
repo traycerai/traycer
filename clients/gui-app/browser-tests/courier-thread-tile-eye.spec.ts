@@ -3,13 +3,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
 
 // The real chat tile of a thread
-// (`src/__tests__/browser/courier-old-chat-eye.tsx?thread=1`): its Detailed
-// view eye sits in the thread's header row, with no bell and no menu, while a
-// bot's own chat keeps the eye floating over it. Each test ends on the thread
-// in its normal view, so the run's last frame shows the header.
+// (`src/__tests__/browser/courier-old-chat-eye.tsx?thread=1`): the header row
+// holds no eye, no bell and no menu, and the thread's view eye is in the row
+// under its composer, as a bot's own chat's is.
 
 const HEADER = '[data-testid="courier-thread-header"]';
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
+const EDITOR = '[contenteditable="true"]';
 
 async function openTile(page: Page, thread: boolean): Promise<void> {
   await page.goto(
@@ -19,37 +19,38 @@ async function openTile(page: Page, thread: boolean): Promise<void> {
   await expect(page.locator(EYE)).toBeVisible();
 }
 
-async function checkThreadTile(page: Page): Promise<void> {
-  await openTile(page, true);
-  const header = page.locator(HEADER);
+/** The eye is the only one, under the composer's editor, not in any header. */
+async function expectEyeUnderComposer(page: Page): Promise<void> {
   await expect(page.locator(EYE)).toHaveCount(1);
-  await expect(header.locator(EYE)).toHaveCount(1);
-  await expect(page.getByTestId("courier-thread-follow")).toHaveCount(0);
-  await expect(page.getByTestId("courier-thread-more")).toHaveCount(0);
-  await expect(header.locator(EYE)).toHaveAttribute(
-    "aria-label",
-    "Detailed view",
-  );
-
-  await header.locator(EYE).click();
-  await expect(page.locator(EYE)).toHaveCount(1);
-  await expect(header.locator(EYE)).toHaveAttribute(
-    "aria-label",
-    "Leave detailed view",
-  );
-  await expect(header.locator(EYE)).toContainText("Detailed view");
-
-  await header.locator(EYE).click();
-  await expect(header.locator(EYE)).toHaveAttribute(
-    "aria-label",
-    "Detailed view",
-  );
+  await expect(page.locator(HEADER).locator(EYE)).toHaveCount(0);
+  const eye = await page.locator(EYE).boundingBox();
+  const editor = await page.locator(EDITOR).first().boundingBox();
+  if (eye === null || editor === null) throw new Error("no boxes");
+  expect(eye.y).toBeGreaterThanOrEqual(editor.y + editor.height - 1);
 }
 
-/** Enter on the eye puts the pill in its place with the focus, Space gives the eye back. */
+async function checkThreadTile(page: Page): Promise<void> {
+  await openTile(page, true);
+  await expect(page.locator(HEADER)).toHaveCount(1);
+  await expect(page.getByTestId("courier-thread-follow")).toHaveCount(0);
+  await expect(page.getByTestId("courier-thread-more")).toHaveCount(0);
+  await expectEyeUnderComposer(page);
+  const eye = page.locator(EYE);
+  await expect(eye).toHaveAttribute("aria-label", "Detailed view");
+
+  await eye.click();
+  await expect(eye).toHaveAttribute("aria-label", "Leave detailed view");
+  await expect(eye).toContainText("Detailed view");
+  await expect(page.locator(EYE)).toHaveCount(1);
+
+  await eye.click();
+  await expect(eye).toHaveAttribute("aria-label", "Detailed view");
+}
+
+/** Enter on the eye switches the view and the focus stays on it; Space switches back. */
 async function checkKeyboardSwitch(page: Page): Promise<void> {
   await openTile(page, true);
-  const control = page.locator(HEADER).locator(EYE);
+  const control = page.locator(EYE);
   await control.focus();
 
   await page.keyboard.press("Enter");
@@ -68,20 +69,20 @@ test.describe("desktop", () => {
     viewport: { width: 1280, height: 800 },
   });
 
-  test("a thread's eye is in its header, with no bell or menu", async ({
+  test("a thread's header has no eye, bell or menu, and its eye is under the composer", async ({
     page,
   }) => {
     await checkThreadTile(page);
   });
 
-  test("a bot's eye floats over its chat, outside any thread header", async ({
+  test("a bot's eye is under the composer, with no thread header", async ({
     page,
   }) => {
     await openTile(page, false);
 
-    await expect(page.locator(EYE)).toHaveCount(1);
     await expect(page.locator(HEADER)).toHaveCount(0);
-    await expect(page.locator(EYE)).toHaveClass(/absolute/);
+    await expectEyeUnderComposer(page);
+    await expect(page.locator(EYE)).not.toHaveClass(/absolute/);
   });
 
   test("the keyboard switches the view and keeps the focus on the eye", async ({
@@ -100,19 +101,19 @@ test.describe("phone 390 wide", () => {
     hasTouch: true,
   });
 
-  test("a thread's eye is in its header, with no bell or menu", async ({
+  test("a thread's header has no eye, bell or menu, and its eye is under the composer", async ({
     page,
   }) => {
     await checkThreadTile(page);
   });
 
-  test("a bot's eye floats over its chat, outside any thread header", async ({
+  test("a bot's eye is under the composer, with no thread header", async ({
     page,
   }) => {
     await openTile(page, false);
 
-    await expect(page.locator(EYE)).toHaveCount(1);
     await expect(page.locator(HEADER)).toHaveCount(0);
+    await expectEyeUnderComposer(page);
   });
 
   test("the keyboard switches the view and keeps the focus on the eye", async ({

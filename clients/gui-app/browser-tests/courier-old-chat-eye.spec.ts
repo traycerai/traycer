@@ -93,7 +93,7 @@ function eye(page: Page) {
   return page.getByTestId("courier-detailed-view-toggle");
 }
 
-/** The pane's top padding in px: the room kept for the eye, 0 without one. */
+/** The pane's top padding in px: the eye keeps no room at the top, so 0. */
 function paneTopPadding(page: Page): Promise<number> {
   return page
     .locator("[data-chat-pane]")
@@ -122,7 +122,7 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   );
   await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
-  await expect.poll(() => paneTopPadding(page)).toBeGreaterThan(0);
+  await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "after-send-eye");
 
   await eye(page).click();
@@ -162,12 +162,12 @@ test("folded: the eye is there", async ({ page }, testInfo) => {
   await shot(page, testInfo, "folded-default");
 });
 
-test("folded, in the tile the phone's header is for: no eye and no top inset", async ({
+test("folded, in the tile the phone's header is for: the eye is in the footer row and there is no top inset", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "folded", NEW_ROW, "&header=bot");
 
-  await expect(eye(page)).toHaveCount(0);
+  await expect(eye(page)).toHaveCount(1);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "folded-under-header");
 });
