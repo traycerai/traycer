@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { SideTabFailedChip } from "@/components/layout/tabs/side-strip/side-tab-failed-chip";
+import { Badge } from "@/components/ui/badge";
 import {
   FailedIcon,
   NeedsYouDot,
@@ -172,8 +173,9 @@ function MarksMeasure({
         <FailedIcon />
       </span>
     ) : (
+      // The chip's look without its test id: this copy is only measured.
       <span className="flex">
-        <SideTabFailedChip />
+        <Badge variant="destructive">Failed</Badge>
       </span>
     );
   };
