@@ -1,5 +1,5 @@
 import { StrictMode, type ReactNode } from "react";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -18,6 +18,7 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { TaskListInDrawerContext } from "../task-list-in-drawer";
 import { TaskList } from "../task-list";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../../header-strip-geometry";
 import type { TabStripController } from "../../tab-strip-controller";
@@ -117,6 +118,8 @@ function controller(): TabStripController {
 
 /** The task tabs' own reading, as the strip's provider answers it. */
 const tabIndicators = vi.hoisted(() => ({ failedEpics: [] as string[] }));
+/** Whether the list mounts as the phone's drawer does. */
+const mountedIn = { drawer: false };
 
 function Mount(): ReactNode {
   const flags = {
@@ -142,7 +145,9 @@ function Mount(): ReactNode {
         <NotificationFeedModeContext.Provider value="cloud">
           <NotificationIndicatorsContext.Provider value={store}>
             <StrictMode>
-              <TaskList controller={controller()} edge="left" />
+              <TaskListInDrawerContext value={mountedIn.drawer}>
+                <TaskList controller={controller()} edge="left" />
+              </TaskListInDrawerContext>
             </StrictMode>
           </NotificationIndicatorsContext.Provider>
         </NotificationFeedModeContext.Provider>
@@ -180,6 +185,7 @@ afterEach(() => {
   queryClient.clear();
   useCloudNotificationsStore.getState().reset();
   tabIndicators.failedEpics = [];
+  mountedIn.drawer = false;
   coolAllEpics();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -503,7 +509,60 @@ describe("a rule the old row had", () => {
     stage([{ ...NOTHING, ...AGENTS.both, workers: ["w1"] }]);
     const row = await rowOf(OTHER);
 
-    expect(row.querySelector("[data-variant='typing']")).toBeNull();
-    act(() => undefined);
+    expect(row.querySelector(".working-dots")).toBeNull();
+  });
+});
+
+describe("where the two readings of Failed differ", () => {
+  it("shows no Failed for a task with a session whose tab alone reads a failure", async () => {
+    // The tab's reading also counts chats that are no bot, thread or worker;
+    // a task with a session reads its bots, threads and workers only.
+    stage([{ ...NOTHING, session: true }]);
+    tabIndicators.failedEpics = [OTHER];
+    const row = await rowOf(OTHER);
+
+    expect(marksOf(row)).toEqual([]);
+  });
+
+  it("shows Failed for a task with no session whose tab reads a failure", async () => {
+    stage([{ ...NOTHING, session: false }]);
+    tabIndicators.failedEpics = [OTHER];
+    const row = await rowOf(OTHER);
+
+    expect(marksOf(row)).toEqual(["failed"]);
+  });
+});
+
+describe("in the phone's drawer", () => {
+  it("holds the same marks inside the card opener, which the marks describe", async () => {
+    mountedIn.drawer = true;
+    stage([
+      {
+        ...NOTHING,
+        turn: ["bot"],
+        background: ["w1"],
+        workers: ["w1"],
+        needsYou: true,
+        failed: true,
+      },
+    ]);
+    const row = await rowOf(OTHER);
+
+    expect(marksOf(row)).toEqual(["meter", "needs-you", "failed"]);
+    const opener = within(row).getByTestId("task-list-row-card-opener");
+    expect(opener.getAttribute("aria-label")).toBe("Show its card");
+    const marks = within(opener).getByTestId("task-row-marks");
+    expect(opener.getAttribute("aria-describedby")).toBe(marks.id);
+    expect(marks.id).not.toBe("");
+    expect(pips(row)).toEqual(["turn", "background"]);
+  });
+
+  it("shows the time and no marks for a task with nothing to show", async () => {
+    mountedIn.drawer = true;
+    stage([{ ...NOTHING }]);
+    const row = await rowOf(OTHER);
+
+    expect(marksOf(row)).toEqual([]);
+    expect(within(row).queryByTestId("task-row-marks")).toBeNull();
   });
 });
