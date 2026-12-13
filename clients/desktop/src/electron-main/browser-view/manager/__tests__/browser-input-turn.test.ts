@@ -16,6 +16,25 @@ describe("waitForInputBudget", () => {
     }
   });
 
+  it("expires when work fulfills at the deadline before the timer callback", async () => {
+    let now = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    let finishWork!: () => void;
+    const work = new Promise<void>((resolve) => {
+      finishWork = resolve;
+    });
+
+    try {
+      const pending = waitForInputBudget({}, null, () => work);
+      now = 10_100;
+      finishWork();
+
+      await expect(pending).resolves.toEqual({ kind: "expired" });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("expires when work rejects at the deadline before the timer callback", async () => {
     let now = 100;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
