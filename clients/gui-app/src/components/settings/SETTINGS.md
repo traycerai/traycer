@@ -6759,15 +6759,40 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  Tabs follow immediately: **Installation · Updates · Data · Ports**, then **Secrets** and **Costs** only when the host is a
-  sandbox, then **Mobile simulators**. A sandbox
-  host's Installation opens with a titled **Sandbox** group (size, region
+  **Installation · Updates · Data · Ports** come first. **Secrets** appears
+  for sandboxes and for connected computers with a confirmed environment.
+  **Costs** appears only for sandboxes. **Mobile simulators** comes last.
+  A sandbox host's Installation opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
   and, on a team sandbox, created by, plus the team pod's
-  room line). Secrets holds the grants, readiness and network events, and
-  **Manage** opens that environment's Secrets page. Costs holds the awake
-  rate and the storage rate, and, for a personal sandbox, today's charge
+  room line). On a sandbox, Secrets keeps grants, readiness and network
+  events, and **Manage** opens that environment's Secrets page.
+  Only a registry-confirmed computer starts the additional inventory reads.
+  A sandbox keeps its own panel even while its summary is pending. An unknown
+  kind starts no inventory reads. On first visit to Secrets, the signed-in
+  viewer's environment host list must also identify the selected host as a
+  computer in the environment reported by its status and binding.
+  Changing the selected configuration, viewer, owner or generation hides
+  the old inventory. The selected team must match the bound environment.
+  This computer's independent ownership read must also agree, including
+  its environment and sharing generation when present. A fresh binding and
+  membership answer must agree before a new names read. The tab joins the
+  host list and names requests started for this visit. Its names query is
+  scoped to this computer and checks membership at dispatch, even when a
+  revision invalidates both lists together. Losing membership confirmation
+  unmounts the reader and stops its queued retry. A cancelled binding read
+  gets one automatic retry and cannot restore access from the cache.
+  When the local computer's binding reports a newer sharing generation,
+  Overview refreshes ownership once. If ownership advances first, Overview
+  reads the binding again. Secrets stays hidden while the two disagree.
+  If either read fails or stays behind, **Retry environment read** repeats
+  that read without leaving Overview.
+  The read-only list shows live secret names and their declared variables,
+  excluding provider keys and removals. Applied variables come from that
+  host's report in the same environment. Neither list shows values or grants
+  access. Costs holds the awake rate and the storage rate and, for a
+  personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
@@ -6778,8 +6803,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     changes or the page closes; unvisited bodies do not mount.
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
-    stopped, not installed, update required. Secrets and Costs are drawn
-    only for a sandbox host. The header, the strip and
+    stopped, not installed, update required. Sandboxes keep Secrets and
+    Costs in every state. A computer needs a current environment binding
+    to show Secrets. The header, the strip and
     the bar sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
@@ -6793,8 +6819,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     host but Traycer installed (`LocalRecoveryDangerZone`).
   - **Tab state.** Every host opens on Installation
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes, except Secrets and Costs fall back to Installation for a
-    non-sandbox host.
+    changes. While the selected tab is unavailable, the page shows Installation.
     `OpenSettingsModalOpts.tab` opens the named tab (read through
     `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the

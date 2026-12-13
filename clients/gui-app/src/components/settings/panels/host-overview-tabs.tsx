@@ -4,6 +4,7 @@
  */
 import { useState, type ReactNode } from "react";
 import {
+  DEFAULT_HOST_OVERVIEW_TAB,
   HOST_OVERVIEW_TABS,
   HOST_OVERVIEW_TAB_GROUPS,
   isHostOverviewTab,
@@ -34,9 +35,8 @@ import { cn } from "@/lib/utils";
 /**
  * The tab bar and the tab bodies under the pinned host header.
  *
- * Sandbox hosts add Secrets and Costs after Ports. The other tabs stay
- * present in every connection state; each body decides what it can show
- * while the host connects or cannot be reached.
+ * A null body omits the tab on both desktop and phone. Resolve the selection
+ * here too, so a host change can never leave the page on a missing tab.
  *
  * A VISITED tab stays mounted, hidden while inactive - the Permissions Rules
  * tab's rule - so a half-typed retention limit survives a look at Updates.
@@ -56,13 +56,12 @@ export function HostOverviewTabs(props: {
   readonly isMobile: boolean;
   readonly badges: HostOverviewTabBadges;
   readonly bodies: HostOverviewTabBodies;
-  readonly sandbox?: boolean;
 }): ReactNode {
-  const { tab, isMobile } = props;
+  const { isMobile } = props;
   const tabs = HOST_OVERVIEW_TABS.filter(
-    (value) =>
-      (value !== "secrets" && value !== "costs") || props.sandbox === true,
+    (value) => props.bodies[value] !== null,
   );
+  const tab = tabs.includes(props.tab) ? props.tab : DEFAULT_HOST_OVERVIEW_TAB;
   const [visited, setVisited] = useState<ReadonlySet<HostOverviewTab>>(
     () => new Set([tab]),
   );
