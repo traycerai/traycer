@@ -1798,7 +1798,7 @@ async function renderHeldUpdatesTab(input: {
   await selectHostOverviewTab("updates");
 }
 
-describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () => {
+describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
   it("omits the desktop app row for the local host when the updater is idle", async () => {
     const bridge = new StubAppUpdatesBridge();
     await renderUpdatesTabFor(true, makeDesktopRunnerHost(bridge));
@@ -1842,14 +1842,11 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
       displayName: "Build sandbox",
     });
 
-    const readyState = await screen.findByTestId(
+    const row = await screen.findByRole("group", { name: "Build sandbox" });
+    const readyState = within(row).getByTestId(
       "host-overview-machine-update-state",
     );
     await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
-    const row = await screen.findByRole("group", { name: "Build sandbox" });
-    expect(
-      within(row).getByTestId("host-overview-machine-update-state").textContent,
-    ).toBe("v1.6.0 ready");
     expect(
       within(row).getByText(
         "This sandbox is on v1.5.0. Restart it to install the update.",

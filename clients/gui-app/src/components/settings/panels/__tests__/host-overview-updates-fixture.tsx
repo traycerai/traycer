@@ -38,11 +38,6 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { type OverviewHostFixture } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
-  hostInstallRecord,
-  hostStagedRecord,
-  managedHostInstallation,
-} from "@/components/settings/panels/__tests__/host-overview-test-support";
-import {
   useHostOverviewUpdates,
   type HostOverviewUpdatesState,
 } from "@/components/settings/panels/host-overview-updates-state";
@@ -380,29 +375,11 @@ export function rowFor(
   return row;
 }
 
-/**
- * The minimum-viable HostInstallRecord for the
- * activation-debt suite below - every field the wire schema requires
- * (protocol/src/config/installation-records.ts), populated with benign
- * placeholders except version/runtimeVersion, which each test varies.
- */
-export function installRecord(
-  version: string,
-  runtimeVersion: string | null,
-): HostInstallRecord {
-  return hostInstallRecord(version, runtimeVersion);
-}
-
-export function stagedRecord(version: string): HostStagedRecord {
-  return hostStagedRecord(version);
-}
-
-export function managedInstallation(
-  install: HostInstallRecord,
-  staged: HostStagedRecord | null,
-): HostGetInstallationInfoResponseV11 {
-  return managedHostInstallation(install, staged);
-}
+export {
+  hostInstallRecord as installRecord,
+  hostStagedRecord as stagedRecord,
+  managedHostInstallation as managedInstallation,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 export function managedInstallationWithCli(
   install: HostInstallRecord,

@@ -17,11 +17,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostStatusUpdateOperationV2 } from "@traycer/protocol/host/status/index";
-import type { HostGetInstallationInfoResponseV11 } from "@traycer/protocol/host/maintenance/index";
-import type {
-  HostInstallRecord,
-  HostStagedRecord,
-} from "@traycer/protocol/config/installation-records";
+import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
@@ -36,19 +32,19 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import {
   buildOverviewHostFixture,
   hostInstallRecord,
-  hostStagedRecord,
-  hostUpdateAttempt,
-  managedHostInstallation,
+  hostStagedRecord as stagedRecord,
+  hostUpdateAttempt as attempt,
+  managedHostInstallation as managedInstallation,
   openHostOverviewMenu,
   updateCheckManifest,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
-export function attempt(
-  overrides: Partial<Extract<HostStatusUpdateOperationV2, { kind: "attempt" }>>,
-): HostStatusUpdateOperationV2 {
-  return hostUpdateAttempt(overrides);
-}
+export {
+  hostUpdateAttempt as attempt,
+  managedHostInstallation as managedInstallation,
+  hostStagedRecord as stagedRecord,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
@@ -377,17 +373,6 @@ export function ackRaceOperation(
 
 export function installRecord(version: string): HostInstallRecord {
   return hostInstallRecord(version, null);
-}
-
-export function stagedRecord(version: string): HostStagedRecord {
-  return hostStagedRecord(version);
-}
-
-export function managedInstallation(
-  install: HostInstallRecord,
-  staged: HostStagedRecord | null,
-): HostGetInstallationInfoResponseV11 {
-  return managedHostInstallation(install, staged);
 }
 
 export async function restartMenuButton(): Promise<HTMLElement> {
