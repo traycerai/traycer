@@ -241,6 +241,69 @@ afterEach(() => {
 });
 
 describe("pending chat Stop failures", () => {
+  it("keeps a held message and checks an unanswered Stop without retrying it", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("the sandbox binding is missing");
+    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "offline",
+    });
+    restoreLock = installExclusiveSendLock();
+    seedPendingMessage();
+    renderPendingMessage();
+
+    await userEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "We can't confirm whether api-refactor stopped yet.",
+    );
+    expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Check again" }),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
+      "fix the login bug",
+    );
+  });
+
+  it("reads a sandbox the list omits when Check again checks an unanswered Stop", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("the sandbox binding is missing");
+    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "offline",
+    });
+    restoreLock = installExclusiveSendLock();
+    seedPendingMessage();
+    renderPendingMessage();
+
+    await userEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+    const alert = await screen.findByRole("alert");
+    // A fresh list omits the sandbox; its own read finds it stopped.
+    binding.auth.getSandbox.mockResolvedValue({
+      kind: "ok",
+      sandbox: sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST_ID,
+        state: "stopped",
+      }),
+    });
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Check again" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(
+          "We can't confirm whether api-refactor stopped yet.",
+        ),
+      ).toBeNull();
+    });
+    expect(binding.auth.getSandbox).toHaveBeenLastCalledWith(SANDBOX_ID);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the team credit refusal detail on the held message, offers a reader not known to be the team's Admin no top-up, and retries Stop", async () => {
     const binding = mocks.binding;
     if (binding === null) throw new Error("the sandbox binding is missing");

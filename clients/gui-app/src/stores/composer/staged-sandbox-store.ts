@@ -1,7 +1,9 @@
 import type {
+  SandboxOperationEvidence,
   SandboxRateLimit,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxWakeVerb } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -89,6 +91,9 @@ interface StagedSandboxFailedDetail {
   readonly step: StagedSandboxStep;
   /** The server's failure code for a wake it refused; absent otherwise. */
   readonly failureCode?: string;
+  readonly evidence?: SandboxOperationEvidence;
+  /** The verb a failed wake sent; absent for a create. */
+  readonly verb?: SandboxWakeVerb;
 }
 
 type StagedSandboxFailureDetail =
@@ -108,6 +113,12 @@ type StagedSandboxFailureDetail =
       readonly kind: "settings";
       readonly code: string;
       readonly steps?: SandboxSettingsSteps | null;
+    }
+  | {
+      readonly kind: "unconfirmed";
+      readonly evidence?: SandboxOperationEvidence;
+      readonly previousAt?: number;
+      readonly source?: SandboxSummary["state"];
     }
   /** The budget ran out with the sandbox still on its way. */
   | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }
@@ -244,6 +255,7 @@ function refusedBeforeCreate(failure: StagedSandboxFailure): boolean {
     case "unavailable":
     case "refused":
       return true;
+    case "unconfirmed":
     case "unverified":
     case "failed":
     case "settings":

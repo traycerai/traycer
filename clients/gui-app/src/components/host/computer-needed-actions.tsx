@@ -8,6 +8,7 @@ import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   type SandboxCatalogue,
   type SandboxListResponse,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -103,6 +104,18 @@ export interface ComposerSandboxPlacement {
 
 type PoolSandboxAuth = HostRuntimeBinding<HostRpcRegistry>["auth"];
 
+/** A row of the signed-in person's sandbox list, as it was last read. */
+function listedSandbox(
+  queryClient: QueryClient,
+  auth: PoolSandboxAuth,
+  match: (row: SandboxSummary) => boolean,
+): SandboxSummary | undefined {
+  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  return queryClient
+    .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
+    ?.sandboxes.find(match);
+}
+
 function chatCreateAllowed(
   hostId: string | undefined,
   queryClient: QueryClient,
@@ -110,10 +123,11 @@ function chatCreateAllowed(
 ): boolean {
   if (hostId === undefined) return true;
   // The list can publish before React commits the new composer slot.
-  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-  const sandbox = queryClient
-    .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
-    ?.sandboxes.find((row) => row.hostId === hostId);
+  const sandbox = listedSandbox(
+    queryClient,
+    auth,
+    (row) => row.hostId === hostId,
+  );
   return sandboxStateAllowsPoolActions(sandbox?.state);
 }
 
@@ -348,6 +362,14 @@ function StartSandbox(
               openTransport,
               place: placement.place,
               served: props.afterSandboxReady,
+              row: () =>
+                listedSandbox(
+                  queryClient,
+                  auth,
+                  (row) => row.id === result.accepted.sandboxId,
+                ),
+              onRowRead: (check) =>
+                queryClient.getQueryCache().subscribe(check),
             })
           : null;
       refreshSandboxCreateLists(queryClient, directory, result);
@@ -496,6 +518,7 @@ function createFailureLine(
     configuration.kind === "team" ? configuration.teamName : null;
   const failure = createFailure(result, teamName);
   switch (failure.kind) {
+    case "unconfirmed":
     case "unverified":
       return COULDNT_VERIFY_BALANCE;
     case "credits":

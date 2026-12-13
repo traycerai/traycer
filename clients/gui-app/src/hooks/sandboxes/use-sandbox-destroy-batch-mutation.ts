@@ -1,3 +1,4 @@
+import { SandboxUnansweredError } from "./sandbox-operation-request";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWritePress, type WritePress } from "@/hooks/use-write-press";
@@ -28,6 +29,7 @@ import {
 export type SandboxBatchOutcome =
   | { readonly kind: "destroyed" }
   | { readonly kind: "destroying" }
+  | { readonly kind: "unproved" }
   | { readonly kind: "skipped"; readonly message: string }
   | { readonly kind: "failed"; readonly message: string };
 
@@ -127,6 +129,10 @@ export function useSandboxDestroyBatch(): UseMutationResult<
           // The batch's sign-in ended: the rest is not sent, and it fails as
           // that press.
           if (error instanceof SettingsSaveSignInEndedError) throw error;
+          if (error instanceof SandboxUnansweredError) {
+            results.push({ ...target, outcome: { kind: "unproved" } });
+            continue;
+          }
           const message =
             error instanceof Error
               ? error.message

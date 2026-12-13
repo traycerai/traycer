@@ -38,7 +38,6 @@
       "clients/gui-app/src/components/diff/__tests__/diff-content-primitive-edit-hydration.test.tsx": 1,
       "clients/gui-app/src/components/layout-editor/__tests__/surface-placement-bar.test.tsx": 1,
       "clients/gui-app/src/lib/epics/epic-existence-poll.ts": 1,
-      "clients/gui-app/src/lib/sandboxes/sandbox-wake.ts": 1,
       "clients/gui-app/src/stores/chats/__tests__/chat-session-store-lifecycle-close.test.ts": 1,
       "clients/shared/host-lock/cross-process-lock.ts": 1,
       "clients/shared/host-transport/__tests__/ws-stream-client.test.ts": 4,

@@ -1,3 +1,7 @@
+import {
+  beginSandboxRead,
+  observeSandboxOperations,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -45,6 +49,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
+  SandboxFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -77,7 +82,10 @@ import type {
   StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxSummaryFixture,
+  sandboxOperationFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   autoSizingAlternateRegion,
   autoSizingCatalogue,
@@ -133,6 +141,7 @@ const mocks = vi.hoisted(() => ({
     >(),
   /** The control plane's sandbox list, read while a create settles. */
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  getSandbox: vi.fn<(sandboxId: string) => Promise<SandboxFetchResult>>(),
   /** The sandbox list rows the setup line prices a resting sandbox from. */
   sandboxes: null as SandboxSummary[] | null,
   /** When the listed rows answered; `0` is an answer older than any verb. */
@@ -159,7 +168,7 @@ const mocks = vi.hoisted(() => ({
   ),
   startSandboxWake: vi.fn<
     (
-      client: QueryClient,
+      caller: { client: QueryClient; signal: AbortSignal },
       binding: unknown,
       hostId: string,
       gesture: SandboxVerbGesture | null,
@@ -213,15 +222,19 @@ vi.mock(
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
     auth: {
-      getAccountGeneration: () => 0,
-      createSandbox: mocks.createSandbox,
-      listSandboxes: mocks.listSandboxes,
-      getSandboxCatalogue: mocks.getSandboxCatalogue,
-      getTeamEnvironment: () =>
-        Promise.reject(new Error("Unexpected team environment request")),
-      runSandboxVerb: () =>
-        Promise.reject(new Error("Unexpected sandbox lifecycle request")),
-    } satisfies StagedSandboxRunDeps["auth"],
+      ...({
+        getAccountGeneration: () => 0,
+        createSandbox: mocks.createSandbox,
+        listSandboxes: mocks.listSandboxes,
+        getSandboxCatalogue: mocks.getSandboxCatalogue,
+        getTeamEnvironment: () =>
+          Promise.reject(new Error("Unexpected team environment request")),
+        runSandboxVerb: () =>
+          Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+      } satisfies StagedSandboxRunDeps["auth"]),
+      // An unanswered Stop's Check again reads the sandbox the list omits.
+      getSandbox: mocks.getSandbox,
+    },
     directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
   }),
 }));
@@ -440,6 +453,8 @@ beforeEach(() => {
   mocks.runStagedSandbox.mockImplementation(() => Promise.resolve());
   mocks.createSandbox.mockReset();
   mocks.listSandboxes.mockReset();
+  mocks.getSandbox.mockReset();
+  mocks.getSandbox.mockRejectedValue(new Error("Unexpected sandbox read"));
   // The control plane serves this file's ladder whenever a case names no
   // catalogue of its own, so the run's preflight reads a catalogue and goes on.
   mocks.getSandboxCatalogue.mockReset();
@@ -688,6 +703,90 @@ describe("useStagedSandboxSend's setup line", () => {
       expect.objectContaining({ taskId: "epic-1" }),
       expect.any(Object),
     );
+  });
+
+  it("keeps Cancel and the host choice beside an unanswered Stop without offering Stop again", () => {
+    stageCreated("applying", { kind: "settings", code: "SBX-0520" });
+    useStagedSandboxStore.getState().report(SURFACE, { sendTaken: true });
+    listCreatedAwake();
+    const client = new QueryClient();
+    observeSandboxOperations(
+      client,
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+      [
+        sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state: "awake",
+          operation: sandboxOperationFixture({
+            state: "awake",
+            evidence: { verb: "stop", result: "unproved", cause: null },
+          }),
+        }),
+      ],
+      beginSandboxRead(),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <Harness openTerminal={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+    expect(screen.getByTestId("sandbox-setup-open-terminal")).toBeDefined();
+    expect(screen.getByTestId("sandbox-setup-retry-applying")).toBeDefined();
+    expect(screen.getByTestId("sandbox-setup-cancel")).toBeDefined();
+    expect(
+      screen.getByTestId("sandbox-setup-choose-another-host"),
+    ).toBeDefined();
+    expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
+  });
+
+  it("reads a sandbox the list omits when Check again checks an unanswered Stop", async () => {
+    stageCreated("applying", { kind: "settings", code: "SBX-0520" });
+    useStagedSandboxStore.getState().report(SURFACE, { sendTaken: true });
+    listCreatedAwake();
+    const client = new QueryClient();
+    observeSandboxOperations(
+      client,
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+      [
+        sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state: "awake",
+          operation: sandboxOperationFixture({
+            state: "awake",
+            evidence: { verb: "stop", result: "unproved", cause: null },
+          }),
+        }),
+      ],
+      beginSandboxRead(),
+    );
+    mocks.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    mocks.getSandbox.mockResolvedValue({
+      kind: "ok",
+      sandbox: sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state: "stopped",
+      }),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness openTerminal={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+
+    await waitFor(() => expect(mocks.getSandbox).toHaveBeenCalledWith("sbx-1"));
+    await waitFor(() =>
+      expect(screen.queryByText("Cannot confirm yet")).toBeNull(),
+    );
+    expect(mocks.runVerb).not.toHaveBeenCalled();
   });
 
   it("keeps the staged sandbox and visible remedies when its standalone Stop fails", async () => {
@@ -1369,7 +1468,9 @@ async function afterCommit(): Promise<void> {
 }
 
 describe("useStagedSandboxSend when its sandbox rested on its own", () => {
-  function listCreated(state: "suspended" | "awake"): void {
+  function listCreated(
+    state: "suspended" | "stopped" | "released" | "awake",
+  ): void {
     mocks.sandboxes = [
       sandboxSummaryFixture({ id: "sbx-1", hostId: NEW_HOST, state }),
     ];
@@ -1392,6 +1493,20 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
     expect(document.body.textContent).not.toContain("compute is charged");
   });
+
+  it.each(["suspended", "stopped", "released"] as const)(
+    "hands the draft back when its wake lands at rest, %s",
+    async (state) => {
+      stageCreated("booting", { kind: "rested" });
+      listCreated(state);
+      mount(vi.fn());
+
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
+      });
+      expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+    },
+  );
 
   it("keeps waiting while the same sandbox is awake", () => {
     stageCreated("applying", { kind: "timed-out", step: "applying" });
@@ -2145,12 +2260,9 @@ describe("openLandingStagedTerminal", () => {
       );
 
       await waitFor(() => {
-        expect(mocks.startSandboxWake).toHaveBeenCalledWith(
-          expect.any(QueryClient),
-          expect.any(Object),
-          NEW_HOST,
-          "open-terminal",
-        );
+        const wake = mocks.startSandboxWake.mock.calls[0];
+        expect(wake[0].signal).toBeInstanceOf(AbortSignal);
+        expect(wake.slice(2)).toEqual([NEW_HOST, "open-terminal"]);
         expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
           kind: "failed",
           code: "wake",

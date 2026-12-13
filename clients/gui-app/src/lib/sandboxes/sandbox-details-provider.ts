@@ -4,6 +4,7 @@ import type {
   SandboxCostSegment,
   SandboxHistoryEntry,
   SandboxListResponse,
+  SandboxOperationEvidence,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -35,8 +36,10 @@ import {
   sandboxSupportReferenceLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  CANNOT_CONFIRM_YET,
   KEPT_UNTIL_YOU_DESTROY_IT,
   SANDBOX_LIST_FAILED,
+  sandboxOperationMessage,
   formatSandboxCost,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -101,6 +104,8 @@ export interface SandboxDetailsInput {
    */
   readonly personal: boolean;
   readonly now: number;
+  /** The outcome Status shows, from the row or from a reply this app lost. */
+  readonly outcome: SandboxOperationEvidence | null;
 }
 
 const SEGMENT_LABEL: Record<SandboxCostSegment["state"], string> = {
@@ -340,6 +345,13 @@ function historyEntryEvent(
   entry: SandboxHistoryEntry,
   input: SandboxDetailsInput,
 ): SandboxDetailsEvent {
+  if (entry.evidence) {
+    return {
+      at: entry.at,
+      label: sandboxOperationMessage(input.summary.displayName, entry.evidence),
+      value: "",
+    };
+  }
   const cause = operationCause(entry, input);
   const resting = RESTING_STATES.has(entry.state);
   const ended = entry.state === "destroying" || entry.state === "destroyed";
@@ -370,7 +382,13 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   const { summary, cost, viewerUserId } = input;
   // Prefer recorded operations. Older ledgers describe the timeline as segments.
   if (cost !== null && cost.history.length > 0) {
-    const events = cost.history.map((entry) => historyEntryEvent(entry, input));
+    // The current attempt is shown with its controls in Status. A ledger
+    // can lag behind that evidence and still say the operation succeeded.
+    const events = cost.history
+      .filter(
+        (entry) => input.outcome === null || entry.at !== summary.operation?.at,
+      )
+      .map((entry) => historyEntryEvent(entry, input));
     if (summary.keptBy !== null) {
       events.push({
         at: summary.keptAt,
@@ -505,6 +523,11 @@ async function freshAnswers<T>(
 
 /** Why the sandbox needs attention, or `null` when nothing does. */
 function sandboxReason(summary: SandboxSummary): string | null {
+  if (summary.operation?.evidence)
+    return sandboxOperationMessage(
+      summary.displayName,
+      summary.operation.evidence,
+    );
   if (summary.state === "failed") {
     return sandboxFailedToStart(summary.failureCode);
   }
@@ -582,6 +605,24 @@ async function readSandboxLedger(
 }
 
 /**
+ * A row every list omits, as its own read answers. Only that read, a 404 or
+ * `destroyed`, says it was destroyed; a failed read confirms nothing.
+ */
+async function omittedSandbox(
+  context: DetailsProviderContext,
+  sandboxId: string,
+): Promise<SandboxSummary> {
+  const read =
+    (await context.auth?.getSandbox(sandboxId).catch(() => null)) ?? null;
+  if (read?.kind === "ok" && read.sandbox.state !== "destroyed") {
+    return read.sandbox;
+  }
+  if (read?.kind === "ok" || (read?.kind === "refused" && read.status === 404))
+    throw new Error("This sandbox is no longer listed: it was destroyed.");
+  throw new Error(CANNOT_CONFIRM_YET);
+}
+
+/**
  * The Settings Details drawer's `sandbox` provider, for the sandbox
  * `subject.key` names. Every load, an export's included, refetches the
  * signed-in user's list and this sandbox's ledger, so a reader never sees
@@ -606,12 +647,11 @@ export async function sandboxDetailsProvider(
   ) {
     throw new Error(SANDBOX_LIST_FAILED);
   }
-  const summary = lists
-    .flatMap((list) => list.sandboxes)
-    .find((row) => row.id === subject.key);
-  if (summary === undefined) {
-    throw new Error("This sandbox is no longer listed: it was destroyed.");
-  }
+  const summary =
+    lists
+      .flatMap((list) => list.sandboxes)
+      .find((row) => row.id === subject.key) ??
+    (await omittedSandbox(context, subject.key));
   const entry = sandboxDetailsEntry({
     summary,
     cost,
@@ -621,6 +661,7 @@ export async function sandboxDetailsProvider(
     // unsaid rather than called "you".
     personal: false,
     now: Date.now(),
+    outcome: summary.operation?.evidence ?? null,
   });
   const status = detailsStatus(summary);
   const history = detailsHistory(entry);

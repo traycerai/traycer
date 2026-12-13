@@ -52,6 +52,39 @@ describe("sandbox control plane mirror", () => {
     expect(parsed.sandboxes[1]?.priceMcPerHour).toBeNull();
   });
 
+  it("keeps the operation when evidence is missing or unfamiliar", () => {
+    const operation = {
+      at: SANDBOX_VIEW.lastTransitionAt,
+      fromState: "stopped",
+      state: "starting",
+      cause: "verb",
+      outcomeCause: "verb",
+      outcomeDetail: null,
+      actor: null,
+      gesture: null,
+    };
+    const evidence = { verb: "start", result: "unproved", cause: "machine" };
+    const { sandboxes } = sandboxListResponseSchema.parse({
+      sandboxes: [
+        { ...SANDBOX_VIEW, operation: { ...operation, evidence } },
+        { ...SANDBOX_VIEW, operation },
+        ...[
+          null,
+          { ...evidence, verb: "repair" },
+          { ...evidence, result: "other" },
+          { ...evidence, cause: "other" },
+        ].map((value) => ({
+          ...SANDBOX_VIEW,
+          operation: { ...operation, evidence: value },
+        })),
+      ],
+    });
+    const [known, ...older] = sandboxes;
+    expect(known?.operation).toEqual({ ...operation, evidence });
+    for (const row of older)
+      expect(row.operation).toEqual({ ...operation, evidence: null });
+  });
+
   it("tolerates a field the server adds, and refuses an unknown state", () => {
     expect(
       sandboxListResponseSchema.safeParse({

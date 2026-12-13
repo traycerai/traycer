@@ -145,6 +145,28 @@ describe("useSandboxWakeForOpenedTile", () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
+  it("stops checking a moving sandbox when the opened tile unmounts", async () => {
+    mocks.entry = entryFor("sandbox", "suspended", false);
+    const auth = mocks.binding?.auth;
+    auth?.listSandboxes.mockImplementation(listOf({ state: "suspended" }));
+    auth?.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "resuming",
+    });
+    const tile = renderHook(
+      () => useSandboxWakeForOpenedTile(HOST_ID, "open-terminal"),
+      { wrapper: wrapper() },
+    );
+    await settleWake();
+    expect(auth?.listSandboxes).toHaveBeenCalledTimes(2);
+    tile.unmount();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(auth?.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+
   it("records the open under the gesture the tile gives it", async () => {
     mocks.entry = entryFor("sandbox", "suspended", false);
     const auth = mocks.binding?.auth;
@@ -432,7 +454,7 @@ describe("useSandboxWakeForOpenedTile", () => {
     });
   });
 
-  it("reports a wake that never lands awake as a failure", async () => {
+  it("keeps checking a slow resume until it reports awake without sending another verb", async () => {
     mocks.entry = entryFor("sandbox", "suspended", false);
     mocks.binding?.auth.listSandboxes.mockImplementation(
       listOf({ state: "resuming" }),
@@ -445,9 +467,14 @@ describe("useSandboxWakeForOpenedTile", () => {
       await vi.advanceTimersByTimeAsync(130_000);
     });
 
-    expect(mocks.toastError.mock.calls[0][0]).toBe(
-      "Couldn't wake this sandbox",
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+    mocks.binding?.auth.listSandboxes.mockImplementation(
+      listOf({ state: "awake" }),
     );
+    await settleWake();
+    expect(mocks.binding?.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(mocks.binding?.directory.refresh).toHaveBeenCalledTimes(1);
   });
 });
 

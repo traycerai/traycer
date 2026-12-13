@@ -4,6 +4,7 @@ import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
   type PendingSandboxObservation,
+  type UnconfirmedWake,
   type PendingSandboxPresence,
 } from "@/lib/sandboxes/pending-sandbox-observation";
 import { create } from "zustand";
@@ -124,6 +125,9 @@ export interface PendingSandboxSendDispatch {
    * blocker; it ends with that blocker.
    */
   readonly wakeFailureCode?: string;
+  /** A wake whose reply was lost: no second wake until a read sent after the
+   * loss settles it. */
+  readonly wakeUnconfirmed?: UnconfirmedWake;
 }
 
 /**
@@ -693,6 +697,42 @@ function withWakeFailureCode(
   return code === undefined ? rest : { ...rest, wakeFailureCode: code };
 }
 
+function withoutWakeHold(
+  dispatch: PendingSandboxSendDispatch,
+): PendingSandboxSendDispatch {
+  const { wakeUnconfirmed: _unconfirmed, ...confirmed } = dispatch;
+  return confirmed;
+}
+
+/** Persist an unanswered wake across observer replacement and restart. */
+function dispatchAfterEvent(
+  send: PendingSandboxSend,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  environment: PendingSendFacts,
+): PendingSandboxSendDispatch | null {
+  const dispatch = withWakeFailureCode(
+    projectDispatchTransition(send.dispatch ?? null, plan),
+    event,
+    plan,
+    environment,
+  );
+  if (
+    !dispatch ||
+    !pendingSandboxOperationResultCurrent(send, environment.observation)
+  )
+    return dispatch;
+  const observation = environment.observation;
+  if (observation.kind === "wake-result" && observation.unconfirmed)
+    return { ...dispatch, wakeUnconfirmed: observation.unconfirmed };
+  if (
+    dispatch.wakeUnconfirmed &&
+    (dispatch.blocker === "wake" || plan.effects.includes("retry"))
+  )
+    return withoutWakeHold(dispatch);
+  return dispatch;
+}
+
 export const usePendingSandboxSendStore =
   create<PendingSandboxSendStoreState>()(
     persist(
@@ -792,11 +832,18 @@ export const usePendingSandboxSendStore =
           )
             return null;
           const boundary = Date.now();
+          const send = sends[id];
+          // The row that confirms the wake must still authorize the delivery
+          // when the driver claims it, even after the observer has run.
+          const dispatch =
+            send.dispatch?.wakeUnconfirmed && plan.effects.includes("dispatch")
+              ? withoutWakeHold(send.dispatch)
+              : send.dispatch;
           try {
             set({
               sends: {
                 ...sends,
-                [id]: { ...sends[id], observationRequestedAt: boundary },
+                [id]: { ...send, dispatch, observationRequestedAt: boundary },
               },
             });
           } catch {
@@ -1156,12 +1203,7 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const plan = pendingDecision(send, event, environment);
-          const dispatch = withWakeFailureCode(
-            projectDispatchTransition(send.dispatch ?? null, plan),
-            event,
-            plan,
-            environment,
-          );
+          const dispatch = dispatchAfterEvent(send, event, plan, environment);
           const ack = plan.effects.includes("acknowledge-retry")
             ? send.retryRequest?.id
             : undefined;

@@ -1,3 +1,5 @@
+import { unprovedVerb } from "@/lib/sandboxes/sandbox-row-lines";
+import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
 import {
   selectComposerDraft,
   useComposerDraftStore,
@@ -17,7 +19,10 @@ import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { Button } from "@/components/ui/button";
-import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import {
+  useChatSandboxEvidence,
+  useChatSandboxState,
+} from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   useRestedTaskMessageLine,
   useTaskHasNoChats,
@@ -26,6 +31,7 @@ import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import {
   useSandboxList,
+  useSandboxRecheck,
   sandboxListReadSentAt,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxOperationFailure } from "@/hooks/sandboxes/use-sandbox-operation-failure";
@@ -188,6 +194,7 @@ function StoppedReceipt(props: {
       tabId={tabId}
       startSandbox={null}
       sandboxLine={null}
+      outcomeHeld={false}
     />
   );
 }
@@ -202,7 +209,8 @@ function SandboxStateReceipt(props: {
 }): ReactNode {
   const { receipt } = props;
   const state = useChatSandboxState(receipt.epicId, receipt.hostId, false);
-  const { line } = resolveChatSandbox(state, RECEIPT_VIEWER);
+  const evidence = useChatSandboxEvidence(state);
+  const { line } = resolveChatSandbox(state, RECEIPT_VIEWER, evidence);
   const taskMessageLine = useRestedTaskMessageLine(receipt.epicId);
   // That line says this and where the message is: the task strip shows it.
   if (receipt.returned.kind === "task" && taskMessageLine !== null) return null;
@@ -238,6 +246,7 @@ function SandboxStateReceipt(props: {
       tabId={props.tabId}
       startSandbox={null}
       sandboxLine={sandboxLine}
+      outcomeHeld={false}
     />
   );
 }
@@ -274,10 +283,12 @@ function StoppedReceiptOwner(props: {
       },
     });
   }, [mutate, receipt.id, receipt.userId]);
-  const operation = useSandboxOperation(receipt.sandboxId);
-  const row = useSandboxList().data?.sandboxes.find(
+  const list = useSandboxList();
+  const row = list.data?.sandboxes.find(
     (sandbox) => sandbox.id === receipt.sandboxId,
   );
+  const operation = useSandboxOperation(row ?? receipt.sandboxId);
+  const { checkAgain } = useSandboxRecheck(receipt.sandboxId);
   const pending =
     verb.isPending || row?.state === "starting" || row?.state === "resuming";
   const failure = useSandboxOperationFailure({
@@ -295,11 +306,30 @@ function StoppedReceiptOwner(props: {
     () => ({ start, pending, failure }),
     [start, pending, failure],
   );
+  if (operation?.kind === "evidence") {
+    return (
+      <ReturnedSendReceipt
+        {...props}
+        startSandbox={unprovedVerb(operation) === "start" ? null : startSandbox}
+        sandboxLine={
+          <SandboxOutcomeLine
+            sandboxId={receipt.sandboxId}
+            name={receipt.name}
+            outcome={operation}
+            onCheck={() => void checkAgain()}
+            onRetry={operation.verb === "start" ? start : null}
+          />
+        }
+        outcomeHeld={row === undefined}
+      />
+    );
+  }
   return (
     <ReturnedSendReceipt
       {...props}
       startSandbox={startSandbox}
       sandboxLine={null}
+      outcomeHeld={false}
     />
   );
 }
@@ -314,6 +344,8 @@ function ReturnedSendReceipt(props: {
   } | null;
   /** Said in place of the receipt's sentence: the sandbox's own line. */
   readonly sandboxLine: ReactNode;
+  /** A held outcome for a sandbox the list omits waits for its own read. */
+  readonly outcomeHeld: boolean;
 }): ReactNode {
   const { receipt, sandboxLine } = props;
   const startSandbox = props.startSandbox;
@@ -374,7 +406,9 @@ function ReturnedSendReceipt(props: {
           send.epicId === receipt.epicId),
     ) ||
     picksChanged ||
-    (!sandboxList.isError && rowOutlivedReceipt(receipt, row, readAt));
+    (!sandboxList.isError &&
+      !props.outcomeHeld &&
+      rowOutlivedReceipt(receipt, row, readAt));
   useEffect(() => {
     if (obsolete) dismissReceipt(receipt.id);
   }, [obsolete, receipt.id]);

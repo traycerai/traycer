@@ -406,11 +406,6 @@ describe("<SandboxTileStateFrame />", () => {
       ownerKnown: true,
     },
     { label: "bearer", failure: { kind: "unauthorized" }, ownerKnown: false },
-    {
-      label: "network",
-      failure: { kind: "network-error", detail: "unreachable" },
-      ownerKnown: false,
-    },
   ])(
     "keeps a visible named $label wake failure with remedies on the tile",
     async ({ failure, label, ownerKnown }) => {
@@ -437,6 +432,27 @@ describe("<SandboxTileStateFrame />", () => {
       expect(toastFromAuthError).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps an unanswered Resume on the tile without a spinner or another wake", async () => {
+    setSandboxEntry("suspended", false);
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "unreachable",
+    });
+    renderFrame(false);
+    fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "We can't confirm whether build-box resumed yet.",
+    );
+    expect(
+      within(alert).getByRole("button", { name: "Check again" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByTestId("sandbox-tile-overlay-wake")).toBeNull();
+    expect(screen.queryByTestId("sandbox-tile-overlay-spinner")).toBeNull();
+    expect(toastFromAuthError).not.toHaveBeenCalled();
+  });
 
   it("returns the tile untouched, reading no directory, when there is no host runtime above it", () => {
     setSandboxEntry("suspended", false);
@@ -890,7 +906,7 @@ describe("<SandboxTileStateFrame />", () => {
       state: "awake",
     });
     act(() => {
-      finishResume({ kind: "network-error", detail: "resume reply failed" });
+      finishResume(refusal(409, "sandbox_busy"));
     });
     const failure = await screen.findByRole("alert");
     expect(failure.textContent).toContain("resume");

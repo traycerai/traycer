@@ -236,7 +236,7 @@ export function harness(
       defaultOptions: { queries: { retry: false } },
     }),
     userId: null,
-    wake,
+    wake: (hostId, gesture) => wake(hostId, gesture),
     // An older host has no environment.status: the baseline fixtures keep their old reading.
     readSettings: () => Promise.resolve("unsupported"),
     windowSurfaceKey: () => WINDOW_SURFACE_KEY,

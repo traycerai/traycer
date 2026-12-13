@@ -1,4 +1,8 @@
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxOperationMessage } from "@/lib/sandboxes/sandbox-strings";
+import type {
+  SandboxOperationEvidence,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   hostSandboxStateWord,
   type HostSandboxState,
@@ -83,6 +87,8 @@ export type ChatSandboxLine =
       readonly text: string;
       readonly state: ChatSandboxState;
       readonly allowsPoolActions: boolean;
+      /** The listed sandbox's outcome, a reply this device lost first. */
+      readonly evidence: SandboxOperationEvidence | null;
     }
   | {
       readonly place: "footer";
@@ -127,6 +133,7 @@ const ORDINARY: ChatSandboxView = {
 export function resolveChatSandbox(
   state: ChatSandboxState,
   viewer: ChatSandboxViewer,
+  evidence: SandboxOperationEvidence | null,
 ): ChatSandboxView {
   switch (state.kind) {
     case "none":
@@ -135,23 +142,25 @@ export function resolveChatSandbox(
       // A host that answers is serving the chat; its own path speaks.
       return viewer.reachable
         ? ORDINARY
-        : slotLine(state, unknownSandboxLine(state.name));
+        : slotLine(state, unknownSandboxLine(state.name), null);
     case "moving":
-      return slotLine(state, movingSandboxLine(state));
+      return slotLine(state, movingSandboxLine(state), evidence);
     case "failed":
-      return slotLine(state, sandboxFailedChatLine(state.sandbox));
+      return slotLine(state, sandboxFailedChatLine(state.sandbox), evidence);
     case "released":
       return slotLine(
         state,
         sandboxReleasedChatLine(state.sandbox.displayName),
+        evidence,
       );
     case "destroyed":
       return slotLine(
         state,
         taskSandboxEndLine(state.ended.name, state.ended.end),
+        null,
       );
     case "resting":
-      return restingView(state, viewer);
+      return restingView(state, viewer, evidence);
     case "unreachable":
       return {
         line: {
@@ -165,12 +174,25 @@ export function resolveChatSandbox(
   }
 }
 
-function slotLine(state: ChatSandboxState, text: string): ChatSandboxView {
-  const allowsPoolActions = sandboxStateAllowsPoolActions(
-    "sandbox" in state ? state.sandbox.state : undefined,
-  );
+function slotLine(
+  state: ChatSandboxState,
+  text: string,
+  evidence: SandboxOperationEvidence | null,
+): ChatSandboxView {
+  const sandbox = "sandbox" in state ? state.sandbox : null;
+  const allowsPoolActions = sandboxStateAllowsPoolActions(sandbox?.state);
+  const outcome = sandbox === null ? null : evidence;
   return {
-    line: { place: "slot", text, state, allowsPoolActions },
+    line: {
+      place: "slot",
+      text:
+        sandbox !== null && outcome !== null
+          ? sandboxOperationMessage(sandbox.displayName, outcome)
+          : text,
+      state,
+      allowsPoolActions,
+      evidence: outcome,
+    },
     composer: { kind: "line" },
   };
 }
@@ -199,10 +221,11 @@ export function sandboxStateAllowsPoolActions(
 function restingView(
   state: Extract<ChatSandboxState, { readonly kind: "resting" }>,
   viewer: ChatSandboxViewer,
+  evidence: SandboxOperationEvidence | null,
 ): ChatSandboxView {
   const text = `${state.sandbox.displayName} is ${state.sandbox.state === "stopped" ? "stopped" : "suspended"}`;
   const { configuration } = state;
-  if (configuration === null) return slotLine(state, text);
+  if (configuration === null) return slotLine(state, text, evidence);
   const known: RestingChatSandbox = { ...state, configuration };
   const wakes = viewer.ownedByViewer || viewer.environmentOwned;
   return {

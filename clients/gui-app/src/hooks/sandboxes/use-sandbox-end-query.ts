@@ -1,3 +1,8 @@
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  beginSandboxRead,
+  observeSandboxOperations,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -10,21 +15,35 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 // again: the app's own freshness for a read.
 const NOT_ENDED_STALE_MS = 60 * 1000;
 
+/** What ended a row the server says is destroyed with no outcome still unproved. */
+export function sandboxEndOf(
+  row: SandboxSummary | null | undefined,
+): SandboxEnd | null {
+  if (row?.state !== "destroyed" || row.operation?.evidence) return null;
+  return {
+    cause: row.operation?.cause ?? "unknown",
+    actor: row.operation?.actor ?? null,
+    idleMinutes: row.idleMinutes,
+  };
+}
+
 /**
  * `GET /api/sandboxes/:id` for a sandbox the list no longer holds: what ended
  * it when the server says it was destroyed, which the list cannot say since a
- * destroyed row leaves it. `data` is `null` for any other answer (a row that
- * is not the viewer's to read, or one that is not destroyed) and `undefined`
- * until an answer, and through a failed read.
+ * destroyed row leaves it. Details also needs a live answer when the list
+ * omitted a row but a direct read proved the operation did not start.
+ * `data` is the row, `null` for one that is not the viewer's to read, and
+ * `undefined` until an answer and through a failed read; {@link sandboxEndOf}
+ * says what ended it.
  */
 export function useSandboxEnd(
   sandboxId: string,
   enabled: boolean,
-): UseQueryResult<SandboxEnd | null> {
+): UseQueryResult<SandboxSummary | null> {
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const readsEnabled = useAuthStore((s) => s.status === "signed-in");
-  return useQuery<SandboxEnd | null>(
+  return useQuery<SandboxSummary | null>(
     auth === null
       ? {
           queryKey: sandboxQueryKeys.endMissing(),
@@ -34,18 +53,19 @@ export function useSandboxEnd(
       : {
           queryKey: sandboxQueryKeys.end(auth, userId, sandboxId),
           meta: signInReadMeta(userId, null),
-          queryFn: async () => {
+          queryFn: async (context) => {
+            const sequence = beginSandboxRead();
             const result = await auth.getSandbox(sandboxId);
             if (result.kind === "ok") {
-              const { state, operation, idleMinutes } = result.sandbox;
-              if (state !== "destroyed") return null;
-              return {
-                // A row with no operation says no cause, as a cause with no
-                // words does.
-                cause: operation?.cause ?? "unknown",
-                actor: operation?.actor ?? null,
-                idleMinutes,
-              };
+              if (!context.signal.aborted) {
+                observeSandboxOperations(
+                  context.client,
+                  userId,
+                  [result.sandbox],
+                  sequence,
+                );
+              }
+              return result.sandbox;
             }
             // An answer, not a failure: the row is not this viewer's to read,
             // which the server says the way it says "no such sandbox".
@@ -54,10 +74,8 @@ export function useSandboxEnd(
           },
           enabled: enabled && readsEnabled,
           // Destroyed is final: read once and kept for the app's life.
-          staleTime: (query) =>
-            query.state.data === null || query.state.data === undefined
-              ? NOT_ENDED_STALE_MS
-              : Infinity,
+          staleTime: ({ state }) =>
+            sandboxEndOf(state.data) ? Infinity : NOT_ENDED_STALE_MS,
           gcTime: Infinity,
         },
   );

@@ -45,7 +45,7 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
   readonly failed: boolean;
   readonly resumePending: boolean;
 } {
-  const operation = useSandboxOperation(summary.id);
+  const operation = useSandboxOperation(summary);
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [observed, setObserved] = useState<ResumeObservationFence>({
     sandboxId: summary.id,
@@ -116,7 +116,12 @@ function observeResume(
   observed: ObservedResume | null,
   consumedMutationAt: number | null,
 ): ObservedResume | null {
-  if (summary.kind === "automation" || summary.frozen) return null;
+  if (
+    summary.kind === "automation" ||
+    summary.frozen ||
+    operation?.kind === "evidence"
+  )
+    return null;
   if (operation?.kind === "pending") {
     if (operation.verb !== "resume") return null;
     if (consumedMutationAt !== operation.submittedAt) {

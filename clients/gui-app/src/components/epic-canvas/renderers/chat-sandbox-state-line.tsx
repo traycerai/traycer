@@ -1,3 +1,5 @@
+import { CANNOT_CONFIRM_YET } from "@/lib/sandboxes/sandbox-strings";
+import { SandboxRowOutcome } from "@/components/hosts/sandbox-operation-outcome";
 import type { ReactNode } from "react";
 import { SandboxFailedChatActions } from "@/components/hosts/sandbox-failed-row-actions";
 import type { ChatSandboxLine } from "@/lib/sandboxes/chat-sandbox-state";
@@ -18,6 +20,19 @@ export function chatSandboxStateLine(
     allowsPoolActions: line.allowsPoolActions,
     line: line.text,
   };
+  if ("sandbox" in state && line.evidence !== null) {
+    return {
+      ...description,
+      line:
+        line.evidence.result === "unproved" ? CANNOT_CONFIRM_YET : line.text,
+      actions:
+        state.kind === "failed" ? (
+          <SandboxFailedChatActions summary={state.sandbox} />
+        ) : (
+          <SandboxRowOutcome placement="slot" summary={state.sandbox} />
+        ),
+    };
+  }
   switch (state.kind) {
     case "destroyed":
       return { ...description, actions: endActions };

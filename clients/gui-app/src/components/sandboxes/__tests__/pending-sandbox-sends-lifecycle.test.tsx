@@ -1,3 +1,4 @@
+import type { SandboxWakeAnswer } from "@/lib/sandboxes/sandbox-wake";
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
@@ -17,6 +18,7 @@ import {
   RESUME_TARGET,
   answerHost,
   answerSandboxRows,
+  beginSandboxRowsRead,
   CODEX_DOWNLOADING,
   CODEX_READY,
   CODEX_UNAVAILABLE,
@@ -79,14 +81,14 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 
-import type {
-  SandboxCreateFetchResult,
-  SandboxWakeOutcome,
-} from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -3104,12 +3106,12 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   /** Retry on an uncertain claim whose sandbox rests: the owner starts one wake we hold open. */
   async function startClaimedWake(kind: Kind): Promise<{
     readonly input: PendingSandboxSendDispatch["input"];
-    readonly wake: Deferred<SandboxWakeOutcome | null>;
+    readonly wake: Deferred<SandboxWakeAnswer | null>;
   }> {
     const input = await seedClaim(kind, "uncertain", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);
     answerHost(SANDBOX_HOST, CODEX_READY);
-    const wake = deferred<SandboxWakeOutcome | null>();
+    const wake = deferred<SandboxWakeAnswer | null>();
     mocks.wake.mockReturnValue(wake.promise);
     mount();
     fireEvent.click(
@@ -3121,13 +3123,136 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     return { input, wake };
   }
 
+  it("offers Retry when the wake did not send a verb", async () => {
+    const { wake } = await startClaimedWake("chat");
+    await act(async () => {
+      wake.resolve(null);
+      await wake.promise;
+    });
+    expect(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByText("Cannot confirm yet")).toBeNull();
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it.each(["mounted", "restarted"] as const)(
+    "checks a lost wake after a clock rollback while %s without sending a second wake",
+    async (owner) => {
+      const { wake } = await startClaimedWake("chat");
+      await act(async () => {
+        wake.resolve({
+          kind: "unconfirmed",
+          name: rowIn("suspended").displayName,
+          previousAt: 100,
+          source: "suspended",
+          evidence: { verb: "resume", result: "unproved", cause: null },
+        });
+        await wake.promise;
+      });
+      expect(
+        await screen.findByText(
+          `We can't confirm whether ${rowIn("suspended").displayName} resumed yet.`,
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+      if (owner === "restarted") {
+        await reloadPendingSandboxStores();
+        mount();
+      }
+      const check = await screen.findByRole("button", { name: "Check again" });
+      expect(screen.getByText("Cannot confirm yet")).toBeTruthy();
+      expect(screen.queryByText("Couldn't resume this sandbox.")).toBeNull();
+      const before = mocks.refetchSandboxes.mock.calls.length;
+      fireEvent.click(check);
+      expect(mocks.refetchSandboxes.mock.calls.length).toBeGreaterThan(before);
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+      mocks.listReadSentAt = Date.now() - 3_600_000;
+      answerSandboxRows([rowIn("awake")], mocks.listReadSentAt);
+      await waitForCreateChats(1);
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  /** The row the lost Resume left: still suspended, by the same operation. */
+  function unresumedRow(): SandboxSummary {
+    return {
+      ...rowIn("suspended"),
+      operation: sandboxOperationFixture({
+        at: 100,
+        fromState: "awake",
+        state: "suspended",
+      }),
+    };
+  }
+
+  const LOST_RESUME = {
+    kind: "unconfirmed",
+    name: rowIn("suspended").displayName,
+    previousAt: 100,
+    source: "suspended",
+    evidence: { verb: "resume", result: "unproved", cause: null },
+  } as const satisfies SandboxWakeAnswer;
+
+  it.each(["this window", "another window"] as const)(
+    "settles a lost wake held in %s only with a list read begun after that window held it",
+    async (holder) => {
+      const { wake } = await startClaimedWake("chat");
+      const early = beginSandboxRowsRead();
+      await act(async () => {
+        wake.resolve(LOST_RESUME);
+        await wake.promise;
+      });
+      if (holder === "another window") {
+        // Its read began before the reply was lost; it reads the saved hold.
+        await reloadPendingSandboxStores();
+        mount();
+      }
+      await screen.findByText("Cannot confirm yet");
+
+      early([unresumedRow()], FRESH + 1);
+      expect(screen.getByText("Cannot confirm yet")).toBeTruthy();
+      expect(screen.queryByText("Couldn't resume this sandbox.")).toBeNull();
+
+      answerSandboxRows([rowIn("awake")], FRESH + 2);
+      await waitForCreateChats(1);
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("leaves a claim at rest for the person's Retry, waking nothing more, when its wake lands at rest", async () => {
+    const { wake } = await startClaimedWake("chat");
+    await act(async () => {
+      wake.resolve({ kind: "rested" });
+      await wake.promise;
+    });
+    // The observation polls; the read it asks for still finds the rest.
+    answerSandboxRows([rowIn("suspended")], FRESH + 1);
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+      ).toMatchObject({ status: "uncertain" });
+    });
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.blocker,
+    ).not.toBe("wake");
+    expect(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Couldn't resume/)).toBeNull();
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it.each(KINDS)(
     "latches the wake remedy when the %s claim's own wake fails",
     async (kind) => {
       const { wake } = await startClaimedWake(kind);
 
       await act(async () => {
-        wake.resolve(null);
+        wake.resolve({ kind: "failed", detail: "refused" });
         await wake.promise;
       });
 
@@ -3156,7 +3281,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       }));
 
       await act(async () => {
-        wake.resolve(null);
+        wake.resolve({ kind: "failed", detail: "refused" });
         await wake.promise;
       });
 
@@ -3191,7 +3316,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       mocks.wake.mockReturnValue(second.promise);
 
       await act(async () => {
-        wake.resolve(null);
+        wake.resolve({ kind: "failed", detail: "refused" });
         await wake.promise;
       });
       // A read sent after the newer boundary: still resting. Nothing wakes
@@ -3225,7 +3350,10 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
   const NO_ROOM =
     "No room to start this sandbox right now. Try again in a few minutes.";
-  const NOT_SENT = "Couldn't resume this sandbox.";
+  const NOT_SENT = {
+    stopped: "Couldn't start this sandbox.",
+    suspended: "Couldn't resume this sandbox.",
+  } as const;
 
   /**
    * Retry wakes the resting sandbox of an uncertain claim, and that wake
@@ -3267,24 +3395,28 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       );
 
       expect(within(line).getByText(NO_ROOM)).toBeTruthy();
-      expect(within(line).queryByText(NOT_SENT)).toBeNull();
+      expect(within(line).queryByText(NOT_SENT[state])).toBeNull();
     },
   );
 
-  it.each(["start:provider-error", undefined])(
-    "keeps Couldn't resume when the claim's own wake fails with failure code %s",
-    async (code) => {
+  it.each([
+    ["stopped", "start:provider-error"],
+    ["stopped", undefined],
+    ["suspended", "resume:provider-error"],
+  ] as const)(
+    "names the verb when the claim's own wake of a %s sandbox fails with failure code %s",
+    async (state, code) => {
       const line = await failClaimedWake(
-        { ...rowIn("stopped"), failureCode: code ?? null },
+        { ...rowIn(state), failureCode: code ?? null },
         code,
       );
 
-      expect(within(line).getByText(NOT_SENT)).toBeTruthy();
+      expect(within(line).getByText(NOT_SENT[state])).toBeTruthy();
       expect(within(line).queryByText(NO_ROOM)).toBeNull();
     },
   );
 
-  it("keeps Couldn't resume when only the row still carries an earlier no-room code", async () => {
+  it("keeps the not-sent line when only the row still carries an earlier no-room code", async () => {
     const line = await failClaimedWake(
       {
         ...rowIn("stopped"),
@@ -3293,7 +3425,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       undefined,
     );
 
-    expect(within(line).getByText(NOT_SENT)).toBeTruthy();
+    expect(within(line).getByText(NOT_SENT.stopped)).toBeTruthy();
     expect(within(line).queryByText(NO_ROOM)).toBeNull();
   });
 
@@ -3391,7 +3523,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
     const line = await screen.findByTestId("pending-sandbox-dispatch");
     expect(within(line).getByText(NO_ROOM)).toBeTruthy();
-    expect(within(line).queryByText(NOT_SENT)).toBeNull();
+    expect(within(line).queryByText(NOT_SENT.stopped)).toBeNull();
     expect(mocks.wake).not.toHaveBeenCalled();
   });
 
@@ -3428,7 +3560,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     expect(storedClaim()).toMatchObject({ wakeFailureCode: NO_ROOM_CODE });
 
     // Retry starts a wake that stays open, so the blocker leaves `wake`.
-    mocks.wake.mockReturnValue(deferred<SandboxWakeOutcome | null>().promise);
+    mocks.wake.mockReturnValue(deferred<SandboxWakeAnswer | null>().promise);
     fireEvent.click(
       await screen.findByTestId("pending-sandbox-dispatch-retry"),
     );

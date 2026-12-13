@@ -61,7 +61,11 @@ describe("resolveChatSandbox", () => {
       failureCode: "boot-timeout",
       lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
     });
-    const view = resolveChatSandbox({ kind: "failed", sandbox }, ROLES[0][1]);
+    const view = resolveChatSandbox(
+      { kind: "failed", sandbox },
+      ROLES[0][1],
+      null,
+    );
 
     expect(view.line).toMatchObject({
       place: "slot",
@@ -83,6 +87,7 @@ describe("resolveChatSandbox", () => {
       const view = resolveChatSandbox(
         { kind: "moving", sandbox: { ...SANDBOX, state }, state },
         ROLES[0][1],
+        null,
       );
 
       expect(view.line).toMatchObject({ place: "slot", text });
@@ -96,6 +101,7 @@ describe("resolveChatSandbox", () => {
       const view = resolveChatSandbox(
         { kind: "pending", name: "e2e-sbx-p1" },
         viewer,
+        null,
       );
 
       expect(view.line).toMatchObject({
@@ -110,9 +116,13 @@ describe("resolveChatSandbox", () => {
     const answered = { ...ROLES[0][1], reachable: true };
 
     expect(
-      resolveChatSandbox({ kind: "pending", name: "e2e-sbx-p1" }, answered),
+      resolveChatSandbox(
+        { kind: "pending", name: "e2e-sbx-p1" },
+        answered,
+        null,
+      ),
     ).toEqual({ line: null, composer: { kind: "ordinary" } });
-    expect(resolveChatSandbox({ kind: "none" }, ROLES[0][1])).toEqual({
+    expect(resolveChatSandbox({ kind: "none" }, ROLES[0][1], null)).toEqual({
       line: null,
       composer: { kind: "ordinary" },
     });
@@ -121,7 +131,7 @@ describe("resolveChatSandbox", () => {
   it.each(ROLES)(
     "says a resting sandbox's state alone, with nobody sending, to the %s before its configuration resolves",
     (_role, viewer) => {
-      const view = resolveChatSandbox(resting(null), viewer);
+      const view = resolveChatSandbox(resting(null), viewer, null);
 
       expect(view.line).toMatchObject({
         place: "slot",
@@ -141,7 +151,11 @@ describe("resolveChatSandbox", () => {
       const viewer = ROLES.find(([name]) => name === role)?.[1];
       if (viewer === undefined) throw new Error(`no role ${role}`);
 
-      const view = resolveChatSandbox(resting({ kind: "personal" }), viewer);
+      const view = resolveChatSandbox(
+        resting({ kind: "personal" }),
+        viewer,
+        null,
+      );
 
       expect(view.line).toMatchObject({
         place: "footer",

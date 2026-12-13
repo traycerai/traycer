@@ -291,7 +291,10 @@ import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-con
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import {
+  useChatSandboxEvidence,
+  useChatSandboxState,
+} from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
@@ -688,11 +691,16 @@ function ResolvedChatLowerSurface(props: {
     props.lower.access.ownerHostId ?? null,
     chatSandboxStateHarness.reachable,
   );
-  const view = resolveChatSandbox(state, {
-    reachable: chatSandboxStateHarness.reachable,
-    ownedByViewer: true,
-    environmentOwned: false,
-  });
+  const evidence = useChatSandboxEvidence(state);
+  const view = resolveChatSandbox(
+    state,
+    {
+      reachable: chatSandboxStateHarness.reachable,
+      ownedByViewer: true,
+      environmentOwned: false,
+    },
+    evidence,
+  );
   const stateLine = chatSandboxStateLine(view.line, null);
   const footerBlocksComposer =
     view.line?.place === "footer" && !view.line.allowsPoolActions;
@@ -845,11 +853,15 @@ describe("the composer of an evicted chat the pool serves", () => {
     "keeps the resolver's $name line and actions, then puts pool controls below",
     ({ state }) => {
       mountColdChatOwner("remote");
-      const view = resolveChatSandbox(state, {
-        reachable: false,
-        ownedByViewer: true,
-        environmentOwned: false,
-      });
+      const view = resolveChatSandbox(
+        state,
+        {
+          reachable: false,
+          ownedByViewer: true,
+          environmentOwned: false,
+        },
+        null,
+      );
       const stateLine = chatSandboxStateLine(
         view.line,
         <button type="button">Continue on another host</button>,
@@ -1325,11 +1337,15 @@ describe("the composer of an evicted chat the pool serves", () => {
 
   it("keeps a known resting sandbox's Send on the pool and stages that sandbox's own host", () => {
     mountColdChatOwner("sandbox");
-    const view = resolveChatSandbox(RESTING_CHAT, {
-      reachable: false,
-      ownedByViewer: true,
-      environmentOwned: false,
-    });
+    const view = resolveChatSandbox(
+      RESTING_CHAT,
+      {
+        reachable: false,
+        ownedByViewer: true,
+        environmentOwned: false,
+      },
+      null,
+    );
     expect(view.line).toMatchObject({ place: "footer", state: RESTING_CHAT });
     const target = wakeOf(view);
     if (target === undefined)

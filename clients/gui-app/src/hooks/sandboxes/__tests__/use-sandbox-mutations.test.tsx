@@ -11,7 +11,10 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  type SandboxVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
@@ -850,7 +853,7 @@ describe("settling under another account", () => {
     function startDestroy() {
       signInAs("user-a");
       const { queryClient, invalidate, wrapper } = setup();
-      const pending = deferred<{ kind: "ok"; settled: boolean }>();
+      const pending = deferred<SandboxVerbFetchResult>();
       state.binding?.auth.destroySandbox.mockImplementation(
         () => pending.promise,
       );
@@ -883,7 +886,7 @@ describe("settling under another account", () => {
       });
 
       signInAs("user-b");
-      pending.reject(new Error("the transport threw"));
+      pending.resolve(refusal(409, "sandbox_busy"));
       await mutationEnded(queryClient);
 
       expectNothingMoved(invalidate);
@@ -914,7 +917,20 @@ describe("settling under another account", () => {
       expect(onSuccess).not.toHaveBeenCalled();
     });
 
-    it("control: with the same account throughout, a failed destroy toasts once", async () => {
+    it("reports a refused Destroy to the account that pressed it", async () => {
+      const { queryClient, pending } = startDestroy();
+      await waitFor(() => {
+        expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
+      });
+      pending.resolve(refusal(409, "sandbox_busy"));
+      await mutationEnded(queryClient);
+      expect(state.toastFromAuthError).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Error),
+        "Couldn't destroy the sandbox.",
+      );
+    });
+
+    it("does not toast a failed Destroy when the transport lost the reply", async () => {
       const { queryClient, pending } = startDestroy();
       await waitFor(() => {
         expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
@@ -923,10 +939,7 @@ describe("settling under another account", () => {
       pending.reject(new Error("the transport threw"));
       await mutationEnded(queryClient);
 
-      expect(state.toastFromAuthError).toHaveBeenCalledTimes(1);
-      expect(state.toastFromAuthError.mock.lastCall?.[1]).toBe(
-        "Couldn't destroy the sandbox.",
-      );
+      expect(state.toastFromAuthError).not.toHaveBeenCalled();
     });
   });
 

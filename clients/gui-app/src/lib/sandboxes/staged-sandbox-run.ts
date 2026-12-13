@@ -1,3 +1,5 @@
+import type { SandboxWakeAnswer } from "./sandbox-wake";
+import { sandboxStartEvidence, wakeBaseline } from "./sandbox-start-evidence";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -16,9 +18,11 @@ import {
   sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
-  type SandboxWakeOutcome,
   type SandboxCreateFetchResult,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
+  wakeVerbFor,
+  isSandboxAtRest,
+  type SandboxWakeVerb,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
@@ -103,8 +107,7 @@ import {
 
 /**
  * The create's budget: the server's create forward is 300 s, so the wait
- * outlasts it. A wake's own budget is the wake's (`sandbox-wake.ts`); this one
- * then covers the settle that follows it.
+ * outlasts it. A wake has no deadline.
  */
 export const STAGED_CREATE_BUDGET_MS = 360_000;
 const STAGED_CREATE_FALLBACK_MS = {
@@ -148,7 +151,8 @@ export interface StagedSandboxRunDeps {
   readonly wake: (
     hostId: string,
     gesture: SandboxVerbGesture,
-  ) => Promise<boolean | SandboxWakeOutcome | null>;
+    signal: AbortSignal,
+  ) => Promise<boolean | SandboxWakeAnswer | null>;
   /**
    * This window's composer surface key, read at the handoff: a setup draft's
    * own stage pins it (`stagedSandboxPinSurfaceKey`).
@@ -426,7 +430,7 @@ async function drivePreparedRun(
       deps,
       lifetime: run.session.lifetime,
     },
-    stage.target.kind === "existing" ? deps.now() : budgetFrom,
+    stage.target.kind === "existing" || started.checking ? null : budgetFrom,
     prepared.budgetMs,
   );
 }
@@ -535,7 +539,9 @@ function sandboxAlreadyMade(
 ): StartedSandbox | null {
   if (
     fresh ||
-    (stage.target.kind !== "new" && !resume) ||
+    (stage.target.kind !== "new" &&
+      !resume &&
+      stage.failure?.kind !== "unconfirmed") ||
     stage.createdSandboxId === null ||
     stage.createdHostId === null
   ) {
@@ -544,12 +550,16 @@ function sandboxAlreadyMade(
   return {
     sandboxId: stage.createdSandboxId,
     hostId: stage.createdHostId,
+    checking: stage.failure?.kind === "unconfirmed" ? stage.failure : null,
     missingRowAfter:
       stage.target.kind === "new" ? sandboxListReadBoundary() : null,
   };
 }
 
+type UnconfirmedWake = Extract<StagedSandboxFailure, { kind: "unconfirmed" }>;
+
 interface StartedSandbox {
+  readonly checking: UnconfirmedWake | null;
   readonly sandboxId: string;
   readonly hostId: string;
   readonly missingRowAfter: number | null;
@@ -564,7 +574,7 @@ function stagedWakeGesture(stage: StagedSandbox): SandboxVerbGesture {
 async function wakeCurrentStage(
   surfaceKey: string,
   clientRequestId: string,
-  hostId: string,
+  { hostId, verb }: { hostId: string; verb: SandboxWakeVerb | null },
   deps: StagedSandboxRunDeps,
 ): Promise<boolean> {
   const stage = readStagedSandbox(surfaceKey);
@@ -573,8 +583,11 @@ async function wakeCurrentStage(
   report(surfaceKey, "booting", deps.now());
   const boundary = holdStageObservation(surfaceKey, clientRequestId);
   const listBoundary = sandboxListReadBoundary();
-  const answered = await deps.wake(hostId, stagedWakeGesture(stage));
-  if (!stillCurrent(surfaceKey, clientRequestId)) return false;
+  const answered = await stageWake(
+    { surfaceKey, clientRequestId, hostId, stage },
+    deps,
+  );
+  if (answered === "left") return false;
   const awake =
     answered === true ||
     (typeof answered === "object" && answered?.kind === "awake");
@@ -596,7 +609,7 @@ async function wakeCurrentStage(
     if (!stillCurrent(surfaceKey, clientRequestId)) return false;
     fail(
       surfaceKey,
-      gone && failure.kind === "failed" ? { ...failure, gone } : failure,
+      failedWake(failure, { gone, verb: sentWakeVerb(answered) ?? verb }),
     );
     return false;
   }
@@ -608,10 +621,84 @@ async function wakeCurrentStage(
   return true;
 }
 
+/** The send the wake began with was handed back, and no send took it up again. */
+function sendReturned(surfaceKey: string, stage: StagedSandbox): boolean {
+  const current = readStagedSandbox(surfaceKey);
+  return (
+    stage.sendTaken &&
+    current !== null &&
+    !current.sendTaken &&
+    !current.openTerminal
+  );
+}
+
+/**
+ * A saved send owns its run across composer remounts. Losing the stage or
+ * its dispatch authority ends only this caller's share of the wake. A Send
+ * that takes the stage up again before that share has ended joins the wake
+ * again: the abort ended the share, not the Send.
+ */
+async function stageWake(
+  {
+    surfaceKey,
+    clientRequestId,
+    hostId,
+    stage,
+  }: {
+    surfaceKey: string;
+    clientRequestId: string;
+    hostId: string;
+    stage: StagedSandbox;
+  },
+  deps: StagedSandboxRunDeps,
+): Promise<boolean | SandboxWakeAnswer | null | "left"> {
+  for (;;) {
+    const controller = new AbortController();
+    const release = (): void => {
+      if (
+        !stillCurrent(surfaceKey, clientRequestId) ||
+        sendReturned(surfaceKey, stage)
+      )
+        controller.abort();
+    };
+    const stopStage = useStagedSandboxStore.subscribe(release);
+    const stopPending = usePendingSandboxSendStore.subscribe(release);
+    const answered = await deps
+      .wake(hostId, stagedWakeGesture(stage), controller.signal)
+      .catch(() => null)
+      .finally(() => {
+        stopStage();
+        stopPending();
+      });
+    if (!stillCurrent(surfaceKey, clientRequestId)) return "left";
+    if (!controller.signal.aborted) return answered;
+    if (sendReturned(surfaceKey, stage)) {
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+      return "left";
+    }
+  }
+}
+
 function stagedWakeFailure(
-  answered: boolean | SandboxWakeOutcome | null,
+  answered: boolean | SandboxWakeAnswer | null,
 ): StagedSandboxFailure {
-  if (typeof answered === "object" && answered !== null) {
+  if (answered !== null && typeof answered === "object") {
+    if (answered.kind === "unconfirmed")
+      return {
+        kind: "unconfirmed",
+        evidence: answered.evidence,
+        previousAt: answered.previousAt,
+        source: answered.source,
+      };
+    if (answered.kind === "operation-failed")
+      return {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        evidence: answered.evidence,
+        failureCode: answered.failureCode ?? undefined,
+      };
+    if (answered.kind === "rested") return { kind: "rested" };
     if (answered.kind === "credit-gate")
       return {
         kind: "credits",
@@ -631,9 +718,30 @@ function stagedWakeFailure(
   return { kind: "failed", code: "wake", step: "booting" };
 }
 
+/** The verb the shared wake sent or followed, read from its answer. */
+function sentWakeVerb(
+  answered: boolean | SandboxWakeAnswer | null,
+): SandboxWakeVerb | null {
+  if (answered === null || typeof answered !== "object") return null;
+  if (answered.kind === "failed") return answered.verb ?? null;
+  if (answered.kind !== "operation-failed") return null;
+  const { verb } = answered.evidence;
+  return verb === "start" || verb === "resume" ? verb : null;
+}
+
+/** A failed wake keeps the verb it sent, so its line names that verb. */
+function failedWake(
+  failure: StagedSandboxFailure,
+  { gone, verb }: { gone: boolean; verb: SandboxWakeVerb | null },
+): StagedSandboxFailure {
+  if (failure.kind !== "failed") return failure;
+  const named = verb === null ? failure : { ...failure, verb };
+  return gone ? { ...named, gone } : named;
+}
+
 /** The wake found no row for the host, or a destroyed one. */
 function wakeFoundNoSandbox(
-  answered: boolean | SandboxWakeOutcome | null,
+  answered: boolean | SandboxWakeAnswer | null,
 ): boolean {
   return (
     typeof answered === "object" &&
@@ -734,7 +842,7 @@ async function startStagedRun(
     !(await wakeCurrentStage(
       run.surfaceKey,
       run.clientRequestId,
-      made.hostId,
+      { hostId: made.hostId, verb: stage.failure.verb ?? null },
       deps,
     ))
   ) {
@@ -762,7 +870,7 @@ async function startTarget(
       !(await wakeCurrentStage(
         surfaceKey,
         clientRequestId,
-        target.hostId,
+        { hostId: target.hostId, verb: target.verb },
         deps,
       ))
     ) {
@@ -771,6 +879,7 @@ async function startTarget(
     return {
       sandboxId: target.sandboxId,
       hostId: target.hostId,
+      checking: null,
       missingRowAfter: null,
     };
   }
@@ -811,7 +920,7 @@ async function startTarget(
     stepAt: deps.now(),
   });
   if (!recorded && !desktopUndeliveredSends()) throw new StageProgressRefused();
-  return { sandboxId, hostId, missingRowAfter };
+  return { sandboxId, hostId, missingRowAfter, checking: null };
 }
 
 /**
@@ -1069,12 +1178,12 @@ function keepCancelledCreate(
  */
 async function settle(
   input: SandboxSettlement,
-  budgetFrom: number,
+  budgetFrom: number | null,
   budgetMs: number,
 ): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  const deadline = budgetFrom + budgetMs;
-  while (deps.now() < deadline) {
+  const deadline = budgetFrom === null ? null : budgetFrom + budgetMs;
+  while (deadline === null || deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1088,6 +1197,31 @@ async function settle(
   });
 }
 
+/** Check again observes the existing wake and never reissues it. */
+function wakeReportFailure(
+  row: SandboxSummary | null | undefined,
+  started: StartedSandbox,
+): StagedSandboxFailure | null {
+  const baseline = wakeBaseline(row, started.checking);
+  if (baseline === "older") return started.checking;
+  const evidence = row && sandboxStartEvidence(row);
+  if (evidence?.result === "unproved") return { kind: "unconfirmed", evidence };
+  if (evidence) {
+    return {
+      kind: "failed",
+      code: "wake",
+      step: "booting",
+      evidence,
+      failureCode: row.failureCode ?? undefined,
+    };
+  }
+  if (baseline === "unchanged")
+    return { kind: "failed", code: "wake", step: "booting" };
+  if (row === undefined || (row && isSandboxAtRest(row.state)))
+    return started.checking;
+  return null;
+}
+
 /** Applies one fresh lifecycle answer, waking retained sandboxes before handoff. */
 async function settleRow(
   input: SandboxSettlement,
@@ -1099,7 +1233,12 @@ async function settleRow(
       .getState()
       .report(surfaceKey, { rateLimit: row?.rateLimit ?? null });
   }
-  if (row?.state === "suspended" || row?.state === "stopped") {
+  const failure = wakeReportFailure(row, started);
+  if (failure) {
+    fail(surfaceKey, failure);
+    return "finished";
+  }
+  if (row && isSandboxAtRest(row.state)) {
     // A run wakes once, for the person's action that started it: only at
     // `creating` has it not woken anything yet, which is how Cancel retains
     // an already-created sandbox after it rested. Any later rest is the
@@ -1113,7 +1252,7 @@ async function settleRow(
     const awake = await wakeCurrentStage(
       surfaceKey,
       clientRequestId,
-      started.hostId,
+      { hostId: started.hostId, verb: wakeVerbFor(row.state) },
       deps,
     );
     return awake ? "waiting" : "finished";
@@ -1190,8 +1329,7 @@ async function readRow(
   )
     host = "ended";
   else if (row.state === "awake") host = "awake";
-  else if (row.state === "stopped" || row.state === "suspended")
-    host = "resting";
+  else if (isSandboxAtRest(row.state)) host = "resting";
   const observation = {
     kind: "list",
     sentAt,

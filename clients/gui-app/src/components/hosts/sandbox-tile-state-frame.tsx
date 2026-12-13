@@ -1,3 +1,4 @@
+import { SandboxOperationOutcome } from "@/components/hosts/sandbox-operation-outcome";
 import type { ReactNode } from "react";
 import {
   hostSandboxStateWord,
@@ -32,7 +33,10 @@ import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxKeptFilesMc } from "@/lib/sandboxes/sandbox-balance";
-import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  sandboxFrozenClock,
+  unprovedVerb,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { sandboxKeptFilesLine } from "@/lib/sandboxes/sandbox-strings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { TeamHostDisclosure } from "@/components/hosts/team-host-disclosure";
@@ -184,6 +188,48 @@ function SandboxTileOverlayLayer(props: {
   const summary =
     list.data?.sandboxes.find((s) => s.hostId === props.hostId) ?? null;
   const { overlay } = props;
+  const operation = useSandboxOperation(summary ?? "");
+  return (
+    <div
+      data-testid="sandbox-tile-overlay"
+      data-kind={overlay.kind}
+      className="absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-4 backdrop-grayscale"
+    >
+      <div
+        role="status"
+        className="flex max-w-sm flex-col items-center gap-2 text-center text-ui-sm"
+      >
+        {summary !== null && operation?.kind === "evidence" ? (
+          <>
+            <SandboxOperationOutcome
+              sandboxId={summary.id}
+              name={summary.displayName}
+              outcome={operation}
+            />
+            {overlay.kind === "asleep" &&
+            unprovedVerb(operation) !== overlay.verb ? (
+              <SandboxTileWakeButton
+                summary={summary}
+                verb={overlay.verb}
+                label={overlay.label}
+              />
+            ) : null}
+          </>
+        ) : (
+          <SandboxTileOverlayContent {...props} summary={summary} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SandboxTileOverlayContent(props: {
+  readonly hostId: string;
+  readonly overlay: SandboxTileOverlay;
+  readonly state: HostSandboxState | null;
+  readonly summary: SandboxSummary | null;
+}): ReactNode {
+  const { summary, overlay } = props;
   const frozenCause = frozenCauseFor(useSandboxHostPayer(props.hostId));
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
@@ -199,62 +245,53 @@ function SandboxTileOverlayLayer(props: {
     overlay.kind === "frozen",
   );
   return (
-    <div
-      data-testid="sandbox-tile-overlay"
-      data-kind={overlay.kind}
-      className="absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-4 backdrop-grayscale"
-    >
-      <div
-        role="status"
-        className="flex max-w-sm flex-col items-center gap-2 text-center text-ui-sm"
-      >
-        {overlay.kind === "frozen" ? (
-          <>
-            <p className="font-medium text-warning-foreground">
-              {props.state === null
-                ? ""
-                : `${hostSandboxStateWord(props.state)} · `}
-              {frozenCause}
-            </p>
-            {keptFilesMc === null ? null : (
-              <p
-                className="text-muted-foreground"
-                data-testid="sandbox-tile-overlay-kept-files"
-              >
-                {sandboxKeptFilesLine(keptFilesMc)}
-              </p>
-            )}
-            {removal === null ? null : (
-              <p className="text-muted-foreground">{removal}</p>
-            )}
-          </>
-        ) : null}
-        {overlay.kind === "moving" ? (
-          <p className="flex items-center gap-2 font-medium text-foreground">
-            <AgentSpinningDots
-              className={undefined}
-              testId="sandbox-tile-overlay-spinner"
-              variant={undefined}
-            />
-            {overlay.message}
+    <>
+      {overlay.kind === "frozen" ? (
+        <>
+          <p className="font-medium text-warning-foreground">
+            {props.state === null
+              ? ""
+              : `${hostSandboxStateWord(props.state)} · `}
+            {frozenCause}
           </p>
-        ) : null}
-        {overlay.kind === "asleep" ? (
-          <>
-            <p className="font-medium text-foreground">{overlay.message}</p>
-            {summary !== null ? (
-              <SandboxTileWakeButton
-                summary={summary}
-                verb={overlay.verb}
-                label={overlay.label}
-              />
-            ) : (
-              <SandboxTileRowMissing />
-            )}
-          </>
-        ) : null}
-      </div>
-    </div>
+          {keptFilesMc === null ? null : (
+            <p
+              className="text-muted-foreground"
+              data-testid="sandbox-tile-overlay-kept-files"
+            >
+              {sandboxKeptFilesLine(keptFilesMc)}
+            </p>
+          )}
+          {removal === null ? null : (
+            <p className="text-muted-foreground">{removal}</p>
+          )}
+        </>
+      ) : null}
+      {overlay.kind === "moving" ? (
+        <p className="flex items-center gap-2 font-medium text-foreground">
+          <AgentSpinningDots
+            className={undefined}
+            testId="sandbox-tile-overlay-spinner"
+            variant={undefined}
+          />
+          {overlay.message}
+        </p>
+      ) : null}
+      {overlay.kind === "asleep" ? (
+        <>
+          <p className="font-medium text-foreground">{overlay.message}</p>
+          {summary !== null ? (
+            <SandboxTileWakeButton
+              summary={summary}
+              verb={overlay.verb}
+              label={overlay.label}
+            />
+          ) : (
+            <SandboxTileRowMissing />
+          )}
+        </>
+      ) : null}
+    </>
   );
 }
 

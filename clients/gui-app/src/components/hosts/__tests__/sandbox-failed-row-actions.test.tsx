@@ -133,6 +133,7 @@ function renderRetryWindow(
         summary={failedRowSummary()}
         configuration={PERSONAL_CONFIGURATION}
         credits={PERSONAL_CONFIGURATION}
+        placement={undefined}
       />
     </modules.SandboxBillingRuntime>,
   );
@@ -314,6 +315,7 @@ function renderFailedRows({
           summary={summary}
           configuration={configuration}
           credits={configuration}
+          placement={undefined}
         />
       ))}
     </SandboxBillingRuntime>,

@@ -66,6 +66,18 @@ describe("the sandbox list query", () => {
             }),
           }),
           sandboxSummaryFixture({
+            id: "sbx-uncertain",
+            hostId: "host-uncertain",
+            state: "destroying",
+            operation: sandboxOperationFixture({
+              evidence: {
+                verb: "destroy",
+                result: "unproved",
+                cause: "network",
+              },
+            }),
+          }),
+          sandboxSummaryFixture({
             id: "sbx-fine",
             hostId: "host-fine",
             operation: null,
@@ -90,6 +102,7 @@ describe("the sandbox list query", () => {
       });
     });
     expect(endedSandboxHost("host-fine")).toBeNull();
+    expect(endedSandboxHost("host-uncertain")).toBeNull();
   });
 
   it("stamps each answer with the time its own request was sent, not when it arrived, even for an identical list", async () => {

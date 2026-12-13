@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   describe,
   expect,
@@ -32,17 +33,19 @@ import {
   HostDangerZone,
   LocalRecoveryDangerZone,
 } from "@/components/settings/host-scope/host-danger-zone";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxSummaryFixture,
+  sandboxOperationFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const destroySandbox = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
   useSandboxDestroy: () => ({ mutate: destroySandbox }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
-  useSandboxOperation: () => null,
-}));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
-  useSandboxSessionReport: () => ({ report: { kind: "unknown" } }),
+  useSandboxSessionReport: () => ({
+    report: { kind: "live", count: 0, sessions: { agents: [], terminals: [] } },
+  }),
 }));
 
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
@@ -107,8 +110,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   }),
 }));
 
-// No host started in a terminal in any row here: this suite renders without a
-// QueryClient, and the foreground gate has its own suite over the real hook
+// No host started in a terminal in any row here. The foreground gate has its own suite over the real hook
 // chain (`host-danger-zone-foreground.test.tsx`).
 vi.mock("@/hooks/host/use-local-host-foreground-run", () => ({
   useLocalHostForegroundRun: () => false,
@@ -180,6 +182,7 @@ function registeredRemoteHost(
 }
 
 beforeEach(() => {
+  destroySandbox.mockClear();
   removeFromAccountSpy.mockClear();
   removeFromAccountHostIds.length = 0;
   runnerHostMock.hostManagement = null;
@@ -493,47 +496,63 @@ describe("HostDangerZone", () => {
     ).toBeNull();
   });
 
-  it("destroys the scoped sandbox after typing its name in the lifecycle confirmation", () => {
-    const sandbox = sandboxSummaryFixture({
-      hostId: "host-sbx",
-      displayName: "Build box",
-      state: "stopped",
-    });
-    render(
-      <HostDangerZone
-        scope={hostScopeFixture({
-          host: hostScopeOptionFixture({
-            hostId: sandbox.hostId,
-            isLocalMachine: false,
-            sandbox: {
-              state: sandbox.state,
-              frozen: false,
-              summary: sandbox,
-              ownerKind: "user",
-              teamOwned: false,
-            },
-          }),
-          status: "unreachable",
-        })}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
-    const dialog = within(
-      screen.getByRole("dialog", { name: "Destroy Build box?" }),
-    );
-    const confirm = dialog.getByRole<HTMLButtonElement>("button", {
-      name: "Destroy",
-    });
+  it.each(["stopped", "suspending"] as const)(
+    "destroys the %s sandbox after typing its name in the lifecycle confirmation",
+    (state) => {
+      const sandbox = sandboxSummaryFixture({
+        hostId: "host-sbx",
+        displayName: "Build box",
+        state,
+        operation:
+          state === "suspending"
+            ? sandboxOperationFixture({
+                state,
+                evidence: {
+                  verb: "suspend",
+                  result: "unproved",
+                  cause: "machine",
+                },
+              })
+            : null,
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <HostDangerZone
+            scope={hostScopeFixture({
+              host: hostScopeOptionFixture({
+                hostId: sandbox.hostId,
+                isLocalMachine: false,
+                sandbox: {
+                  state: sandbox.state,
+                  frozen: false,
+                  summary: sandbox,
+                  ownerKind: "user",
+                  teamOwned: false,
+                },
+              }),
+              status: "unreachable",
+            })}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+      const dialog = within(
+        screen.getByRole("dialog", { name: "Destroy Build box?" }),
+      );
+      const confirm = dialog.getByRole<HTMLButtonElement>("button", {
+        name: "Destroy",
+      });
 
-    expect(confirm.disabled).toBe(true);
-    fireEvent.change(dialog.getByLabelText("Type the name to confirm"), {
-      target: { value: sandbox.displayName },
-    });
-    fireEvent.click(confirm);
+      expect(confirm.disabled).toBe(true);
+      fireEvent.change(dialog.getByLabelText("Type the name to confirm"), {
+        target: { value: sandbox.displayName },
+      });
+      fireEvent.click(confirm);
 
-    expect(destroySandbox).toHaveBeenCalledTimes(1);
-    expect(removeFromAccountSpy).not.toHaveBeenCalled();
-  });
+      expect(destroySandbox).toHaveBeenCalledTimes(1);
+      expect(removeFromAccountSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {
     // Pinned because the copy is a claim about behaviour the client does not

@@ -70,6 +70,10 @@ export function recordListedDestroys(
 ): void {
   for (const row of sandboxes) {
     const operation = row.operation;
+    if (operation?.evidence) {
+      forgetEndedSandboxHost(row.hostId);
+      continue;
+    }
     if (
       operation === null ||
       operation.actor === null ||

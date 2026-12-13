@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { useSandboxEnd } from "@/hooks/sandboxes/use-sandbox-end-query";
+import {
+  sandboxEndOf,
+  useSandboxEnd,
+} from "@/hooks/sandboxes/use-sandbox-end-query";
 import {
   sandboxListReadSentAt,
   useSandboxList,
@@ -86,7 +89,7 @@ export function useSandboxPresence(sandbox: {
       end: { cause: "verb", actor: ended.actor, idleMinutes: null },
     };
   }
-  const answered = end.data ?? null;
+  const answered = sandboxEndOf(end.data);
   return answered === null
     ? { kind: "unknown" }
     : { kind: "ended", end: answered };

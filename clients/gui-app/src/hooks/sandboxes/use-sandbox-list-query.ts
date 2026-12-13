@@ -1,3 +1,5 @@
+import { sandboxEndOf, useSandboxEnd } from "./use-sandbox-end-query";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   queryOptions,
   useQuery,
@@ -11,13 +13,16 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import {
+  beginSandboxRead,
+  observeListedSandboxes,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
   { readonly sentAt: number; readonly sequence: number }
 >();
-let listReadSequence = 0;
+export { sandboxReadBoundary as sandboxListReadBoundary } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 
 /** The exact query answer carries its request's send time, never its arrival time. */
 export function sandboxListReadSentAt(
@@ -26,11 +31,6 @@ export function sandboxListReadSentAt(
   return data === null || data === undefined
     ? null
     : (listReadStarts.get(data)?.sentAt ?? null);
-}
-
-/** Orders list dispatches within this window, independently of the clock. */
-export function sandboxListReadBoundary(): number {
-  return listReadSequence;
 }
 
 export function sandboxListReadSequence(
@@ -54,13 +54,20 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async () => {
+    queryFn: async (context) => {
       const sentAt = Date.now();
-      const sequence = ++listReadSequence;
+      const sequence = beginSandboxRead();
       const result = await auth.listSandboxes();
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
-        recordListedDestroys(result.response.sandboxes);
+        if (!context.signal.aborted) {
+          observeListedSandboxes(
+            context.client,
+            userId,
+            result.response.sandboxes,
+            sequence,
+          );
+        }
         return result.response;
       }
       // Thrown, never `{ sandboxes: [] }`: an empty list would read as "every
@@ -92,6 +99,31 @@ export function useSandboxReadsEnabled(): boolean {
  */
 export function useSandboxList(): UseQueryResult<SandboxListResponse | null> {
   return useQuery(useSignedInSandboxList());
+}
+
+/** Follow an already observed row without starting another read on mount. */
+export function useSandboxSnapshot(): UseQueryResult<SandboxListResponse | null> {
+  return useQuery({ ...useSignedInSandboxList(), enabled: false });
+}
+
+/** An omitted row may be inaccessible. Ask for its end before claiming a deletion. */
+export function useSandboxRecheck(sandboxId: string) {
+  const list = useSandboxSnapshot();
+  const end = useSandboxEnd(sandboxId, false);
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const checkAgain = async (): Promise<void> => {
+    if (signedInUserId() !== userId) return;
+    const read = await list.refetch();
+    if (
+      read.isSuccess &&
+      read.data &&
+      signedInUserId() === userId &&
+      !read.data.sandboxes.some((row) => row.id === sandboxId)
+    ) {
+      await end.refetch();
+    }
+  };
+  return { ended: sandboxEndOf(end.data) !== null, checkAgain };
 }
 
 /** The list query of the window's signed-in person. */

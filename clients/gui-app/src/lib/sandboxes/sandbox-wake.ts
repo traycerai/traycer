@@ -1,28 +1,53 @@
+import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import {
+  sendSandboxOperation,
+  SandboxUnansweredError,
+} from "@/hooks/sandboxes/sandbox-operation-request";
+import {
+  beginSandboxRead,
+  heldSandboxWake,
+  observeSandboxOperations,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { sandboxStartEvidence } from "./sandbox-start-evidence";
 import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
+  type Mutation,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  ensureSandboxAwake,
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  sandboxWakeFromFacts,
+  outcomeOfWakeFailure,
+  wakeVerbFor,
+  isSandboxAtRest,
   SANDBOX_OUT_OF_CREDITS,
   sandboxWakeCapacityRefusalMessage,
-  type EnsureSandboxAwakeDeps,
-  type SandboxDialFacts,
-  type SandboxWakeBudget,
   type SandboxWakeOutcome,
+  type SandboxWakeVerb,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxVerbGesture,
+  SandboxOperationEvidence,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
-import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  authQueryKeys,
+  sandboxMutationKeys,
+  sandboxQueryKeys,
+} from "@/lib/query-keys";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
+  CHECK_AGAIN,
+  CANNOT_CONFIRM_YET,
+  sandboxOperationMessage,
   sandboxCreditShortLine,
   teamPossessive,
   type SandboxConfigurationCopy,
@@ -30,65 +55,66 @@ import {
 
 /** How often the sandbox list is re-read while a wake is under way. */
 const WAKE_POLL_INTERVAL_MS = 2_000;
-/**
- * The minimum wait, also used for a server that predates row wake budgets.
- */
-export const WAKE_TIMEOUT_MS = 120_000;
+
+export type SandboxWakeAnswer =
+  | Exclude<SandboxWakeOutcome, { kind: "failed" }>
+  /** `verb` is the verb this wake sent or followed; absent when none was. */
+  | (Extract<SandboxWakeOutcome, { kind: "failed" }> & {
+      readonly verb?: SandboxWakeVerb;
+    })
+  | {
+      readonly kind: "unconfirmed";
+      readonly previousAt?: number;
+      readonly source?: SandboxSummary["state"];
+      readonly name: string;
+      readonly evidence: SandboxOperationEvidence;
+    }
+  | {
+      readonly kind: "operation-failed";
+      readonly name: string;
+      readonly evidence: SandboxOperationEvidence;
+      readonly failureCode: string | null;
+    }
+  /** The wake's operation landed at rest with no failure: nothing to retry. */
+  | { readonly kind: "rested" };
 
 /**
- * One wake per host at a time, across every caller: two tabs opened together
- * on one suspended sandbox, or a pick followed by the tab it opens, must not
- * resume it twice. A host leaves the map when its wake's lifecycle request has
- * settled, not when the wake answered: a wake that timed out has its request
- * aborted, and until that abort lands a retry joins the timed-out wake rather
- * than sending a second verb into the first one's transition.
- *
+ * Two tabs opening on the same resting computer join a single wake.
  * Keyed by the account as well as the host: a wake started under another
  * account is fenced (see `readSandboxFacts`), so a caller signed in as someone
  * else never joins it and is never handed its outcome.
  */
-const wakesInFlight = new Map<
-  string,
-  {
-    readonly answer: Promise<SandboxWakeOutcome>;
-    readonly current: () => boolean;
-  }
->();
+interface WakeFlight {
+  readonly answer: Promise<SandboxWakeAnswer>;
+  readonly current: () => boolean;
+  readonly controller: AbortController;
+  callers: number;
+  reported: boolean;
+}
+
+const wakesInFlight = new Map<string, WakeFlight>();
+
+/** Leaving a view can stop its reads, but cannot recall a verb already sent. */
+interface SendingWake {
+  readonly current: () => boolean;
+  readonly first: SandboxSummary;
+  readonly answer: Promise<SandboxWakeAnswer | null>;
+}
+
+const sendingWakes = new Map<string, SendingWake>();
 
 function wakeKey(startedBy: string | null, hostId: string): string {
   return JSON.stringify([startedBy, hostId]);
 }
 
 /**
- * A started wake: its `outcome`, and `settled`, which resolves once the
- * outcome is known AND the lifecycle request it sent (if any) has settled.
- */
-interface SandboxWakeAttempt {
-  readonly outcome: Promise<SandboxWakeOutcome>;
-  readonly settled: Promise<void>;
-}
-
-/**
  * A wake's outcome, and whether this call joined a wake another caller
- * started. Only the starter reports it, so a shared wake toasts once.
+ * started. The first remaining caller reports it, so a shared wake toasts once.
  */
 interface SandboxWakeRun {
-  readonly outcome: SandboxWakeOutcome;
+  readonly outcome: SandboxWakeAnswer;
   readonly joined: boolean;
 }
-
-/**
- * One read of the sandbox list: `unread` when the read failed, which says
- * nothing about the sandbox, else the host's row (`null` when the list
- * answered without it, which means it is gone).
- */
-type SandboxFactsRead =
-  | { readonly kind: "unread" }
-  | {
-      readonly kind: "listed";
-      readonly facts: SandboxDialFacts | null;
-      readonly wakeBudgetMs: number;
-    };
 
 /**
  * The account a wake started under is no longer the one signed in. The wake
@@ -110,6 +136,13 @@ function assertStillSignedIn(current: () => boolean): void {
   }
 }
 
+interface WakeOrigin {
+  readonly client: QueryClient;
+  readonly signal: AbortSignal;
+  readonly userId: string | null;
+  readonly current: () => boolean;
+}
+
 /**
  * One list read for the wake, fenced on both sides. The account is checked
  * before the read, so a read is never sent under another account's bearer.
@@ -119,132 +152,389 @@ function assertStillSignedIn(current: () => boolean): void {
 async function readSandboxFacts(
   auth: AuthService,
   hostId: string,
-  current: () => boolean,
-): Promise<SandboxFactsRead> {
+  origin: WakeOrigin,
+): Promise<
+  | { row: SandboxSummary; moving: { previousAt: number | undefined } | null }
+  | null
+  | undefined
+> {
+  origin.signal.throwIfAborted();
+  const { current, client, userId } = origin;
+  const sequence = beginSandboxRead();
   assertStillSignedIn(current);
-  const result = await auth.listSandboxes();
+  const result = await auth.listSandboxes().catch(() => null);
+  origin.signal.throwIfAborted();
   assertStillSignedIn(current);
-  if (result.kind !== "ok") return { kind: "unread" };
-  const row = result.response.sandboxes.find((s) => s.hostId === hostId);
-  return {
-    kind: "listed",
-    wakeBudgetMs: Math.max(WAKE_TIMEOUT_MS, row?.wakeBudgetMs ?? 0),
-    facts:
-      row === undefined
-        ? null
-        : { sandboxId: row.id, state: row.state, frozen: row.frozen },
-  };
-}
-
-function startWakeAttempt(
-  auth: AuthService,
-  hostId: string,
-  current: () => boolean,
-  gesture: SandboxVerbGesture | null,
-): SandboxWakeAttempt {
-  let verbRequest: Promise<unknown> = Promise.resolve();
-  const outcome = wakeSandboxHost(
-    auth,
-    hostId,
-    current,
-    (sandboxId, verb, timeoutMs) => {
-      assertStillSignedIn(current);
-      const request = auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
-      verbRequest = request;
-      return request;
-    },
-  );
-  const settled = outcome
-    .then(() => verbRequest)
-    .then(
-      () => undefined,
-      () => undefined,
-    );
-  return { outcome, settled };
+  if (result?.kind !== "ok") return undefined;
+  const row =
+    result.response.sandboxes.find((s) => s.hostId === hostId) ?? null;
+  if (!row) return null;
+  // A first read may retire a moving hold. This caller still joined that press.
+  const held = heldSandboxWake(client, userId, row.id);
+  observeSandboxOperations(client, userId, [row], sequence);
+  return { row, moving: held?.evidence === null ? held : null };
 }
 
 async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
-  current: () => boolean,
-  wake: EnsureSandboxAwakeDeps["wake"],
-): Promise<SandboxWakeOutcome> {
-  const first = await readSandboxFacts(auth, hostId, current);
-  // The directory already said this host is a sandbox, so a failed first
-  // read is a failure to retry, never "it no longer exists".
-  if (first.kind === "unread") {
-    return { kind: "failed", detail: "the sandbox list could not be read" };
+  origin: WakeOrigin,
+  gesture: SandboxVerbGesture | null,
+): Promise<SandboxWakeAnswer> {
+  // The request can settle while this caller's first read is on the wire.
+  const key = wakeKey(origin.userId, hostId);
+  const sending = sendingWakes.get(key);
+  const read = await readSandboxFacts(auth, hostId, origin);
+  origin.signal.throwIfAborted();
+  if (read === undefined)
+    return { kind: "failed", detail: "Could not read the sandbox" };
+  if (read === null) return { kind: "not-wakeable", state: null };
+  const { row: first, moving } = read;
+  const joined = joinExistingWake(auth, first, origin, { moving, sending });
+  if (joined) return joined;
+  const initial = wakeFromRow(first);
+  if (initial !== null) return initial;
+  const verb = wakeVerbFor(first.state);
+  if (verb === null)
+    return awaitWakeReport(auth, first, origin, {
+      baseline: joinedBaseline(first),
+      pending: null,
+    });
+  assertStillSignedIn(origin.current);
+  const answer = sendWake(auth, first, origin, { verb, gesture });
+  const request = { current: origin.current, first, answer };
+  sendingWakes.set(key, request);
+  try {
+    const result = await answer;
+    if (result) return result;
+  } finally {
+    if (sendingWakes.get(key) === request) sendingWakes.delete(key);
   }
-  if (first.facts === null) {
-    return { kind: "not-wakeable", state: null };
-  }
-  let last: SandboxDialFacts = first.facts;
-  return ensureSandboxAwake({
-    initial: first.facts,
-    wake,
-    readFacts: async () => {
-      const read = await readSandboxFacts(auth, hostId, current);
-      // A failed poll says nothing about the sandbox: keep waiting on what
-      // was last known rather than calling it gone.
-      if (read.kind === "unread") return last;
-      if (read.facts !== null) last = read.facts;
-      return read.facts;
-    },
-    sleep,
-    now: () => Date.now(),
-    pollIntervalMs: WAKE_POLL_INTERVAL_MS,
-    timeoutMs: first.wakeBudgetMs,
-    startBudget,
+  return awaitWakeReport(auth, first, origin, {
+    baseline: { at: first.operation?.at, includeSame: false },
+    pending: null,
   });
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function sendWake(
+  auth: AuthService,
+  first: SandboxSummary,
+  origin: WakeOrigin,
+  {
+    verb,
+    gesture,
+  }: { verb: "start" | "resume"; gesture: SandboxVerbGesture | null },
+): Promise<SandboxWakeAnswer | null> {
+  try {
+    const result = await sendSandboxOperation(
+      origin.client,
+      auth,
+      { sandboxId: first.id, verb, source: first },
+      () =>
+        auth.runSandboxVerb(
+          first.id,
+          verb,
+          gesture,
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        ),
+    );
+    return result.kind === "ok"
+      ? null
+      : withSentVerb(outcomeOfWakeFailure(result), verb);
+  } catch (error) {
+    return withSentVerb(wakeError(first, verb, error), verb);
+  }
 }
 
-function startBudget(ms: number): SandboxWakeBudget {
-  let stop = (): void => undefined;
-  const elapsed = new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    stop = () => clearTimeout(timer);
+/** A wake in progress can acquire evidence or land without changing its
+ * start. An operation already settled when we join, a failure or the rest a
+ * pending press starts from, cannot end that press. */
+function joinedBaseline(first: SandboxSummary): WakeBaseline {
+  return {
+    at: first.operation?.at,
+    includeSame:
+      !first.operation?.evidence && wakeVerbFor(first.state) === null,
+  };
+}
+
+interface WakeBaseline {
+  readonly at: number | undefined;
+  readonly includeSame: boolean;
+}
+
+function followSendingWake(
+  auth: AuthService,
+  first: SandboxSummary,
+  origin: WakeOrigin,
+  sending: SendingWake | undefined,
+): Promise<SandboxWakeAnswer> | null {
+  if (!sending?.current() || sending.first.id !== first.id) return null;
+  const baseline = { at: sending.first.operation?.at, includeSame: false };
+  return sending.answer.then(
+    (result) =>
+      result ??
+      wakeReport(first, baseline, false) ??
+      awaitWakeReport(auth, first, origin, { baseline, pending: null }),
+  );
+}
+
+function joinExistingWake(
+  auth: AuthService,
+  first: SandboxSummary,
+  origin: WakeOrigin,
+  {
+    moving,
+    sending,
+  }: {
+    moving: { previousAt: number | undefined } | null;
+    sending: SendingWake | undefined;
+  },
+): SandboxWakeAnswer | Promise<SandboxWakeAnswer> | null {
+  const outstanding = followSendingWake(auth, first, origin, sending);
+  if (outstanding) return outstanding;
+  const held = heldSandboxWake(origin.client, origin.userId, first.id);
+  if (held?.evidence)
+    return {
+      kind: "unconfirmed",
+      name: first.displayName,
+      evidence: held.evidence,
+      previousAt: held.press?.previousAt ?? undefined,
+      source: held.press?.source,
+    };
+  const verb = wakeVerbFor(first.state);
+  const pending = verb && wakeVerbPending(origin, first.id, verb);
+  if (pending || moving || held) {
+    const accepted = moving ?? held;
+    const baseline = accepted
+      ? { at: accepted.previousAt, includeSame: false }
+      : joinedBaseline(first);
+    const report = wakeReport(first, baseline, false);
+    return (
+      report ?? awaitWakeReport(auth, first, origin, { baseline, pending })
+    );
+  }
+  return null;
+}
+
+/** A failed wake names the verb it sent, so its line names that verb. */
+function withSentVerb(
+  answer: SandboxWakeAnswer,
+  verb: SandboxWakeVerb | null,
+): SandboxWakeAnswer {
+  return answer.kind === "failed" && verb !== null
+    ? { ...answer, verb }
+    : answer;
+}
+
+function wakeError(
+  first: SandboxSummary,
+  verb: "start" | "resume",
+  error: unknown,
+): SandboxWakeAnswer {
+  if (error instanceof SandboxUnansweredError)
+    return {
+      kind: "unconfirmed",
+      name: first.displayName,
+      evidence: { verb, result: "unproved", cause: null },
+      previousAt: first.operation?.at,
+      source: first.state,
+    };
+  if (error instanceof SandboxOperationError)
+    return outcomeOfWakeFailure(error.failure);
+  throw error;
+}
+
+/** Opening a tab can race the same verb pressed on a card. */
+function wakeVerbPending(
+  origin: WakeOrigin,
+  sandboxId: string,
+  verb: "start" | "resume",
+): Mutation | null {
+  return (
+    origin.client
+      .getMutationCache()
+      .findAll({
+        mutationKey: sandboxMutationKeys.verb(sandboxId),
+        status: "pending",
+      })
+      .find(({ state }) => {
+        const context = state.context;
+        return (
+          state.variables === verb &&
+          typeof context === "object" &&
+          context !== null &&
+          "userId" in context &&
+          context.userId === origin.userId
+        );
+      }) ?? null
+  );
+}
+
+function wakeFromRow(row: SandboxSummary): SandboxWakeOutcome | null {
+  return sandboxWakeFromFacts({
+    sandboxId: row.id,
+    state: row.state,
+    frozen: row.frozen,
   });
-  return { elapsed, cancel: () => stop() };
 }
 
+/**
+ * `afterMove`: the read began after the wake's accepted reply, or after a read
+ * that found the wake under way. An accepted wake moves the row before its
+ * reply, so such a read that finds the row at rest with no operation to read
+ * (an older server, or one this build cannot parse) saw the wake end.
+ */
+function wakeReport(
+  row: SandboxSummary,
+  { at, includeSame }: WakeBaseline,
+  afterMove: boolean,
+): SandboxWakeAnswer | null {
+  const operation = row.operation;
+  if (!operation) {
+    return (
+      wakeFromRow(row) ??
+      (afterMove && isSandboxAtRest(row.state) ? { kind: "rested" } : null)
+    );
+  }
+  if (
+    !(
+      at === undefined ||
+      operation.at > at ||
+      (includeSame && operation.at === at)
+    )
+  )
+    return wakeFromRow(row);
+  const evidence = sandboxStartEvidence(row);
+  if (evidence?.result === "unproved")
+    return { kind: "unconfirmed", name: row.displayName, evidence };
+  if (evidence)
+    return {
+      kind: "operation-failed",
+      name: row.displayName,
+      evidence,
+      failureCode: row.failureCode,
+    };
+  if (!landedAtRest(row)) return wakeFromRow(row);
+  // Ordinary operations and older servers carry no evidence: a wake rolled
+  // back lands at rest with the `failure` cause.
+  if (operation.outcomeCause === "failure") {
+    const failed: SandboxWakeAnswer = {
+      kind: "failed",
+      detail: "The sandbox stopped after a failed wake",
+      failureCode: row.failureCode ?? operation.outcomeDetail ?? undefined,
+    };
+    return withSentVerb(failed, wakeVerbFor(operation.fromState));
+  }
+  return { kind: "rested" };
+}
+
+function landedAtRest(row: SandboxSummary): boolean {
+  return isSandboxAtRest(row.state) && row.operation?.state === row.state;
+}
+
+async function awaitWakeReport(
+  auth: AuthService,
+  first: SandboxSummary,
+  origin: WakeOrigin,
+  { baseline, pending }: { baseline: WakeBaseline; pending: Mutation | null },
+): Promise<SandboxWakeAnswer> {
+  for (;;) {
+    await nextWakeRead(origin.signal);
+    assertStillSignedIn(origin.current);
+    if (pending?.state.status === "pending") continue;
+    if (pending?.state.status === "error") {
+      const verb = wakeVerbFor(first.state);
+      if (verb)
+        return withSentVerb(wakeError(first, verb, pending.state.error), verb);
+    }
+    const read = await readSandboxFacts(auth, first.hostId, origin);
+    if (read === undefined) continue;
+    if (!read || read.row.id !== first.id)
+      return { kind: "not-wakeable", state: null };
+    const outcome = wakeReport(read.row, baseline, true);
+    if (outcome !== null) return outcome;
+  }
+}
+
+function nextWakeRead(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, WAKE_POLL_INTERVAL_MS);
+    function cancel(): void {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+/** Each caller can leave independently. The last one stops the shared poll. */
 async function runSharedWake(
   auth: AuthService,
   hostId: string,
   gesture: SandboxVerbGesture | null,
-  origin: {
-    readonly userId: string | null;
-    readonly current: () => boolean;
-  },
+  origin: WakeOrigin,
 ): Promise<SandboxWakeRun> {
-  const { current, userId } = origin;
+  const { current, userId, signal } = origin;
+  signal.throwIfAborted();
   assertStillSignedIn(current);
   const key = wakeKey(userId, hostId);
-  const running = wakesInFlight.get(key);
-  if (running?.current()) {
-    return { outcome: await running.answer, joined: true };
+  let flight = wakesInFlight.get(key);
+  if (!flight?.current() || flight.controller.signal.aborted) {
+    const controller = new AbortController();
+    const answer = wakeSandboxHost(
+      auth,
+      hostId,
+      { ...origin, signal: controller.signal },
+      gesture,
+    ).catch((error: unknown) => {
+      if (!current() || controller.signal.aborted) throw error;
+      return { kind: "failed", detail: "Could not wake the sandbox" } as const;
+    });
+    flight = { answer, current, controller, callers: 0, reported: false };
+    wakesInFlight.set(key, flight);
   }
-  const attempt = startWakeAttempt(auth, hostId, current, gesture);
-  const flight = { answer: attempt.outcome, current };
-  wakesInFlight.set(key, flight);
-  void attempt.settled.then(() => {
-    if (wakesInFlight.get(key) === flight) {
-      wakesInFlight.delete(key);
+  flight.callers++;
+  const left = Promise.withResolvers<never>();
+  const cancel = (): void =>
+    left.reject(new DOMException("Aborted", "AbortError"));
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const outcome = await Promise.race([flight.answer, left.promise]);
+    signal.throwIfAborted();
+    const joined = flight.reported;
+    flight.reported = true;
+    return { outcome, joined };
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (--flight.callers === 0) {
+      flight.controller.abort();
+      if (wakesInFlight.get(key) === flight) wakesInFlight.delete(key);
     }
-  });
-  return { outcome: await attempt.outcome, joined: false };
+  }
 }
 
 /** `null`: nothing is said as the person's own credits. */
 function toastWakeOutcome(
-  outcome: SandboxWakeOutcome,
+  outcome: SandboxWakeAnswer,
   configuration: SandboxConfigurationCopy | null,
+  check: () => void,
 ): void {
   switch (outcome.kind) {
     case "awake":
+    case "rested":
+      return;
+    case "unconfirmed":
+      toast.warning(CANNOT_CONFIRM_YET, {
+        description: sandboxOperationMessage(outcome.name, outcome.evidence),
+        action: { label: CHECK_AGAIN, onClick: check },
+      });
+      return;
+    case "operation-failed":
+      toast.error(sandboxOperationMessage(outcome.name, outcome.evidence));
       return;
     case "refused":
       // A team sandbox's wake is on the team's bundle, not the viewer's
@@ -341,7 +631,7 @@ interface SandboxWakeBinding {
  * a host picker. Runs as a mutation under `sandboxMutationKeys.wake(hostId)`,
  * so a tile on that host shows "Resuming" while it runs, joins a wake already
  * in flight for the host rather than resuming it twice, and reports the
- * outcome once, from the call that started it. On any answer the directory
+ * outcome once, from a caller still present. On any answer the directory
  * and the host list are refreshed, so a woken host dials the moment it is
  * listed `awake`. The wake's payer is said before it, where the action that
  * wakes it is offered (the consequences block's payer clause), so it asks
@@ -350,23 +640,23 @@ interface SandboxWakeBinding {
  * Imperative (a `MutationObserver` per call) because a picker learns the host
  * at pick time, while a hook's mutation key is fixed when it mounts. The
  * outcome resolves for a caller that waits on it (the composer's send), and
- * is `null` when no wake was sent (signed out, or a build without the control
- * plane).
+ * is `null` for a caller that left, signed out, or has no control plane.
  *
  * `gesture` is what the wake is recorded as (Open terminal, Send, Open
  * files); a wake that joins one in flight keeps the first one's.
  */
 export function startSandboxWake(
-  client: QueryClient,
+  { client, signal }: { client: QueryClient; signal: AbortSignal },
   binding: SandboxWakeBinding | null,
   hostId: string,
   gesture: SandboxVerbGesture | null,
-): Promise<SandboxWakeOutcome | null> {
+): Promise<SandboxWakeAnswer | null> {
   return startSandboxWakeWithNotice({
     client,
     binding,
     hostId,
     gesture,
+    signal,
     report: (show) => show(),
     onOriginSignIn: null,
   });
@@ -377,9 +667,10 @@ function startSandboxWakeWithNotice(input: {
   readonly binding: SandboxWakeBinding | null;
   readonly hostId: string;
   readonly gesture: SandboxVerbGesture | null;
+  readonly signal: AbortSignal;
   readonly report: (show: () => void) => void;
   readonly onOriginSignIn: (() => boolean) | null;
-}): Promise<SandboxWakeOutcome | null> {
+}): Promise<SandboxWakeAnswer | null> {
   const { client, binding, hostId, gesture, report, onOriginSignIn } = input;
   // Signed out there is no sandbox row to wake, and nothing a retry fixes.
   if (binding === null || onOriginSignIn?.() === false)
@@ -403,6 +694,7 @@ function startSandboxWakeWithNotice(input: {
     hostId,
     configuration,
     gesture,
+    signal: input.signal,
     report,
     onOriginSignIn,
   });
@@ -414,9 +706,10 @@ function runSandboxWake(input: {
   readonly hostId: string;
   readonly configuration: SandboxConfigurationCopy | null;
   readonly gesture: SandboxVerbGesture | null;
+  readonly signal: AbortSignal;
   readonly report: (show: () => void) => void;
   readonly onOriginSignIn: (() => boolean) | null;
-}): Promise<SandboxWakeOutcome | null> {
+}): Promise<SandboxWakeAnswer | null> {
   const { client, binding, hostId, configuration, gesture, report } = input;
   const { auth, directory } = binding;
   // The sign-in this wake runs for. A wake that ends under another sign-in
@@ -430,24 +723,47 @@ function runSandboxWake(input: {
   const observer = new QueryMutationObserver<SandboxWakeRun>(client, {
     mutationKey: sandboxMutationKeys.wake(hostId),
     mutationFn: () =>
-      runSharedWake(auth, hostId, gesture, { userId: startedBy, current }),
+      runSharedWake(auth, hostId, gesture, {
+        client,
+        signal: input.signal,
+        userId: startedBy,
+        current,
+      }),
     onSuccess: (run) => {
-      if (run.joined || !current()) return;
-      void directory.refresh();
-      void client.invalidateQueries({
-        queryKey: authQueryKeys.registeredHostsAll(),
-      });
+      if (run.joined || input.signal.aborted || !current()) return;
+      const refresh = (): void => {
+        if (!current()) return;
+        void directory.refresh();
+        void client.invalidateQueries({
+          queryKey: authQueryKeys.registeredHostsAll(),
+        });
+      };
+      refresh();
       if (run.outcome.kind !== "awake") {
-        report(() => toastWakeOutcome(run.outcome, configuration));
+        report(() =>
+          toastWakeOutcome(run.outcome, configuration, () => {
+            if (!current()) return;
+            refresh();
+            const queryKey = sandboxQueryKeys.list(auth, startedBy);
+            if (client.getQueryCache().find({ queryKey })?.isActive()) {
+              void client.invalidateQueries({ queryKey });
+            } else {
+              // The toast outlives the view that started the wake, and so
+              // does its one read.
+              void readSandboxFacts(auth, hostId, {
+                client,
+                signal: new AbortController().signal,
+                userId: startedBy,
+                current,
+              }).catch(() => undefined);
+            }
+          }),
+        );
       }
-    },
-    onError: () => {
-      if (!current()) return;
-      report(toastWakeFailed);
     },
   });
   // Subscribed for the mutation's life, so the cache can collect it once it
-  // settles; a rejection is already reported by `onError`.
+  // settles; a fenced wake no longer belongs to the signed-in account.
   const unsubscribe = observer.subscribe(() => undefined);
   return observer
     .mutate()
@@ -473,17 +789,12 @@ function runSandboxWake(input: {
 export function wakeSandboxOnPick(
   host: HostScopeOption,
   gesture: SandboxVerbGesture | null,
-): void {
-  if (!isSleepingSandboxPick(host)) return;
-  void startSandboxWake(
-    queryClient,
-    getHostBindingSnapshot(),
-    host.hostId,
-    gesture,
-  );
+): (() => void) | undefined {
+  if (!isSleepingSandboxPick(host)) return undefined;
+  return pickedWake(host, gesture, (show) => show(), null);
 }
 
-/** The pool start owns the notice while its readiness deadline is running. */
+/** The pool start owns the notice while it waits for the selected host. */
 export function wakeSandboxOnPickWithNotice(
   host: HostScopeOption,
   report: (show: () => void) => void,
@@ -491,12 +802,28 @@ export function wakeSandboxOnPickWithNotice(
 ): void {
   if (!onOriginSignIn()) return;
   if (!isSleepingSandboxPick(host)) return;
+  pickedWake(host, null, report, onOriginSignIn);
+}
+
+/** A saved pick belongs to the window after its picker closes. A temporary
+ * pick (a workspace subpage) can end when the subpage goes away. */
+function pickedWake(
+  host: HostScopeOption,
+  gesture: SandboxVerbGesture | null,
+  report: (show: () => void) => void,
+  onOriginSignIn: (() => boolean) | null,
+): () => void {
+  const controller = new AbortController();
+  const cancel = (): void => controller.abort();
+  window.addEventListener("pagehide", cancel, { once: true });
   void startSandboxWakeWithNotice({
     client: queryClient,
     binding: getHostBindingSnapshot(),
     hostId: host.hostId,
-    gesture: null,
+    gesture,
+    signal: controller.signal,
     report,
     onOriginSignIn,
-  });
+  }).finally(() => window.removeEventListener("pagehide", cancel));
+  return cancel;
 }

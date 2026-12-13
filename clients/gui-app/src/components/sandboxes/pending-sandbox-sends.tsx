@@ -1,3 +1,15 @@
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import {
+  isSandboxAtRest,
+  wakeVerbFor,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import { UnconfirmedStartLine } from "@/components/sandboxes/unconfirmed-start-line";
+import {
+  sandboxStartEvidence,
+  wakeBaseline,
+} from "@/lib/sandboxes/sandbox-start-evidence";
+import { SandboxUnansweredError } from "@/hooks/sandboxes/sandbox-operation-request";
+import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
@@ -48,7 +60,10 @@ import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxSummary,
+  SandboxOperationEvidence,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -102,10 +117,14 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   useSandboxList,
+  useSandboxRecheck,
   sandboxListReadSentAt,
+  sandboxListReadSequence,
+  sandboxListReadBoundary,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   decodePendingSandboxObservation,
+  wakeReadBoundary,
   type PendingSandboxObservation,
 } from "@/lib/sandboxes/pending-sandbox-observation";
 import {
@@ -130,7 +149,10 @@ import {
   recordSandboxStateSend,
   recordStoppedSandboxSend,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
-import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
+import {
+  startSandboxWake,
+  type SandboxWakeAnswer,
+} from "@/lib/sandboxes/sandbox-wake";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -191,6 +213,8 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   CHOOSE_ANOTHER_HOST,
+  sandboxOperationMessage,
+  CHECK_AGAIN,
   stoppingSandboxLine,
   couldntStopLine,
   RETRY,
@@ -1095,7 +1119,7 @@ function authoritativeSandboxRows(input: {
 function pendingRowHost(row: SandboxSummary | null): PendingSendFacts["host"] {
   if (row === null || TERMINAL_SANDBOX_STATES.has(row.state)) return "ended";
   if (row.state === "awake") return "awake";
-  if (row.state === "suspended" || row.state === "stopped") return "resting";
+  if (isSandboxAtRest(row.state)) return "resting";
   return "waking";
 }
 
@@ -1130,12 +1154,10 @@ function usePendingSandboxRowFacts(
   });
   const row =
     rows === null ? null : (rows.find((item) => item.id === sandboxId) ?? null);
-  const observation: PendingSandboxObservation = {
-    kind: "list",
-    sentAt: sandboxListReadSentAt(sandboxList.data),
+  const observation = pendingRowRead(send, row, sandboxList.data, {
     mountedAt,
-    missingSandboxId: row === null ? (sandboxId ?? undefined) : undefined,
-  };
+    sandboxId,
+  });
   const identityMatches =
     rows !== null && (row === null || row.hostId === hostId);
   useEffect(() => {
@@ -1156,6 +1178,35 @@ function usePendingSandboxRowFacts(
   return {
     ...pendingSandboxRowProjection(send, row, observation, identityMatches),
     refetch,
+  };
+}
+
+/** A post-reply read of this row observes the same wake. A missing row,
+ * a subsequent Stop and other actions still require their own observations. */
+function pendingRowRead(
+  send: PendingSandboxSend | null,
+  row: SandboxSummary | null,
+  data: SandboxListResponse | null | undefined,
+  { mountedAt, sandboxId }: { mountedAt: number; sandboxId: string | null },
+): PendingSandboxObservation {
+  const held = send?.dispatch?.wakeUnconfirmed;
+  if (
+    held &&
+    !send.stopRequested &&
+    held.requestedAt === send.observationRequestedAt
+  ) {
+    const boundary = wakeReadBoundary(held, sandboxListReadBoundary());
+    if (data && row) {
+      const sequence = sandboxListReadSequence(data);
+      if (sequence === null || sequence <= boundary) return { kind: "none" };
+      return { kind: "wake-result", requestedAt: held.requestedAt };
+    }
+  }
+  return {
+    kind: "list",
+    sentAt: sandboxListReadSentAt(data),
+    mountedAt,
+    missingSandboxId: row === null ? (sandboxId ?? undefined) : undefined,
   };
 }
 
@@ -1217,11 +1268,7 @@ function stageRestedAt(
   rowState: HostSandboxState | null,
 ): boolean {
   return (
-    stage !== null &&
-    stagedSandboxRested(
-      stage,
-      rowState === "suspended" || rowState === "stopped",
-    )
+    stage !== null && stagedSandboxRested(stage, isSandboxAtRest(rowState))
   );
 }
 
@@ -2211,10 +2258,10 @@ function sandboxEnvironment(
   let host: PendingSendFacts["host"] = "unknown";
   if (row.terminal) host = "ended";
   else if (row.known && row.row !== null) {
-    host = "waking";
-    if (row.row.state === "awake") host = "awake";
-    else if (row.row.state === "suspended" || row.row.state === "stopped")
-      host = "resting";
+    if (sandboxStartEvidence(row.row)?.result === "unproved") host = "waking";
+    else if (row.row.state === "awake") host = "awake";
+    else if (isSandboxAtRest(row.row.state)) host = "resting";
+    else host = "waking";
   }
   return {
     ...environment,
@@ -2267,6 +2314,7 @@ function usePendingDispatchLifecycle(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const wakeRequested = useRef(false);
+  const wake = useRef<AbortController | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
   const settings = useSandboxSettingsStatus(row.row);
   useEffect(() => {
@@ -2277,6 +2325,9 @@ function usePendingDispatchLifecycle(
     });
     return () => {
       disposed = true;
+      wake.current?.abort();
+      wake.current = null;
+      wakeRequested.current = false;
       ownership.release();
     };
   }, [send.id]);
@@ -2286,10 +2337,18 @@ function usePendingDispatchLifecycle(
     settingsReady: settings.ready,
     agentReady: true,
     modelReady: true,
-    wakeInFlight: false,
+    wakeInFlight: dispatch.wakeUnconfirmed !== undefined,
     inFlight: dispatchesInFlight.has(send.id),
   });
-  const event = sandboxObservation(dispatch.blocker ?? "none", environment);
+  const { evidence, unchanged } = dispatchWakeEvidence(send, row);
+  const observation = sandboxObservation(
+    dispatch.blocker ?? "none",
+    environment,
+  );
+  const event =
+    dispatch.wakeUnconfirmed && (evidence?.result === "failed" || unchanged)
+      ? "wake-failed"
+      : observation;
   const plan = transitionPendingSend(
     pendingSendState(send, "none"),
     event,
@@ -2307,23 +2366,20 @@ function usePendingDispatchLifecycle(
       fireOnShow: true,
     });
   }, [polling, refetch]);
+  const retryRequested =
+    send.retryRequest !== undefined &&
+    send.retryRequest.id !== send.retryHandledId;
   useEffect(() => {
     if (!owned) return;
     const decision = usePendingSandboxSendStore
       .getState()
-      .dispatchEvent(
-        send.id,
-        send.retryRequest !== undefined &&
-          send.retryRequest.id !== send.retryHandledId
-          ? "consume-retry"
-          : event,
-        {
-          ...environment,
-          retryAction: "send-again",
-          retryObservation: event,
-          wakeInFlight: wakeRequested.current,
-        },
-      );
+      .dispatchEvent(send.id, retryRequested ? "consume-retry" : event, {
+        ...environment,
+        retryAction: "send-again",
+        retryObservation: observation,
+        wakeInFlight:
+          wakeRequested.current || dispatch.wakeUnconfirmed !== undefined,
+      });
     if (decision === null) return;
     if (decision.effects.includes("rehydrate"))
       void usePendingSandboxSendStore.persist.rehydrate();
@@ -2348,28 +2404,34 @@ function usePendingDispatchLifecycle(
       .holdObservation(send.id, decision);
     if (wakeBoundary === null) return;
     wakeRequested.current = true;
+    const controller = new AbortController();
+    wake.current?.abort();
+    wake.current = controller;
     void startSandboxWake(
-      queryClient,
+      { client: queryClient, signal: controller.signal },
       binding,
       dispatch.input.hostId,
       "send",
     ).then((outcome) => {
+      if (controller.signal.aborted) return;
+      wake.current = null;
+      const result = wakeResultEvent(outcome, wakeBoundary);
+      if (result.observation.unconfirmed)
+        wakeReadBoundary(
+          result.observation.unconfirmed,
+          sandboxListReadBoundary(),
+        );
+      // A wake that landed at rest is over: the send takes the path any rest
+      // takes, and only the person's Retry wakes it again.
+      const rested = outcome?.kind === "rested";
+      if (rested) wakeRequested.current = false;
       const settled = usePendingSandboxSendStore
         .getState()
-        .dispatchEvent(
-          send.id,
-          outcome?.kind === "awake" ? "observe" : "wake-failed",
-          {
-            ...environment,
-            wakeInFlight: true,
-            observation: {
-              kind: "wake-result",
-              requestedAt: wakeBoundary,
-              failureCode:
-                outcome?.kind === "failed" ? outcome.failureCode : undefined,
-            },
-          },
-        );
+        .dispatchEvent(send.id, result.event, {
+          ...environment,
+          wakeInFlight: !rested,
+          observation: result.observation,
+        });
       if (settled?.effects.includes("poll")) void refetch();
     });
   }, [
@@ -2377,12 +2439,12 @@ function usePendingDispatchLifecycle(
     dispatch,
     environment,
     event,
+    observation,
     owned,
     queryClient,
     refetch,
     send.id,
-    send.retryRequest,
-    send.retryHandledId,
+    retryRequested,
   ]);
   return {
     dispatchAllowed: owned && plan.effects.includes("dispatch"),
@@ -2700,24 +2762,25 @@ function PendingDispatchItem(props: {
       "request-dispatch-retry",
       facts,
     ).effects.includes("request-dispatch-retry");
-  if (stage !== null && (view.line === "waiting" || view.line === "creating"))
+  const { evidence } = dispatchWakeEvidence(send, row);
+  const checking = unconfirmedWake(props.dispatch, evidence, environment.host);
+  if (
+    !checking &&
+    stage &&
+    (view.line === "waiting" || view.line === "creating")
+  )
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
-  let title: ReactNode;
-  if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
-  else if (view.line === "settings")
-    title = pendingSettingsTitle(row.row, settings.data);
-  else
-    title = (
-      <PendingDispatchLine
-        kind={send.request.kind}
-        line={view.line}
-        row={row.row}
-        wakeRefusal={
-          stagedWakeRefusalMessage(stage, row.row) ??
-          wakeRefusalMessage(props.dispatch.wakeFailureCode, row.row)
-        }
-      />
-    );
+  const title = dispatchTitle({
+    checking,
+    evidence,
+    row: row.row,
+    line: view.line,
+    captureNeedsUpdate,
+    kind: send.request.kind,
+    stage,
+    dispatch: props.dispatch,
+    status: settings.data,
+  });
   return (
     <div
       className="flex w-full flex-col gap-2"
@@ -2727,7 +2790,7 @@ function PendingDispatchItem(props: {
         className="flex flex-wrap items-center gap-2 text-ui-xs"
         data-testid="pending-sandbox-dispatch"
       >
-        {STATIONARY_DISPATCH_LINES.has(view.line) ? null : (
+        {checking || STATIONARY_DISPATCH_LINES.has(view.line) ? null : (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
@@ -2735,18 +2798,36 @@ function PendingDispatchItem(props: {
           />
         )}
         <span>{title}</span>
-        {view.line === "settings" ? (
-          <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
+        <DispatchRemedies
+          line={view.line}
+          row={row.row}
+          status={settings.data}
+          dispatch={props.dispatch}
+          userId={props.userId}
+        />
+        {checking ? (
+          <>
+            <Button
+              type="button"
+              variant="link"
+              size="inline-xs"
+              onClick={() => void row.refetch()}
+            >
+              {CHECK_AGAIN}
+            </Button>
+            <Button
+              type="button"
+              variant="link"
+              size="inline-xs"
+              onClick={() =>
+                openSandboxDetails(props.dispatch.delivery.sandboxId)
+              }
+            >
+              {DETAILS}
+            </Button>
+          </>
         ) : null}
-        {view.line === "credits" || view.line === "settings" ? (
-          <PendingDispatchRemedy
-            id={props.dispatch.delivery.sandboxId}
-            userId={props.userId}
-            row={row.row}
-            failure={view.line}
-          />
-        ) : null}
-        {retryable ? (
+        {!checking && retryable ? (
           <Button
             type="button"
             variant="link"
@@ -2767,6 +2848,125 @@ function PendingDispatchItem(props: {
       </div>
       <PendingSendMessage send={send} />
     </div>
+  );
+}
+
+/** What a finished wake tells the send: an awake, rested or unanswered wake
+ * is observed through the row; anything else failed with its server code. */
+function wakeResultEvent(
+  outcome: SandboxWakeAnswer | null,
+  requestedAt: number,
+): {
+  readonly event: "observe" | "wake-failed";
+  readonly observation: Extract<
+    PendingSandboxObservation,
+    { kind: "wake-result" }
+  >;
+} {
+  const unconfirmed =
+    outcome?.kind === "unconfirmed" ? { ...outcome, requestedAt } : undefined;
+  const failureCode =
+    outcome?.kind === "failed" || outcome?.kind === "operation-failed"
+      ? (outcome.failureCode ?? undefined)
+      : undefined;
+  return {
+    event:
+      outcome?.kind === "awake" || outcome?.kind === "rested" || unconfirmed
+        ? "observe"
+        : "wake-failed",
+    observation: { kind: "wake-result", requestedAt, unconfirmed, failureCode },
+  };
+}
+
+/** An older read cannot turn the previous operation into a fresh refusal. */
+function dispatchWakeEvidence(
+  send: PendingSandboxSend,
+  { row, observation }: PendingSandboxRowFacts,
+): { evidence: SandboxOperationEvidence | null; unchanged: boolean } {
+  const held = send.dispatch?.wakeUnconfirmed;
+  const baseline = wakeBaseline(row, held ?? null);
+  if (
+    !row ||
+    baseline === "older" ||
+    (held && observation.kind !== "wake-result")
+  )
+    return { evidence: null, unchanged: false };
+  return {
+    evidence: sandboxStartEvidence(row),
+    unchanged: baseline === "unchanged",
+  };
+}
+
+function unconfirmedWake(
+  dispatch: PendingSandboxSendDispatch,
+  evidence: SandboxOperationEvidence | null,
+  host: PendingSendFacts["host"],
+): boolean {
+  if (evidence) return evidence.result === "unproved";
+  return dispatch.wakeUnconfirmed !== undefined && host !== "awake";
+}
+
+interface DispatchLineProps {
+  readonly line: PendingSendView["line"];
+  readonly row: SandboxSummary | null;
+  readonly status: EnvironmentStatusResponseV11 | undefined;
+  readonly dispatch: PendingSandboxSendDispatch;
+}
+
+function dispatchTitle(
+  props: DispatchLineProps & {
+    readonly checking: boolean;
+    readonly evidence: SandboxOperationEvidence | null;
+    readonly captureNeedsUpdate: boolean;
+    readonly kind: PendingSandboxSendRequest["kind"];
+    readonly stage: StagedSandbox | null;
+  },
+): ReactNode {
+  const { row, evidence, line } = props;
+  if (props.checking)
+    return (
+      <UnconfirmedStartLine
+        name={row?.displayName ?? props.dispatch.wakeUnconfirmed?.name ?? ""}
+        evidence={evidence ?? props.dispatch.wakeUnconfirmed?.evidence}
+      />
+    );
+  if (line === "not-sent" && row && evidence?.result === "failed")
+    return sandboxOperationMessage(row.displayName, evidence);
+  if (props.captureNeedsUpdate) return CAPTURE_HOST_UPDATE_LINE;
+  if (line === "settings") return pendingSettingsTitle(row, props.status);
+  return (
+    <PendingDispatchLine
+      kind={props.kind}
+      line={line}
+      row={row}
+      wakeRefusal={
+        stagedWakeRefusalMessage(props.stage, row) ??
+        wakeRefusalMessage(props.dispatch.wakeFailureCode, row)
+      }
+    />
+  );
+}
+
+function DispatchRemedies(
+  props: DispatchLineProps & { readonly userId: string | null },
+): ReactNode {
+  return (
+    <>
+      {props.line === "settings" ? (
+        <PendingDispatchSettingsDetail row={props.row} status={props.status} />
+      ) : null}
+      {props.line === "credits" ||
+      (props.line === "settings" &&
+        (props.row?.guestConfigured === false ||
+          sandboxSettingsFailed(props.status?.items ?? []))) ? (
+        <PendingDispatchRemedy
+          id={props.dispatch.delivery.sandboxId}
+          userId={props.userId}
+          row={props.row}
+          failure={props.line}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -2840,11 +3040,11 @@ function PendingDispatchSettingsDetail(props: {
 
 function pendingDispatchLineCopy(
   kind: PendingSandboxSendRequest["kind"],
-  line: Exclude<PendingSendView["line"], "settings">,
+  line: Exclude<PendingSendView["line"], "settings" | "not-sent">,
 ): string {
   const message = kind === "message";
   const copy: Readonly<
-    Record<Exclude<PendingSendView["line"], "settings">, string>
+    Record<Exclude<PendingSendView["line"], "settings" | "not-sent">, string>
   > = {
     hidden: "",
     waiting: "Waiting for the sandbox…",
@@ -2853,7 +3053,6 @@ function pendingDispatchLineCopy(
       ? "Couldn't confirm the message was sent."
       : "Couldn't confirm the agent was created.",
     credits: "Add credits to resume this sandbox.",
-    "not-sent": "Couldn't resume this sandbox.",
     model: "Waiting for a model…",
     provider: "Waiting for the agent…",
     delivered: message ? "Message sent." : "Agent ready.",
@@ -2874,9 +3073,29 @@ function PendingDispatchLine(props: {
 }): ReactNode {
   if (props.line === "credits")
     return <PendingDispatchCreditsLine kind={props.kind} row={props.row} />;
-  if (props.line === "not-sent" && props.wakeRefusal !== null)
-    return props.wakeRefusal;
+  if (props.line === "not-sent")
+    return props.wakeRefusal ?? notSentWakeLine(props.row);
   return pendingDispatchLineCopy(props.kind, props.line);
+}
+
+/**
+ * The wake that wasn't sent names its verb: a rolled-back wake's operation
+ * says where it started, otherwise the row's state chose the verb sent.
+ */
+function notSentWakeLine(row: SandboxSummary | null): string {
+  const operation = row?.operation ?? null;
+  const evidenceVerb = operation?.evidence?.verb;
+  const verb =
+    (operation?.outcomeCause === "failure"
+      ? wakeVerbFor(operation.fromState)
+      : null) ??
+    (evidenceVerb === "start" || evidenceVerb === "resume"
+      ? evidenceVerb
+      : null) ??
+    wakeVerbFor(row?.state ?? null);
+  return verb === "start"
+    ? "Couldn't start this sandbox."
+    : "Couldn't resume this sandbox.";
 }
 
 function PendingDispatchCreditsLine(props: {
@@ -3252,7 +3471,8 @@ async function stopPendingSend(
   try {
     const outcome = await stop();
     observePendingStopResult(originalSend, originalStage, boundary, outcome);
-  } catch {
+  } catch (error) {
+    if (error instanceof SandboxUnansweredError) return;
     const failed = pendingStopDecision(id, "stop-failed", "unknown", boundary);
     if (failed?.outcome === "applied") {
       // Retain the failure on the existing stage across a new mutation observer.
@@ -3308,10 +3528,7 @@ function stoppedHostObservation(
   outcome: SandboxVerbOutcome,
 ): PendingSendFacts["host"] {
   if (outcome.kind === "gone") return "ended";
-  if (
-    outcome.kind === "settled" &&
-    (outcome.state === "stopped" || outcome.state === "suspended")
-  )
+  if (outcome.kind === "settled" && isSandboxAtRest(outcome.state))
     return "resting";
   return "unknown";
 }
@@ -3352,6 +3569,7 @@ function isStopFailure(failure: StagedSandboxFailure | null): boolean {
 }
 
 function PendingStopLine(props: {
+  readonly row: SandboxSummary | undefined;
   readonly name: string;
   readonly sandboxId: string;
   readonly configuration: StageConfiguration;
@@ -3361,7 +3579,19 @@ function PendingStopLine(props: {
   readonly canWithdraw: boolean;
   readonly stop: () => void;
 }): ReactNode {
-  const operation = useSandboxOperation(props.sandboxId);
+  const operation = useSandboxOperation(props.row ?? props.sandboxId);
+  const { checkAgain } = useSandboxRecheck(props.sandboxId);
+  if (operation?.kind === "evidence" && operation.verb === "stop") {
+    return (
+      <SandboxOutcomeLine
+        sandboxId={props.sandboxId}
+        name={props.name}
+        outcome={operation}
+        onCheck={() => void checkAgain()}
+        onRetry={props.canWithdraw ? props.stop : null}
+      />
+    );
+  }
   const failure =
     operation?.kind === "failed" && operation.verb === "stop" && !props.pending
       ? operation
@@ -3629,9 +3859,10 @@ function PendingStagedSendItem(props: {
   if (stage === null || facts === null) {
     return <PendingSendMessage send={send} />;
   }
-  const rowState =
-    sandboxList.data?.sandboxes.find((row) => row.id === stage.createdSandboxId)
-      ?.state ?? null;
+  const sandbox = sandboxList.data?.sandboxes.find(
+    (row) => row.id === stage.createdSandboxId,
+  );
+  const rowState = sandbox?.state ?? null;
   const backToComposer = (
     restage: boolean,
     pick: ReturnedSandboxPick | null,
@@ -3685,6 +3916,7 @@ function PendingStagedSendItem(props: {
     >
       {pendingSendState(send, stageBlocker(stage)).blocker === "stop" ? (
         <PendingStopLine
+          row={sandbox}
           name={name}
           sandboxId={sandboxId}
           configuration={stage.target.configuration}

@@ -1074,6 +1074,7 @@ describe("a stopped row's clock, by who stopped it", () => {
     cause: "verb",
     outcomeCause: "verb",
     outcomeDetail: null,
+    evidence: null,
     actor: { userId: "u-me", displayName: "Me" },
     gesture: null,
     ...overrides,

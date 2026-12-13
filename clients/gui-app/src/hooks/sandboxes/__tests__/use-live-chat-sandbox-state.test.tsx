@@ -67,6 +67,7 @@ import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox
 import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import { useChatSandboxEvidence } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
@@ -125,13 +126,18 @@ function setup(response: SandboxListResponse) {
   const rendered = renderHook(
     () => {
       const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+      const evidence = useChatSandboxEvidence(live.state);
       return {
         ...live,
-        view: resolveChatSandbox(live.state, {
-          reachable: live.reachable,
-          ownedByViewer: true,
-          environmentOwned: false,
-        }),
+        view: resolveChatSandbox(
+          live.state,
+          {
+            reachable: live.reachable,
+            ownedByViewer: true,
+            environmentOwned: false,
+          },
+          evidence,
+        ),
         // A second list observer must receive the shared lifecycle answer.
         listedState: useSandboxList().data?.sandboxes[0]?.state,
       };

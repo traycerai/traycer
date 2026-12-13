@@ -1,3 +1,7 @@
+import {
+  useSandboxEvidence,
+  useIdleDestroyOffer,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
@@ -445,6 +449,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configuration } = props;
   useRefreshSandboxCosts();
   const list = useSandboxList();
+  const idleDestroyOffered = useIdleDestroyOffer();
   const costs = useSandboxCosts();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [destroyAllTargets, setDestroyAllTargets] = useState<
@@ -540,7 +545,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     configurationRows.length + (unstartedAutomations ? 1 : 0),
   );
   const destroyAllOffered = sandboxDestroyAllIdleOffered(filter);
-  const idleTargets = shown.filter((row) => row.kind !== "automation");
+  const idleTargets = shown.filter(idleDestroyOffered);
   return (
     <section
       aria-label="Sandboxes"
@@ -1029,6 +1034,17 @@ function useFrozenRowFacts(
   };
 }
 
+function sandboxRowSetup(
+  summary: SandboxSummary,
+  settingsFailed: boolean,
+  awake: boolean,
+) {
+  return {
+    failed: awake && (settingsFailed || summary.guestConfigured === false),
+    row: settingsFailed ? { ...summary, guestConfigured: false } : summary,
+  };
+}
+
 function SandboxListRow(props: {
   readonly summary: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
@@ -1042,7 +1058,8 @@ function SandboxListRow(props: {
   const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;
-  const awake = publicState === "awake";
+  const evidence = useSandboxEvidence(summary);
+  const awake = !evidence && publicState === "awake";
   const sessions = useSandboxRowSessionReport(summary);
   const wake = useSandboxWakeString(summary);
   const now = useSampledNow();
@@ -1057,20 +1074,18 @@ function SandboxListRow(props: {
     unreachable,
     lastContactAt: summary.lastActivityAt,
   };
-  const setupFailed =
-    awake && (settingsFailed || summary.guestConfigured === false);
+  const setup = sandboxRowSetup(summary, settingsFailed, awake);
   const credits = useRowCredits(summary, configuration);
   const frozen = useFrozenRowFacts(summary, credits);
   const frozenCause = frozen.cause;
   let clock: string | null;
-  if (summary.frozen) clock = sandboxFrozenClock(summary.frozenAt);
+  if (evidence) clock = null;
+  else if (summary.frozen) clock = sandboxFrozenClock(summary.frozenAt);
   else
     clock = sandboxClockLine({
       // A setting the host reports failed is a setup failure too, so its
       // clock reads the same as a guest that was never configured.
-      summary: settingsFailed
-        ? { ...summary, guestConfigured: false }
-        : summary,
+      summary: setup.row,
       configuration,
       credits,
       cost: props.cost,
@@ -1118,7 +1133,7 @@ function SandboxListRow(props: {
             </p>
           )}
           <SandboxRowSetupEvidence
-            visible={setupFailed}
+            visible={setup.failed}
             steps={sandboxSettingsStepsLine(
               sandboxSettingsEvidence(settingsItems, summary.guestConfigured),
             )}
@@ -1126,12 +1141,14 @@ function SandboxListRow(props: {
           {awake && !unreachable && !resumePending ? (
             <SandboxRowSessions report={sessions.report} now={now} />
           ) : null}
-          <SandboxSessionNotice
-            summary={summary}
-            state={state}
-            filesOutcomeStated={false}
-            testId="sandboxes-row-session-notice"
-          />
+          {evidence ? null : (
+            <SandboxSessionNotice
+              summary={summary}
+              state={state}
+              filesOutcomeStated={false}
+              testId="sandboxes-row-session-notice"
+            />
+          )}
           <SandboxRowWithdrawal summary={summary} />
           {frozenCause === null ? null : (
             <p

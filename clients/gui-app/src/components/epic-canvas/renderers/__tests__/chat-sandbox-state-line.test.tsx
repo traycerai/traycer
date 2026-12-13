@@ -17,10 +17,15 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import { useChatSandboxEvidence } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import {
+  rememberSandboxOperation,
+  sandboxReadBoundary,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -96,13 +101,16 @@ afterEach(() => {
 });
 
 function FailedChatLine(props: { readonly summary: SandboxSummary }) {
+  const state = { kind: "failed", sandbox: props.summary } as const;
+  const evidence = useChatSandboxEvidence(state);
   const view = resolveChatSandbox(
-    { kind: "failed", sandbox: props.summary },
+    state,
     {
       reachable: false,
       ownedByViewer: true,
       environmentOwned: true,
     },
+    evidence,
   );
   const line = chatSandboxStateLine(view.line, null);
   return (
@@ -281,5 +289,58 @@ describe("a failed sandbox's chat actions", () => {
       ),
     );
     expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+});
+
+function UnconfiguredRestingLine(props: { readonly summary: SandboxSummary }) {
+  const state = {
+    kind: "resting",
+    sandbox: props.summary,
+    configuration: null,
+  } as const;
+  const evidence = useChatSandboxEvidence(state);
+  const view = resolveChatSandbox(
+    state,
+    { reachable: false, ownedByViewer: true, environmentOwned: true },
+    evidence,
+  );
+  const line = chatSandboxStateLine(view.line, null);
+  return (
+    <div>
+      {line?.line}
+      {line?.actions}
+    </div>
+  );
+}
+
+describe("a resting sandbox's slot line", () => {
+  it("says a Start this device could not confirm, with Check again, when the row names no evidence", async () => {
+    const summary = sandboxSummaryFixture({
+      state: "stopped",
+      operation: null,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    rememberSandboxOperation(client, "test-user", summary.id, {
+      name: summary.displayName,
+      evidence: { verb: "start", result: "unproved", cause: null },
+      after: sandboxReadBoundary(),
+      press: { previousAt: null, source: "stopped" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <UnconfiguredRestingLine summary={summary} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("Cannot confirm yet")).toBeTruthy();
+    expect(
+      screen.getByText(
+        `We can't confirm whether ${summary.displayName} started yet.`,
+      ),
+    ).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(binding.auth.listSandboxes).toHaveBeenCalled());
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 });

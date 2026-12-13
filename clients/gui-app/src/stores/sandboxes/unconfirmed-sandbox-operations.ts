@@ -1,0 +1,239 @@
+import { recordListedDestroys } from "./ended-sandbox-hosts-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { createStore, useStore, type StoreApi } from "zustand";
+import type {
+  SandboxOperationEvidence,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+
+interface Press {
+  /** The server identifies an attempt by its own start, independent of this device's clock. */
+  readonly previousAt: number | null;
+  readonly source: SandboxSummary["state"];
+}
+
+interface Unconfirmed {
+  readonly name: string;
+  readonly evidence: SandboxOperationEvidence;
+  /** A read already on the wire cannot settle a later press. */
+  readonly after: number;
+  /** A server observation has no local press. An unreadable source has no baseline. */
+  readonly press: Press | null;
+}
+
+interface Moving {
+  readonly evidence: null;
+  readonly verb: SandboxOperationEvidence["verb"];
+  readonly after: number;
+  readonly submittedAt: number;
+  readonly previousAt: number | undefined;
+}
+
+type Tracked = Unconfirmed | Moving;
+type Operations = ReadonlyMap<string, Tracked>;
+
+let readSequence = 0;
+
+/** Order list and per-sandbox dispatches independently of wall-clock ties. */
+export function beginSandboxRead(): number {
+  return ++readSequence;
+}
+
+export function sandboxReadBoundary(): number {
+  return readSequence;
+}
+
+// A lost answer can outlive its mutation observer and its cache entry. Only
+// a subsequent observation can retire it, never a timer or a closed card.
+const stores = new WeakMap<QueryClient, StoreApi<Operations>>();
+
+function operations(client: QueryClient): StoreApi<Operations> {
+  let store = stores.get(client);
+  if (store === undefined) {
+    store = createStore<Operations>(() => new Map());
+    stores.set(client, store);
+  }
+  return store;
+}
+
+function key(userId: string | null, sandboxId: string): string {
+  return JSON.stringify([userId, sandboxId]);
+}
+
+export function rememberSandboxOperation(
+  client: QueryClient,
+  userId: string | null,
+  sandboxId: string,
+  pending: Tracked,
+): void {
+  const store = operations(client);
+  store.setState(
+    new Map(store.getState()).set(key(userId, sandboxId), pending),
+    true,
+  );
+}
+
+/** Only the identical operation on the original row proves no new attempt began.
+ * Missing history cannot establish that. */
+function unchangedSource(held: Tracked, row: SandboxSummary): boolean {
+  return (
+    held.evidence !== null &&
+    held.press !== null &&
+    row.state === held.press.source &&
+    row.operation !== null &&
+    row.operation.at === held.press.previousAt
+  );
+}
+
+function evidencePredatesPress(held: Tracked, row: SandboxSummary): boolean {
+  if (!held.evidence || !held.press || !row.operation?.evidence) return false;
+  const { previousAt } = held.press;
+  return previousAt !== null && row.operation.at <= previousAt;
+}
+
+function resolvesAttempt(held: Tracked, row: SandboxSummary): boolean {
+  if (!held.evidence) return true;
+  const evidence = row.operation?.evidence;
+  return (
+    hasLanded(held.evidence.verb, row.state) ||
+    (evidence?.result === "failed" && evidence.verb === held.evidence.verb)
+  );
+}
+
+function hasLanded(
+  verb: SandboxOperationEvidence["verb"],
+  state: SandboxSummary["state"],
+): boolean {
+  if (state === "destroyed") return true;
+  switch (verb) {
+    case "start":
+    case "resume":
+      return state === "awake";
+    case "stop":
+      return state === "stopped" || state === "released";
+    case "suspend":
+      return state === "suspended" || state === "stopped";
+    case "destroy":
+      return false;
+  }
+}
+
+/** An omission from the list cannot prove deletion. */
+export function observeSandboxOperations(
+  client: QueryClient,
+  userId: string | null,
+  rows: readonly SandboxSummary[],
+  sequence: number,
+): void {
+  const store = operations(client);
+  const current = store.getState();
+  let next: Map<string, Tracked> | undefined;
+  for (const row of rows) {
+    const evidence = row.operation?.evidence;
+    if (!current.size && !evidence) continue;
+    const id = key(userId, row.id);
+    const held = current.get(id);
+    const update = observedOperation(held, row, sequence);
+    if (update === held) continue;
+    next ??= new Map(current);
+    if (update) next.set(id, update);
+    else next.delete(id);
+  }
+  if (next) store.setState(next, true);
+}
+
+function observedOperation(
+  held: Tracked | undefined,
+  row: SandboxSummary,
+  sequence: number,
+): Tracked | undefined {
+  if (held && sequence <= held.after) return held;
+  if (held && unchangedSource(held, row)) return undefined;
+  if (held && evidencePredatesPress(held, row)) return held;
+  const evidence = row.operation?.evidence;
+  if (evidence?.result === "unproved")
+    return { name: row.displayName, evidence, after: sequence, press: null };
+  return held && resolvesAttempt(held, row) ? undefined : held;
+}
+
+/** Reconcile the list before using its operations to mark any hosts ended. */
+export function observeListedSandboxes(
+  client: QueryClient,
+  userId: string | null,
+  rows: readonly SandboxSummary[],
+  sequence: number,
+): void {
+  observeSandboxOperations(client, userId, rows, sequence);
+  const pending = operations(client).getState();
+  // A moving row with no new proof must not recreate an optimistic end.
+  recordListedDestroys(
+    pending.size === 0
+      ? rows
+      : rows.filter(
+          (row) => row.operation?.evidence || !pending.has(key(userId, row.id)),
+        ),
+  );
+}
+
+export function heldSandboxWake(
+  client: QueryClient,
+  userId: string | null,
+  sandboxId: string,
+): Tracked | null {
+  const held = operations(client).getState().get(key(userId, sandboxId));
+  if (!held) return null;
+  const verb = held.evidence === null ? held.verb : held.evidence.verb;
+  if (verb !== "resume" && verb !== "start") return null;
+  return held;
+}
+
+export function useTrackedSandboxOperation(sandboxId: string): Tracked | null {
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const id = key(userId, sandboxId);
+  return useStore(
+    operations(useQueryClient()),
+    (state) => state.get(id) ?? null,
+  );
+}
+
+export function useSandboxEvidence(
+  sandbox: SandboxSummary | string | null,
+): SandboxOperationEvidence | null {
+  const pending = useTrackedSandboxOperation(
+    typeof sandbox === "string" ? sandbox : (sandbox?.id ?? ""),
+  );
+  if (pending) return pending.evidence;
+  return typeof sandbox === "string"
+    ? null
+    : (sandbox?.operation?.evidence ?? null);
+}
+
+function idleDestroyOffered(
+  row: SandboxSummary,
+  held: Tracked | undefined,
+): boolean {
+  if (row.kind === "automation") return false;
+  const evidence = row.operation?.evidence;
+  if (evidence?.verb === "destroy" && evidence.result === "unproved")
+    return false;
+  if (held?.evidence === null) return held.verb !== "destroy";
+  return held?.evidence.verb !== "destroy";
+}
+
+export function useIdleDestroyOffer(): (row: SandboxSummary) => boolean {
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const held = useStore(operations(useQueryClient()));
+  return (row) => idleDestroyOffered(row, held.get(key(userId, row.id)));
+}
+
+export function canSendIdleDestroy(
+  client: QueryClient,
+  userId: string | null,
+  row: SandboxSummary,
+): boolean {
+  return idleDestroyOffered(
+    row,
+    operations(client).getState().get(key(userId, row.id)),
+  );
+}

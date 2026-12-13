@@ -1,3 +1,7 @@
+import {
+  beginSandboxRead,
+  observeSandboxOperations,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useHostBinding } from "@/lib/host";
@@ -291,9 +295,18 @@ function useSelectedSandbox(
       meta: signInReadMeta(userId, null),
       enabled: allowed,
       retry: false,
-      queryFn: async () => {
+      queryFn: async (context) => {
         if (auth === null) return null;
+        const sequence = beginSandboxRead();
         const result = await auth.getSandbox(sandboxId);
+        if (result.kind === "ok" && !context.signal.aborted) {
+          observeSandboxOperations(
+            context.client,
+            userId,
+            [result.sandbox],
+            sequence,
+          );
+        }
         if (result.kind === "network-error")
           throw new SandboxDetailNetworkError(
             "Sandbox information unavailable",

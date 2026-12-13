@@ -299,6 +299,9 @@ export interface ChosenSignIn {
   readonly userId: string | null;
 }
 
+/** No Destroy request left the app, so there is no outcome to reconcile. */
+export class SandboxDestroySignInError extends Error {}
+
 /**
  * Thrown when a read is asked for on behalf of a credential era that is no
  * longer the live one — the request would go out under a bearer from a
@@ -4285,7 +4288,7 @@ export class AuthService
   ): Promise<SandboxVerbFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
-      throw new Error("Sign in to destroy this sandbox.");
+      throw new SandboxDestroySignInError("Sign in to destroy this sandbox.");
     }
     return this.runnerHost.destroySandbox(bearer, sandboxId, onlyIfIdle);
   }

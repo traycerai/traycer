@@ -1,5 +1,7 @@
+import { useSandboxEvidence } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { SandboxRowOutcome } from "@/components/hosts/sandbox-operation-outcome";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -56,11 +58,13 @@ import {
   sandboxOperationShown,
   type SandboxRowVerb,
   useSandboxOperation,
+  useSandboxDestroyConfirmation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
   sandboxRegionLabel,
   type SandboxPageConfiguration,
+  unprovedVerb,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   formatRunway,
@@ -119,7 +123,10 @@ export function SandboxInstallationGroup(props: {
 }): ReactNode {
   const { summary, state, frozen, teamOwned } = props.sandbox;
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const operationalLine = sandboxOperationalLine(state, frozen);
+  const evidence = useSandboxEvidence(summary);
+  const operationalLine = evidence
+    ? null
+    : sandboxOperationalLine(state, frozen);
   return (
     <>
       {operationalLine === null ? null : (
@@ -317,6 +324,8 @@ export function SandboxHeaderNotices(props: {
     teamName,
     configurations.complete,
   );
+  const evidence = useSandboxEvidence(summary);
+  if (evidence) return null;
   const failure = sandboxHeaderFailureLine(props.sandbox);
   return (
     <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs">
@@ -1122,13 +1131,16 @@ export function SandboxHeaderActions(props: {
   const summary = props.sandbox.summary;
   if (summary === null) return props.renderActions?.(null, null) ?? null;
   return (
-    <SandboxHeaderActionSet
-      summary={summary}
-      sandbox={props.sandbox}
-      onDestroyed={props.onDestroyed}
-      renderActions={props.renderActions}
-      hostName={props.hostName}
-    />
+    <>
+      <SandboxHeaderActionSet
+        summary={summary}
+        sandbox={props.sandbox}
+        onDestroyed={props.onDestroyed}
+        renderActions={props.renderActions}
+        hostName={props.hostName}
+      />
+      <SandboxRowOutcome summary={summary} />
+    </>
   );
 }
 
@@ -1151,21 +1163,24 @@ function SandboxHeaderActionSet(props: {
     | null;
 }): ReactNode {
   const { summary, sandbox } = props;
+  const current = useSandboxOperation(summary);
+  const withheld = unprovedVerb(current);
   const actions = sandboxCardActions(
     sandbox.state,
     sandbox.frozen,
     summary.kind,
     sandbox.teamOwned,
-  );
-  const operation = sandboxOperationShown(
-    useSandboxOperation(summary.id),
-    (action) => actions.includes(action),
+  ).filter((action) => action !== withheld);
+  const operation = sandboxOperationShown(current, (action) =>
+    actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useSandboxDestroyConfirmation(
+    actions.includes("destroy"),
+  );
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1247,19 +1262,21 @@ function SandboxHeaderActionSet(props: {
       {props.renderActions === null ? (
         <div className="flex max-w-full flex-wrap items-center gap-2">
           {primaryControl}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                aria-label={`More actions for ${props.hostName}`}
-              >
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{menuItems}</DropdownMenuContent>
-          </DropdownMenu>
+          {menuItems.length > 0 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`More actions for ${props.hostName}`}
+                >
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">{menuItems}</DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
         </div>
       ) : (
         props.renderActions(primaryControl, menuItems)

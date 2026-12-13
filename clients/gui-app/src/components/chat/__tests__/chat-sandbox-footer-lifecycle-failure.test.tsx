@@ -16,7 +16,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxSummaryFixture,
+  sandboxOperationFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import {
@@ -109,6 +112,9 @@ function renderFooter(state: ChatSandboxState): {
         vi.spyOn(runtimeBinding.auth, "getTeamEnvironment").mockImplementation(
           (teamId) => fakeBinding.auth.getTeamEnvironment(teamId),
         );
+        vi.spyOn(runtimeBinding.auth, "getSandbox").mockImplementation((id) =>
+          fakeBinding.auth.getSandbox(id),
+        );
         vi.spyOn(runtimeBinding.auth, "runSandboxVerb").mockImplementation(
           (sandboxId, verb, gesture, timeoutMs) =>
             fakeBinding.auth.runSandboxVerb(
@@ -128,11 +134,15 @@ function renderFooter(state: ChatSandboxState): {
     >
       <ChatSandboxFooter
         line={
-          resolveChatSandbox(currentState, {
-            reachable: false,
-            ownedByViewer: true,
-            environmentOwned: false,
-          }).line
+          resolveChatSandbox(
+            currentState,
+            {
+              reachable: false,
+              ownedByViewer: true,
+              environmentOwned: false,
+            },
+            null,
+          ).line
         }
       />
     </SandboxBillingRuntime>
@@ -166,11 +176,15 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
       <QueryClientProvider client={queryClient}>
         <ChatSandboxFooter
           line={
-            resolveChatSandbox(state, {
-              reachable: false,
-              ownedByViewer: true,
-              environmentOwned: false,
-            }).line
+            resolveChatSandbox(
+              state,
+              {
+                reachable: false,
+                ownedByViewer: true,
+                environmentOwned: false,
+              },
+              null,
+            ).line
           }
         />
       </QueryClientProvider>
@@ -329,7 +343,7 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     ]);
   });
 
-  it("shows a failed Stop with the same action-level Retry", async () => {
+  it("checks an unanswered Stop without sending it twice", async () => {
     const binding = mocks.binding;
     if (binding === null) throw new Error("the sandbox binding is missing");
     binding.auth.runSandboxVerb.mockResolvedValueOnce({
@@ -341,9 +355,13 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Couldn't stop e2e-sbx-live");
-    expect(alert.textContent).toContain("SBX-0701");
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(alert.textContent).toContain(
+      "We can't confirm whether e2e-sbx-live stopped yet.",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(binding.auth.listSandboxes).toHaveBeenCalled());
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -380,11 +398,34 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
 
       await userEvent.click(screen.getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-      expect(
-        binding.auth.runSandboxVerb.mock.calls.map((call) => call[1]),
-      ).toEqual([verb, verb]);
+      await waitFor(() =>
+        expect(
+          binding.auth.runSandboxVerb.mock.calls.map((call) => call[1]),
+        ).toEqual([verb, verb]),
+      );
     },
   );
+
+  it("keeps the credit cause and removal date alongside an unconfirmed Resume", async () => {
+    const frozen = frozenTeam("suspended");
+    if (frozen.kind !== "resting")
+      throw new Error("expected a resting sandbox");
+    renderFooter({
+      ...frozen,
+      sandbox: {
+        ...frozen.sandbox,
+        operation: sandboxOperationFixture({
+          state: "suspended",
+          evidence: { verb: "resume", result: "unproved", cause: null },
+        }),
+      },
+    });
+    expect(await screen.findByText("Cannot confirm yet")).toBeDefined();
+    expect(screen.getByText(/Out of credits/i)).toBeDefined();
+    expect(screen.getByText(/Acme.s credits ran out/)).toBeDefined();
+    expect(screen.getByText(/Will be removed on/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
 
   it("keeps frozen-awake team Resume pending until the chat no longer reports frozen", async () => {
     const binding = mocks.binding;

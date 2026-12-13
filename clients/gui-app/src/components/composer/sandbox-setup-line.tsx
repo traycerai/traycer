@@ -1,3 +1,5 @@
+import { UnconfirmedStartLine } from "@/components/sandboxes/unconfirmed-start-line";
+import type { SandboxWakeVerb } from "@traycer-clients/shared/host-client/sandbox-control";
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -26,6 +28,8 @@ import {
   DETAILS,
   COPY_SUPPORT_REFERENCE,
   COULDNT_VERIFY_BALANCE,
+  sandboxOperationMessage,
+  CHECK_AGAIN,
   KEEP_WAITING,
   MESSAGE_STILL_PENDING,
   OPEN_TERMINAL,
@@ -42,6 +46,7 @@ import {
   STEP_CREATING,
   STEP_DELIVERING,
   STEP_RESUMING,
+  STEP_STARTING,
   STOP,
   configurationLabel,
   couldntResumeLine,
@@ -191,6 +196,8 @@ export interface SandboxSetupLineFacts {
   readonly sandboxResting: boolean;
   /** Copy from the resting row for this send's wake refusal. */
   readonly sandboxWakeRefusalMessage: string | null;
+  /** The verb a wake of the listed row sends, or the one under way. */
+  readonly sandboxWakeVerb: SandboxWakeVerb | null;
 }
 
 /**
@@ -290,6 +297,7 @@ type RefusalFailure = Extract<
   {
     readonly kind:
       | "credits"
+      | "unconfirmed"
       | "unverified"
       | "shape"
       | "unavailable"
@@ -304,6 +312,7 @@ type RefusalFailure = Extract<
 function isRefusal(failure: StagedSandboxFailure): failure is RefusalFailure {
   return (
     failure.kind === "credits" ||
+    failure.kind === "unconfirmed" ||
     failure.kind === "unverified" ||
     failure.kind === "shape" ||
     failure.kind === "unavailable" ||
@@ -312,6 +321,35 @@ function isRefusal(failure: StagedSandboxFailure): failure is RefusalFailure {
     failure.kind === "traycer-off" ||
     failure.kind === "agent-setup-failed" ||
     failure.kind === "not-sent"
+  );
+}
+
+function CreditRemedies(props: {
+  readonly stage: StagedSandbox;
+  readonly smallerShapeAffordable: boolean;
+  readonly onChangeShape: SandboxSetupLineActions["onChangeShape"];
+}): ReactNode {
+  const configuration = props.stage.target.configuration;
+  const billingUrl = useConfigurationBillingUrl(configuration);
+  const openLink = useOpenLink();
+  const offersAddCredits = useOffersAddCredits(configuration);
+  return (
+    <>
+      {offersAddCredits ? (
+        <LineButton
+          label={ADD_CREDITS_LINK}
+          testId="sandbox-refusal-add-credits"
+          onClick={() => void openLink(billingUrl, "account", null)}
+        />
+      ) : null}
+      {props.smallerShapeAffordable ? (
+        <LineButton
+          label={CHOOSE_A_SMALLER_SHAPE}
+          testId="sandbox-refusal-smaller-shape"
+          onClick={props.onChangeShape}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -326,10 +364,7 @@ function SandboxRefusalLine(props: {
 }): ReactNode {
   const { failure, actions } = props;
   const configuration = props.stage.target.configuration;
-  const billingUrl = useConfigurationBillingUrl(configuration);
-  const openLink = useOpenLink();
-  const offersAddCredits = useOffersAddCredits(configuration);
-  let sentence: string;
+  let sentence: ReactNode;
   let remedies: ReactNode;
   switch (failure.kind) {
     case "credits":
@@ -343,22 +378,23 @@ function SandboxRefusalLine(props: {
         },
       );
       remedies = (
-        <>
-          {offersAddCredits ? (
-            <LineButton
-              label={ADD_CREDITS_LINK}
-              testId="sandbox-refusal-add-credits"
-              onClick={() => void openLink(billingUrl, "account", null)}
-            />
-          ) : null}
-          {props.facts.smallerShapeAffordable ? (
-            <LineButton
-              label={CHOOSE_A_SMALLER_SHAPE}
-              testId="sandbox-refusal-smaller-shape"
-              onClick={actions.onChangeShape}
-            />
-          ) : null}
-        </>
+        <CreditRemedies
+          stage={props.stage}
+          smallerShapeAffordable={props.facts.smallerShapeAffordable}
+          onChangeShape={actions.onChangeShape}
+        />
+      );
+      break;
+    case "unconfirmed":
+      sentence = (
+        <UnconfirmedStartLine name={props.name} evidence={failure.evidence} />
+      );
+      remedies = (
+        <LineButton
+          label={CHECK_AGAIN}
+          testId="sandbox-refusal-retry"
+          onClick={actions.onRetry}
+        />
       );
       break;
     case "unverified":
@@ -553,6 +589,9 @@ function SandboxProgressLine(props: {
     stage,
     failure,
     resuming,
+    wakeVerb: resuming
+      ? lineWakeVerb(stage, failure, props.facts.sandboxWakeVerb)
+      : null,
     configuration,
     takingLonger,
     queued,
@@ -601,6 +640,8 @@ interface ProgressView {
   readonly stage: StagedSandbox;
   readonly failure: StagedSandboxFailure | null;
   readonly resuming: boolean;
+  /** The verb waking an existing sandbox sends; `null` for a create. */
+  readonly wakeVerb: SandboxWakeVerb | null;
   readonly configuration: string;
   readonly takingLonger: boolean;
   readonly queued: boolean;
@@ -628,10 +669,34 @@ function stillWaiting(failure: StagedSandboxFailure | null): boolean {
   return failure === null || waitEnded(failure);
 }
 
+/** A failed wake names the verb it sent; a wake under way, the live row's. */
+function lineWakeVerb(
+  stage: StagedSandbox,
+  failure: StagedSandboxFailure | null,
+  live: SandboxWakeVerb | null,
+): SandboxWakeVerb {
+  if (failure?.kind === "failed" && failure.verb) return failure.verb;
+  return live ?? stageWakeVerb(stage, failure);
+}
+
+/** The verb a failed wake sent, or the one its existing sandbox needs. */
+function stageWakeVerb(
+  stage: StagedSandbox,
+  failure: StagedSandboxFailure | null,
+): SandboxWakeVerb {
+  if (failure?.kind === "failed" && failure.verb) return failure.verb;
+  return stage.target.kind === "existing" ? stage.target.verb : "resume";
+}
+
 function progressTitle(view: ProgressView, name: string): string {
-  const { failure, resuming } = view;
+  const { failure } = view;
   if (failure?.kind === "failed") {
-    if (resuming) return couldntResumeLine(name);
+    if (failure.evidence)
+      return sandboxOperationMessage(name, failure.evidence);
+    if (view.wakeVerb !== null)
+      return view.wakeVerb === "start"
+        ? couldntStartLine(name)
+        : couldntResumeLine(name);
     return (
       sandboxCapacityFailureMessage(failure.code) ?? couldntStartLine(name)
     );
@@ -643,10 +708,11 @@ function progressTitle(view: ProgressView, name: string): string {
   }
   if (view.sandboxStoppable) return SANDBOX_AWAKE;
   if (view.queued) return "Queued";
+  const resumes = view.wakeVerb === "resume";
   if (view.takingLonger) {
-    return resuming ? RESUMING_TAKING_LONGER : STARTING_TAKING_LONGER;
+    return resumes ? RESUMING_TAKING_LONGER : STARTING_TAKING_LONGER;
   }
-  return resuming ? RESUMING_SANDBOX : STARTING_SANDBOX;
+  return resumes ? RESUMING_SANDBOX : STARTING_SANDBOX;
 }
 
 function ProgressHead(props: {
@@ -729,7 +795,7 @@ function ProgressDetail(props: {
         <TakingLongerDetail
           step={stage.step}
           stepAt={stage.stepAt}
-          resuming={resuming}
+          wakeVerb={props.view.wakeVerb}
           configuration={configuration}
         />
       ) : null}
@@ -752,7 +818,7 @@ function ProgressDetail(props: {
       <SetupSteps
         step={stage.step}
         failure={failure}
-        resuming={resuming}
+        wakeVerb={props.view.wakeVerb}
         configuration={configuration}
         onOpenTerminal={failure === null ? props.actions.onOpenTerminal : null}
       />
@@ -979,14 +1045,15 @@ function FailedButtons(props: {
 
 function stepLabel(
   step: StagedSandboxStep,
-  resuming: boolean,
+  wakeVerb: SandboxWakeVerb | null,
   configuration: string,
 ): string {
   switch (step) {
     case "creating":
       return STEP_CREATING;
     case "booting":
-      return resuming ? STEP_RESUMING : STEP_BOOTING;
+      if (wakeVerb === null) return STEP_BOOTING;
+      return wakeVerb === "start" ? STEP_STARTING : STEP_RESUMING;
     case "applying":
       return stepApplyingSettings(configuration);
     case "delivering":
@@ -997,14 +1064,14 @@ function stepLabel(
 function TakingLongerDetail(props: {
   readonly step: StagedSandboxStep;
   readonly stepAt: number;
-  readonly resuming: boolean;
+  readonly wakeVerb: SandboxWakeVerb | null;
   readonly configuration: string;
 }): ReactNode {
   const age = useElapsedSeconds(props.stepAt, 0, null);
   return (
     <p className="m-0">
       {takingLongerDetail(
-        stepLabel(props.step, props.resuming, props.configuration),
+        stepLabel(props.step, props.wakeVerb, props.configuration),
         formatStopwatch(age),
         stepAfterWake(props.step),
       )}
@@ -1027,14 +1094,15 @@ const STEP_ORDER: readonly StagedSandboxStep[] = [
 function SetupSteps(props: {
   readonly step: StagedSandboxStep;
   readonly failure: StagedSandboxFailure | null;
-  readonly resuming: boolean;
+  readonly wakeVerb: SandboxWakeVerb | null;
   readonly configuration: string;
   readonly onOpenTerminal: (() => void) | null;
 }): ReactNode {
   // A wake has no create step.
-  const steps = props.resuming
-    ? STEP_ORDER.filter((step) => step !== "creating")
-    : STEP_ORDER;
+  const steps =
+    props.wakeVerb !== null
+      ? STEP_ORDER.filter((step) => step !== "creating")
+      : STEP_ORDER;
   const current = steps.indexOf(props.step);
   const failedStep = failedStepOf(props.failure);
   return (
@@ -1074,7 +1142,7 @@ function SetupSteps(props: {
             {!done && !failed && !active ? (
               <span aria-hidden className="size-3.5 shrink-0" />
             ) : null}
-            {stepLabel(step, props.resuming, props.configuration)}
+            {stepLabel(step, props.wakeVerb, props.configuration)}
             {step === "booting" && props.onOpenTerminal !== null ? (
               <LineButton
                 label={OPEN_TERMINAL}

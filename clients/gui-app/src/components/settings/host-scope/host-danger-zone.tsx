@@ -1,3 +1,4 @@
+import { unprovedVerb } from "@/lib/sandboxes/sandbox-row-lines";
 import { useId, useState, type ReactNode } from "react";
 import type { TraycerRemoved } from "@traycer-clients/shared/platform/runner-host";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -8,7 +9,10 @@ import {
   sandboxCardActions,
   SANDBOX_CARD_ACTION_LABEL,
 } from "@/components/hosts/sandbox-card-model";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  useSandboxOperation,
+  useSandboxDestroyConfirmation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -45,6 +49,20 @@ export function HostDangerZone(props: {
   const removal = hostRemoval(host, hostManagement !== null);
   if (removal === null) return null;
   return (
+    <HostRemovalRow
+      host={host}
+      removal={removal}
+      onRemoved={scope.returnToActive}
+    />
+  );
+}
+
+function DangerZoneGroup({
+  children,
+}: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
     <SettingsGroup
       group={HOST_OVERVIEW.definitions.dangerZone}
       showTitle
@@ -52,11 +70,7 @@ export function HostDangerZone(props: {
       dataTestId="host-danger-zone"
       fill={false}
     >
-      <HostRemovalRow
-        host={host}
-        removal={removal}
-        onRemoved={scope.returnToActive}
-      />
+      {children}
     </SettingsGroup>
   );
 }
@@ -113,7 +127,12 @@ function HostRemovalRow(props: {
   readonly onRemoved: () => void;
 }): ReactNode {
   const { host, removal } = props;
-  if (removal === "uninstall") return <RemoveTraycerRow />;
+  if (removal === "uninstall")
+    return (
+      <DangerZoneGroup>
+        <RemoveTraycerRow />
+      </DangerZoneGroup>
+    );
   if (removal !== "remove") {
     return (
       <DestroySandboxRow
@@ -127,12 +146,14 @@ function HostRemovalRow(props: {
   // into the same instance would leave an already-open confirmation - and the
   // mutation's own `isPending` - pointing at whichever host the page moved to.
   return (
-    <RemoveFromAccountRow
-      key={host.hostId}
-      hostId={host.hostId}
-      hostName={host.name}
-      onRemoved={props.onRemoved}
-    />
+    <DangerZoneGroup>
+      <RemoveFromAccountRow
+        key={host.hostId}
+        hostId={host.hostId}
+        hostName={host.name}
+        onRemoved={props.onRemoved}
+      />
+    </DangerZoneGroup>
   );
 }
 
@@ -140,10 +161,12 @@ function DestroySandboxRow(props: {
   readonly sandbox: SandboxSummary;
   readonly onDestroyed: () => void;
 }): ReactNode {
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const operation = useSandboxOperation(props.sandbox.id);
+  const operation = useSandboxOperation(props.sandbox);
+  const offered = unprovedVerb(operation) !== "destroy";
+  const [confirmOpen, setConfirmOpen] = useSandboxDestroyConfirmation(offered);
+  if (!offered) return null;
   return (
-    <>
+    <DangerZoneGroup>
       <SettingsRow
         row={HOST_OVERVIEW.definitions.destroySandbox}
         control={
@@ -166,7 +189,7 @@ function DestroySandboxRow(props: {
         onOpenChange={setConfirmOpen}
         onDestroyed={props.onDestroyed}
       />
-    </>
+    </DangerZoneGroup>
   );
 }
 

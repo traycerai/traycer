@@ -14,7 +14,14 @@ import {
   formatSandboxDate,
   formatSandboxUtcDay,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
+import {
+  CANNOT_CONFIRM_YET,
+  SANDBOX_LIST_FAILED,
+} from "@/lib/sandboxes/sandbox-strings";
+import { AuthService } from "@/lib/auth/auth-service";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { SandboxFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -39,6 +46,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     }).export();
     expect(exported.sandboxId).toBe("sbx_support_42");
     expect(exported.status["Support reference"]).toBe("sbx_support_42");
@@ -56,6 +64,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
 
     expect(entry.status.find((row) => row.label === "State")?.value).toBe(
@@ -75,6 +84,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
     const rows = entry.status.map((row) => [row.label, row.value]);
     expect(rows).toContainEqual([
@@ -113,6 +123,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
 
     expect(entry.status.find((row) => row.label === "Failed")?.value).toContain(
@@ -130,6 +141,7 @@ describe("sandboxDetailsEntry", () => {
         viewerUserId: null,
         personal: true,
         now: NOW,
+        outcome: null,
       });
 
       const value = entry.status.find((row) => row.label === "Failed")?.value;
@@ -149,6 +161,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
     expect(entry.export().status.Region).toBe("United States (West)");
   });
@@ -163,6 +176,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
 
     expect(entry.status.find((row) => row.label === "Shape")?.value).toBe(
@@ -201,6 +215,7 @@ describe("sandboxDetailsEntry", () => {
         viewerUserId: null,
         personal: true,
         now: NOW,
+        outcome: null,
       }).history.find((event) => event.label === "Awake")?.value;
     expect(history(3)).toMatch(/ · under \$0\.01$/);
     expect(history(20)).toMatch(/ · \$0\.02$/);
@@ -215,6 +230,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
 
     expect(entry.export().status["Out of credits"]).toMatch(
@@ -237,6 +253,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
     const kept = entry.history.find((event) => event.label === "Kept");
     expect(kept?.at).toBeNull();
@@ -263,6 +280,7 @@ describe("sandboxDetailsEntry", () => {
         viewerUserId: null,
         personal: true,
         now: NOW,
+        outcome: null,
       }).export(),
     );
     expect(json).not.toContain("/home/dev");
@@ -280,6 +298,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: "u-me",
       personal: false,
       now: NOW,
+      outcome: null,
     });
     expect(entry.export().status["Started by"]).toBeUndefined();
     expect(
@@ -292,6 +311,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: "u-me",
       personal: true,
       now: NOW,
+      outcome: null,
     });
     expect(mine.export().status["Started by"]).toBe("you");
   });
@@ -309,6 +329,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: "u-me",
       personal: true,
       now: NOW,
+      outcome: null,
     });
     const startedBy = entry.status.find((row) => row.label === "Started by");
     expect(startedBy?.value).toBe("you");
@@ -328,6 +349,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: false,
       now: NOW,
+      outcome: null,
     });
     expect(entry.export().status.Idle).toMatch(/destroys itself/);
     expect(entry.export().status.Resting).toBeUndefined();
@@ -344,6 +366,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
 
     expect(
@@ -378,6 +401,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: false,
       now: NOW,
+      outcome: null,
     });
     const status = entry.export().status;
     expect(status.Idle).toMatch(/suspends after/);
@@ -427,6 +451,7 @@ describe("sandboxDetailsEntry", () => {
       viewerUserId: null,
       personal: false,
       now: NOW,
+      outcome: null,
     });
     const status = entry.export().status;
     // Computed, not written out, for the same locale reason as the case
@@ -470,6 +495,7 @@ describe("sandboxDetailsEntry", () => {
         viewerUserId: null,
         personal: false,
         now: NOW,
+        outcome: null,
       }).export().status;
 
     expect(rowFor(true)["Destroyed on"]).toBe(day);
@@ -506,13 +532,34 @@ async function listedOnce(
   return queryClient;
 }
 
-function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
+/** A signed-out service whose one sandbox read answers `answer`. */
+function readingAuth(answer: SandboxFetchResult) {
+  const auth = new AuthService({
+    runnerHost: new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    }),
+  });
+  const read = vi.spyOn(auth, "getSandbox").mockResolvedValue(answer);
+  return { auth, read };
+}
+
+function loadSandboxDetails(
+  queryClient: QueryClient,
+  sandboxId: string,
+  auth: AuthService | null,
+) {
   const provider = getDetailsProvider("sandbox");
   if (provider === null) throw new Error("expected the sandbox provider");
   return provider(
     { environmentId: "env-personal", kind: "sandbox", key: sandboxId },
     {
-      auth: null,
+      auth,
       environmentCloud: beginEnvironmentCloudOperation(null, () =>
         Promise.resolve(),
       ),
@@ -545,7 +592,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     });
     const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-1");
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", null);
 
     expect(entry.title).toBe("api-refactor");
     const status = entry.status();
@@ -594,7 +641,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-me",
     );
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-1");
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", null);
 
     expect(entry.status().summary).toBe(
       "Awake · Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · United States (West)",
@@ -610,7 +657,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     });
     const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-updating");
+    const entry = await loadSandboxDetails(queryClient, "sbx-updating", null);
 
     expect(entry.status().summary).toMatch(/^Updating ·/u);
   });
@@ -623,7 +670,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     });
     const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-1");
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", null);
 
     expect(entry.status().summary).not.toContain("us-west-3");
     expect(entry.status().summary.endsWith("·")).toBe(false);
@@ -638,6 +685,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
         viewerUserId: null,
         personal: true,
         now: NOW,
+        outcome: null,
       }).export().status["Last report"];
     expect(lastReport(0)).toBe("No report yet");
     expect(lastReport(null)).toBe("No report yet");
@@ -656,6 +704,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
     const status = entry.export().status;
     expect(status["Started by"]).toBe("the first shell");
@@ -674,20 +723,64 @@ describe("the Settings Details drawer's sandbox provider", () => {
       viewerUserId: null,
       personal: true,
       now: NOW,
+      outcome: null,
     });
     expect(Object.keys(entry.export().status)).not.toContain("Region");
   });
 
-  it("refuses a sandbox the control plane no longer lists, though a stale answer held it", async () => {
-    const summary = sandboxSummaryFixture({ id: "sbx-1" });
-    const queryClient = await listedOnce(
-      [{ sandboxes: [summary] }, { sandboxes: [] }],
-      "u-me",
+  it.each([
+    { read: "a 404", answer: refusal(404, "not_found") },
+    {
+      read: "a destroyed row",
+      answer: {
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ id: "sbx-1", state: "destroyed" }),
+      },
+    },
+  ] as const)(
+    "says a sandbox no list holds was destroyed only when its own read answers $read",
+    async ({ answer }) => {
+      const summary = sandboxSummaryFixture({ id: "sbx-1" });
+      const queryClient = await listedOnce(
+        [{ sandboxes: [summary] }, { sandboxes: [] }],
+        "u-me",
+      );
+      const { auth, read } = readingAuth(answer);
+
+      await expect(
+        loadSandboxDetails(queryClient, "sbx-1", auth),
+      ).rejects.toThrow("no longer listed");
+      expect(read).toHaveBeenCalledWith("sbx-1");
+    },
+  );
+
+  it("shows a sandbox no list holds as its own read answers it", async () => {
+    const queryClient = await listedOnce([{ sandboxes: [] }], "u-me");
+    const live = sandboxSummaryFixture({
+      id: "sbx-1",
+      displayName: "build-box",
+      state: "suspended",
+    });
+
+    const entry = await loadSandboxDetails(
+      queryClient,
+      "sbx-1",
+      readingAuth({ kind: "ok", sandbox: live }).auth,
     );
 
-    await expect(loadSandboxDetails(queryClient, "sbx-1")).rejects.toThrow(
-      "no longer listed",
-    );
+    expect(entry.title).toBe("build-box");
+  });
+
+  it("cannot confirm a sandbox no list holds when its own read fails", async () => {
+    const queryClient = await listedOnce([{ sandboxes: [] }], "u-me");
+
+    await expect(
+      loadSandboxDetails(
+        queryClient,
+        "sbx-1",
+        readingAuth({ kind: "network-error", detail: "offline" }).auth,
+      ),
+    ).rejects.toThrow(CANNOT_CONFIRM_YET);
   });
 
   it("says the list could not be read rather than showing the row an earlier read held", async () => {
@@ -697,9 +790,9 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-me",
     );
 
-    await expect(loadSandboxDetails(queryClient, "sbx-1")).rejects.toThrow(
-      SANDBOX_LIST_FAILED,
-    );
+    await expect(
+      loadSandboxDetails(queryClient, "sbx-1", null),
+    ).rejects.toThrow(SANDBOX_LIST_FAILED);
   });
 
   it("never reads another account's list", async () => {
@@ -709,9 +802,9 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-earlier",
     );
 
-    await expect(loadSandboxDetails(queryClient, "sbx-1")).rejects.toThrow(
-      SANDBOX_LIST_FAILED,
-    );
+    await expect(
+      loadSandboxDetails(queryClient, "sbx-1", null),
+    ).rejects.toThrow(SANDBOX_LIST_FAILED);
   });
 });
 
@@ -731,6 +824,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       cause: "verb",
       outcomeCause: "verb",
       outcomeDetail: null,
+      evidence: null,
       actor: ME,
       gesture: null,
       untilAt: at(9, 55),
@@ -770,6 +864,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       viewerUserId: ME.userId,
       personal: true,
       now: at(12, 0),
+      outcome: null,
     }).history.map((event) => ({ label: event.label, value: event.value }));
   }
 
@@ -966,6 +1061,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       viewerUserId: ME.userId,
       personal: true,
       now: at(12, 0),
+      outcome: null,
     });
 
     expect(entry.history.map((event) => event.label)).toEqual([

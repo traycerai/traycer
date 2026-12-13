@@ -62,6 +62,7 @@ import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import { useChatSandboxEvidence } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
@@ -113,11 +114,16 @@ function listed(state: "awake" | "stopped"): SandboxListFetchResult {
 /** Real registry/list queries, host options, picker chip, and chat footer. */
 function ChatHostStatus(): ReactNode {
   const live = useLiveChatSandboxState("epic", "chat", HOST, true);
-  const view = resolveChatSandbox(live.state, {
-    reachable: live.reachable,
-    ownedByViewer: true,
-    environmentOwned: false,
-  });
+  const evidence = useChatSandboxEvidence(live.state);
+  const view = resolveChatSandbox(
+    live.state,
+    {
+      reachable: live.reachable,
+      ownedByViewer: true,
+      environmentOwned: false,
+    },
+    evidence,
+  );
   const options = useHostOptions();
   return (
     <>
