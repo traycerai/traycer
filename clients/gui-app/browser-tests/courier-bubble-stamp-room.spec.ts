@@ -49,7 +49,7 @@ interface Size {
 }
 
 const FONT_FILE = /figtree[^/]*\.woff2/iu;
-const REVIEW_TEXT = "Can you review this change?";
+const WRAPPED_TEXT = "Please check the new layout before I send it.";
 
 const VIEWPORTS = [
   {
@@ -110,8 +110,8 @@ function installRoomRecorder(measure: (node: Element) => InlineRoom): void {
     const bubbles = document.querySelectorAll(
       "[data-user-message-display] .rounded-4xl",
     );
-    const last = bubbles[bubbles.length - 1];
-    if (last !== undefined && frames.length < 3000) {
+    if (bubbles.length > 0 && frames.length < 3000) {
+      const last = bubbles[bubbles.length - 1];
       frames.push({ ...measure(last), fonts: document.fonts.status });
     }
     requestAnimationFrame(look);
@@ -136,6 +136,8 @@ async function holdFont(page: Page): Promise<{
   });
   let requests = 0;
   await page.route(FONT_FILE, async (route) => {
+    // Vite's .woff2?import&inline script must load before the fixture can mount.
+    if (route.request().resourceType() !== "font") return route.continue();
     requests += 1;
     await released;
     await route.continue();
@@ -216,9 +218,10 @@ function measureOwnLine(node: Element): OwnLine {
     insideBubble:
       label.left >= bubble.left && label.right <= bubble.right - border + 0.5,
     inline:
-      node.querySelector("[data-courier-stamp-frame][data-courier-stamp-inline]") !==
-      null,
-    label: time.textContent ?? "",
+      node.querySelector(
+        "[data-courier-stamp-frame][data-courier-stamp-inline]",
+      ) !== null,
+    label: time.textContent,
   };
 }
 
@@ -231,7 +234,7 @@ for (const { name, use } of VIEWPORTS) {
     }, testInfo) => {
       await recordRoom(page);
       const font = await holdFont(page);
-      await openHeld(page, "");
+      await openHeld(page, "?text=Please%20check");
       await expect.poll(() => font.requests()).toBeGreaterThan(0);
       await drawFrames(page, 10);
       const held = await personBubble(page).evaluate(measureInlineRoom);
@@ -335,10 +338,7 @@ test.describe("phone 390, a message that wraps near its column", () => {
 
   test("keeps its box across the font swap", async ({ page }, testInfo) => {
     const font = await holdFont(page);
-    await openHeld(
-      page,
-      `?text=${encodeURIComponent(REVIEW_TEXT)}`,
-    );
+    await openHeld(page, `?text=${encodeURIComponent(WRAPPED_TEXT)}`);
     await expect.poll(() => font.requests()).toBeGreaterThan(0);
     await drawFrames(page, 10);
     const bubble = personBubble(page);
@@ -353,6 +353,8 @@ test.describe("phone 390, a message that wraps near its column", () => {
       type: "box before and after the face arrives",
       description: JSON.stringify({ held, drawn, heldRoom, drawnRoom }),
     });
+    expect(heldRoom.lines).toBe(2);
+    expect(drawnRoom.lines).toBe(2);
     // The face really changed the text.
     expect(Math.abs(drawnRoom.text - heldRoom.text)).toBeGreaterThan(0.5);
     expect(drawn.width).toBeCloseTo(held.width, 1);

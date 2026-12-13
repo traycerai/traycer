@@ -179,8 +179,9 @@ for (const { name, shot, use } of VIEWPORTS) {
         "a message to a bot with a long name",
       );
       await queueOnHost(page, id);
-      await expect(liveRegionOf(page, "a message to a bot with a long name"))
-        .toContainText("Sent · waiting for Quarterly");
+      await expect(
+        liveRegionOf(page, "a message to a bot with a long name"),
+      ).toContainText("Sent · waiting for Quarterly");
       await expect(statusText(page)).toHaveCount(0);
       await nextFrames(page, 3);
       await page.screenshot({
@@ -277,7 +278,9 @@ for (const { name, shot, use } of VIEWPORTS) {
           await page.goto(
             `${fixture("chat-send-follow")}?courier&bot=${encodeURIComponent(bot)}`,
           );
-          await page.waitForFunction(() => window.__followDriver?.ready === true);
+          await page.waitForFunction(
+            () => window.__followDriver?.ready === true,
+          );
           await page.evaluate(() => {
             document.documentElement.classList.add("dark");
             window.__followDriver?.open("running");
@@ -288,33 +291,50 @@ for (const { name, shot, use } of VIEWPORTS) {
             const frames: SentBubbleFrame[] = [];
             window.__sentBubbleFrames = frames;
             window.__stopSentBubbleFrames = false;
+            const record = (bubble: HTMLElement | null): void => {
+              if (bubble === null) {
+                frames.push({
+                  present: false,
+                  width: 0,
+                  height: 0,
+                  time: 0,
+                  bar: 0,
+                  clock: "",
+                  room: "",
+                  fonts: document.fonts.status,
+                  faded: false,
+                });
+                return;
+              }
+              const box = bubble.getBoundingClientRect();
+              frames.push({
+                present: true,
+                width: box.width,
+                height: box.height,
+                time: bubble.querySelectorAll("time").length,
+                bar: bubble.querySelectorAll(
+                  '[data-testid="courier-sending-bar"]',
+                ).length,
+                clock: bubble.querySelector("time")?.textContent ?? "",
+                room:
+                  bubble
+                    .querySelector<HTMLElement>("[data-courier-stamp-frame]")
+                    ?.style.getPropertyValue("--courier-stamp") ?? "",
+                fonts: document.fonts.status,
+                faded:
+                  bubble.querySelector(
+                    "[data-courier-stamp-body].opacity-55",
+                  ) !== null,
+              });
+            };
             const look = (): void => {
               const sentId = window.__followDriver?.lastMessageId() ?? null;
               if (sentId !== null) {
-                const bubble = document.querySelector<HTMLElement>(
-                  `[data-message-id="${sentId}"] [data-user-message-display] .rounded-4xl`,
+                record(
+                  document.querySelector<HTMLElement>(
+                    `[data-message-id="${sentId}"] [data-user-message-display] .rounded-4xl`,
+                  ),
                 );
-                const box = bubble?.getBoundingClientRect();
-                frames.push({
-                  present: bubble !== null,
-                  width: box?.width ?? 0,
-                  height: box?.height ?? 0,
-                  time: bubble?.querySelectorAll("time").length ?? 0,
-                  bar:
-                    bubble?.querySelectorAll(
-                      '[data-testid="courier-sending-bar"]',
-                    ).length ?? 0,
-                  clock: bubble?.querySelector("time")?.textContent ?? "",
-                  room:
-                    bubble
-                      ?.querySelector<HTMLElement>("[data-courier-stamp-frame]")
-                      ?.style.getPropertyValue("--courier-stamp") ?? "",
-                  fonts: document.fonts.status,
-                  faded:
-                    (bubble?.querySelector(
-                      "[data-courier-stamp-body].opacity-55",
-                    ) ?? null) !== null,
-                });
               }
               if (window.__stopSentBubbleFrames !== true) {
                 requestAnimationFrame(look);
@@ -329,8 +349,9 @@ for (const { name, shot, use } of VIEWPORTS) {
             () => window.__followDriver?.lastMessageId() !== null,
           );
           const id =
-            (await page.evaluate(() => window.__followDriver?.lastMessageId())) ??
-            "";
+            (await page.evaluate(() =>
+              window.__followDriver?.lastMessageId(),
+            )) ?? "";
           let frameNumber = 0;
           const seq = async (): Promise<void> => {
             frameNumber += 1;
@@ -349,7 +370,9 @@ for (const { name, shot, use } of VIEWPORTS) {
           await nextFrames(page, 20);
           await seq();
           await queueOnHost(page, id);
-          await expect(liveRegionOf(page, text)).toContainText("Sent · waiting");
+          await expect(liveRegionOf(page, text)).toContainText(
+            "Sent · waiting",
+          );
           await seq();
           await nextFrames(page, 10);
           await seq();
@@ -384,9 +407,10 @@ for (const { name, shot, use } of VIEWPORTS) {
           // Where a frame's box differs from the one before it, with what the
           // bubble held then.
           const changes = frames.flatMap((frame, index) => {
+            if (index === 0) return [];
             const before = frames[index - 1];
-            return before === undefined ||
-              (before.width === frame.width && before.height === frame.height)
+            return before.width === frame.width &&
+              before.height === frame.height
               ? []
               : [{ index, before, after: frame }];
           });
