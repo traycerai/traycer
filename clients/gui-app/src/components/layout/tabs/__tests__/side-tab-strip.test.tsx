@@ -1535,8 +1535,10 @@ describe("<SideTabStrip />", () => {
         );
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
-        // The name is the row's second child, after the glyph.
-        const name = screen.getByTestId("strip-agent-c-run").children[1];
+        const name = screen
+          .getByTestId("strip-agent-c-run")
+          .querySelector(".header-tab-title-text");
+        if (name === null) throw new Error("expected agent row title text");
         expect(name.textContent).toBe("Alpha");
         expect(name.className).not.toContain("text-muted-foreground");
       });
@@ -3317,11 +3319,18 @@ describe("<SideTabStrip />", () => {
       expect(within(four).getByTestId("side-tab-accent")).toBeDefined();
     });
 
-    /** What a nested agent row says after its glyph and name. */
+    /** What a nested agent row says after its name. */
     function trailingOf(agentId: string): ReadonlyArray<string | null> {
-      return Array.from(screen.getByTestId(`strip-agent-${agentId}`).children)
-        .slice(2)
-        .map((node) => node.textContent);
+      const children = Array.from(
+        screen.getByTestId(`strip-agent-${agentId}`).children,
+      );
+      const nameIndex = children.findIndex((node) =>
+        node.classList.contains("header-tab-title-text"),
+      );
+      if (nameIndex === -1) {
+        throw new Error(`expected title text in strip-agent-${agentId}`);
+      }
+      return children.slice(nameIndex + 1).map((node) => node.textContent);
     }
 
     describe("the collapsed rail", () => {

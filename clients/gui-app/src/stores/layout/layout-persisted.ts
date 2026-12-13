@@ -78,7 +78,7 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  * - 10: this shape; upgrades v7–v9 records whose persisted `usageProviders`
  *   matches the former schema-order default to `USAGE_PROVIDER_IDS` while
  *   preserving genuine custom provider orders.
- * - 11: current shape, whose rail has Bots, Threads and Skills. A record from
+ * - 11: current shape, whose rail has Bots and Threads. A record from
  *   any earlier version whose rail is still one an earlier build shipped
  *   (`FORMER_SHIPPED_STORED_RAILS`) moves to today's shipped rail; a rail the person
  *   arranged keeps every position, stack and divider, and gains the new panels
@@ -256,7 +256,7 @@ const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
  * settings and sidebar records alongside. 7 is this store's own record from
  * before `sidebarStartCollapsed`, and 8 adds that field. Both use the earlier
  * defaults when translating their records. 9 and 10 are this shape before the
- * rail gained Bots, Threads and Skills. Anything else - a pre-release 2 to
+ * rail gained Bots and Threads. Anything else - a pre-release 2 to
  * 6, or a newer build's record after a downgrade - resets to the defaults
  * rather than guessing at a shape this build never defined.
  */
@@ -309,7 +309,7 @@ export function migrateLayoutPersistedState(
 }
 
 /**
- * What the rail Bots, Threads and Skills joined becomes for an install: one
+ * What the rail Bots and Threads joined becomes for an install: one
  * whose rail is still one an earlier build shipped gets today's shipped rail
  * (Bots with Artifacts, Terminals with Browsers and Simulators), since nobody
  * chose the old one; a rail the person arranged is theirs, and keeps every

@@ -1,3 +1,4 @@
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import {
@@ -28,6 +29,10 @@ vi.mock("@/lib/commands/sources/epics.source", () => ({
 const TASK_ID = "task-bots-source";
 const OTHER_TASK_ID = "task-bots-source-other";
 const VIEWER = "viewer-user";
+const SAVED_LOOK: ChatAppearance = {
+  mark: { kind: "mascot", shape: "cat" },
+  color: "#e5484d",
+};
 
 function noopRouter(): KeybindingRouter {
   return {
@@ -128,6 +133,39 @@ describe("botsSource", () => {
       [`bot:${TASK_ID}:chat-bot-docs`, "Docs writer", "bots"],
       [`bot:${TASK_ID}:chat-bot-release`, "Release helper", "bots"],
     ]);
+  });
+
+  it("carries each bot's saved appearance or null in botMark", () => {
+    warmEpic(TASK_ID, [
+      chatProjection("chat-bot-docs", {
+        title: "Docs writer",
+        chatKind: "bot",
+        hostId: TEST_HOST_ID,
+        appearance: SAVED_LOOK,
+      }),
+      bot("chat-bot-release", "Release helper", null, null),
+    ]);
+
+    const items = itemsOf(ctxFor(TASK_ID, null));
+
+    expect(items.map((item) => item.botMark)).toEqual([
+      { chatId: "chat-bot-docs", appearance: SAVED_LOOK },
+      { chatId: "chat-bot-release", appearance: null },
+    ]);
+  });
+
+  it("carries botMark with null appearance for a legacy record with no host", () => {
+    warmEpic(TASK_ID, [
+      chatProjection("chat-bot-legacy", {
+        title: "Legacy helper",
+        chatKind: "bot",
+        hostId: null,
+      }),
+    ]);
+
+    expect(
+      rowFor(itemsOf(ctxFor(TASK_ID, null)), "chat-bot-legacy").botMark,
+    ).toEqual({ chatId: "chat-bot-legacy", appearance: null });
   });
 
   it("lists nothing when no task is open", () => {

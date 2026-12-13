@@ -947,36 +947,54 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(screen.getByTestId("task-panel-more-menu-stub")).not.toBeNull();
   });
 
-  it("draws the task menu in the header row, between the title and the Close button", () => {
+  it("draws the name row first, over the rail and the panel, with the menu at its right end", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
 
+    const header = screen.getByTestId("epic-sidebar-task-header");
     const menu = screen.getByTestId("task-panel-more-menu-stub");
-    const close = screen.getByTestId("epic-sidebar-close");
-    const title = screen.getByTestId("epic-sidebar-task-header");
+    const rail = screen.getByTestId("epic-rail-live-stub");
+    const host = screen.getByTestId("epic-sidebar-host-stub");
     const follows = (later: HTMLElement, earlier: HTMLElement): boolean =>
       (earlier.compareDocumentPosition(later) &
         Node.DOCUMENT_POSITION_FOLLOWING) !==
       0;
-    expect(follows(menu, title)).toBe(true);
-    expect(follows(close, menu)).toBe(true);
+    expect(follows(rail, header)).toBe(true);
+    expect(follows(host, rail)).toBe(true);
+    // The menu is the last thing in the name row.
+    const row = menu.parentElement;
+    expect(row?.contains(header)).toBe(true);
+    expect(row?.lastElementChild).toBe(menu);
+    expect(row?.contains(rail)).toBe(false);
   });
 
-  it("collapses the column from the Close button", () => {
+  it("draws the name row over the rail before the session is open too", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
-    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    renderColumn();
 
-    fireEvent.click(screen.getByTestId("epic-sidebar-close"));
+    const header = screen.getByTestId("epic-sidebar-task-header");
+    const rail = screen.getByTestId("epic-rail-static-stub");
+    expect(
+      header.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
 
-    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
-    expect(screen.getByTestId("epic-sidebar-column").dataset.collapsed).toBe(
-      "true",
-    );
+  it("draws no Close panel button, with the session open or not", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    const view = renderColumn();
     expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
+
+    view.unmount();
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
   });
 
   it("shows no header while the panel is collapsed, and moves the task menu above the vertical rail", () => {

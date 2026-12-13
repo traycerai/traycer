@@ -234,6 +234,7 @@ import {
   holdHandoffOwner,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
+  stagedSandboxProvedGone,
   stagedSandboxRested,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -733,12 +734,13 @@ function pendingStageObservation(
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) return null;
   const retry = stage.retryRequest;
+  const action = retry?.action ?? "send-again";
   const requestedRetry =
     retry !== undefined &&
     retry.userId === send.userId &&
     retry.clientRequestId === stage.clientRequestId &&
-    retry.id !== stage.retryHandledId;
-  const action = retry?.action ?? "send-again";
+    retry.id !== stage.retryHandledId &&
+    !retryAimsAtGoneSandbox(action, stage);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const decision = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -3100,6 +3102,20 @@ function PendingMessageReturnItem(props: {
   );
 }
 
+/**
+ * A Retry aimed at a sandbox proved gone could only repeat the not-found: the
+ * line offers none, and a request published before the proof runs nothing.
+ */
+function retryAimsAtGoneSandbox(
+  action: PendingStageRetryAction,
+  stage: StagedSandbox,
+): boolean {
+  return (
+    (action === "retry-stage" || action === "retry-creation") &&
+    stagedSandboxProvedGone(stage.failure)
+  );
+}
+
 /** Manual stage retries preserve the captured failure until the runner has read it. */
 function executePendingStageRetry(
   send: PendingSandboxSend,
@@ -3126,7 +3142,12 @@ function usePendingStagedSendRetry(
       const surfaceKey = pendingSendSurfaceKey(send.id);
       const current = readStagedSandbox(surfaceKey);
       const { sends } = usePendingSandboxSendStore.getState();
-      if (current === null || !Object.hasOwn(sends, send.id)) return;
+      if (
+        current === null ||
+        !Object.hasOwn(sends, send.id) ||
+        retryAimsAtGoneSandbox(action, current)
+      )
+        return;
       const publish =
         action === "send-again" || !ownsPendingSandboxSend(send.id);
       const plan = transitionPendingSend(

@@ -1,10 +1,15 @@
 import { Profiler, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
   OpenTaskChatMark,
+  TaskChatMark,
   TaskChatTabIcon,
 } from "@/components/task-bots/task-chat-mark-icon";
+import * as taskChatMarkModule from "@/components/task-bots/task-chat-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
   chatProjection,
@@ -530,5 +535,240 @@ describe("TaskChatMark bot slot sizes", () => {
     expect(svg?.hasAttribute("shape-rendering")).toBe(false);
     expect(avatar.className).toContain("data-[size=xs]:size-3");
     expect(avatar.className).not.toContain("data-[size=xs]:size-3.5");
+  });
+});
+
+describe("Shared open-task store observation", () => {
+  const FOREIGN_ID = "epic-shared-store-foreign";
+  const COUNT = 100;
+  const NEW_LOOK: ChatAppearance = {
+    mark: { kind: "mascot", shape: "cat" },
+    color: "#e5484d",
+  };
+
+  function hundredBots(): ReadonlyArray<ChatProjection> {
+    return Array.from({ length: COUNT }, (_, index) =>
+      chat(`bot-${index}`, { chatKind: "bot" }),
+    );
+  }
+
+  function requireHandle(epicId: string): OpenEpicStoreHandle {
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (handle === null) throw new Error(`${epicId} is not warm`);
+    return handle;
+  }
+
+  function watchStore(handle: OpenEpicStoreHandle): {
+    listeners: () => number;
+  } {
+    const originalSubscribe = handle.store.subscribe.bind(handle.store);
+    let listeners = 0;
+    vi.spyOn(handle.store, "subscribe").mockImplementation((listener) => {
+      listeners += 1;
+      const stop = originalSubscribe(listener);
+      return () => {
+        listeners -= 1;
+        stop();
+      };
+    });
+    return { listeners: () => listeners };
+  }
+
+  function watchRegistryListeners(): { listeners: () => number } {
+    const registry = getOpenEpicRegistry();
+    const originalSubscribe = registry.subscribe.bind(registry);
+    let listeners = 0;
+    vi.spyOn(registry, "subscribe").mockImplementation((listener) => {
+      listeners += 1;
+      const stop = originalSubscribe(listener);
+      return () => {
+        listeners -= 1;
+        stop();
+      };
+    });
+    return { listeners: () => listeners };
+  }
+
+  function normalizeSvg(svg: Element | null): string | undefined {
+    return svg?.outerHTML.replace(/_r_[a-z0-9]+_/g, "id");
+  }
+
+  it("shares one store listener and one registry listener across 100 foreign OpenTaskChatMark rows", () => {
+    warmEpic(EPIC_ID, []);
+    warmEpic(FOREIGN_ID, hundredBots());
+    const surroundingHandle = requireHandle(EPIC_ID);
+    const foreignHandle = requireHandle(FOREIGN_ID);
+    const storeWatch = watchStore(foreignHandle);
+    const registryWatch = watchRegistryListeners();
+    const kindSpy = vi.spyOn(taskChatMarkModule, "taskChatMarkKind");
+
+    let allCommits = 0;
+    let siblingCommits = 0;
+    const rows = Array.from({ length: COUNT }, (_, index) => {
+      const chatId = `bot-${index}`;
+      const mark = (
+        <OpenTaskChatMark
+          key={chatId}
+          epicId={FOREIGN_ID}
+          chat={live(chatId)}
+          className="size-3.5"
+          fallback={<span data-testid="existing-icon" />}
+        />
+      );
+      if (index === 1) {
+        return (
+          <Profiler
+            key={chatId}
+            id="sibling-bot-1"
+            onRender={() => {
+              siblingCommits += 1;
+            }}
+          >
+            {mark}
+          </Profiler>
+        );
+      }
+      return mark;
+    });
+
+    const { unmount } = render(
+      <EpicSessionContext.Provider value={surroundingHandle}>
+        <Profiler
+          id="foreign-open-marks"
+          onRender={() => {
+            allCommits += 1;
+          }}
+        >
+          {rows}
+        </Profiler>
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(storeWatch.listeners()).toBe(1);
+    expect(registryWatch.listeners()).toBe(1);
+
+    kindSpy.mockClear();
+    const commitsBeforeUnrelated = allCommits;
+    act(() => {
+      foreignHandle.store.setState((s) => ({ tree: { ...s.tree } }));
+    });
+    expect(kindSpy).toHaveBeenCalledTimes(0);
+    expect(allCommits).toBe(commitsBeforeUnrelated);
+
+    const siblingCommitsBefore = siblingCommits;
+    const updatedBot0 = chat("bot-0", {
+      chatKind: "bot",
+      appearance: NEW_LOOK,
+    });
+    act(() => {
+      foreignHandle.store.setState((s) => ({
+        chats: {
+          allIds: s.chats.allIds,
+          byId: { ...s.chats.byId, "bot-0": updatedBot0 },
+        },
+      }));
+    });
+
+    const bot0Svg = screen
+      .getByTestId("bot-mascot-bot-0")
+      .querySelector('svg[data-slot="bot-mascot"]');
+    expect(bot0Svg).not.toBeNull();
+    const ref = render(<BotMascot chatId="bot-0" appearance={NEW_LOOK} />);
+    const expectedSvg = ref.container.querySelector(
+      'svg[data-slot="bot-mascot"]',
+    );
+    const expectedHtml = normalizeSvg(expectedSvg);
+    ref.unmount();
+    expect(normalizeSvg(bot0Svg)).toBe(expectedHtml);
+    expect(siblingCommits).toBe(siblingCommitsBefore);
+
+    unmount();
+    expect(storeWatch.listeners()).toBe(0);
+    expect(registryWatch.listeners()).toBe(0);
+  });
+
+  it("shares one store listener and zero registry listeners across 100 local TaskChatMark rows", () => {
+    warmEpic(EPIC_ID, hundredBots());
+    const localHandle = requireHandle(EPIC_ID);
+    const storeWatch = watchStore(localHandle);
+    const registryWatch = watchRegistryListeners();
+    const kindSpy = vi.spyOn(taskChatMarkModule, "taskChatMarkKind");
+
+    let commits = 0;
+    const rows = Array.from({ length: COUNT }, (_, index) => {
+      const chatId = `bot-${index}`;
+      return (
+        <TaskChatMark
+          key={chatId}
+          chat={live(chatId)}
+          className="size-3.5"
+          fallback={<span data-testid="existing-icon" />}
+        />
+      );
+    });
+
+    const { unmount } = render(
+      <EpicSessionContext.Provider value={localHandle}>
+        <Profiler
+          id="local-task-marks"
+          onRender={() => {
+            commits += 1;
+          }}
+        >
+          {rows}
+        </Profiler>
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(registryWatch.listeners()).toBe(0);
+    expect(storeWatch.listeners()).toBe(1);
+
+    kindSpy.mockClear();
+    const commitsBeforeUnrelated = commits;
+    act(() => {
+      localHandle.store.setState((s) => ({ tree: { ...s.tree } }));
+    });
+    expect(kindSpy).toHaveBeenCalledTimes(0);
+    expect(commits).toBe(commitsBeforeUnrelated);
+
+    unmount();
+    expect(storeWatch.listeners()).toBe(0);
+  });
+
+  it("shares one store listener across 100 foreign NotificationChatMark rows", () => {
+    warmEpic(EPIC_ID, []);
+    warmEpic(FOREIGN_ID, hundredBots());
+    const surroundingHandle = requireHandle(EPIC_ID);
+    const foreignHandle = requireHandle(FOREIGN_ID);
+    const storeWatch = watchStore(foreignHandle);
+
+    const rows = Array.from({ length: COUNT }, (_, index) => {
+      const chatId = `bot-${index}`;
+      return (
+        <NotificationChatMark
+          key={chatId}
+          chat={{
+            epicId: FOREIGN_ID,
+            chatId,
+            hostId: null,
+            sender: null,
+          }}
+          className="size-3.5"
+          badge={null}
+          fallback={<span />}
+        />
+      );
+    });
+
+    const { unmount } = render(
+      <EpicSessionContext.Provider value={surroundingHandle}>
+        {rows}
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(storeWatch.listeners()).toBe(1);
+
+    unmount();
+    expect(storeWatch.listeners()).toBe(0);
   });
 });

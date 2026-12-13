@@ -177,6 +177,25 @@ export function SampleWorkspaceSidebar(): ReactNode {
       style={{ width: widthPx }}
     >
       <SidebarProvider defaultOpen className="h-full min-h-0 w-full flex-col">
+        <PanelTaskHeaderBody
+          teamChip={null}
+          testId={null}
+          chip={
+            <MonogramChip
+              tile={sideTabTileOf({
+                appearance: null,
+                title: SAMPLE_TASK_TITLE,
+                titleGenerating: false,
+                fallback: null,
+              })}
+              tint={tabAutoTint(SAMPLE_EPIC_ID)}
+              tinted
+            />
+          }
+          title={SAMPLE_TASK_TITLE}
+          titleEditor={null}
+          titleAction={null}
+        />
         <ContextMenu>
           <ContextMenuTrigger
             asChild
@@ -233,25 +252,6 @@ export function SampleWorkspaceSidebar(): ReactNode {
             contextPanelId={contextPanelId}
           />
         </ContextMenu>
-        <PanelTaskHeaderBody
-          teamChip={null}
-          testId={null}
-          chip={
-            <MonogramChip
-              tile={sideTabTileOf({
-                appearance: null,
-                title: SAMPLE_TASK_TITLE,
-                titleGenerating: false,
-                fallback: null,
-              })}
-              tint={tabAutoTint(SAMPLE_EPIC_ID)}
-              tinted
-            />
-          }
-          title={SAMPLE_TASK_TITLE}
-          titleEditor={null}
-          titleAction={null}
-        />
         <div className="min-h-0 flex-1">
           {displayedPanels.length === 0 ? null : (
             <Sidebar
@@ -343,7 +343,6 @@ function samplePanelDefinition(panelId: RailPanelId): LeftPanelDefinition {
 const SAMPLE_PANEL_BODIES: Readonly<Record<RailPanelId, () => ReactNode>> = {
   bots: SampleAgentsBody,
   threads: sampleEmptyBody("threads"),
-  skills: sampleEmptyBody("skills"),
   artifacts: SampleArtifactsBody,
   terminals: sampleEmptyBody("terminals"),
   browsers: sampleEmptyBody("browsers"),

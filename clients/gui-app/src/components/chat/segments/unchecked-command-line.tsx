@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
+import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import {
   RequestCommand,
   RequestShell,
@@ -15,9 +16,7 @@ import {
 export function UncheckedCommandLine(props: {
   readonly message: string | null;
 }): ReactNode {
-  const message = props.message ?? "";
-  const colon = message.indexOf(": ");
-  const command = colon === -1 ? message : message.slice(colon + 2);
+  const command = uncheckedCommandOf(props.message);
   return (
     <RequestShell
       label="Command that ran unchecked"

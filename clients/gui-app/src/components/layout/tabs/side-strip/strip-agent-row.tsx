@@ -75,6 +75,8 @@ export function StripAgentRow(props: {
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
+  /** The chat's mascot or mark beside the status glyph, when known. */
+  readonly leadMark?: ReactNode;
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
@@ -98,6 +100,7 @@ export function StripAgentRow(props: {
       )}
     >
       <NestedChatStatusGlyph kind={agent.kind} />
+      {props.leadMark ?? null}
       {/* Fades at the edge, as the task's title above does. */}
       <span className="header-tab-title-text min-w-0 flex-1">{name}</span>
       <Trailing agent={agent} />

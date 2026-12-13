@@ -1724,6 +1724,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // applies an upsert as a whole-document LWW, so an older body arriving last
   // would win.
   "drafts.upsert": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.mutateWhole": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
@@ -2733,13 +2738,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "config.browser.get": { ...LATEST_SCHEDULING, poll: null },
-  // The Settings write observer owns its bounded, single-flight refresh loop.
-  "config.agentMemories.get": { ...LATEST_SCHEDULING, poll: null },
-  "config.agentMemories.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "config.browser.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

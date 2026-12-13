@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 export interface SettingsSegmentedOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
+  readonly disabled?: boolean;
 }
 
 interface SettingsSegmentedControlProps<Value extends string> {
@@ -51,7 +52,7 @@ export function SettingsSegmentedControl<Value extends string>(
             key={option.value}
             type="button"
             aria-pressed={active}
-            disabled={disabled}
+            disabled={disabled || option.disabled}
             onClick={() => {
               if (active) return;
               onChange(option.value);

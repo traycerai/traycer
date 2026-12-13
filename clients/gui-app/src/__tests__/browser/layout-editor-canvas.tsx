@@ -528,8 +528,8 @@ declare global {
   }
 }
 
-// After the shipped Bots, Artifacts, Threads and Skills panels, before Terminals.
-const RAIL_DIVIDER_INDEX = 5;
+// After the shipped Bots, Artifacts and Threads panels, before Terminals.
+const RAIL_DIVIDER_INDEX = 4;
 
 function readVariant(): CanvasVariant {
   const params = new URLSearchParams(window.location.search);

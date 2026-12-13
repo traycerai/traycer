@@ -12,9 +12,9 @@ afterEach(() => {
 
 describe("openEnvironmentPage", () => {
   it.each(["personal", "team-environment"])(
-    "opens Memories for configuration %s",
+    "opens Secrets for configuration %s",
     (configurationId) => {
-      openEnvironmentPage({ configurationId, pageId: "agent-memories" });
+      openEnvironmentPage({ configurationId, pageId: "secrets" });
 
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         configurationId === "personal"
@@ -23,7 +23,7 @@ describe("openEnvironmentPage", () => {
       );
       expect(
         navigation.navigateToSettingsSection,
-      ).toHaveBeenCalledExactlyOnceWith("agent-memories");
+      ).toHaveBeenCalledExactlyOnceWith("secrets");
     },
   );
 });

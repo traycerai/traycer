@@ -682,8 +682,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "comments.setThreadStatus": "target-host",
   "config.browser.get": "target-host",
   "config.browser.set": "target-host",
-  "config.agentMemories.get": "target-host",
-  "config.agentMemories.set": "target-host",
   "config.catalog.get": "target-host",
   "config.catalog.set": "target-host",
   "config.env.delete": "target-host",
@@ -709,12 +707,16 @@ export const HOST_UNARY_RPC_ROUTES = {
   "config.worktrees.set": "target-host",
   "diagnostics.logs.list": "target-host",
   "diagnostics.logs.tail": "target-host",
-  "drafts.delete": "target-host",
-  "drafts.list": "target-host",
-  "drafts.putBlob": "target-host",
-  "drafts.readBlob": "target-host",
+  // Draft mirrors address their computer. Drafts addresses the pool for
+  // published rows whose computer has no live session.
+  "drafts.delete": "addressed-peer",
+  "drafts.list": "addressed-peer",
+  // A whole draft lives only in its cloud row; callers address the pool.
+  "drafts.mutateWhole": "addressed-peer",
+  "drafts.putBlob": "addressed-peer",
+  "drafts.readBlob": "addressed-peer",
   "drafts.retract": "target-host",
-  "drafts.upsert": "target-host",
+  "drafts.upsert": "addressed-peer",
   "editor.openPaths": "target-host",
   // A named host's binding from the account's records: the Settings host
   // list and the host scope read every row's binding here,
@@ -855,7 +857,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.listChatPublicationTargets": "target-host",
   "epic.listChatRecords": "addressed-peer",
   "epic.listCloudChatPayloads": "target-host",
-  "epic.listCloudChats": "target-host",
+  // Task chat lists still name their computer. Only the viewer's personal
+  // drafts directory can be read on the pool.
+  "epic.listCloudChats": "addressed-peer",
   "epic.listCollaborators": "addressed-peer",
   "epic.listCommentThreads": "addressed-peer",
   "epic.listFileArtifactVersions": "target-host",

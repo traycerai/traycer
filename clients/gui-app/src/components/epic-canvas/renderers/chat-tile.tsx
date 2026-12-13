@@ -223,6 +223,14 @@ import {
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import {
+  courierReactionsEqual,
+  pairCourierReactions,
+} from "@/components/courier/courier-reaction-pairing";
+import {
+  CourierReactionsContext,
+  type CourierReactionsValue,
+} from "@/components/courier/courier-reactions-context";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
   ChatQuoteJumpContext,
@@ -2950,7 +2958,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       view,
     });
 
-  return (
+  // The chat's reactions reach every bubble under it from here, around the
+  // whole tile, so no part of the tree below is wrapped for them.
+  const tile = (
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
         {restoredVerdict}
@@ -3212,6 +3222,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         </ChatScrollToBlockContext.Provider>
       </ChatDiffTargetContext.Provider>
     </ChatAttachmentScopeContext.Provider>
+  );
+  return (
+    <CourierReactionsContext value={view.reactions}>
+      {tile}
+    </CourierReactionsContext>
   );
 }
 
@@ -4756,6 +4771,20 @@ function useChatTileSessionViewModel(
   const unfoldedPaintedMessages = useMemo(
     () => withholdUnpaintedRows(displayedMessages),
     [displayedMessages],
+  );
+  // Reactions are paired from the chat's rows: a person's reaction is a row
+  // the view never draws (it withholds it after its projection), read here as
+  // a mark under the bot's bubble it names. The rows change on every streamed
+  // token; a pairing equal to the last is kept, so no mark redraws for one.
+  const pairedReactions = useMemo(
+    () => pairCourierReactions(displayedMessages),
+    [displayedMessages],
+  );
+  const reactions = useStableValue(pairedReactions, courierReactionsEqual);
+  const viewerUserId = profile === null ? null : profile.userId;
+  const reactionsValue = useMemo<CourierReactionsValue>(
+    () => ({ reactions, viewerUserId }),
+    [reactions, viewerUserId],
   );
   // The same renderer policy: background events the agent let pass fold into
   // the newest card from their source, and the rows they leave behind are
@@ -6344,6 +6373,7 @@ function useChatTileSessionViewModel(
     onChatRetryFromUser: () => handle.store.getState().retryFromUser(),
     restoreContext,
     messages: pinnedTodoRenderState.messages,
+    reactions: reactionsValue,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&

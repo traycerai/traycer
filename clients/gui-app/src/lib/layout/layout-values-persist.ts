@@ -90,7 +90,6 @@ function resolveOverrides(
     mic: shownPatch(stored.mic),
     railBots: railPatch(stored.railBots),
     railThreads: railPatch(stored.railThreads),
-    railSkills: railPatch(stored.railSkills),
     railTerminals: railPatch(stored.railTerminals),
     railBrowsers: railPatch(stored.railBrowsers),
     railSimulators: autoRailPatch(stored.railSimulators),

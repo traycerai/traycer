@@ -2069,8 +2069,6 @@ function ComputerNewConversationModalBody(
   // and must not travel; the §51 folder set stays, per the orchestrator's
   // ruling on the landing row. A modal resting on its pin or on the Epic's
   // host is not moved by the derivation and must not narrate a move.
-  // A move that reset nothing stays silent: the switch itself is
-  // `toastSelectionSwitched`'s to tell.
   useEffect(() => {
     return subscribeFollowingSurfaceReset(({ nextEffectiveHostId }) => {
       if (!composerFollowsEffective) return;

@@ -32,8 +32,8 @@ import {
  * What the desktop column's panels read from the task's bots, given around
  * the column once its session is open: the notification indicators of the
  * task's chats, which the bots' states read; the canvas screen the front bot
- * is found on; the bots and teammates' bots the Bots, Threads and Skills
- * panels list; and Git Diff's Add folder, which goes to a bot's box.
+ * is found on; the bots and teammates' bots the Bots and Threads panels
+ * list; and Git Diff's Add folder, which goes to a bot's box.
  */
 export function TaskRailScope(props: {
   readonly epicId: string;

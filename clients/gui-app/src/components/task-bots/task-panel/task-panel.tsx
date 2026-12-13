@@ -61,7 +61,6 @@ import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { TaskPanelScrollerContext } from "./task-rail-context";
@@ -73,7 +72,6 @@ import { PanelFooter } from "./task-panel-parts";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import { TaskPanelSection } from "./task-panel-sections";
 import { useAddFolderAction } from "./use-add-folder-action";
-import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
@@ -107,7 +105,7 @@ export function TaskPanel(props: {
   );
 }
 
-/** The drawer lists every rail panel, Bots, Threads and Skills included. */
+/** The drawer lists every rail panel, Bots and Threads included. */
 function listEveryPanel(): boolean {
   return true;
 }
@@ -209,7 +207,7 @@ function TaskPanelBody(props: {
             ))}
           </Tabs>
         </NoGitWorktreesActionContext>
-        <TaskPanelFooter epicId={epicId} tabId={tabId} panelId={panelId} />
+        {panelId === "threads" ? <TaskPanelFooter tabId={tabId} /> : null}
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
@@ -217,7 +215,7 @@ function TaskPanelBody(props: {
 
 /** The bots-era lists, which scroll as a whole under the row. */
 function scrollsAsList(panelId: RailPanelId): boolean {
-  return panelId === "bots" || panelId === "threads" || panelId === "skills";
+  return panelId === "bots" || panelId === "threads";
 }
 
 function TaskPanelPanelContent(props: {
@@ -246,7 +244,7 @@ function TaskPanelPanelContent(props: {
 }
 
 /**
- * One rail panel's body: the bots-era lists for Bots, Threads and Skills, the
+ * One rail panel's body: the bots-era lists for Bots and Threads, the
  * desktop column's tree for Artifacts, the phone's own lists for
  * Browsers and Comments, and every other panel's desktop body under its
  * header.
@@ -274,15 +272,6 @@ function TaskPanelPanelBody(props: {
       );
     case "threads":
       return <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />;
-    case "skills":
-      return (
-        <TaskPanelSkillsTab
-          epicId={epicId}
-          sessionHostId={sessionHostId}
-          bots={bots}
-          frontBotId={frontBotId}
-        />
-      );
     case "artifacts":
       return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
     // The phone's own lists, as its tab switcher drew them: Browsers with its
@@ -539,29 +528,9 @@ function TaskPanelMoreMenuBody(props: {
   );
 }
 
-/** The line under Threads' and Skills' lists that says what each holds. */
-function TaskPanelFooter(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly panelId: RailPanelId | null;
-}): ReactNode {
-  const { panelId } = props;
-  if (panelId !== "threads" && panelId !== "skills") return null;
-  return (
-    <TaskPanelViewFooter
-      epicId={props.epicId}
-      tabId={props.tabId}
-      view={panelId}
-    />
-  );
-}
-
-function TaskPanelViewFooter(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly view: TaskPanelView;
-}): ReactNode {
-  const text = useTaskPanelFooterText(props.epicId, props.tabId, props.view);
+/** The line under the Threads list that says what it holds. */
+function TaskPanelFooter(props: { readonly tabId: string }): ReactNode {
+  const text = useTaskPanelFooterText(props.tabId, "threads");
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
 }

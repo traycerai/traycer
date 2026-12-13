@@ -1,5 +1,4 @@
 import {
-  BookOpen,
   Bot,
   Files,
   FolderTree,
@@ -88,14 +87,6 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       id: "threads",
       title: "Threads",
       icon: MessagesSquare,
-      isAutoVisible: () => true,
-      forcedOnHint: null,
-      supportsHeaderSearch: false,
-    },
-    {
-      id: "skills",
-      title: "Skills",
-      icon: BookOpen,
       isAutoVisible: () => true,
       forcedOnHint: null,
       supportsHeaderSearch: false,

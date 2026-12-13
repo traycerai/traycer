@@ -2,11 +2,14 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ChevronRight, Plus } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
@@ -15,19 +18,13 @@ import { useNewConversationTargets } from "@/components/task-bots/intro-draft-li
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
-import { TaskListSectionHeading } from "./task-list-section-heading";
 import {
-  startNewFactory,
-  startNewTask,
-} from "@/components/task-bots/new-conversation-actions";
+  TaskListLoneSectionHostWord,
+  TaskListSectionHeading,
+} from "./task-list-section-heading";
+import { TaskListSectionNew } from "./task-list-section-new";
+import { useTaskListLoneSectionStore } from "./task-list-lone-section";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   botsForPane,
   classifiableChat,
@@ -53,7 +50,6 @@ import {
   useLeftPanelStore,
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
-import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
   useNeedsYouPrompts,
@@ -92,7 +88,6 @@ import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListChatIndicatorScope } from "./task-summary-bots";
 import { TaskListTabItem } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
-import { useComputerOwnedByViewer } from "./use-computer-owned-by-viewer";
 import { useTaskListEnvironments } from "./use-task-list-environments";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
@@ -210,6 +205,7 @@ export function TaskList(props: {
     [controller.activeItemId, foldedSectionKeys, model],
   );
   const { keys, offsets } = useMemo(() => visualOrderOf(drawn), [drawn]);
+  useLoneSectionPublished(drawn);
   useEffect(() => {
     useTabVisualOrderStore.setState({ keys });
     return () => {
@@ -237,12 +233,14 @@ export function TaskList(props: {
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
   }, [activeEpicId, activeTabId, columnDrawn, panelShown]);
   const handlers = useSideStripHandlers(controller);
+  const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
     activeItemId: controller.activeItemId,
     itemCount: controller.headerItemIds.length,
-    extraRef: null,
+    extraRef: setListNode,
   });
+  useSectionFocusKept(listNode, drawn);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
   const context: RowContext = {
     controller,
@@ -282,6 +280,7 @@ export function TaskList(props: {
             key={section.key}
             section={section}
             first={index === 0}
+            headed={drawn.length > 1}
             context={context}
           />
         ))}
@@ -298,7 +297,9 @@ export function TaskList(props: {
 
 /**
  * A section as the list draws it: folded, only the active tab's row, so the
- * person still sees where they are.
+ * person still sees where they are. The only section is never folded: it has
+ * no heading to unfold it by. Its stored fold is kept, and applies again once
+ * a second section is drawn.
  */
 interface DrawnSection {
   readonly key: string;
@@ -319,8 +320,9 @@ function drawnSections(
   foldedKeys: readonly string[],
   activeItemId: string | null,
 ): readonly DrawnSection[] {
+  const lone = model.sections.length === 1;
   return model.sections.map((section) => {
-    const folded = foldedKeys.includes(section.key);
+    const folded = !lone && foldedKeys.includes(section.key);
     const shown = (rows: readonly TaskListTabRow[]) =>
       folded ? rows.filter((row) => row.itemId === activeItemId) : rows;
     const factories = shown(section.factories);
@@ -343,6 +345,136 @@ function drawnSections(
   });
 }
 
+/**
+ * Publishes the list's only section, for the environment switcher's row to
+ * draw its "+"; `null` while the list draws none or several, and once the list
+ * is gone.
+ */
+function useLoneSectionPublished(drawn: readonly DrawnSection[]): void {
+  const lone = drawn.length === 1 ? (drawn[0] ?? null) : null;
+  const key = lone?.key ?? null;
+  const heading = lone?.heading ?? null;
+  const bucket = lone?.bucket ?? null;
+  const hostId = lone?.hostId ?? null;
+  // In a layout effect, so the switcher's row draws the "+" (or drops it) in
+  // the same frame as the list draws or drops the heading.
+  useLayoutEffect(() => {
+    const section =
+      key === null || heading === null || bucket === null
+        ? null
+        : { key, heading, bucket, hostId };
+    useTaskListLoneSectionStore.setState({ section });
+    return () => {
+      if (useTaskListLoneSectionStore.getState().section === section) {
+        useTaskListLoneSectionStore.setState({ section: null });
+      }
+    };
+  }, [bucket, heading, hostId, key]);
+}
+
+/** A control of the list's sections that had focus: a "+", a fold, or a row. */
+interface FocusedSectionControl {
+  readonly element: HTMLElement;
+  readonly kind: "new" | "fold" | "row";
+  /** The section it belongs to. */
+  readonly key: string;
+}
+
+/**
+ * Keeps keyboard focus in the list's controls as its sections come and go.
+ * With one section its "+" is beside the switcher and it has no fold; with
+ * two, each has both under its heading; and a fold that applies again can
+ * hide a row. When the control that had focus goes with such a change, focus
+ * moves to its section's nearest control that is drawn: the "+" for a "+" or
+ * a fold, the fold for a row, else the switcher. Focus anywhere else, or
+ * still on a drawn control, is left alone.
+ */
+function useSectionFocusKept(
+  list: HTMLElement | null,
+  drawn: readonly DrawnSection[],
+): void {
+  const last = useRef<FocusedSectionControl | null>(null);
+  useEffect(() => {
+    if (list === null) return;
+    const root = focusRootOf(list);
+    const onFocusIn = (event: FocusEvent): void => {
+      last.current =
+        event.target instanceof HTMLElement
+          ? focusedSectionControlOf(event.target)
+          : null;
+    };
+    root.addEventListener("focusin", onFocusIn);
+    return () => {
+      root.removeEventListener("focusin", onFocusIn);
+    };
+  }, [list]);
+  useLayoutEffect(() => {
+    if (list === null) return;
+    // After the switcher's row has drawn this change too: it reads the only
+    // section from a store the list sets in a layout effect, which React
+    // renders before the task ends.
+    queueMicrotask(() => {
+      const control = last.current;
+      if (control === null || control.element.isConnected) return;
+      const active = list.ownerDocument.activeElement;
+      if (active !== null && active !== list.ownerDocument.body) return;
+      last.current = null;
+      replacementOf(focusRootOf(list), control)?.focus();
+    });
+  }, [list, drawn]);
+}
+
+/** What holds the list and the switcher's row: the strip, or the phone's drawer. */
+function focusRootOf(list: HTMLElement): HTMLElement {
+  return (
+    list.closest<HTMLElement>(
+      '[data-testid="side-tab-strip"], [data-testid="mobile-task-list"]',
+    ) ?? list.ownerDocument.body
+  );
+}
+
+function focusedSectionControlOf(
+  element: HTMLElement,
+): FocusedSectionControl | null {
+  const add = element.closest<HTMLElement>("[data-section-new]");
+  if (add?.dataset.sectionNew !== undefined) {
+    return { element, kind: "new", key: add.dataset.sectionNew };
+  }
+  const fold = element.closest<HTMLElement>("[data-section-fold]");
+  if (fold?.dataset.sectionFold !== undefined) {
+    return { element, kind: "fold", key: fold.dataset.sectionFold };
+  }
+  const section = element.closest<HTMLElement>("[data-task-list-section]");
+  if (section?.dataset.taskListSection !== undefined) {
+    return { element, kind: "row", key: section.dataset.taskListSection };
+  }
+  return null;
+}
+
+function replacementOf(
+  root: HTMLElement,
+  control: FocusedSectionControl,
+): HTMLElement | null {
+  const ofSection = (attribute: "sectionNew" | "sectionFold") =>
+    Array.from(
+      root.querySelectorAll<HTMLElement>(
+        attribute === "sectionNew"
+          ? "[data-section-new]"
+          : "[data-section-fold]",
+      ),
+    ).find((element) => element.dataset[attribute] === control.key) ?? null;
+  const order =
+    control.kind === "row"
+      ? [ofSection("sectionFold"), ofSection("sectionNew")]
+      : [ofSection("sectionNew"), ofSection("sectionFold")];
+  return (
+    order.find((element) => element !== null) ??
+    root.querySelector<HTMLElement>(
+      '[data-testid="task-list-environment-switcher"]',
+    )
+  );
+}
+
 /** The drawn tabs' keys in order, and the tabs drawn before each item. */
 function visualOrderOf(sections: readonly DrawnSection[]): {
   readonly keys: ReadonlyArray<string>;
@@ -363,11 +495,13 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
  * One environment's section, as the task sidebar draws its stacked
  * sections: a header that folds it and starts something in it, then its
  * factories and its tasks, each a drag lane of its own. A line parts it from
- * the section above.
+ * the section above. The only section has no header (`headed` false): its
+ * "+" is in the environment switcher's row.
  */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
+  readonly headed: boolean;
   readonly context: RowContext;
 }): ReactNode {
   const { section, context } = props;
@@ -379,7 +513,11 @@ function TaskListSectionBlock(props: {
         !props.first && "mt-1 border-t border-border/60",
       )}
     >
-      <TaskListSectionHeader section={section} context={context} />
+      {props.headed ? (
+        <TaskListSectionHeader section={section} context={context} />
+      ) : (
+        <TaskListLoneSectionHostWord hostId={section.hostId} />
+      )}
       <TaskListLaneRows
         rows={section.factories}
         lane={`${section.key}:factory`}
@@ -424,6 +562,7 @@ function TaskListSectionHeader(props: {
         className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={!section.folded}
         aria-describedby={marked ? markId : undefined}
+        data-section-fold={section.key}
         onClick={() => {
           useSideTabStripStore
             .getState()
@@ -460,90 +599,6 @@ function TaskListSectionHeader(props: {
     </div>
   );
 }
-
-/**
- * A section's "+": New task and New factory in its environment. A computer's
- * group starts only a task, as a factory is never kept on one computer, and
- * only while its computer is known to be the person's own. "Shared with me"
- * is no place to start anything.
- */
-function TaskListSectionNew(props: {
-  readonly section: DrawnSection;
-  readonly buttonClassName: string;
-}): ReactNode {
-  const { section } = props;
-  const inDrawer = useTaskListInDrawer();
-  const computerIsOwn = useComputerOwnedByViewer(
-    section.bucket === "local" ? section.hostId : null,
-  );
-  if (section.bucket === "shared") return null;
-  // A task kept only on a computer is the person's only on a computer known
-  // to be theirs: a team's computer makes its tasks the team's.
-  if (section.bucket === "local" && !computerIsOwn) return null;
-  // In the phone's drawer the draft it opens is the next thing to see, also
-  // when it is the draft already shown, which no change of surface closes
-  // the drawer for.
-  const leaveDrawer = (): void => {
-    if (inDrawer) useMobileNavStore.getState().setOpen(false);
-  };
-  const startTask = (): void => {
-    startNewTask({ replace: false, environmentId: section.key });
-    leaveDrawer();
-  };
-  const button = (label: string, onClick: (() => void) | undefined) => (
-    <button
-      type="button"
-      className={cn(SECTION_HEADER_ICON_BUTTON_CLASS, props.buttonClassName)}
-      aria-label={label}
-      onClick={onClick}
-    >
-      <Plus className="size-3.5" aria-hidden />
-    </button>
-  );
-  if (section.bucket === "local") {
-    const label = `New task in ${section.heading}`;
-    return (
-      <TooltipWrapper
-        label={label}
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        {button(label, startTask)}
-      </TooltipWrapper>
-    );
-  }
-  const label = `New in ${section.heading}`;
-  return (
-    <DropdownMenu>
-      <TooltipWrapper
-        label={label}
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <DropdownMenuTrigger asChild>
-          {button(label, undefined)}
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent align="end" className="w-max min-w-40">
-        <DropdownMenuItem onSelect={startTask}>New task</DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            startNewFactory(section.key);
-            leaveDrawer();
-          }}
-        >
-          New factory
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/** A section header's "+". */
-const SECTION_HEADER_ICON_BUTTON_CLASS =
-  "flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
 
 /** A section header's classes: on its row, and on its "+". */
 interface SectionHeaderBox {

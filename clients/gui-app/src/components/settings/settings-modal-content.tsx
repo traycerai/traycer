@@ -36,7 +36,6 @@ import {
   SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
-import { AgentMemoriesSettingsPanel } from "@/components/settings/panels/agent-memories-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
@@ -131,7 +130,6 @@ const SETTINGS_PANELS = {
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
-  "agent-memories": AgentMemoriesSettingsPanel,
   agents: AgentsSettingsPanel,
   fallback: FallbackSettingsPanel,
   keybindings: KeybindingsSettingsPanel,

@@ -24,7 +24,7 @@ export function CommGraphOpenMenuItem(props: {
       data-testid="epic-sidebar-more-open-comm-graph"
     >
       <Building2 className="size-4" />
-      Agent office
+      Worker office
     </DropdownMenuItem>
   );
 }

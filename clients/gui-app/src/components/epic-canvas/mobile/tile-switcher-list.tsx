@@ -110,8 +110,8 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  */
 export function TileSwitcherList(props: TileSwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  // The rail-shared selection can be a panel this list has no tab for (Bots,
-  // Threads and Skills live in the phone's drawer): the list then shows its
+  // The rail-shared selection can be a panel this list has no tab for (Bots and
+  // Threads live in the phone's drawer): the list then shows its
   // first, and leaves the selection for the drawer to show again.
   const railCategory = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
@@ -301,7 +301,6 @@ function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
     // (`switcherCategories`), so it never draws one.
     case "bots":
     case "threads":
-    case "skills":
       return null;
   }
 }

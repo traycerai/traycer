@@ -245,12 +245,6 @@ const ARTIFACTS = [
     ...artifact("task-column-appendix", "Rollback appendix", 3_000_000),
     parentId: "task-column-plan",
   },
-  // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
-  // Artifacts leaves out.
-  {
-    ...artifact("task-column-skill", "SKILL.md", 10_800_000),
-    relativePath: "skills/greeter/SKILL.md",
-  },
 ];
 
 function runSettings(harnessId: "claude" | "codex"): ChatRunSettings {
@@ -489,16 +483,14 @@ interface TreeEntry {
 // projector derives from the task's documents: the plain artifacts and the
 // chats, each under its parent.
 const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
-  ...ARTIFACTS.filter((entry) => entry.relativePath === undefined).map(
-    (entry): TreeEntry => ({
-      id: entry.id,
-      parentId: entry.parentId,
-      title: entry.title,
-      type: "spec",
-      createdAt: entry.createdAt,
-      updatedAt: entry.updatedAt,
-    }),
-  ),
+  ...ARTIFACTS.map((entry): TreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: "spec",
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
   ...CHATS.map((chat): TreeEntry => ({
     id: chat.id,
     parentId: chat.parentId,

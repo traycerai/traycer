@@ -35,7 +35,6 @@ import {
 } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import {
   activitySummaryOf,
-  isMemoryUpdateToolCall,
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
@@ -324,17 +323,11 @@ function activitySummaryStepsOf(
       ];
     case "tool":
       return [
-        isMemoryUpdateToolCall({
-          ...segment,
-          completed: !segment.isStreaming && segment.endState === null,
-        })
-          ? { kind: "memory_update" }
-          : {
-              kind: "tool",
-              toolName: segment.toolName,
-              editKey:
-                filePathFromInputDetail(segment.inputDetail) ?? segment.id,
-            },
+        {
+          kind: "tool",
+          toolName: segment.toolName,
+          editKey: filePathFromInputDetail(segment.inputDetail) ?? segment.id,
+        },
       ];
   }
 }
@@ -498,6 +491,9 @@ function shouldPromoteToolSegment(
   // is read for the rest of its life, so it never folds into "Used N tools".
   if (segment.sandbox !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
+  // So is the bot's reaction to one of their messages: a plain line of its
+  // own, never folded into "Used N tools".
+  if (segment.personReaction !== undefined) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:

@@ -618,10 +618,6 @@ import {
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
 import {
-  configAgentMemoriesGetV10,
-  configAgentMemoriesSetV10,
-  configAgentMemoriesSetV11,
-  configAgentMemoriesSetUpgradeV10ToV11,
   configBrowserGetV10,
   configBrowserSetV10,
   configEnvDeleteV10,
@@ -768,6 +764,7 @@ import {
   draftsListUpgradeV10ToV20,
   draftsListUpgradeV20ToV21,
   draftsListDowngradeV21ToV10,
+  draftsMutateWholeV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -7643,37 +7640,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "config.agentMemories.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configAgentMemoriesGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.agentMemories.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: configAgentMemoriesSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: configAgentMemoriesSetV11,
-          upgradeFromPreviousVersion: configAgentMemoriesSetUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "config.visualization.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14345,6 +14311,16 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
  * methods, none on the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
+  "drafts.mutateWhole": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsMutateWholeV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.upsert": {
     degrade: { kind: "unsupported" },
     1: {

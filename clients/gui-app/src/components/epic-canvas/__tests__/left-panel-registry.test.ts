@@ -62,7 +62,6 @@ describe("epic left panel registry", () => {
     expect(LEFT_PANEL_DEFINITIONS.map((entry) => entry.id)).toEqual([
       "bots",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -84,7 +83,6 @@ describe("epic left panel registry", () => {
     const alwaysVisiblePanelIds: ReadonlyArray<RailPanelId> = [
       "bots",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "artifacts",

@@ -86,7 +86,7 @@ function placeKey(place: HostPlace): string {
 
 /**
  * The card under a provider's MCP or Skills tab: what the provider holds on
- * the viewing host by itself, each with where it is and "Add to <name>".
+ * the viewing host by itself, with its location and an Add action for MCP.
  * Drawn only when there is something.
  */
 function OnHostOnlyCard(props: {
@@ -124,14 +124,16 @@ function OnHostOnlyCard(props: {
                   : null}
               </div>
             </div>
-            <AddToConfigurationButton
-              entryKind={props.entryKind}
-              providerId={props.providerId}
-              scope={entry.place.scope}
-              workspaceRoot={entry.place.target?.path ?? null}
-              name={entry.name}
-              configurationName={name}
-            />
+            {props.entryKind === "mcp" ? (
+              <AddToConfigurationButton
+                entryKind="mcp"
+                providerId={props.providerId}
+                scope={entry.place.scope}
+                workspaceRoot={entry.place.target?.path ?? null}
+                name={entry.name}
+                configurationName={name}
+              />
+            ) : null}
           </li>
         ))}
       </ul>

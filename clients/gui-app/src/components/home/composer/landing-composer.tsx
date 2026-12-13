@@ -72,7 +72,10 @@ import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
-import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
+import {
+  type ComposerDictation,
+  useComposerDictation,
+} from "@/hooks/composer/use-composer-dictation";
 import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-paste";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import {
@@ -524,6 +527,19 @@ export function LandingComposer(props: LandingComposerProps) {
       composerSurfaceKey={composerSurfaceKey}
       placement={placement}
     />
+  );
+}
+
+function hasPendingDictation({
+  dictationControl,
+  dictationSessionOpen,
+}: ComposerDictation): boolean {
+  const state = dictationControl?.state ?? "idle";
+  return (
+    dictationSessionOpen ||
+    state === "requesting" ||
+    state === "recording" ||
+    state === "transcribing"
   );
 }
 
@@ -1271,10 +1287,7 @@ function ComputerLandingComposer(
   // existing absent-row + Locate affordance, which names the dangle instead of
   // hiding it - and submit re-validation stands behind both.
   //
-  // Narrated as a toast, and ONLY when the move reset something: the switch
-  // itself is `toastSelectionSwitched`'s to tell, and a persistent banner
-  // here outlived the condition it described — a startup failover round trip
-  // left it announcing the user's own host as news over an empty composer.
+  // Only alert the user if the host change reset a staged choice.
   useEffect(() => {
     return subscribeFollowingSurfaceReset(
       ({ previousEffectiveHostId, nextEffectiveHostId }) => {
@@ -1292,11 +1305,11 @@ function ComputerLandingComposer(
       },
     );
   }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
-  const { dictationControl, dictationPreparing, dictationSessionOpen } =
-    useComposerDictation({
-      editorRef,
-      isActive: activityEnabled,
-    });
+  const dictation = useComposerDictation({
+    editorRef,
+    isActive: activityEnabled,
+  });
+  const { dictationControl, dictationPreparing } = dictation;
   // Work that will land in this draft but is not in it yet - an image or
   // file still being read, stored or uploaded, a dropped path resolving, a
   // dictation whose session can still deliver a transcript - keeps the draft
@@ -1304,12 +1317,7 @@ function ComputerLandingComposer(
   // work short. A dictation's idle look is not its end: a late final can
   // land after the button settles, so the session itself decides.
   const attachmentWork = isAttachmentIngestPending(paste);
-  const dictationState = dictationControl?.state ?? "idle";
-  const dictating =
-    dictationSessionOpen ||
-    dictationState === "requesting" ||
-    dictationState === "recording" ||
-    dictationState === "transcribing";
+  const dictating = hasPendingDictation(dictation);
   useLayoutEffect(() => {
     if (runtime === null || !(attachmentWork || dictating)) return undefined;
     return runtime.beginWork();

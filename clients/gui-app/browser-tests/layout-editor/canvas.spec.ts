@@ -322,7 +322,7 @@ test.describe("the canvas at the top placement", () => {
   test("a real drag of a rail icon across a divider is one history step", async () => {
     // The tight geometry, on the rail as it is measured: the divider sits
     // right before Terminals (a 4px gap, an 8px divider, a 4px gap), the Bots
-    // stack, Threads and Skills before it.
+    // stack and Threads before it.
     // Terminals' leading edge is aimed DROP_OVERSHOOT past the divider and the
     // pointer placed half a member behind it, so the pointer travels further
     // than the member (`drag-engine.ts` takes its grab point at the move that
@@ -805,7 +805,6 @@ test.describe("the canvas at the top placement", () => {
 const CANVAS_REGIONS = [
   "railBots",
   "railThreads",
-  "railSkills",
   "railTerminals",
   "railGitDiff",
   "railSharing",
@@ -984,7 +983,7 @@ const DROP_OVERSHOOT = 18;
  * stack (Terminals, Browsers, Simulators) above the divider together.
  *
  * The shipped rail carries no dividers (L-155), so the rail plan puts one in
- * first through the product's own add-divider action - between Skills and
+ * first through the product's own add-divider action - between Threads and
  * Terminals, so Terminals is the icon beside the divider and the measured
  * geometry the overshoot is tuned on is unchanged.
  *
@@ -1000,7 +999,6 @@ const TERMINALS_ABOVE_THE_DIVIDER = [
   "stack:railBots+railArtifacts",
   "railArtifacts",
   "railThreads",
-  "railSkills",
   "railTerminals",
   "stack:railTerminals+railBrowsers+railSimulators",
   "railBrowsers",

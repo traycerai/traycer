@@ -20,6 +20,21 @@ import {
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  BOT_MARK,
+  expectSavedLook,
+  markCounts,
+  MarkTask,
+  NO_MARK,
+  THREAD_ID,
+  THREAD_MARK,
+  warmMarkTask,
+  WORKER_ID,
+  WORKER_MARK,
+  type MarkCounts,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type {
   BrowserSessionInfo,
   BrowserTabDriver,
@@ -1550,6 +1565,73 @@ describe("BrowsersPanelBody", () => {
     expect(payload.name).toBe("receipt-to-row");
     expect(payload.fields.hostId).toBe("host-1");
     expect(payload.fields.sessionId).toBe("sess-provisioning");
+  });
+
+  describe("the driver glyph's mark", () => {
+    const DEFAULT_CHATS = [
+      { id: "chat-driver", title: "Checkout agent" },
+      { id: "chat-other", title: "Other chat" },
+    ];
+
+    afterEach(() => {
+      chatsState.value = DEFAULT_CHATS;
+      coolAllEpics();
+    });
+
+    function renderDriven(chatIds: readonly string[]): HTMLElement {
+      const hostId = sessionsState.value.items[0].hostId;
+      const handle = warmMarkTask("epic-1", hostId);
+      chatsState.value = chatIds.map((id) => ({ id, title: `Chat ${id}` }));
+      setLiveDrivenBy(
+        chatIds.map((chatId) => ({
+          chatId,
+          agentRunId: `run-${chatId}`,
+          requestId: `req-${chatId}`,
+        })),
+      );
+      vi.useFakeTimers();
+      render(
+        wrapper(
+          <MarkTask handle={handle}>
+            <BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />
+          </MarkTask>,
+        ),
+      );
+      act(() => {
+        vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
+      });
+      vi.useRealTimers();
+      return screen.getByTestId("epic-browser-sidebar-row-tab-live");
+    }
+
+    it.each<readonly [string, string, MarkCounts]>([
+      ["a bot", BOT_ID, BOT_MARK],
+      ["a thread", THREAD_ID, THREAD_MARK],
+      ["a worker", WORKER_ID, WORKER_MARK],
+    ])("is the mark of %s when it alone drives the tab", (_name, id, mark) => {
+      const row = renderDriven([id]);
+
+      expect(markCounts(row)).toEqual(mark);
+      expect(row.querySelector(".lucide-bot")).toBeNull();
+    });
+
+    it("draws the driving bot's saved look", () => {
+      expectSavedLook(renderDriven([BOT_ID]), 14);
+    });
+
+    it("keeps the Bot glyph for a driver the task does not place", () => {
+      const row = renderDriven(["chat-driver"]);
+
+      expect(markCounts(row)).toEqual(NO_MARK);
+      expect(row.querySelectorAll(".lucide-bot")).toHaveLength(1);
+    });
+
+    it("keeps the Bot glyph when several chats drive the tab", () => {
+      const row = renderDriven([BOT_ID, WORKER_ID]);
+
+      expect(markCounts(row)).toEqual(NO_MARK);
+      expect(row.querySelectorAll(".lucide-bot")).toHaveLength(1);
+    });
   });
 });
 

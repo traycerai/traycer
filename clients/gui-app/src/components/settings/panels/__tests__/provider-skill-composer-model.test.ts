@@ -647,22 +647,18 @@ describe("skillAudiences", () => {
     expect(
       skillAudiences({
         hostRunsEnvironments: false,
-        environmentAvailable: false,
         canProviderScope: true,
-        effectiveScope: "global",
       }),
     ).toEqual(["shared", "provider"]);
   });
 
-  it("offers a host that runs environments the provider's folder first, then the environment, and never the shared folder", () => {
+  it("offers a host that runs environments only the provider folder", () => {
     expect(
       skillAudiences({
         hostRunsEnvironments: true,
-        environmentAvailable: true,
         canProviderScope: true,
-        effectiveScope: "global",
       }),
-    ).toEqual(["provider", "environment"]);
+    ).toEqual(["provider"]);
   });
 
   it.each([
@@ -674,9 +670,7 @@ describe("skillAudiences", () => {
       expect(
         skillAudiences({
           hostRunsEnvironments: null,
-          environmentAvailable: false,
           canProviderScope,
-          effectiveScope: "global",
         }),
       ).toEqual(audiences);
     },
@@ -686,9 +680,7 @@ describe("skillAudiences", () => {
     expect(
       skillAudiences({
         hostRunsEnvironments: null,
-        environmentAvailable: true,
         canProviderScope: true,
-        effectiveScope: "global",
       }),
     ).toEqual(["provider"]);
   });
@@ -697,17 +689,13 @@ describe("skillAudiences", () => {
     expect(
       skillAudiences({
         hostRunsEnvironments: true,
-        environmentAvailable: true,
         canProviderScope: true,
-        effectiveScope: "project",
       }),
     ).toEqual(["provider"]);
     expect(
       skillAudiences({
         hostRunsEnvironments: true,
-        environmentAvailable: false,
         canProviderScope: true,
-        effectiveScope: "global",
       }),
     ).toEqual(["provider"]);
   });
@@ -753,7 +741,6 @@ describe("skillDestination", () => {
         audience: "shared",
         providerLabel: "Codex",
         providerRoot: "/Users/dev/.codex/skills",
-        environmentName: null,
       }),
     ).toEqual({ display: "~/.agents/skills", exact: true });
   });
@@ -764,20 +751,8 @@ describe("skillDestination", () => {
         audience: "provider",
         providerLabel: "Codex",
         providerRoot: "/Users/dev/.codex/skills",
-        environmentName: null,
       }),
     ).toEqual({ display: "/Users/dev/.codex/skills", exact: true });
-  });
-
-  it("names the served environment rather than a path for an environment write", () => {
-    expect(
-      skillDestination({
-        audience: "environment",
-        providerLabel: "Codex",
-        providerRoot: "/Users/dev/.codex/skills",
-        environmentName: "Acme",
-      }),
-    ).toEqual({ display: "Acme", exact: false });
   });
 
   it("falls back to honest prose when the provider root is not yet known", () => {
@@ -786,7 +761,6 @@ describe("skillDestination", () => {
         audience: "provider",
         providerLabel: "Codex",
         providerRoot: null,
-        environmentName: null,
       }),
     ).toEqual({
       display: "Codex's own skills folder",
@@ -801,7 +775,6 @@ describe("skillFilePath", () => {
       audience: "shared",
       providerLabel: "Codex",
       providerRoot: null,
-      environmentName: null,
     });
     expect(skillFilePath({ destination, name: "review-pr" })).toBe(
       "~/.agents/skills/review-pr/SKILL.md",
@@ -813,7 +786,6 @@ describe("skillFilePath", () => {
       audience: "shared",
       providerLabel: "Codex",
       providerRoot: null,
-      environmentName: null,
     });
     expect(skillFilePath({ destination, name: "   " })).toBe(
       "~/.agents/skills",
@@ -825,7 +797,6 @@ describe("skillFilePath", () => {
       audience: "provider",
       providerLabel: "Codex",
       providerRoot: null,
-      environmentName: null,
     });
     expect(skillFilePath({ destination, name: "review-pr" })).toBe(
       "Codex's own skills folder",

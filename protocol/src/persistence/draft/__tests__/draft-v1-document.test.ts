@@ -154,6 +154,21 @@ describe("draft/v1 document envelope", () => {
     }
   });
 
+  it("keeps the pool hand-back marker on hostLocal and leaves an unmarked head's bytes alone", () => {
+    const unmarked = serializeDraftHeadDocument(COMPOSER_HEAD);
+    expect(unmarked).not.toContain("handsBackPoolEdits");
+
+    const marked = serializeDraftHeadDocument({
+      ...COMPOSER_HEAD,
+      hostLocal: { ...COMPOSER_HEAD.hostLocal, handsBackPoolEdits: true },
+    });
+    const decoded = decodeDraftHeadDocument(marked);
+    expect(decoded.status).toBe("ok");
+    if (decoded.status !== "ok") throw new Error("marked head did not decode");
+    expect(decoded.record.hostLocal.handsBackPoolEdits).toBe(true);
+    expect(serializeDraftHeadDocument(decoded.record)).toBe(marked);
+  });
+
   it("defaults omitted portable.closed to false and round-trips closed:true", () => {
     const omitted = draftComposerPortableSchema.parse({
       content: EMPTY_DOC,

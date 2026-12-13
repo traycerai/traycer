@@ -5,6 +5,7 @@ import {
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -29,6 +30,7 @@ import {
   cloudDraftHeadSettled,
   cloudDraftListingSuperseded,
   flushAbsentOwnCloudDrafts,
+  hasDraftMirrorSession,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
   readDesktopDraftMirrorAccountLifetime,
@@ -81,11 +83,7 @@ function guardMaySkip(summary: CloudChatSummary): boolean {
 const MAX_HEAD_READ_ATTEMPTS = 3;
 const HEAD_READ_RETRY_BASE_MS = 2_000;
 
-/**
- * Byte-pipe ingest of published drafts owned by another host. Hidden
- * capability (free-tier / old host) never runs. Same-host rows are
- * already live via `drafts.subscribe`.
- */
+/** Read published drafts owned by other hosts. */
 export function useCloudDraftsIngest(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
@@ -167,10 +165,12 @@ export function useCloudDraftsIngest(
     const exhaustedKeys = new Set<string>();
     const exhaustedKeyOf = (summary: CloudChatSummary): string =>
       `${cloudDraftHeadKey(summary)}@${summary.publishedAt ?? "unpublished"}`;
-    const foreign = directory.chats.filter(
-      (chat) => chat.ownerHostId !== hostId,
+    const heads = directory.chats.filter(
+      (chat) =>
+        chat.ownerHostId !== hostId &&
+        (hostId !== POOL_HOST_ID || !hasDraftMirrorSession(chat.ownerHostId)),
     );
-    const bulkIngest = foreign.length > MAX_CLOUD_DRAFT_HEAD_READS;
+    const bulkIngest = heads.length > MAX_CLOUD_DRAFT_HEAD_READS;
     // A replica whose row the directory no longer lists was deleted on its
     // owner; drop the mirror so it leaves the list here too. Only against a
     // fetched directory - an empty pending one lists nothing. The absence
@@ -364,6 +364,7 @@ export function useCloudDraftsIngest(
         try {
           await ingestCloudDraftSummary({
             hostId,
+            ...(hostId === POOL_HOST_ID ? { poolClient: client } : {}),
             summary,
             document,
             ...readAdmission,
@@ -459,7 +460,7 @@ export function useCloudDraftsIngest(
       };
       enqueue(0);
     };
-    for (const summary of foreign) {
+    for (const summary of heads) {
       if (guardMaySkip(summary)) {
         // Skipped, but this host still registers as a source for the head's
         // images (once per host; a no-op for a head without any, or one this
@@ -490,7 +491,7 @@ export function useCloudDraftsIngest(
         const abandonedKey = cloudDraftHeadKey(abandoned);
         // What THIS run lists under the head's key, which is what it would
         // read, and whose publication is what it may have exhausted.
-        const listed = foreign.find(
+        const listed = heads.find(
           (summary) => cloudDraftHeadKey(summary) === abandonedKey,
         );
         if (listed === undefined) return;

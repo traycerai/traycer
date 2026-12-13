@@ -197,7 +197,6 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
       "railTerminals",
       "railArtifacts",
       "railThreads",
-      "railSkills",
       "railBrowsers",
       "railSimulators",
       "railGitDiff",
@@ -213,8 +212,8 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
   it("offers 'Stack <name> with the panel below' only on the LAST member of a block whose next entry is a panel (L-181)", () => {
     render(section("railBots", vi.fn()));
 
-    // Threads sits directly above Skills and neither is in a stack yet:
-    // the one case the button was always for.
+    // Threads stands alone directly above Terminals: a lone panel with a
+    // panel below it.
     expect(
       screen.getByRole("button", {
         name: "Stack threads with the panel below",

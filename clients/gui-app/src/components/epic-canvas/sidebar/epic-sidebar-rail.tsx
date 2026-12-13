@@ -322,6 +322,28 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     if (orientation !== "horizontal") return;
     return () => clearRailNaturalWidthPx(tabId);
   }, [orientation, tabId, clearRailNaturalWidthPx]);
+  // The lit icon is how a person closes the column, and the rail scrolls
+  // sideways once its icons outgrow a column capped at half the window. A
+  // panel opened from elsewhere (the collapsed strip, the palette, a reveal)
+  // could leave its icon past the rail's edge, so the lit icon is brought
+  // into the rail's view whenever the rail mounts, the shown panel changes,
+  // the icons change, or the rail or an icon is resized. The focus stays
+  // where it is.
+  useLayoutEffect(() => {
+    if (orientation !== "horizontal") return;
+    const rail = horizontalRailRef.current;
+    if (rail === null) return;
+    const reveal = (): void => revealActiveRailButton(rail);
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(rail);
+    for (const button of rail.querySelectorAll("button")) {
+      observer.observe(button);
+    }
+    return () => {
+      observer.disconnect();
+    };
+  }, [orientation, items, displayedPanelId, collapsed, dividersEditing]);
   const setRailRootRef = useMemo(
     () => mergeRefs<HTMLDivElement>(railDropRef, horizontalRailRef),
     [railDropRef],
@@ -593,6 +615,23 @@ function RailPanelDropLine(props: { readonly orientation: RailOrientation }) {
       testId="epic-rail-panel-drop-line"
     />
   );
+}
+
+/**
+ * Scrolls the horizontal rail, and only the rail, so its lit icon is wholly
+ * inside it with the rail's own padding beside it. Nothing moves when the
+ * icon is already in view or no icon is lit.
+ */
+function revealActiveRailButton(rail: HTMLElement): void {
+  const button = rail.querySelector<HTMLElement>('[aria-current="true"]');
+  if (button === null) return;
+  const railBox = rail.getBoundingClientRect();
+  const box = button.getBoundingClientRect();
+  const style = getComputedStyle(rail);
+  const start = railBox.left + (Number.parseFloat(style.paddingLeft) || 0);
+  const end = railBox.right - (Number.parseFloat(style.paddingRight) || 0);
+  if (box.left < start) rail.scrollLeft -= start - box.left;
+  else if (box.right > end) rail.scrollLeft += box.right - end;
 }
 
 interface RailPanelButtonProps {

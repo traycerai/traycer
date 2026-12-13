@@ -20,6 +20,17 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
+  dispatchAction,
+  type KeybindingRouter,
+} from "@/lib/keybindings/dispatch";
+import type { RailPanelId } from "@/lib/left-panel-ids";
+import {
+  RAIL_REGION_IDS,
+  railStackId,
+  type RailEntry,
+} from "@/lib/layout/rail";
+import { applyRail } from "@/lib/layout/rail-view";
+import {
   EpicSessionContext,
   EpicSessionHostClientContext,
   handleHostIds,
@@ -44,7 +55,7 @@ import "@/index.css";
  *
  * The real `EpicSidebarColumn` (side "left", the default width) beside an
  * empty main area, inside the real `RootDndProvider`, over a task of one bot
- * ("Release helper"), two artifacts, one skill and one running terminal.
+ * ("Release helper"), two artifacts and one running terminal.
  * `window.__taskColumnProbe` collapses and expands the column, reads which
  * panel is open, and forces Simulators shown (the task holds none, so its
  * panel's own rule leaves it out).
@@ -52,7 +63,11 @@ import "@/index.css";
 interface TaskColumnProbe {
   readonly ready: true;
   readonly setCollapsed: (collapsed: boolean) => void;
+  readonly toggleSidebar: () => boolean;
   readonly showSimulators: () => void;
+  readonly showAllPanelsIndividually: () => void;
+  readonly showOverflowWithTrailingStack: () => void;
+  readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
 }
 
@@ -175,12 +190,6 @@ const ARTIFACTS = [
     ...artifact("task-column-appendix", "Rollback appendix", 3_000_000),
     parentId: "task-column-plan",
   },
-  // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
-  // Artifacts leaves out.
-  {
-    ...artifact("task-column-skill", "SKILL.md", 10_800_000),
-    relativePath: "skills/greeter/SKILL.md",
-  },
 ];
 
 const CHATS = [
@@ -205,19 +214,17 @@ const CHATS = [
 ];
 
 // The Artifacts tree and the Bots panel read the tree index, which the
-// projector derives from the task's documents: the plain artifacts and the
+// projector derives from the task's documents: the artifacts and the
 // chats, each under its parent.
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
-  ...ARTIFACTS.filter((entry) => entry.relativePath === undefined).map(
-    (entry): FixtureTreeEntry => ({
-      id: entry.id,
-      parentId: entry.parentId,
-      title: entry.title,
-      type: "spec",
-      createdAt: entry.createdAt,
-      updatedAt: entry.updatedAt,
-    }),
-  ),
+  ...ARTIFACTS.map((entry): FixtureTreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: "spec",
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
   ...CHATS.map((chat): FixtureTreeEntry => ({
     id: chat.id,
     parentId: chat.parentId,
@@ -296,6 +303,29 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
+const FIXTURE_KEYBINDING_ROUTER: KeybindingRouter = {
+  getPathname: () => `/epics/${EPIC_ID}/${VIEW_TAB_ID}`,
+  navigateHome: () => undefined,
+  navigateSettings: () => undefined,
+  navigateToEpic: () => undefined,
+  navigateToEpicTab: () => undefined,
+  navigateToEpicList: () => undefined,
+  navigateSettingsSection: () => undefined,
+  navigateToTabIntent: () => undefined,
+  goBack: () => undefined,
+  goForward: () => undefined,
+  isHistoryNavAvailable: () => false,
+  canGoBack: () => false,
+  canGoForward: () => false,
+};
+
+function showEveryRailRegion(): void {
+  const layout = useLayoutStore.getState();
+  for (const id of RAIL_REGION_IDS) {
+    layout.setRegionValues(id, { shown: "shown" });
+  }
+}
+
 export function Column(): ReactNode {
   useEffect(() => {
     window.__taskColumnProbe = {
@@ -303,10 +333,37 @@ export function Column(): ReactNode {
       setCollapsed: (collapsed) => {
         useLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, collapsed);
       },
+      toggleSidebar: () =>
+        dispatchAction("app.sidebar.toggle", FIXTURE_KEYBINDING_ROUTER),
       showSimulators: () => {
         useLayoutStore
           .getState()
           .setRegionValues("railSimulators", { shown: "shown" });
+      },
+      showAllPanelsIndividually: () => {
+        applyRail(
+          RAIL_REGION_IDS.map((id): RailEntry => ({ kind: "panel", id })),
+        );
+        showEveryRailRegion();
+      },
+      showOverflowWithTrailingStack: () => {
+        const entries: RailEntry[] = RAIL_REGION_IDS.flatMap(
+          (id): ReadonlyArray<RailEntry> =>
+            id === "railSharing"
+              ? [
+                  { kind: "panel", id },
+                  {
+                    kind: "stack",
+                    id: railStackId(["railSharing", "railComments"]),
+                  },
+                ]
+              : [{ kind: "panel", id }],
+        );
+        applyRail(entries);
+        showEveryRailRegion();
+      },
+      setActivePanel: (panelId) => {
+        useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, panelId);
       },
       setWarningStatus: (warning) => {
         SESSION.store.setState({
