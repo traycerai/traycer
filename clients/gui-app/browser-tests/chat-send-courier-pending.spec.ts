@@ -69,7 +69,7 @@ test("a follow-up switches to Waiting when acknowledged and stays out of the que
 
   await expect(page.getByText("while it works")).toHaveCount(1);
   await expect(liveRegionOf(page, "while it works")).toHaveText(
-    "Waiting for the bot to pick up your message",
+    "Waiting for the bot to pick up this message",
   );
   await expect(stampOf(page, messageId)).toHaveText("Waiting");
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);

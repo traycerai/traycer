@@ -189,7 +189,7 @@ test("hovering over Waiting explains that the message arrived, and the explanati
   const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
   await stamp.getByText("Waiting").hover();
   await expect(page.getByRole("tooltip")).toHaveText(
-    "Your message was sent. The bot hasn’t picked it up yet.",
+    "This message was sent. The bot hasn’t picked it up yet.",
   );
   await accept(page);
   await expect(stamp.locator("time")).toHaveText(CLOCK);

@@ -3394,12 +3394,37 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     view.rerender(mount(acceptedLocalSend(input)));
     expect(rowRegion()).toBe(region);
     expect(region?.textContent).toBe(
-      "Waiting for the bot to pick up your message",
+      "Waiting for the bot to pick up this message",
     );
 
     view.rerender(mount(plainUserMessage(input.text)));
     expect(rowRegion()).toBe(region);
     expect(region?.textContent).toBe("");
+  });
+
+  it("announces a teammate's waiting message without naming the bot, and shows Waiting in its corner", () => {
+    const view = render(
+      <Conversation bubbles>
+        <ChatMessage
+          message={{
+            ...plainUserMessage("Can you also check staging?"),
+            senderUserId: "user-dana",
+            senderLabel: "Dana Okafor",
+          }}
+          actions={deliveryUserActions("pending")}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+
+    expect(
+      view.container.querySelector('.group\\/message > [role="status"]')
+        ?.textContent,
+    ).toBe("Waiting for the bot to pick up this message");
+    expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+      "Waiting",
+    );
   });
 
   it("draws an ordinary message with no status mark and not fainter", () => {

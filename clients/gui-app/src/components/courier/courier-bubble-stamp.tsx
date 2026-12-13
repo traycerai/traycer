@@ -155,7 +155,7 @@ function stampContent(stamp: BubbleMark): ReactNode {
   if (stamp === "waiting") {
     return (
       <TooltipWrapper
-        label="Your message was sent. The bot hasn’t picked it up yet."
+        label="This message was sent. The bot hasn’t picked it up yet."
         side="top"
         align="end"
         sideOffset={6}

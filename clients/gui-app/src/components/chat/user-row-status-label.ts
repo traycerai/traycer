@@ -52,7 +52,7 @@ export function userRowStatusLabel(
       return "Sending";
     case "waiting":
       return courierSkin
-        ? "Waiting for the bot to pick up your message"
+        ? "Waiting for the bot to pick up this message"
         : "Sending";
     case "setting-up":
       return "Setting up";
