@@ -496,7 +496,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       rerender(<TabNavigationRouteBridge />);
 
       expect(testState.replaceCalls).toEqual([]);
-      await act(async () => {
+      act(() => {
         settleRouter();
       });
       await vi.waitFor(() => {
@@ -549,7 +549,9 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
         DesktopTabsPersistence.observeDesktopLandingRoute(settled);
       });
-      await act(async () => settleRouter());
+      act(() => {
+        settleRouter();
+      });
       await vi.waitFor(() => expect(testState.replaceCalls).toEqual(expected));
     },
   );

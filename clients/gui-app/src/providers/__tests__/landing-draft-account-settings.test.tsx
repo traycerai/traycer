@@ -410,7 +410,9 @@ describe("landing draft settings", () => {
           ).toBe(undoAccount === ALICE);
         });
         if (undoAccount === BOB) {
-          expect(useLandingDraftStore.getState().drafts).toEqual(draftsBeforeUndo);
+          expect(useLandingDraftStore.getState().drafts).toEqual(
+            draftsBeforeUndo,
+          );
           return;
         }
         const restored = useLandingDraftStore.getState().drafts[0];
@@ -427,7 +429,11 @@ describe("landing draft settings", () => {
     },
   );
 
-  it.each(["before Undo", "during allocation", "during draft admission"] as const)(
+  it.each([
+    "before Undo",
+    "during allocation",
+    "during draft admission",
+  ] as const)(
     "refuses a deleted draft when Clear becomes visible %s while notices are held",
     async (when) => {
       const main = await DesktopStateTestMain.create();
@@ -510,7 +516,9 @@ describe("landing draft settings", () => {
             legs: new PressLegs(),
           }),
         ).toBe(false);
-        expect(allocation).toHaveBeenCalledTimes(when === "before Undo" ? 0 : 1);
+        expect(allocation).toHaveBeenCalledTimes(
+          when === "before Undo" ? 0 : 1,
+        );
         expect(admissionCheck).toHaveBeenCalledTimes(
           when === "during draft admission" ? 1 : 0,
         );
@@ -697,7 +705,9 @@ describe("landing draft settings", () => {
       });
       await openDesktopPreferences(main.bridge);
       setLandingDraftDesktopProjectionBridge(projection);
-      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      act(() => {
+        applyLandingDraftDesktopProjection(windows.get("window-1"));
+      });
       useLandingDraftStore
         .getState()
         .setDraftSelection(draftId, { from: 1, to: 1 });
@@ -785,7 +795,9 @@ describe("landing draft settings", () => {
     try {
       await openDesktopPreferences(main.bridge);
       setLandingDraftDesktopProjectionBridge(first);
-      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      act(() => {
+        applyLandingDraftDesktopProjection(windows.get("window-1"));
+      });
       render(
         <AccountPreferencesGate>
           <LandingRunSelection draftId={draft.id} />
@@ -800,7 +812,9 @@ describe("landing draft settings", () => {
       await switchAccount(main, BOB);
 
       setLandingDraftDesktopProjectionBridge(second);
-      act(() => applyLandingDraftDesktopProjection(windows.get("window-2")));
+      act(() => {
+        applyLandingDraftDesktopProjection(windows.get("window-2"));
+      });
       await waitFor(async () => {
         await second.flush();
         expect(windows.get("window-2").landingDrafts[0].settings).toBeNull();
@@ -956,7 +970,9 @@ describe("landing draft settings", () => {
     try {
       await openDesktopPreferences(main.bridge);
       setLandingDraftDesktopProjectionBridge(projection);
-      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      act(() => {
+        applyLandingDraftDesktopProjection(windows.get("window-1"));
+      });
       render(
         <AccountPreferencesGate>
           <LandingRunSelection draftId={draft.id} />
@@ -1092,7 +1108,9 @@ describe("landing draft settings", () => {
     try {
       await openDesktopPreferences(main.bridge);
       setLandingDraftDesktopProjectionBridge(projection);
-      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      act(() => {
+        applyLandingDraftDesktopProjection(windows.get("window-1"));
+      });
       render(
         <AccountPreferencesGate>
           <LandingRunSelection draftId={draft.id} />
