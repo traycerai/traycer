@@ -1,7 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
-import { useCourierActionSize } from "@/components/courier/use-courier-touch-line";
+import { useCourierActionLine } from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -22,7 +22,7 @@ const LABEL = "Message details";
 const EDGE_GUTTER_PX = 8;
 
 /** The chat tile the button sits in, and that tile's view switch. */
-const CHAT_TILE = '[data-testid="chat-tile"]';
+export const COURIER_CHAT_TILE_SELECTOR = '[data-testid="chat-tile"]';
 const VIEW_SWITCH = '[data-testid="courier-detailed-view-toggle"]';
 
 /**
@@ -59,7 +59,7 @@ export interface CourierMessageDetails {
 export function CourierMessageDetailsButton(props: {
   readonly details: CourierMessageDetails;
 }): ReactNode {
-  const size = useCourierActionSize();
+  const { size, tooltipBoundary } = useCourierActionLine();
   const buttonRef = useRef<HTMLButtonElement>(null);
   // A person's bubble sits at the right edge and a phone is narrow, so the
   // card is shifted to fit: it keeps a gutter there rather than touching it.
@@ -79,7 +79,8 @@ export function CourierMessageDetailsButton(props: {
     open === null
       ? null
       : () => {
-          const tile = buttonRef.current?.closest(CHAT_TILE) ?? null;
+          const tile =
+            buttonRef.current?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null;
           open();
           requestAnimationFrame(() => {
             tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
@@ -96,6 +97,7 @@ export function CourierMessageDetailsButton(props: {
           side="top"
           sideOffset={undefined}
           align={undefined}
+          collisionBoundary={tooltipBoundary}
         >
           <Button
             ref={buttonRef}

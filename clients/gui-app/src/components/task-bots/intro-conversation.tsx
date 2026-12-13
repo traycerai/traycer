@@ -149,7 +149,7 @@ function ChatGreetingBubble(props: {
 }): ReactNode {
   const group = useCourierThreadMarks()?.group === true;
   const bubble = (
-    <CourierBotBubble focusable={false}>
+    <CourierBotBubble focusable={false} ref={null} besideActions={false}>
       <IntroGreetingText script={props.script} />
     </CourierBotBubble>
   );

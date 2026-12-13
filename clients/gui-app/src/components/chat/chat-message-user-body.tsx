@@ -38,6 +38,7 @@ import {
   type ChangeEvent,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -91,10 +92,8 @@ import {
   CourierBubbleMore,
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
-import {
-  useCourierActionSize,
-  useCourierTouchLine,
-} from "@/components/courier/use-courier-touch-line";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
+import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -351,7 +350,7 @@ function RequestAnswerBubble(props: {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin)}>
+      <div className={userBubbleFrameClass(courierSkin, false)}>
         <UserMessageBubble>
           <UserMessageStamp messageId={props.messageId} faded={false}>
             {recorded === null ? (
@@ -761,9 +760,12 @@ function UserMessageDisplayView({
   actions: ChatMessageUserActions | null;
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const columnRef = useRef<HTMLDivElement | null>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
+  const touch = useCourierTouchLine();
   const otherPerson = useCourierOtherPerson();
   const quoteColor = useCourierBubbleQuoteColor();
 
@@ -841,12 +843,16 @@ function UserMessageDisplayView({
     structuredContent: message.structuredContent,
     onEdit: courierEditAction(actions),
     author: courierBubbleAuthor(message),
+    bubbleRef,
+    columnRef,
   };
 
   return (
     <div
+      ref={columnRef}
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
+      data-courier-bubble-group=""
     >
       {visibleSteerBadge !== null ? (
         <div className="mb-1.5">
@@ -860,9 +866,10 @@ function UserMessageDisplayView({
         // bar in the bot's colour: its author, then one line of the message
         // it answers. The ground, not a tint over the fill, keeps its text
         // 4.5:1 in every preset.
+        ref={bubbleRef}
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
-        className={userBubbleFrameClass(courierSkin)}
+        className={userBubbleFrameClass(courierSkin, !touch)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp messageId={message.id} faded={status === "sending"}>
@@ -946,13 +953,25 @@ function userMessageColumnClass(
   );
 }
 
+/** A reply's quote in the person's bubble in a bot's conversation. */
+const USER_BUBBLE_QUOTE =
+  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
+
 /**
  * The frame around the person's bubble. In a bot's conversation it narrows the
- * bubble and draws a reply's quote.
+ * bubble, leaving room for its actions where they stand beside it
+ * (`besideActions`), and draws a reply's quote.
  */
-function userBubbleFrameClass(courierSkin: boolean): string {
+function userBubbleFrameClass(
+  courierSkin: boolean,
+  besideActions: boolean,
+): string {
   if (!courierSkin) return "relative min-w-0 max-w-full";
-  return "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
+  return cn(
+    "relative min-w-0 outline-none",
+    besideActions ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+    USER_BUBBLE_QUOTE,
+  );
 }
 
 interface UserMessageActionsInput {
@@ -1021,6 +1040,10 @@ interface UserMessageCourierInput {
   readonly onEdit: (() => void) | null;
   /** Who a reply to it names: "You" for the viewer's own, else the writer. */
   readonly author: string;
+  /** The bubble's frame, beside which its actions stand. */
+  readonly bubbleRef: RefObject<HTMLDivElement | null>;
+  /** The column the bubble stands in, where the room beside it is measured. */
+  readonly columnRef: RefObject<HTMLDivElement | null>;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -1100,6 +1123,8 @@ function CourierUserMessageActionsLine(props: {
       place={input.place}
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
+      bubbleRef={input.bubbleRef}
+      columnRef={input.columnRef}
     />
   );
 }
@@ -1375,9 +1400,8 @@ function courierEditAction(
 function CourierUserMessageEditButton(props: {
   readonly onEdit: () => void;
 }): ReactNode {
-  const size = useCourierActionSize();
   return (
-    <BubbleActionButton label="Edit" size={size} onClick={props.onEdit}>
+    <BubbleActionButton label="Edit" onClick={props.onEdit}>
       <Pencil className="size-3.5" aria-hidden />
     </BubbleActionButton>
   );

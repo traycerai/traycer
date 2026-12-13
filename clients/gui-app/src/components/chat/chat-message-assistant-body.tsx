@@ -101,6 +101,7 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -712,6 +713,9 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
+  const touch = useCourierTouchLine();
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -745,14 +749,22 @@ function CourierTextItem({
       />
     );
   return (
-    <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
+    <div
+      data-courier-bubble-group=""
+      className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
+    >
       {/* Stretched, not start-aligned: the bubble's width cap is a share of
           this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds just the bubble, which places the line on its edge. */}
-        <div className="relative">
+        {/* Holds just the bubble, as wide as the column: the line stands
+            beside the bubble in it, or on the bubble's edge. */}
+        <div ref={columnRef} className="relative">
           <ChatBlockNavigationAnchor blockId={id}>
-            <CourierBotBubble focusable={actions !== null}>
+            <CourierBotBubble
+              focusable={actions !== null}
+              besideActions={!touch}
+              ref={bubbleRef}
+            >
               <CourierStampedBubble side="bot" time={time} faded={false}>
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
@@ -765,7 +777,13 @@ function CourierTextItem({
               </CourierStampedBubble>
             </CourierBotBubble>
           </ChatBlockNavigationAnchor>
-          <CourierBubbleLine place="edge" align="start" actions={actions} />
+          <CourierBubbleLine
+            place="edge"
+            align="start"
+            actions={actions}
+            bubbleRef={bubbleRef}
+            columnRef={columnRef}
+          />
         </div>
         {scope === null ? null : (
           <CourierThreadChip
@@ -785,7 +803,13 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine place="below" align="start" actions={actions} />
+      <CourierBubbleLine
+        place="below"
+        align="start"
+        actions={actions}
+        bubbleRef={bubbleRef}
+        columnRef={columnRef}
+      />
     </div>
   );
 }
