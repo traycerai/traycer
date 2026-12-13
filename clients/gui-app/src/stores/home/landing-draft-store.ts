@@ -1642,9 +1642,10 @@ function keptOpenDraftId(
  * A draft whose close now would cut work short: anything its live editor
  * holds that is not settled (a send, an unwritten edit, a paste or upload
  * still being stored), the same in its stored body, or a send waiting for a
- * sandbox that the draft owns.
+ * sandbox that the draft owns. The one guard for what ends a draft here:
+ * the one-draft-tab rule's close and the Drafts list's delete.
  */
-function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
+export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
   return (
     draftRuntimeRegistry.workInFlight(draft.id) ||
     containsPendingInlineImageNode(draft.content) ||

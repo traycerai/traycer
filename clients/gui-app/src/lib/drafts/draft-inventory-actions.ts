@@ -66,6 +66,7 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  draftHasWorkInFlight,
   offerDesktopLandingUndo,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -255,10 +256,15 @@ export function deleteLandingDraftRow(
   // Undo restores what the person had: the edit the editor has not written
   // yet is written first (`deleteLandingDraftWithUndo` reads the row after
   // it). A draft with work still on its way into it (an upload, a dictation,
-  // a send) is not deleted: that work would land in a draft that is gone, and
-  // Undo could not bring it back.
+  // a send, one waiting for a sandbox to start) is not deleted, by the same
+  // guard a close uses (`draftHasWorkInFlight`): that work would land in a
+  // draft that is gone, or be dropped with it, and Undo could not bring it
+  // back.
   draftRuntimeRegistry.flush(draftId);
-  if (draftRuntimeRegistry.workInFlight(draftId)) {
+  const stored = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  if (draftHasWorkInFlight(stored ?? draft)) {
     return { deleted: false, busy: true };
   }
   const removeLocal = (): void =>
