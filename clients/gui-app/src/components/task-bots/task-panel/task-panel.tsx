@@ -51,10 +51,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
-import {
-  isRailPanelId,
-  type RailPanelId,
-} from "@/lib/left-panel-ids";
+import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -77,9 +74,7 @@ import { TaskPanelSection } from "./task-panel-sections";
 import { useAddFolderAction } from "./use-add-folder-action";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-import {
-  TaskPanelArtifactsTreeTab,
-} from "./task-panel-tree-tabs";
+import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
@@ -139,12 +134,11 @@ function TaskPanelBody(props: {
     () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
     [rail, visibilityOverrides],
   );
-  // A task whose panel no one has chosen opens on the rail's first panel, as
-  // does one whose chosen panel this build does not list.
+  // A task whose panel no one has chosen opens on the default panel, as the
+  // rail does; one whose chosen panel this build does not list opens on the
+  // first listed.
   const chosenPanelId = useLeftPanelStore((state) =>
-    Object.hasOwn(state.activePanelIdByTabId, tabId)
-      ? state.activePanelIdByTabId[tabId]
-      : null,
+    state.getActivePanelId(tabId),
   );
   const panelId = shownCategory(categories, chosenPanelId);
   const select = useCallback(
