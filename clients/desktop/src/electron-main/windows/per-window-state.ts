@@ -1721,6 +1721,33 @@ export class PerWindowState {
     return { kind: "match", windowId: row.windowId, ownershipEpoch: epoch };
   }
 
+  /** The draft is saved under this account, whatever its content, or retired. */
+  pendingLandingReturnDraftExists(
+    windowId: string,
+    accountId: string,
+    clearRevision: number,
+    draftId: string,
+  ): boolean {
+    if (
+      this.lookupPendingLandingReturn(
+        windowId,
+        accountId,
+        clearRevision,
+        draftId,
+        null,
+      ).kind === "saved"
+    )
+      return true;
+    return (
+      this.delivered?.retiredState(draftId) === "retired" &&
+      this.landingBindings.get(windowId)?.accountId === accountId &&
+      this.isLandingBound(windowId) &&
+      this.landingClearRevision === clearRevision &&
+      this.accounts !== null &&
+      (this.accounts.current().clearRevision ?? 0) === clearRevision
+    );
+  }
+
   hasDurableRecoveryDraft(
     windowId: string,
     draftId: string,
