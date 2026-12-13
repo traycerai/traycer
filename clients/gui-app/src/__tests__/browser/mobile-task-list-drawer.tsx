@@ -329,7 +329,7 @@ useLayoutStore.setState({
 });
 seedTasks();
 if (params.get("drafts") === "1") seedDraftsAndSystemTabs();
-if (MARKS) seedSideStripMarks();
+if (MARKS) seedSideStripMarks(false);
 if (params.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 if (params.get("app") === "1") setMobileApp(true);

@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A Tasks-list row holds up to three marks together, left to right: the agent
 // meter, the Needs you label, the Failed label, and its time only when none
@@ -81,7 +81,10 @@ async function openList(page: Page, form: Form, query: string): Promise<void> {
   await nextFrames(page, 6);
 }
 
-function rowOf(page: Page, id: RowId): Locator {
+/** The rows `?names=1` adds, which carry Needs you and Failed. */
+type NamedRowId = "ab" | "renamed" | "untouched";
+
+function rowOf(page: Page, id: RowId | NamedRowId): Locator {
   return page.locator("[data-task-list-row]").filter({
     has: page.getByTestId(`tab-epic-fixture-${id}`),
   });
@@ -534,3 +537,161 @@ for (const form of [DESKTOP, PHONE, DEFAULT]) {
     });
   });
 }
+
+/** A name's own floor: at most 6rem, and the text's width when that is less. */
+const FLOOR = 96;
+
+interface NameReading {
+  readonly fit: string | null;
+  /** The name's slot, and its flex basis (the floor it keeps). */
+  readonly slot: number;
+  readonly basis: number | null;
+  /** The width of the text alone, whatever room its slot gives it. */
+  readonly text: number;
+  readonly marks: number;
+}
+
+async function readName(row: Locator): Promise<NameReading> {
+  return row.evaluate((rowElement) => {
+    const name = rowElement.querySelector<HTMLElement>(
+      '[data-testid="task-list-row-name"]',
+    );
+    const marks = rowElement.querySelector<HTMLElement>(
+      '[data-testid="task-row-marks"]',
+    );
+    if (name === null || marks === null) throw new Error("the row has no name");
+    // The text node itself: the boxes around it are as wide as the slot.
+    const walker = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
+    const textNode = walker.nextNode();
+    if (textNode === null) throw new Error("the name has no text");
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const basis = Number.parseFloat(name.style.flexBasis);
+    return {
+      fit: marks.getAttribute("data-marks-fit"),
+      slot: name.getBoundingClientRect().width,
+      basis: Number.isNaN(basis) ? null : basis,
+      text: range.getBoundingClientRect().width,
+      marks: marks.getBoundingClientRect().width,
+    };
+  });
+}
+
+/**
+ * The list width at which a short name and the full marks fit together but
+ * the full floor and the full marks do not: measured with room to spare, so
+ * the same rows give the same answer in any font.
+ */
+async function narrowFor(page: Page, short: Locator): Promise<number> {
+  const wide = 400;
+  await page.evaluate(`window.__sideTabStripProbe.setWidth(${String(wide)})`);
+  await expect.poll(async () => (await readName(short)).fit).toBe("full");
+  const spare = 10;
+  const open = await readName(short);
+  expect(open.text + spare, "a short name is under the floor").toBeLessThan(
+    FLOOR - 20,
+  );
+  return wide - (open.slot - open.text - spare);
+}
+
+test.describe("a name's floor follows its own text", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  test("a short name beside two labels keeps its own width, and the labels stay in full", async ({
+    page,
+  }) => {
+    await openList(page, DESKTOP, "&names=1");
+    const short = rowOf(page, "ab");
+    const width = await narrowFor(page, short);
+    await page.evaluate(
+      `window.__sideTabStripProbe.setWidth(${String(width)})`,
+    );
+    await expect
+      .poll(async () => (await readName(short)).slot)
+      .toBeLessThan(FLOOR);
+    const reading = await readName(short);
+    expect(reading.fit, "its labels").toBe("full");
+    expect(reading.basis, "its floor is the text").not.toBeNull();
+    expect(reading.basis ?? 0, "its floor").toBeLessThanOrEqual(
+      reading.text + 1,
+    );
+    expect(reading.basis ?? 0, "its floor").toBeGreaterThan(0);
+    expect((await read(short)).chips, "the Failed chip").toBe(1);
+  });
+
+  test("a long name still takes the full floor and folds its labels in the same list", async ({
+    page,
+  }) => {
+    await openList(page, DESKTOP, "&names=1");
+    const width = await narrowFor(page, rowOf(page, "ab"));
+    await page.evaluate(
+      `window.__sideTabStripProbe.setWidth(${String(width)})`,
+    );
+    const long = rowOf(page, "untouched");
+    await expect.poll(async () => (await readName(long)).fit).toBe("glyphs");
+    const reading = await readName(long);
+    expect(reading.basis, "its floor").toBe(FLOOR);
+    expect(reading.slot, "its slot").toBeGreaterThanOrEqual(FLOOR - 1);
+  });
+
+  test("renaming a long name to a short one frees its labels without remounting them", async ({
+    page,
+  }) => {
+    await openList(page, DESKTOP, "&names=1");
+    const width = await narrowFor(page, rowOf(page, "ab"));
+    await page.evaluate(
+      `window.__sideTabStripProbe.setWidth(${String(width)})`,
+    );
+    const row = rowOf(page, "renamed");
+    await expect.poll(async () => (await readName(row)).fit).toBe("glyphs");
+    await row.getByTestId("task-row-marks").evaluate((marks) => {
+      marks.setAttribute("data-probe-mounted", "1");
+    });
+
+    // The real gesture: Edit Title swaps the name for its input, Enter
+    // commits it, and the name returns; the host then settles the new name.
+    const centre = await centreOf(row.locator('[role="tab"]'));
+    await page.mouse.click(centre.x, centre.y, { button: "right" });
+    await page.getByRole("menuitem", { name: "Edit Title" }).click();
+    const input = row.locator("input");
+    await expect(input).toBeVisible();
+    await input.fill("Cd");
+    await input.press("Enter");
+    await expect(input).toHaveCount(0);
+    await page.evaluate(
+      `window.__sideTabStripProbe.renameTask("fixture-renamed", "Cd")`,
+    );
+
+    await expect(rowOf(page, "renamed")).toContainText("Cd");
+    await expect.poll(async () => (await readName(row)).fit).toBe("full");
+    const reading = await readName(row);
+    expect(reading.basis ?? 0, "its floor is the new text").toBeLessThanOrEqual(
+      reading.text + 1,
+    );
+    await expect(
+      row.locator('[data-testid="task-row-marks"][data-probe-mounted="1"]'),
+    ).toHaveCount(1);
+    expect((await read(row)).chips, "the Failed chip").toBe(1);
+  });
+
+  test("a long name left alone keeps its floor and its labels folded through a neighbour's rename", async ({
+    page,
+  }) => {
+    await openList(page, DESKTOP, "&names=1");
+    const width = await narrowFor(page, rowOf(page, "ab"));
+    await page.evaluate(
+      `window.__sideTabStripProbe.setWidth(${String(width)})`,
+    );
+    const long = rowOf(page, "untouched");
+    await expect.poll(async () => (await readName(long)).fit).toBe("glyphs");
+    const before = await readName(long);
+    await page.evaluate(
+      `window.__sideTabStripProbe.renameTask("fixture-renamed", "Cd")`,
+    );
+    await nextFrames(page, 6);
+    const after = await readName(long);
+    expect(after.fit).toBe(before.fit);
+    expect(after.basis).toBe(FLOOR);
+    expect(after.slot).toBeCloseTo(before.slot, 0);
+  });
+});

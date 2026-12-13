@@ -15,6 +15,7 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
@@ -129,6 +130,8 @@ interface SideTabStripProbe {
   readonly setWidth: (widthPx: number) => void;
   /** Moves a long-list task to a section (`tasks=20` only). */
   readonly moveTask: (epicId: string, section: SeededSection) => void;
+  /** The task's name as the host settles it after a rename. */
+  readonly renameTask: (epicId: string, name: string) => void;
   /** Makes a task's tab the active one, as a shortcut or a palette jump would. */
   readonly activate: (epicId: string) => void;
 }
@@ -161,6 +164,9 @@ const WAITING_AGENTS =
 const MARKS =
   new URLSearchParams(window.location.search).get("tasks") === "marks";
 /** `?theme=dark` draws the page dark. */
+/** `?names=1` adds rows of a short name and of long ones to the marks list. */
+const MARK_NAMES =
+  new URLSearchParams(window.location.search).get("names") === "1";
 const DARK =
   new URLSearchParams(window.location.search).get("theme") === "dark";
 const LONG_TITLES =
@@ -199,7 +205,7 @@ function seedScene(): void {
   }
   if (IDLE_GROUP) seedSideStripIdleGroup();
   else if (PAIRS) seedSideStripPairs();
-  else if (MARKS) seedSideStripMarks();
+  else if (MARKS) seedSideStripMarks(MARK_NAMES);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
   else seedSideStripSections(LONG_TITLES);
@@ -278,6 +284,14 @@ function buildProbe(): SideTabStripProbe {
     },
     setWidth: (widthPx) => {
       useSideTabStripStore.setState({ widthPx });
+    },
+    renameTask: (epicId, name) => {
+      // The title the task's session carries, as the host settles a rename.
+      const handle = getOpenEpicRegistry().peek(epicId);
+      if (handle === null) throw new Error(`no session is open for ${epicId}`);
+      handle.store.setState((state) => ({
+        epic: { ...state.epic, title: name },
+      }));
     },
     moveTask: moveSideStripLongListTask,
     activate: (epicId) => {

@@ -550,6 +550,28 @@ function warmEpic(
 }
 
 /**
+ * A session for `epicId` that its person may edit, as Edit Title asks of a
+ * task: the row's name can be swapped for its rename input.
+ */
+function openEditableSession(epicId: string): void {
+  const handle = openStoreForTest({
+    epicId,
+    userId: null,
+    factories: {
+      streamClientFactory: noopStreamClientFactory,
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  handle.store.setState({
+    permissionRole: "editor",
+    durabilityStatus: "local",
+  });
+  handleHostIds.set(handle, "host-a");
+  getOpenEpicRegistry().acquire(epicId, () => handle);
+}
+
+/**
  * Named agents under the current pair: Cookie Sync's Sync agent and Bench
  * runner, and React UI's Perf agent, all working, so both halves are Working.
  */
@@ -696,9 +718,11 @@ export function moveSideStripLongListTask(
  * of both tiers, of more than four agents; Needs you alone; Failed alone; the
  * meter with Needs you; all three on the selected row; and a task with
  * nothing. Written through the product's own stores; the rows are the real
- * list reading them, in the `cloud` feed mode.
+ * list reading them, in the `cloud` feed mode. With `named`, three more
+ * rows carry Needs you and Failed under names of different lengths: `Ab`,
+ * and two long ones.
  */
-export function seedSideStripMarks(): void {
+export function seedSideStripMarks(named: boolean): void {
   const turn = epicRef("Turn only");
   const background = epicRef("Background only");
   const both = epicRef("Both tiers");
@@ -708,6 +732,13 @@ export function seedSideStripMarks(): void {
   const meter = epicRef("Meter and needs");
   const everything = epicRef("Everything at once");
   const quiet = epicRef("Quiet task");
+  const namedRefs = named
+    ? [
+        epicRef("Ab"),
+        epicRef("Renamed long task name here"),
+        epicRef("Untouched long task name here"),
+      ]
+    : [];
   const refs = [
     turn,
     background,
@@ -718,7 +749,10 @@ export function seedSideStripMarks(): void {
     meter,
     everything,
     quiet,
+    ...namedRefs,
   ];
+  const namedIds = namedRefs.map((ref) => ref.id);
+  if (named) openEditableSession("fixture-renamed");
   useTabsStore.setState({
     version: 2,
     items: refs.map(loneItem),
@@ -756,20 +790,28 @@ export function seedSideStripMarks(): void {
     "connected",
   );
   useCloudNotificationsStore.getState().applySnapshot({
-    rows: ["fixture-needs", "fixture-meter", "fixture-everything"].map(
-      (epicId, index) =>
-        feedRow({
-          epicId,
-          minutesAgo: 2 + index,
-          kind: { prompt: "approval", agentTitle: "Deploy agent" },
-        }),
+    rows: [
+      "fixture-needs",
+      "fixture-meter",
+      "fixture-everything",
+      ...namedIds,
+    ].map((epicId, index) =>
+      feedRow({
+        epicId,
+        minutesAgo: 2 + index,
+        kind: { prompt: "approval", agentTitle: "Deploy agent" },
+      }),
     ),
-    summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+    summary: {
+      totalCount: 3 + namedIds.length,
+      unreadCount: 3 + namedIds.length,
+      attentionCount: 3 + namedIds.length,
+    },
     version: 1,
   });
   const notifications = useAppLocalNotificationsStore.getState();
   notifications.activateIdentity(FIXTURE_ORGANIZATION_OWNER_ID);
-  for (const epicId of ["fixture-failed", "fixture-everything"]) {
+  for (const epicId of ["fixture-failed", "fixture-everything", ...namedIds]) {
     notifications.upsert({
       id: `${epicId}-failure`,
       originHostId: null,
