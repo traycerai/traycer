@@ -261,12 +261,12 @@ const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map((agent) => agent.id));
 const OFFICE_VIEW: CommGraphTileViewState = {
   x: 0,
   y: 0,
-  zoom: 1.8,
+  zoom: 1,
   mode: "office",
   officeView: "floor",
   officeAutoView: null,
   officeAutoGeneration: null,
-  officeCameraView: "floor",
+  officeCameraView: null,
   officeCamera: null,
 };
 
@@ -314,7 +314,7 @@ export function OfficeBotMascotsFixture(): ReactNode {
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <TabHostContext value={HOST_ID}>
                 <div className="flex h-full w-full items-center justify-center bg-background p-4">
-                  <div className="relative h-[560px] w-[960px] overflow-hidden rounded-lg border border-border">
+                  <div className="relative h-[760px] w-[1160px] overflow-hidden rounded-lg border border-border">
                     <CommGraphOfficeCanvas
                       epicId={EPIC_ID}
                       tileInstanceId="office-bot-mascots-tile"
