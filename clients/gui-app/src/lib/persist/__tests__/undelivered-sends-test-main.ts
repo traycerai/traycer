@@ -116,7 +116,7 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   >();
   private readonly invokeHandlers = new Map<
     string,
-    (event: PendingLandingReturnIpcEvent, ...args: unknown[]) => unknown | Promise<unknown>
+    (event: PendingLandingReturnIpcEvent, ...args: unknown[]) => unknown
   >();
   private readonly windows = new Map<string, TestWindow>();
   private nextDocumentId = 0;
@@ -146,7 +146,11 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     readonly store: UndeliveredSendsStore,
     readonly clock: ManualSendsClock,
   ) {
-    registerUndeliveredSendsIpc(this, store, this.invalidatePendingLandingReturns);
+    registerUndeliveredSendsIpc(
+      this,
+      store,
+      this.invalidatePendingLandingReturns,
+    );
   }
 
   attachPendingLandingReturn(
@@ -163,12 +167,21 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       this.store,
       images,
       (document) => {
-        const windowId = this.windowRegistry.getRecordByWebContentsId(document.id)?.windowId;
+        const windowId = this.windowRegistry.getRecordByWebContentsId(
+          document.id,
+        )?.windowId;
         return windowId !== undefined &&
           this.windows.get(windowId)?.document === document &&
-          !document.isDestroyed() ? windowId : null;
+          !document.isDestroyed()
+          ? windowId
+          : null;
       },
-      (writer) => captureUndeliveredSendsNotifier(this, writer, this.invalidatePendingLandingReturns),
+      (writer) =>
+        captureUndeliveredSendsNotifier(
+          this,
+          writer,
+          this.invalidatePendingLandingReturns,
+        ),
     );
     this.pendingLandingReturns = returns;
     registerPendingLandingReturnIpc(this, returns);
@@ -225,14 +238,20 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
 
   handleSync(
     channel: string,
-    compute: (event: PendingLandingReturnIpcEvent, ...args: unknown[]) => unknown,
+    compute: (
+      event: PendingLandingReturnIpcEvent,
+      ...args: unknown[]
+    ) => unknown,
   ): void {
     this.syncHandlers.set(channel, compute);
   }
 
   handleInvoke(
     channel: string,
-    compute: (event: PendingLandingReturnIpcEvent, ...args: unknown[]) => unknown | Promise<unknown>,
+    compute: (
+      event: PendingLandingReturnIpcEvent,
+      ...args: unknown[]
+    ) => unknown,
   ): void {
     this.invokeHandlers.set(channel, compute);
   }
@@ -258,12 +277,19 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   /** The bridge `windowId`'s preload would hand its renderer. */
   bridgeFor(windowId: string): UndeliveredSendsBridge {
     this.closeWindow(windowId);
-    return this.bridgeForDocument(windowId, new TestSendDocument(++this.nextDocumentId));
+    return this.bridgeForDocument(
+      windowId,
+      new TestSendDocument(++this.nextDocumentId),
+    );
   }
 
   /** One renderer supplies the same sender to both landing and pending IPC. */
-  bridgeForDocument(windowId: string, document: TestSendDocument): UndeliveredSendsBridge {
-    if (document.isDestroyed()) throw new Error("cannot bind a closed document");
+  bridgeForDocument(
+    windowId: string,
+    document: TestSendDocument,
+  ): UndeliveredSendsBridge {
+    if (document.isDestroyed())
+      throw new Error("cannot bind a closed document");
     const previous = this.windows.get(windowId);
     const owner = this.windowRegistry.getRecordByWebContentsId(document.id);
     if (owner !== null && owner.windowId !== windowId)
@@ -309,9 +335,12 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     return {
       ...bridge,
       prepareLandingReturn: async (request) => {
-        const handler = this.invokeHandlers.get(RunnerHostInvoke.pendingLandingReturnPrepare);
-        if (handler === undefined) throw new Error("no pending return handler registered");
-        return handler(event, request);
+        const handler = this.invokeHandlers.get(
+          RunnerHostInvoke.pendingLandingReturnPrepare,
+        );
+        if (handler === undefined)
+          throw new Error("no pending return handler registered");
+        return await handler(event, request);
       },
       finishLandingReturn: (request): unknown =>
         sendSync(RunnerHostSync.pendingLandingReturn, request),

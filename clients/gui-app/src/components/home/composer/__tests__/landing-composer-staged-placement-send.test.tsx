@@ -347,10 +347,7 @@ describe("desktop staged placement", () => {
       mark("acquire-ledger");
       ledger = await acquire(
         LandingSendsTestMain.attachWithDraftAccountAndWindows(
-          main.service,
-          main.directory,
-          clock,
-          session,
+          [main.service, main.directory, clock, session],
           (windows) => windows.followAccounts(mainForWindows.admissions),
         ),
         (value) => {

@@ -431,17 +431,13 @@ const heldOwnerEdit = {
 const accountLandingWindowSchema = z
   .object({
     landingDrafts: z
-      .array(
-        z
-          .object({ id: z.string(), content: z.unknown() })
-          .passthrough(),
-      )
+      .array(z.object({ id: z.string(), content: z.unknown() }).loose())
       .optional(),
   })
-  .passthrough();
+  .loose();
 const accountLandingDiskSchema = z
   .object({
-    windows: z.record(z.string(), accountLandingWindowSchema).optional(),
+    windows: z.partialRecord(z.string(), accountLandingWindowSchema).optional(),
     landingRecoveryWrites: z.array(z.string()).optional(),
     landingByAccount: z
       .record(
@@ -450,11 +446,11 @@ const accountLandingDiskSchema = z
           .object({
             windows: z.record(z.string(), accountLandingWindowSchema),
           })
-          .passthrough(),
+          .loose(),
       )
       .optional(),
   })
-  .passthrough();
+  .loose();
 
 function verifiedAccountSnapshot(
   accountId: string,
@@ -508,7 +504,10 @@ async function attachAccountAwareImageLedger(
   directory: string,
   session: DesktopStateTestAuthSession,
   clock: ManualSendsClock,
-): Promise<{ readonly main: DesktopStateTestMain; readonly ledger: LandingSendsTestMain }> {
+): Promise<{
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+}> {
   const main = await DesktopStateTestMain.createIn(
     directory,
     session,
@@ -516,10 +515,7 @@ async function attachAccountAwareImageLedger(
   );
   harness.preferences = main;
   const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
-    main.service,
-    directory,
-    clock,
-    session,
+    [main.service, directory, clock, session],
     (windows) => windows.followAccounts(main.admissions),
   );
   harness.retirements = ledger;
@@ -527,9 +523,7 @@ async function attachAccountAwareImageLedger(
   return { main, ledger };
 }
 
-async function openVerifiedChatWithMainAuth(
-  harness: RecoveryHarness,
-): Promise<{
+async function openVerifiedChatWithMainAuth(harness: RecoveryHarness): Promise<{
   readonly main: DesktopStateTestMain;
   readonly ledger: LandingSendsTestMain;
   readonly renderer: Renderer;
@@ -540,10 +534,7 @@ async function openVerifiedChatWithMainAuth(
   const main = await DesktopStateTestMain.createWithSession(session);
   harness.preferences = main;
   const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
-    main.service,
-    main.directory,
-    new ManualSendsClock(),
-    session,
+    [main.service, main.directory, new ManualSendsClock(), session],
     (windows) => windows.followAccounts(main.admissions),
   );
   harness.retirements = ledger;
@@ -572,7 +563,12 @@ async function restartAccountAwareImageLedger(
   const scheduled = vi.spyOn(clock, "schedule");
   harness.cleanup.push(() => scheduled.mockRestore());
   const { main: restarted, ledger: reopened } =
-    await attachAccountAwareImageLedger(harness, main.directory, session, clock);
+    await attachAccountAwareImageLedger(
+      harness,
+      main.directory,
+      session,
+      clock,
+    );
   if (accountId !== null)
     await bindRecoveryWindow(restarted, reopened, "w1", accountId);
   await reopened.disk.flush();
@@ -591,14 +587,18 @@ async function readAccountOwnedRecovery(
   readonly content: unknown;
   readonly receipts: readonly string[];
 }> {
-  const raw = await readFile(join(main.directory, "desktop-windows.json"), "utf8");
+  const raw = await readFile(
+    join(main.directory, "desktop-windows.json"),
+    "utf8",
+  );
   const decoded: unknown = JSON.parse(raw);
   const payload = accountLandingDiskSchema.parse(decoded);
   const owner = credentialAccountHash("account-a");
   const rows =
     payload.landingByAccount?.[owner]?.windows.w1?.landingDrafts ?? [];
   const saved = rows.find((row) => row.id === draftId);
-  if (saved === undefined) throw new Error("expected the durable A recovery row");
+  if (saved === undefined)
+    throw new Error("expected the durable A recovery row");
   const rootRows = payload.windows?.w1?.landingDrafts ?? [];
   expect(rootRows.some((row) => row.id === draftId)).toBe(false);
   return {
@@ -634,7 +634,9 @@ async function checkRecoveryProofAcrossAccountSwitch({
       ...(MESSAGE_CONTENT.content ?? []),
       {
         type: "paragraph",
-        content: [{ type: "imageAttachment", attrs: { hash: recoveryImageHash } }],
+        content: [
+          { type: "imageAttachment", attrs: { hash: recoveryImageHash } },
+        ],
       },
       { type: "paragraph" },
     ],
@@ -709,7 +711,9 @@ async function checkRecoveryProofAcrossAccountSwitch({
   );
   const bWindow = unbound.reopened.openWindow(windowId);
   const bProjection = bWindow.firstSnapshot();
-  expect(bProjection.landingDrafts.some(({ id }) => id === draftId)).toBe(false);
+  expect(bProjection.landingDrafts.some(({ id }) => id === draftId)).toBe(
+    false,
+  );
   expect(bProjection.landingRecoveryUpgrades?.[draftId]).toBeUndefined();
   expect(bProjection.activeLandingDraftId).toBeNull();
   expect(bProjection.activeRoute ?? "").not.toContain(draftId);
@@ -736,8 +740,9 @@ async function checkRecoveryProofAcrossAccountSwitch({
   expect(
     (await readAccountOwnedRecovery(unbound.restarted, draftId)).content,
   ).toEqual(full.content);
-  expect(unbound.reopened.openWindow(windowId).firstSnapshot().landingDrafts)
-    .toEqual([]);
+  expect(
+    unbound.reopened.openWindow(windowId).firstSnapshot().landingDrafts,
+  ).toEqual([]);
   // Drain a possible startup retry while B is still bound. A parked offer
   // must not schedule another check to wait for A.
   unbound.reopened.clock.advance(30_000);
@@ -772,8 +777,7 @@ async function checkRecoveryProofAcrossAccountSwitch({
     windowId,
   );
   const preferenceStorage = await import("@/lib/persist/preference-storage");
-  const previousPreferenceTarget =
-    preferenceStorage.boundAccountPreferences();
+  const previousPreferenceTarget = preferenceStorage.boundAccountPreferences();
   preferenceStorage.bindAccountPreferences({
     accountId: "account-a",
     legacyEmail: null,
@@ -787,13 +791,13 @@ async function checkRecoveryProofAcrossAccountSwitch({
   const aWindow = unbound.reopened.openWindow(windowId);
   expect(aProjection.landingAccountChanged).toBe(true);
   expect(aProjection.landingDrafts.map(({ id }) => id)).toContain(draftId);
-  expect(aProjection.landingDrafts.find(({ id }) => id === draftId)?.content)
-    .toEqual(full.content);
+  expect(
+    aProjection.landingDrafts.find(({ id }) => id === draftId)?.content,
+  ).toEqual(full.content);
   expect(aProjection.landingRecoveryUpgrades?.[draftId]).toEqual(offer);
   const landing = aRenderer.landingDrafts;
-  const { createDesktopPerWindowProjectionBridge } = await import(
-    "@/lib/windows/per-window-projection-debounce"
-  );
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
   const confirmations: Array<{
     readonly token: string;
     readonly admissionId: number | undefined;
@@ -830,8 +834,9 @@ async function checkRecoveryProofAcrossAccountSwitch({
   await unbound.reopened.disk.flush();
   await unbound.restarted.service.flush();
 
-  expect(unbound.reopened.store.issuedLandingRecoveryUpgrades(windowId)[draftId])
-    .toBeUndefined();
+  expect(
+    unbound.reopened.store.issuedLandingRecoveryUpgrades(windowId)[draftId],
+  ).toBeUndefined();
   expect(unbound.reopened.store.activeLandingRecoveryClaims()).not.toContain(
     offer.token,
   );
@@ -842,7 +847,10 @@ async function checkRecoveryProofAcrossAccountSwitch({
     (await readAccountOwnedRecovery(unbound.restarted, draftId)).receipts,
   ).toContain(offer.token);
   expect(
-    await readFile(join(unbound.restarted.directory, "landing-sends.json"), "utf8"),
+    await readFile(
+      join(unbound.restarted.directory, "landing-sends.json"),
+      "utf8",
+    ),
   ).not.toContain(offer.token);
   expect(
     (await readAccountOwnedRecovery(unbound.restarted, draftId)).content,
@@ -1603,7 +1611,7 @@ async function checkSiblingPartialRecovery({
   if (scenario === "recover image with coalesced edit")
     expect(await readFile(disk, "utf8")).not.toContain(cropHash);
   if (accountRecoveryProof) {
-    const partial = rows[0];
+    const partial = rows.at(0);
     if (partial === undefined)
       throw new Error("expected the account-owned partial recovery");
     const partialFingerprint = landingDraftContentFingerprint(partial.content);
@@ -1617,6 +1625,38 @@ async function checkSiblingPartialRecovery({
     });
     return;
   }
+  await finishSiblingPartialRecovery({
+    scenario,
+    owner,
+    main: restarted,
+    ledger: reopened,
+    windowId,
+    actionId,
+    cropHash,
+    rows,
+  });
+}
+
+/** What the recovery owner's release leaves behind, by scenario. */
+async function finishSiblingPartialRecovery({
+  scenario,
+  owner,
+  main: restarted,
+  ledger: reopened,
+  windowId,
+  actionId,
+  cropHash,
+  rows,
+}: {
+  readonly scenario: PartialRecoveryScenario;
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+  readonly actionId: string;
+  readonly cropHash: string;
+  readonly rows: DesktopPerWindowSnapshot["landingDrafts"];
+}): Promise<void> {
   owner.release();
   await owner.bridge.flush();
   if (scenario === "clear with unwritten recovery confirmation") {
@@ -1691,6 +1731,35 @@ async function checkSiblingPartialRecovery({
   }
   expect(reopened.store.chatDraftRootHashes().has(cropHash)).toBe(true);
   expect(reopened.view().deliveries).toEqual([]);
+}
+
+/** The person edits the recovered partial in place. */
+async function editRecoveredPartial(
+  firstSnapshot: () => DesktopPerWindowSnapshot,
+  bridge: DesktopPerWindowProjectionBridge,
+): Promise<void> {
+  const landing = await import("@/stores/home/landing-draft-store");
+  const snapshot = firstSnapshot();
+  const draft = snapshot.landingDrafts.at(0);
+  if (draft === undefined) throw new Error("expected the partial draft");
+  landing.applyLandingDraftDesktopProjection(snapshot);
+  landing.useLandingDraftStore.getState().setDraftContent(
+    draft.id,
+    {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "edited partial" }],
+        },
+      ],
+    },
+    null,
+  );
+  await bridge.flush();
+  expect(JSON.stringify(firstSnapshot().landingDrafts)).toContain(
+    "edited partial",
+  );
 }
 
 async function checkDisplacedClose({
@@ -1769,10 +1838,7 @@ async function checkDisplacedClose({
     await main.service.clear({
       requestId: "clear-after-reading-displaced-return",
     });
-  } else if (
-    isPartialRecoveryScenario(scenario) &&
-    scenario !== "sidecar"
-  ) {
+  } else if (isPartialRecoveryScenario(scenario) && scenario !== "sidecar") {
     await mockRecoveryImage(null);
   }
   const file = join(main.directory, "landing-sends.json");
@@ -1819,29 +1885,8 @@ async function checkDisplacedClose({
     );
     expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
     expect(ledger.view().deliveries).toEqual([]);
-    if (scenario === "recover image after edit") {
-      const snapshot = window.firstSnapshot();
-      const draft = snapshot.landingDrafts.at(0);
-      if (draft === undefined) throw new Error("expected the partial draft");
-      landing.applyLandingDraftDesktopProjection(snapshot);
-      landing.useLandingDraftStore.getState().setDraftContent(
-        draft.id,
-        {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "edited partial" }],
-            },
-          ],
-        },
-        null,
-      );
-      await bridge.flush();
-      expect(JSON.stringify(window.firstSnapshot().landingDrafts)).toContain(
-        "edited partial",
-      );
-    }
+    if (scenario === "recover image after edit")
+      await editRecoveredPartial(window.firstSnapshot, bridge);
     await checkSiblingPartialRecovery({
       scenario,
       main,
@@ -2088,7 +2133,8 @@ export function testLateRefusals(
 
 export function testAccountRecoveryProofAcrossB(): void {
   it("keeps A's full recovery offer until A's renderer confirms after B's cold mount", async () => {
-    const { main, ledger, renderer } = await openVerifiedChatWithMainAuth(harness);
+    const { main, ledger, renderer } =
+      await openVerifiedChatWithMainAuth(harness);
     const wire = await dispatchDraftForLateRefusal({
       main,
       renderer,

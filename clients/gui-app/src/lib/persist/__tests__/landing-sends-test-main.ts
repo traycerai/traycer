@@ -102,6 +102,14 @@ interface TestWindow {
  * state and landing send store on one folder, reached through the real IPC
  * module. Main's notices to a window can be held in transit.
  */
+/** The main-process state a draft account's landing sends attach to. */
+export type DraftAccountArgs = readonly [
+  service: DesktopStateService,
+  folder: string,
+  clock: ManualSendsClock,
+  session: DesktopStateAdmissionSession | null,
+];
+
 export class LandingSendsTestMain implements LandingSendsIpcBridge {
   readonly disposeFns: Array<() => void> = [];
   private compute:
@@ -222,21 +230,12 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     clock: ManualSendsClock,
     session: DesktopStateAdmissionSession | null,
   ): Promise<LandingSendsTestMain> {
-    return LandingSendsTestMain.attachWithDraftAccountAndWindows(
-      service,
-      folder,
-      clock,
-      session,
-      () => () => undefined,
-    );
+    return LandingSendsTestMain.attachWithDraftAccountAndWindows([service, folder, clock, session], () => () => undefined);
   }
 
   /** Install account projection before recovery delivery binds to the window store. */
   static async attachWithDraftAccountAndWindows(
-    service: DesktopStateService,
-    folder: string,
-    clock: ManualSendsClock,
-    session: DesktopStateAdmissionSession | null,
+    [service, folder, clock, session]: DraftAccountArgs,
     bindWindows: (windows: PerWindowState) => () => void,
   ): Promise<LandingSendsTestMain> {
     const disk = new DesktopStateStore({

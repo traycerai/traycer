@@ -431,10 +431,7 @@ describe("a staged create queued across another window's Clear", () => {
       harness.setupComposerHarness();
       const mainForWindows = main;
       const ledgerStart = LandingSendsTestMain.attachWithDraftAccountAndWindows(
-        main.service,
-        main.directory,
-        clock,
-        session,
+        [main.service, main.directory, clock, session],
         (windows) => windows.followAccounts(mainForWindows.admissions),
       );
       ledger = await acquire(

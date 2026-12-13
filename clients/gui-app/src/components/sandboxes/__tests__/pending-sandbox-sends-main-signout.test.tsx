@@ -83,7 +83,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
       let landingMain =
         outcome === "cancels"
           ? await LandingSendsTestMain.attachWithDraftAccountAndWindows(
-              ...draftAccount,
+              draftAccount,
               (windows) => windows.followAccounts(pair.main.admissions),
             )
           : await LandingSendsTestMain.attachWithDraftAccount(...draftAccount);
