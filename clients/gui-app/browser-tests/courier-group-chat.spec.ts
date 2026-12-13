@@ -59,9 +59,12 @@ const TOUCH_LAYER = '[data-testid="courier-touch-layer"]';
 /** Opens a bubble's action line: by pointing at it, or by a tap where there is no hover. */
 async function openActions(row: Locator, touch: boolean): Promise<void> {
   const bubble = row.locator(PERSON_BUBBLE);
-  // The middle of the bubble, clear of a reply's quote strip at its top.
-  if (touch) await bubble.tap();
-  else await bubble.hover();
+  // On the bubble's last line of text, clear of a reply's quote strip above it.
+  if (touch) {
+    const box = await bubble.boundingBox();
+    if (box === null) throw new Error("the bubble has no layout box");
+    await bubble.tap({ position: { x: 24, y: box.height - 28 } });
+  } else await bubble.hover();
 }
 
 /** A row's actions: in the row beside a mouse, in the conversation's layer for a tap. */

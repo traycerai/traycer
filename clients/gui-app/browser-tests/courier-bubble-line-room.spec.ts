@@ -1032,7 +1032,9 @@ async function touchAt(
       document.addEventListener(
         type,
         (event) => {
-          const t = event.target instanceof Element ? event.target : null;
+          const hit = event.target instanceof Element ? event.target : null;
+          // A press on a button's own text counts for the button.
+          const t = hit?.closest("button, a") ?? hit;
           window.__events?.push(
             `${type}:${t?.tagName ?? "?"}:${t?.getAttribute("aria-label") ?? t?.getAttribute("data-slot") ?? ""}`,
           );
