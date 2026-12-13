@@ -6,7 +6,7 @@ import {
   undeliveredSendImageHashes,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import { pendingSandboxRecoveryDraftId, PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import type { PendingLandingReturnRequest, PendingLandingReturnFinish, PendingLandingSourceRemoveRequest, PendingLandingSourceRetireRequest, PendingLandingReturnSync, PendingLandingConfirmSourceResult } from "@traycer-clients/shared/pending-landing-return-operations";
+import type { PendingLandingReturnRequest, PendingLandingReturnFinish, PendingLandingSourceRemoveRequest, PendingLandingSourceRetireRequest, PendingLandingReturnSync, PendingLandingConfirmSourceResult, PendingLandingDriverObservationResult } from "@traycer-clients/shared/pending-landing-return-operations";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import type { DesktopStateService } from "../desktop-state/desktop-state-service";
@@ -342,6 +342,36 @@ export class PendingLandingReturnMain {
           answer.response.outcomes[0] !== "written") return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
       const claimed: DriverEvidence = { ...evidence, pendingRaw: request.claimedRaw, state: "claimed" };
       return notified && this.driverCurrent(document, frame, windowId, claimed) ? "claimed" : "uncertain";
+    } catch { return attempted ? "uncertain" : "held"; }
+    finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation already invalidated this proof. */ } }
+  }
+
+  /** Write the dispatch observation boundary under the exact claimed proof. */
+  observeDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "observe-driver" }>): PendingLandingDriverObservationResult {
+    let attempted = false;
+    try {
+      const evidence = this.slots.read(document, frame, request.pendingId, request.token);
+      if (evidence?.kind !== "driver" || evidence.state !== "claimed" ||
+          !this.driverCurrent(document, frame, windowId, evidence)) return "held";
+      const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+      if (original?.state !== "claimed") return "held";
+      const raw = JSON.stringify({ ...original.raw, observationRequestedAt: Date.now() });
+      const notify = this.captureNotify(windowId);
+      if (!this.driverCurrent(document, frame, windowId, evidence) ||
+          this.slots.take(document, frame, request.pendingId, request.token) !== evidence ||
+          !this.driverCurrent(document, frame, windowId, evidence)) return "held";
+      if (raw === evidence.pendingRaw) return { kind: "observed", raw };
+      attempted = true;
+      const answer = this.sends.call({ kind: "write", clearRevision: evidence.admission.clearRevision,
+        writes: [{ kind: "put", key: evidence.pendingKey, expected: evidence.pendingRaw, value: raw }] }, { windowId });
+      let notified = true;
+      try { notify(answer); } catch { notified = false; }
+      if (answer.response.kind !== "written" || answer.response.revision !== evidence.admission.clearRevision ||
+          answer.response.outcomes[0] !== "written") return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
+      const observed: DriverEvidence = { ...evidence, pendingRaw: raw };
+      return notified && this.driverCurrent(document, frame, windowId, observed) ? { kind: "observed", raw } : "uncertain";
     } catch { return attempted ? "uncertain" : "held"; }
     finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation already invalidated this proof. */ } }
   }
