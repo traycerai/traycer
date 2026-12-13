@@ -20,7 +20,8 @@ import {
  * A write changes only its own chat, against the record as stored now: two
  * windows that write before either hears of the other keep both choices. A
  * write the storage refuses (full, blocked) still applies in this window and
- * never throws into what made it.
+ * never throws into what made it, and its pick stays over what is stored
+ * until a later write lands (`unsavedPicks`).
  */
 interface CourierDetailedViewState {
   readonly detailedChatIds: Readonly<Record<string, true>>;
@@ -88,6 +89,63 @@ const bestEffortLocalStorage = {
   },
 };
 
+type ViewChoice = "detailed" | "conversation";
+
+/**
+ * This window's chat picks that storage has not taken yet: a write that
+ * carried them was refused. Every later write and every re-read of the
+ * stored record lays them over what is stored, so a stale stored choice
+ * never replaces one the person made here. A write that lands carries all
+ * of them, because the store always holds them, and so retires them all.
+ */
+const unsavedPicks = new Map<string, ViewChoice>();
+
+type ChatChoices = Pick<
+  CourierDetailedViewState,
+  "detailedChatIds" | "conversationChatIds"
+>;
+
+function withChoice(
+  choices: ChatChoices,
+  chatId: string,
+  choice: ViewChoice,
+): ChatChoices {
+  return choice === "detailed"
+    ? {
+        detailedChatIds: { ...choices.detailedChatIds, [chatId]: true },
+        conversationChatIds: without(choices.conversationChatIds, chatId),
+      }
+    : {
+        detailedChatIds: without(choices.detailedChatIds, chatId),
+        conversationChatIds: { ...choices.conversationChatIds, [chatId]: true },
+      };
+}
+
+/** The stored choices with this window's unsaved picks laid over them. */
+function withUnsavedPicks(stored: unknown): ChatChoices {
+  let choices: ChatChoices = {
+    detailedChatIds: persistedChatIds(stored, "detailedChatIds"),
+    conversationChatIds: persistedChatIds(stored, "conversationChatIds"),
+  };
+  for (const [chatId, choice] of unsavedPicks) {
+    choices = withChoice(choices, chatId, choice);
+  }
+  return choices;
+}
+
+/** The chat record's storage: a write that lands retires the unsaved picks. */
+const chatViewStorage = {
+  ...bestEffortLocalStorage,
+  setItem: (name: string, value: string): void => {
+    try {
+      localStorage.setItem(name, value);
+      unsavedPicks.clear();
+    } catch {
+      // The picks stay unsaved, in this window only.
+    }
+  },
+};
+
 /** The record as stored now, or `null` when it cannot be read. */
 function storedRecord(name: string): unknown {
   const raw = bestEffortLocalStorage.getItem(name);
@@ -126,22 +184,19 @@ const useCourierDetailedViewStore = create<CourierDetailedViewState>()(
     }),
     {
       ...basePersistOptions(COURIER_DETAILED_VIEW_PERSIST_KEY),
-      storage: createJSONStorage(() => bestEffortLocalStorage),
+      storage: createJSONStorage(() => chatViewStorage),
       partialize: (state) => ({
         detailedChatIds: state.detailedChatIds,
         conversationChatIds: state.conversationChatIds,
         botsSince: state.botsSince,
       }),
       // Hand-edited storage or a record from another build cannot put a
-      // non-boolean flag in the store. Another window's record never moves
-      // this device's time later.
+      // non-boolean flag in the store. This window's unsaved picks stay over
+      // what is stored. Another window's record never moves this device's
+      // time later.
       merge: (persistedState, currentState): CourierDetailedViewState => ({
         ...currentState,
-        detailedChatIds: persistedChatIds(persistedState, "detailedChatIds"),
-        conversationChatIds: persistedChatIds(
-          persistedState,
-          "conversationChatIds",
-        ),
+        ...withUnsavedPicks(persistedState),
         botsSince: earliest(
           persistedBotsSince(persistedState),
           currentState.botsSince,
@@ -191,14 +246,7 @@ function writeChatView(
 ): void {
   const held = useCourierDetailedViewStore.getState();
   const stored = storedRecord(COURIER_DETAILED_VIEW_PERSIST_KEY);
-  const fresh =
-    stored === null
-      ? held
-      : {
-          detailedChatIds: persistedChatIds(stored, "detailedChatIds"),
-          conversationChatIds: persistedChatIds(stored, "conversationChatIds"),
-          botsSince: earliest(persistedBotsSince(stored), held.botsSince),
-        };
+  const fresh: ChatChoices = stored === null ? held : withUnsavedPicks(stored);
   if (
     onlyIfUnchosen &&
     (viewChoiceOf(fresh, chatId) !== null ||
@@ -206,22 +254,16 @@ function writeChatView(
   ) {
     return;
   }
-  useCourierDetailedViewStore.setState(
-    detailed
-      ? {
-          ...fresh,
-          detailedChatIds: { ...fresh.detailedChatIds, [chatId]: true },
-          conversationChatIds: without(fresh.conversationChatIds, chatId),
-        }
-      : {
-          ...fresh,
-          detailedChatIds: without(fresh.detailedChatIds, chatId),
-          conversationChatIds: {
-            ...fresh.conversationChatIds,
-            [chatId]: true,
-          },
-        },
-  );
+  const choice: ViewChoice = detailed ? "detailed" : "conversation";
+  // Unsaved until the write below lands, which retires it.
+  unsavedPicks.set(chatId, choice);
+  useCourierDetailedViewStore.setState({
+    ...withChoice(fresh, chatId, choice),
+    botsSince:
+      stored === null
+        ? held.botsSince
+        : earliest(persistedBotsSince(stored), held.botsSince),
+  });
 }
 
 /**
