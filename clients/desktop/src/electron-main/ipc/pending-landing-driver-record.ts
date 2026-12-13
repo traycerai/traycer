@@ -65,16 +65,20 @@ function preparedContentMatches(source: unknown, prepared: unknown, byHash: bool
   return visit(source, prepared) && [...representations.values()].some((value) => value === "hash") === byHash;
 }
 
-/** Strictly identify one marked pending send and its handed stage. */
+/**
+ * Strictly identify one marked pending send and its handed stage. Only a
+ * return may prove an unclaimed record whose stage failed; a claim never can.
+ */
 export function pendingLandingDriverRecord(
-  text: string, stageText: string, id: string, accountId: string, clearRevision: number,
+  text: string, stageText: string, id: string, accountId: string, clearRevision: number, returning = false,
 ): PendingLandingDriverRecord | null {
   try {
     const value: unknown = JSON.parse(text);
     const stage: unknown = JSON.parse(stageText);
     if (!isFieldRecord(value) || !isFieldRecord(stage) || Object.hasOwn(stage, "retryRequest") ||
         stage.userId !== accountId || stage.sendTaken !== true || stage.ownerId !== null ||
-        (stage.phase !== "staged" && stage.phase !== "creating" && stage.phase !== "handoff") || stage.failure !== null ||
+        (stage.phase !== "staged" && stage.phase !== "creating" && stage.phase !== "handoff") ||
+        (stage.failure !== null && !(returning && isFieldRecord(stage.failure))) ||
         typeof stage.clientRequestId !== "string" || stage.clientRequestId.trim().length === 0 ||
         (stage.createdHostId !== null && typeof stage.createdHostId !== "string") ||
         (stage.createdSandboxId !== null && typeof stage.createdSandboxId !== "string")) return null;

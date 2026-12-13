@@ -65,6 +65,8 @@ export interface PendingLandingReturnPort {
   readonly refuseDriver: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
   readonly markDriverUncertain: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
   readonly retryDriver: (pendingId: string, token: string, requestId: string) => PendingLandingDriverOutcomeResult;
+  readonly returnDriver: (pendingId: string, token: string, reason: "cancel" | "sandbox-ended",
+    returnedRaw: string) => PendingLandingDriverOutcomeResult;
 }
 
 /** Capture the exact main bridge that proved it can remove a staged source. */
@@ -155,6 +157,14 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
       try {
         if (bridge !== current) return "held";
         const result = pendingLandingDriverOutcomeResultSchema.safeParse(finish({ kind: "retry-driver", pendingId, token, requestId }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    returnDriver(pendingId, token, reason, returnedRaw) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(
+          finish({ kind: "return-driver", pendingId, token, reason, returnedRaw }));
         return bridge === current && result.success ? result.data : "uncertain";
       } catch { return "uncertain"; }
     },

@@ -80,6 +80,8 @@ export function registerPendingLandingReturnIpc(
         return returns.markDriverUncertain(event.sender, frame, windowId, request.data);
       case "retry-driver":
         return returns.retryDriver(event.sender, frame, windowId, request.data);
+      case "return-driver":
+        return returns.returnDriver(event.sender, frame, windowId, request.data);
       case "claim-driver":
         return returns.claimDriver(event.sender, frame, windowId, request.data);
       case "check-driver":

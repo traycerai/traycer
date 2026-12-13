@@ -190,7 +190,9 @@ import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiate
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   completePendingSandboxTerminal,
+  canCancelMarkedPendingSandboxSend,
   canWithdrawPendingSandboxSend,
+  returnMarkedPendingSandboxSend,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
   resumePendingSandboxMessageReturnAfterCurrent,
@@ -481,7 +483,8 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
 function awaitsLandingReturnAdmission(send: PendingSandboxSend | undefined): boolean {
   return send !== undefined && send.request.kind === "chat" &&
     send.request.parentId === null && send.request.placement === null &&
-    (send.request.browserAnnotations?.length ?? 0) === 0 && send.epicConfirmed === false &&
+    (send.request.browserAnnotations?.length ?? 0) === 0 &&
+    (send.epicConfirmed === false || Object.hasOwn(send, "landingSource")) &&
     send.delivery === null && send.dispatch === null && send.ended !== true && send.stopRequested !== true &&
     send.returnRequested?.saveInDrafts === true && send.returnRequested.destination != null;
 }
@@ -2053,8 +2056,10 @@ function MarkedPendingDispatchDriver(props: {
       retryObservation: event,
     }).effects.includes("retry");
   const observed = transitionPendingSend(stored, event, served);
-  let recordDue: "retry" | "uncertain" | null = null;
-  if (retryDue) recordDue = "retry";
+  let recordDue: "end" | "retry" | "uncertain" | null = null;
+  // Its sandbox ended: legacy ends the claim and gives the message back.
+  if (observed.effects.includes("end-host")) recordDue = "end";
+  else if (retryDue) recordDue = "retry";
   else if (
     dispatch.status === "sending" &&
     observed.state.phase === "uncertain" &&
@@ -2079,6 +2084,18 @@ function MarkedPendingDispatchDriver(props: {
       if (disposed || !granted) return;
       const reservation = capturePendingSandboxSendReservation(send.id);
       if (reservation === null) return;
+      if (recordDue === "end") {
+        // One give-back per served record: the return driver finishes a
+        // recorded intent, and a changed record asks again.
+        askedRecord.current = asked;
+        const accountId = send.userId;
+        await returnMarkedPendingSandboxSend(
+          send.id,
+          latestEnvironment.current,
+          () => reservation() && (useAuthStore.getState().profile?.userId ?? null) === accountId,
+        );
+        return;
+      }
       const answer =
         recordDue === "retry"
           ? await retryMarkedPendingDispatch(
@@ -3231,7 +3248,14 @@ export function PendingSandboxSendForChat(props: {
   );
 }
 
-function usePendingSendWithdrawal(id: string): boolean {
+/**
+ * Whether this window may withdraw the send now. A marked send is judged
+ * separately (`marked`): only a confirmed, unclaimed one, and only its Cancel.
+ */
+function usePendingSendWithdrawal(id: string): {
+  readonly legacy: boolean;
+  readonly marked: boolean;
+} {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     let disposed = false;
@@ -3244,7 +3268,43 @@ function usePendingSendWithdrawal(id: string): boolean {
       ownership.release();
     };
   }, [id]);
-  return ready && canWithdrawPendingSandboxSend(id);
+  return {
+    legacy: ready && canWithdrawPendingSandboxSend(id),
+    marked: ready && canCancelMarkedPendingSandboxSend(id),
+  };
+}
+
+/** The stage failures `SandboxSetupLine` says as a refusal, ahead of a rest. */
+const SETUP_LINE_REFUSALS: ReadonlySet<string> = new Set([
+  "credits",
+  "unverified",
+  "shape",
+  "unavailable",
+  "refused",
+  "no-provider",
+  "traycer-off",
+  "agent-setup-failed",
+  "not-sent",
+]);
+
+/**
+ * The person's Cancel of a confirmed, unclaimed marked send: main records the
+ * return, and the message goes back to its Start-page draft, as a legacy
+ * Cancel records its receipt. Held or uncertain leaves the row and its Cancel.
+ */
+function cancelMarkedPendingSend(send: PendingSandboxSend): void {
+  const accountId = send.userId;
+  void returnMarkedPendingSandboxSend(
+    send.id,
+    null,
+    () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+  ).then((returned) => {
+    if (returned && !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
+      recordCancelledSandboxSend(send, {
+        kind: "landing-draft",
+        draftId: pendingSandboxRecoveryDraftId(send.id),
+      });
+  }, () => undefined);
 }
 
 function PendingSendItem(props: {
@@ -3737,7 +3797,9 @@ function PendingStagedSendItem(props: {
   readonly tabId: string;
 }): ReactNode {
   const { send } = props;
-  const canWithdraw = usePendingSendWithdrawal(send.id);
+  const withdrawal = usePendingSendWithdrawal(send.id);
+  const canWithdraw = withdrawal.legacy;
+  const marked = Object.hasOwn(send, "landingSource");
   const taskDraftOccupied = useNewConversationModalStore((state) =>
     isNewConversationDraftOccupied(
       state.draftPatchesByEpicId[send.epicId],
@@ -3874,6 +3936,16 @@ function PendingStagedSendItem(props: {
     draftOccupied: taskDraftOccupied,
     pick: returnedSandboxPick(send, stage, rowState),
   });
+  // A marked send's only withdrawal is its Cancel, back to its Start-page
+  // draft. Where the setup line would say a rest rather than a refusal, its
+  // held line keeps the Retry: nothing gives a marked send back at rest yet.
+  const markedCancel =
+    marked &&
+    withdrawal.marked &&
+    !(
+      stagedSandboxRested(stage, facts.sandboxResting) &&
+      !(stage.failure !== null && SETUP_LINE_REFUSALS.has(stage.failure.kind))
+    );
   const lineRemedies = pendingMessageRemedies(send, {
     onChooseModel: chooseModel,
     onChooseAnotherHost: () => backToComposer(false, null),
@@ -3899,13 +3971,17 @@ function PendingStagedSendItem(props: {
         <PendingSendSetupLine
           request={send.request}
           harnessId={send.settings.harnessId}
-          withdrawalAllowed={canWithdraw}
+          withdrawalAllowed={marked ? markedCancel : canWithdraw}
           stage={stage}
           name={name}
           facts={facts}
           actions={{
             onKeepWaiting: () => retrySend("keep-waiting"),
             onCancel: () => {
+              if (marked) {
+                cancelMarkedPendingSend(send);
+                return;
+              }
               if (send.request.kind === "message") {
                 void returnPendingSandboxMessage(send.id, false, true).catch(
                   () => undefined,
@@ -3924,18 +4000,18 @@ function PendingStagedSendItem(props: {
               )
                 recordCancelledSandboxSend(send, returned);
             },
-            onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
+            onChooseAnotherHost: marked ? null : lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
             onRetryCreation: () => retrySend("retry-creation"),
             onRetry: () => retrySend("retry-stage"),
             onSendAgain: () => retrySend("send-again"),
-            onChangeShape: () => backToComposer(true, null),
+            onChangeShape: marked ? null : () => backToComposer(true, null),
             onRetryApplying: newHost.onRetryApplying,
             onRepairSetup: newHost.onRepairSetup,
             repairSetupPending: newHost.repairSetupPending,
             applyingPending: newHost.applyingPending,
             applyingError: newHost.applyingError,
-            onStop: stop,
+            onStop: marked ? null : stop,
             onOpenTerminal: terminalOpenButtonAction(newHost.onOpenTerminal),
             onChooseModel: lineRemedies.onChooseModel,
           }}

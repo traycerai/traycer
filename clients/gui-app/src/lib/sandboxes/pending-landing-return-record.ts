@@ -21,13 +21,17 @@ const fields = new Set([
   "id", "userId", "epicId", "request", "content", "text", "settings", "createdAt",
   "epicConfirmed", "delivery", "dispatch", "returnRequested", "createdSandbox",
   "observationRequestedAt", "sandboxSetupFixFile", "sandboxSetupOrigin", "sandboxSetupStage", "intro", "landingSource",
+  "retryHandledId",
 ]);
 
 function exactKeys(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
   return Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));
 }
 
-/** Only the recorded, unconfirmed landing return can use this recovery route. */
+/**
+ * Only a recorded landing return can use this recovery route: an unconfirmed
+ * one, or a confirmed marked one whose claim main ended or never made.
+ */
 export function pendingLandingReturnRecord(
   text: string,
   id: string,
@@ -39,7 +43,8 @@ export function pendingLandingReturnRecord(
       Object.keys(raw).some((key) => !fields.has(key)) || raw.id !== id || raw.userId !== accountId ||
       typeof raw.epicId !== "string" || raw.epicId.trim().length === 0 ||
       typeof raw.text !== "string" || typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt) ||
-      raw.epicConfirmed !== false || raw.delivery !== null || raw.dispatch !== null ||
+      (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && Object.hasOwn(raw, "landingSource"))) ||
+      raw.delivery !== null || raw.dispatch !== null ||
       !isFieldRecord(raw.request) || !exactKeys(raw.request, ["kind", "parentId", "placement"]) ||
       raw.request.kind !== "chat" || raw.request.parentId !== null || raw.request.placement !== null ||
       !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
@@ -54,6 +59,9 @@ export function pendingLandingReturnRecord(
        typeof raw.createdSandbox.rowSeen !== "boolean")) return null;
   if (Object.hasOwn(raw, "observationRequestedAt") &&
       (typeof raw.observationRequestedAt !== "number" || !Number.isFinite(raw.observationRequestedAt))) return null;
+  if (Object.hasOwn(raw, "retryHandledId") &&
+      (raw.epicConfirmed !== true || typeof raw.retryHandledId !== "string" || raw.retryHandledId.trim().length === 0))
+    return null;
   const destination = raw.returnRequested.destination;
   const clientRequestId = destination.clientRequestId;
   if (clientRequestId !== null && (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0))

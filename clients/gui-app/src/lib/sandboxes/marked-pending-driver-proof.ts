@@ -32,13 +32,23 @@ export interface MarkedPendingDriverProof {
   readonly uncertain: () => "recorded" | "held" | "uncertain";
   /** Only for the person's Retry `requestId` of this proof's uncertain claim. */
   readonly retry: (requestId: string) => "recorded" | "held" | "uncertain";
+  /**
+   * Record this record's give-back intent: a Cancel of a record proved for its
+   * return, or a claim whose sandbox the authoritative row says ended.
+   */
+  readonly returnIntent: (reason: "cancel" | "sandbox-ended", returnedRaw: string) => "recorded" | "held" | "uncertain";
   readonly release: () => void;
 }
 
-/** Capture only after the original exclusive reservation has hydrated both records. */
+/**
+ * Capture only after the original exclusive reservation has hydrated both
+ * records. `returning` proves an unclaimed record for its return only: its
+ * stage may have failed, and it can never claim.
+ */
 export function captureMarkedPendingDriverProof(
   send: PendingSandboxSend,
   operationCurrent: () => boolean,
+  returning = false,
 ): MarkedPendingDriverProof | null {
   let cancel: (() => void) | null = null;
   try {
@@ -78,8 +88,12 @@ export function captureMarkedPendingDriverProof(
       JSON.stringify(stage) === selectedStageRaw;
     if (!authority() || !selected()) return null;
     const prepared = port.prepareDriver({ kind: "prepare-driver", pendingId: send.id, accountId,
-      clearRevision: revision, expectedRaw: raw, expectedStageRaw: stageRaw, writeAdmissionId: writeId });
-    if (prepared.kind !== "driver-ready") return null;
+      clearRevision: revision, expectedRaw: raw, expectedStageRaw: stageRaw, writeAdmissionId: writeId,
+      ...(returning ? { returning: true as const } : {}) });
+    if (prepared.kind !== "driver-ready" || (returning && prepared.state !== "unclaimed")) {
+      if (prepared.kind === "driver-ready") port.finish({ kind: "cancel", pendingId: send.id, token: prepared.token });
+      return null;
+    }
     let token: string | null = prepared.token;
     const release = (): void => {
       const owned = token;
@@ -96,7 +110,7 @@ export function captureMarkedPendingDriverProof(
     };
     if (!current()) return null;
     const claim = (claimedRaw: string): "claimed" | "held" | "uncertain" => {
-      if (prepared.state !== "unclaimed" || !current() || token === null) return "held";
+      if (prepared.state !== "unclaimed" || returning || !current() || token === null) return "held";
       const owned = token;
       token = null;
       try {
@@ -113,9 +127,10 @@ export function captureMarkedPendingDriverProof(
         return typeof result !== "string" && !authority() ? "uncertain" : result;
       } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
     };
-    // Each claimed write consumes the token, as the receipt does.
-    const record = (write: (owned: string) => "recorded" | "held" | "uncertain"): "recorded" | "held" | "uncertain" => {
-      if (prepared.state !== "claimed" || !current() || token === null) return "held";
+    // Each write consumes the token, as the receipt does.
+    const record = (write: (owned: string) => "recorded" | "held" | "uncertain",
+      state: "unclaimed" | "claimed" = "claimed"): "recorded" | "held" | "uncertain" => {
+      if (prepared.state !== state || returning !== (state === "unclaimed") || !current() || token === null) return "held";
       const owned = token;
       token = null;
       try {
@@ -128,8 +143,10 @@ export function captureMarkedPendingDriverProof(
     const uncertain = (): "recorded" | "held" | "uncertain" => record((owned) => port.markDriverUncertain(send.id, owned));
     const retry = (requestId: string): "recorded" | "held" | "uncertain" =>
       record((owned) => port.retryDriver(send.id, owned, requestId));
+    const returnIntent = (reason: "cancel" | "sandbox-ended", returnedRaw: string): "recorded" | "held" | "uncertain" =>
+      record((owned) => port.returnDriver(send.id, owned, reason, returnedRaw), reason === "cancel" ? "unclaimed" : "claimed");
     cancel = null;
-    return { state: prepared.state, raw, current, claim, observe, receipt, refuse, uncertain, retry, release };
+    return { state: prepared.state, raw, current, claim, observe, receipt, refuse, uncertain, retry, returnIntent, release };
   } catch { return null; }
   finally { cancel?.(); }
 }

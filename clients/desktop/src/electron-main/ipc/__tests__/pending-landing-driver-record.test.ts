@@ -96,6 +96,17 @@ describe("marked pending driver record", () => {
     expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake" } })).toBeNull();
   });
 
+  it("proves an unclaimed record on a failed stage only for its return, never a claim", () => {
+    const refused = { ...stage, failure: { kind: "not-sent" } };
+    expect(read(pending, refused)).toBeNull();
+    expect(pendingLandingDriverRecord(JSON.stringify(pending), JSON.stringify(refused), id, accountId, 4, true)?.state)
+      .toBe("unclaimed");
+    expect(pendingLandingDriverRecord(JSON.stringify({ ...pending, dispatch }), JSON.stringify(refused),
+      id, accountId, 4, true)).toBeNull();
+    expect(pendingLandingDriverRecord(JSON.stringify(pending), JSON.stringify({ ...stage, failure: "not-sent" }),
+      id, accountId, 4, true)).toBeNull();
+  });
+
   it("keeps a claim provable after main consumed a Retry, and holds a malformed one", () => {
     const retried = { ...pending, dispatch, observationRequestedAt: 2, retryHandledId: "retry-1" };
     expect(read(retried)?.state).toBe("claimed");
