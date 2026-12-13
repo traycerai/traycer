@@ -45,8 +45,8 @@ interface BubbleCase {
   readonly hang: number;
   /** A "Ran on" footer stands under the bubble, which the pill must clear. */
   readonly footer: boolean;
-  /** The status the bubble's corner reads (a waiting message), which the pill must clear. */
-  readonly stamp: string | null;
+  /** Sent and not yet taken by the bot: its bubble draws the thin bar. */
+  readonly onItsWay: boolean;
 }
 
 const ANY_BUBBLE_IN_GROUP = '[data-courier-bubble], [tabindex="-1"]';
@@ -89,7 +89,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: IN_TURN_OVERLAP,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "wrapped text, then a decided approval of the same turn",
@@ -99,7 +99,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: IN_TURN_OVERLAP,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "wrapped text, then the next bubble of the same turn",
@@ -108,7 +108,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "wrapped text ending its row, then another bot row",
@@ -117,7 +117,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "wrapped text, then a bubble ending in code",
@@ -126,7 +126,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "code block",
@@ -135,7 +135,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "table",
@@ -144,7 +144,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "image",
@@ -153,7 +153,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "a quote strip leading the message",
@@ -162,7 +162,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "list",
@@ -171,7 +171,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "the last bot bubble of a run, then a person's bubble",
@@ -180,7 +180,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's one line, then their long message",
@@ -189,7 +189,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's long message with Show more, then their next bubble",
@@ -198,7 +198,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's wrapped text, then the bot's row",
@@ -207,7 +207,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's bubble, then a day label",
@@ -217,7 +217,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's first bubble, then the bot's row",
@@ -226,7 +226,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
 ];
 
@@ -239,7 +239,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: IN_TURN_OVERLAP,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's bubble with a 'Ran on' footer, then a running turn",
@@ -248,7 +248,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: true,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "a short bot bubble, its time right under the text",
@@ -257,7 +257,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "a short person bubble, then a bubble with a link",
@@ -266,7 +266,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "person's message sent and waiting for the bot, the last row",
@@ -275,7 +275,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: "Sent · waiting for Release helper",
+    onItsWay: true,
   },
   {
     name: "running turn, first send, then its second",
@@ -284,7 +284,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "running turn, second send, then its third",
@@ -293,7 +293,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "running turn, its last send so far, then a waiting message",
@@ -302,7 +302,7 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
 ];
 
@@ -317,7 +317,7 @@ const GROUP_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: 0,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
   {
     name: "the bot's bubble beside its mascot, then its decided approval",
@@ -327,7 +327,7 @@ const GROUP_CASES: ReadonlyArray<BubbleCase> = [
     maxBoxOverlap: IN_TURN_OVERLAP,
     hang: PILL_HANG,
     footer: false,
-    stamp: null,
+    onItsWay: false,
   },
 ];
 
@@ -814,11 +814,15 @@ async function expectPillClear(
   expect(reading.hang).toBeCloseTo(bubbleCase.hang, 0);
   // Its buttons are 20px, so the pill is 20px tall, and no more.
   expect(reading.pillHeight).toBeCloseTo(20, 0);
-  if (bubbleCase.stamp !== null) {
-    // The label is there to be cleared; the stamp check above covers its box.
+  if (bubbleCase.onItsWay) {
+    // The corner reads the time, as any bubble's does, and no waiting label;
+    // the bar is drawn over the bubble.
+    const stamp = subject.group.locator("[data-courier-bubble-stamp]");
+    await expect(stamp.locator("time")).toHaveCount(1);
+    await expect(stamp).not.toContainText("waiting for");
     await expect(
-      subject.group.locator("[data-courier-bubble-stamp]"),
-    ).toContainText(bubbleCase.stamp);
+      subject.group.locator('[data-testid="courier-sending-bar"]'),
+    ).toHaveCount(1);
   }
   if (bubbleCase.footer) {
     // The footer's text is there to be cleared, not absent.
