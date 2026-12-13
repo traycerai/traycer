@@ -307,8 +307,8 @@ test("the pointer can travel from a row into its card, and the card closes when 
 
 /**
  * Resizes the window until the row list overflows its scroller by `target`
- * pixels, and no more: the list's height follows the window's one for one, so
- * one correction lands it.
+ * pixels, and no more. The spacer below the list takes up any spare room
+ * before shortening the window starts to shrink the list.
  */
 async function overflowListBy(
   page: Page,
@@ -323,6 +323,12 @@ async function overflowListBy(
       (node) => node.scrollHeight - node.clientHeight,
     );
     if (overflow === target) return;
+    if (overflow === 0) {
+      const spareHeight = await page
+        .getByTestId("side-strip-drag-spacer")
+        .evaluate((node) => Math.ceil(node.getBoundingClientRect().height));
+      height -= spareHeight;
+    }
     height += overflow - target;
   }
   throw new Error(

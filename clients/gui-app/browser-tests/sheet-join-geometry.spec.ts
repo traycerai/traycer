@@ -180,16 +180,22 @@ test.describe("corners: an arc never extends past the surface frame", () => {
       sidesCanvas,
     }) => {
       const { page, setWindow } = sidesCanvas;
-      await setWindow(900, 420, 1);
+      const height = 420;
+      await setWindow(900, height, 1);
       await prepareCanvas(page, edge, edge);
       await setHomeShown(page, true);
       await activateLastTab(page);
-      const scrolled = await page.evaluate(() => {
-        const list = document.querySelector('[data-strip-axis="y"]');
-        if (list === null) return null;
-        list.scrollTop = list.scrollHeight;
-        return list.scrollTop;
-      });
+      await nextFrames(page, 2);
+      const spareHeight = await page
+        .getByTestId("side-strip-drag-spacer")
+        .evaluate((node) => Math.ceil(node.getBoundingClientRect().height));
+      await setWindow(900, height - spareHeight - 8, 1);
+      const scrolled = await page
+        .getByTestId("header-tab-strip-scroll")
+        .evaluate((list) => {
+          list.scrollTop = list.scrollHeight;
+          return list.scrollTop;
+        });
       expect(
         scrolled,
         "the strip must really scroll at this height, or 'the last row at the far end' is the first row",
