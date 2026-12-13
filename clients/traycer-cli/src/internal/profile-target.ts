@@ -83,6 +83,38 @@ export function isProfileRemoved(
   );
 }
 
+export interface LocalProfileBinding {
+  readonly expectedLocalBindingVersion: number;
+}
+
+/** A local folder can name itself as its environment profile, just like a synced row. */
+function listedLocalBinding(
+  response: ProvidersListResponse,
+  providerId: ProviderId,
+  row: ProviderProfile,
+): LocalProfileBinding {
+  const items = response.environmentItems;
+  const matches = (profile: {
+    readonly providerId: string;
+    readonly profileId: string;
+  }): boolean =>
+    profile.providerId === providerId && profile.profileId === row.profileId;
+  if (
+    row.kind !== "managed" ||
+    response.scope !== "personal" ||
+    !response.onHostOnly?.some(matches) ||
+    items?.placement.kind !== "environment" ||
+    (response.profileRecordsEnvironmentId !== undefined &&
+      response.profileRecordsEnvironmentId !== items.placement.environmentId) ||
+    items.profiles.some(matches) ||
+    (row.otherNames?.length ?? 0) > 0 ||
+    row.presence?.kind !== "admitted" ||
+    row.presence.bindingVersion === "unknown"
+  )
+    throw managedSignInRefusal();
+  return { expectedLocalBindingVersion: row.presence.bindingVersion };
+}
+
 /** Keep local mutations on the host that listed the target and record writes on its sign-in. */
 export async function readListedProfile(
   providerId: ProviderId,
@@ -90,6 +122,7 @@ export async function readListedProfile(
 ): Promise<{
   readonly row: ProviderProfile | null;
   readonly request: typeof callHostRpcWithDispatch;
+  readonly binding: LocalProfileBinding | null;
   readonly record: {
     readonly auth: HostAuth;
     readonly environmentId: string;
@@ -133,18 +166,19 @@ export async function readListedProfile(
         details: null,
         exitCode: 1,
       });
-    if (
-      typeof row.environmentProfileId === "string" ||
-      (row.presence !== undefined && row.presence.kind !== "admitted") ||
-      (row.otherNames?.length ?? 0) > 0
-    )
-      throw managedSignInRefusal();
-    return { row, request, record: null };
+    const binding = listedLocalBinding(response, providerId, row);
+    return { row, request, binding, record: null };
   }
-  if (!isSyncedProviderProfile(row)) return { row, request, record: null };
+  if (!isSyncedProviderProfile(row))
+    return { row, request, binding: null, record: null };
   const environmentId = response.profileRecordsEnvironmentId;
   if (environmentId === undefined) throw olderHostCliError();
-  return { row, request, record: { auth, environmentId, label: row.label } };
+  return {
+    row,
+    request,
+    binding: null,
+    record: { auth, environmentId, label: row.label },
+  };
 }
 
 /**

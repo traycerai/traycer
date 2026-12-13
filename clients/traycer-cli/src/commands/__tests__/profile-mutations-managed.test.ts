@@ -51,12 +51,44 @@ vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
 const dispatchMock = vi.fn<typeof callHostRpcWithDispatch>();
 const fetchMock = vi.fn<typeof fetch>();
 
+const BINDING = 7;
+const SET_ENABLED_FLOOR = {
+  method: "providers.setEnabled",
+  version: { major: 2, minor: 3 },
+};
+const SET_PROFILE_ENABLED_FLOOR = {
+  method: "providers.setProfileEnabled",
+  version: { major: 1, minor: 1 },
+};
+
+/** The fake host: what it lists, what binding it holds now, what it applied. */
+const host: {
+  binding: number;
+  /** The highest minor of each write the host negotiates. */
+  setEnabledMinor: number;
+  setProfileEnabledMinor: number;
+  deleted: boolean;
+  applied: string[];
+  /** Runs after the list is served, as a rebind during a prompt would. */
+  afterList: (() => void) | null;
+  list: ProvidersListResponse;
+} = {
+  binding: BINDING,
+  setEnabledMinor: 3,
+  setProfileEnabledMinor: 1,
+  deleted: false,
+  applied: [],
+  afterList: null,
+  list: providersListResponseSchema.parse({ providers: [], native: null }),
+};
+
 function nonInteractive(): CommandContext {
   const ctx = makeCtx();
   return { ...ctx, runtime: { ...ctx.runtime, nonInteractive: true } };
 }
 
-function localRow(profileId: string, alias: string): object {
+/** A row as the host lists an unlinked local profile: its own id as its record id. */
+function row(profileId: string, alias: string): Record<string, unknown> {
   return {
     profileId,
     kind: "managed",
@@ -73,12 +105,59 @@ function localRow(profileId: string, alias: string): object {
     rateLimitStatus: "ok",
     enabled: true,
     aliases: [alias],
+    environmentProfileId: profileId,
+    presence: { kind: "admitted", bindingVersion: BINDING },
     personNotice: null,
     terminalOnThisComputer: false,
   };
 }
 
-function listOf(rows: readonly object[]): ProvidersListResponse {
+const ROWS = [
+  row("local-work", "local-alias"),
+  row("synced-work", "synced-alias"),
+  row("item-work", "item-alias"),
+  {
+    ...row("unknown-work", "unknown-alias"),
+    presence: { kind: "admitted", bindingVersion: "unknown" },
+  },
+  { ...row("bare-work", "bare-alias"), presence: undefined },
+  row("dup-a", "dup"),
+  row("dup-b", "dup"),
+  row("conflicting", "unique-alias"),
+  row("another", "conflicting"),
+  row("removed", "removed-alias"),
+  {
+    ...row("pending", "pending-alias"),
+    presence: { kind: "placeholder-only" },
+  },
+  { ...row("ambient", "ambient-alias"), kind: "ambient" },
+];
+
+function listOf(overrides: {
+  readonly scope?: "personal" | null;
+  readonly onHostOnly?: readonly string[] | null;
+  readonly placement?: object | null;
+}): ProvidersListResponse {
+  const onHostOnly =
+    overrides.onHostOnly === undefined
+      ? [
+          "local-work",
+          "item-work",
+          "unknown-work",
+          "bare-work",
+          "dup-a",
+          "dup-b",
+          "conflicting",
+          "another",
+          "removed",
+          "pending",
+          "ambient",
+        ]
+      : overrides.onHostOnly;
+  const placement =
+    overrides.placement === undefined
+      ? { kind: "environment", environmentId: "fixture-environment" }
+      : overrides.placement;
   return providersListResponseSchema.parse({
     providers: [
       {
@@ -96,10 +175,35 @@ function listOf(rows: readonly object[]): ProvidersListResponse {
           label: null,
           detail: null,
         },
-        profiles: rows,
+        profiles: ROWS,
       },
     ],
     native: null,
+    scope: overrides.scope === undefined ? "personal" : overrides.scope,
+    ...(onHostOnly === null
+      ? {}
+      : {
+          onHostOnly: onHostOnly.map((profileId) => ({
+            providerId: "claude-code",
+            profileId,
+          })),
+        }),
+    ...(placement === null
+      ? {}
+      : {
+          environmentItems: {
+            placement,
+            profiles: [
+              {
+                providerId: "claude-code",
+                profileId: "item-work",
+                itemKey: "item-key",
+                renames: true,
+              },
+            ],
+            mcpServers: [],
+          },
+        }),
     removedProfiles: [
       { providerId: "claude-code", profileId: "removed", aliases: ["retired"] },
     ],
@@ -107,41 +211,49 @@ function listOf(rows: readonly object[]): ProvidersListResponse {
   });
 }
 
-const listed = listOf([
-  localRow("local-work", "local-alias"),
-  {
-    ...localRow("synced-work", "synced-alias"),
-    environmentProfileId: "synced-work",
-  },
-  localRow("conflicting", "unique-alias"),
-  localRow("other", "conflicting"),
-  localRow("removed", "removed-alias"),
-  localRow("dup-a", "dup"),
-  localRow("dup-b", "dup"),
-  {
-    ...localRow("pending", "pending-alias"),
-    presence: { kind: "placeholder-only" },
-  },
-  {
-    ...localRow("detached", "detached-alias"),
-    environmentProfileId: "another-id",
-  },
-  { ...localRow("ambient", "ambient-alias"), kind: "ambient" },
-]);
-
-function mutationCalls(): readonly string[] {
+function writeCalls(): readonly string[] {
   return dispatchMock.mock.calls
     .map(([method]) => method)
     .filter((method) => method !== "providers.list");
 }
 
+function installHost(): void {
+  dispatchMock.mockImplementation(async (method, params, dispatch) => {
+    if (method === "providers.list") {
+      const answer = host.list;
+      host.afterList?.();
+      return answer;
+    }
+    const floor = dispatch.requiredHostMethodVersion;
+    const supported =
+      method === "providers.setEnabled"
+        ? host.setEnabledMinor
+        : host.setProfileEnabledMinor;
+    if (floor === null || floor.version.minor > supported)
+      throw new Error("host does not take the guarded write");
+    if (
+      !("expectedLocalBindingVersion" in params) ||
+      params.expectedLocalBindingVersion !== host.binding
+    )
+      throw new Error("binding changed");
+    host.applied.push(method);
+    if ("profileAction" in params && params.profileAction?.type === "remove")
+      host.deleted = true;
+    return { profileId: "local-work", enabled: true };
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  host.binding = BINDING;
+  host.setEnabledMinor = 3;
+  host.setProfileEnabledMinor = 1;
+  host.deleted = false;
+  host.applied = [];
+  host.afterList = null;
+  host.list = listOf({});
   vi.mocked(createManagedHostRequest).mockReturnValue(dispatchMock);
-  dispatchMock.mockImplementation(async (method) => {
-    if (method === "providers.list") return listed;
-    return { enabled: true };
-  });
+  installHost();
   vi.stubGlobal("fetch", fetchMock);
   promptMock.question.mockResolvedValue("y");
 });
@@ -155,13 +267,24 @@ afterEach(() => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-describe("managed local profile mutations", () => {
-  it("renames a local row by its alias through providers.setEnabled", async () => {
-    const result = await buildProfileRenameCommand({
-      provider: "claude",
-      profile: "local-alias",
-      label: "Renamed",
-    })(makeCtx());
+const rename = (profile: string) =>
+  buildProfileRenameCommand({ provider: "claude", profile, label: "Renamed" })(
+    makeCtx(),
+  );
+const toggle = (profile: string) =>
+  buildProfileSetEnabledCommand({
+    provider: "claude",
+    profile,
+    enabled: false,
+  })(makeCtx());
+const remove = (profile: string) =>
+  buildProfileRemoveCommand({ provider: "claude", profile, yes: true })(
+    nonInteractive(),
+  );
+
+describe("managed local profile writes carry the listed binding", () => {
+  it("renames by alias under setEnabled 2.3 with the listed binding", async () => {
+    const result = await rename("local-alias");
 
     expect(dispatchMock).toHaveBeenCalledWith(
       "providers.setEnabled",
@@ -174,22 +297,17 @@ describe("managed local profile mutations", () => {
           label: "Renamed",
           environmentProfileId: null,
         },
+        expectedLocalBindingVersion: BINDING,
       },
-      expect.objectContaining({
-        requiredHostMethodVersion: {
-          method: "providers.setEnabled",
-          version: { major: 2, minor: 1 },
-        },
-      }),
+      expect.objectContaining({ requiredHostMethodVersion: SET_ENABLED_FLOOR }),
     );
-    expect(mutationCalls()).toEqual(["providers.setEnabled"]);
     expect(result.exitCode).toBe(0);
   });
 
   it.each([true, false])(
-    "sets a local row enabled=%s through providers.setProfileEnabled",
+    "sets enabled=%s under setProfileEnabled 1.1 with the listed binding",
     async (enabled) => {
-      const result = await buildProfileSetEnabledCommand({
+      await buildProfileSetEnabledCommand({
         provider: "claude",
         profile: "local-work",
         enabled,
@@ -197,20 +315,21 @@ describe("managed local profile mutations", () => {
 
       expect(dispatchMock).toHaveBeenCalledWith(
         "providers.setProfileEnabled",
-        { providerId: "claude-code", profileId: "local-work", enabled },
-        expect.anything(),
+        {
+          providerId: "claude-code",
+          profileId: "local-work",
+          enabled,
+          expectedLocalBindingVersion: BINDING,
+        },
+        expect.objectContaining({
+          requiredHostMethodVersion: SET_PROFILE_ENABLED_FLOOR,
+        }),
       );
-      expect(mutationCalls()).toEqual(["providers.setProfileEnabled"]);
-      expect(result.exitCode).toBe(0);
     },
   );
 
-  it("removes a local row on --yes without a prompt", async () => {
-    const result = await buildProfileRemoveCommand({
-      provider: "claude",
-      profile: "local-work",
-      yes: true,
-    })(nonInteractive());
+  it("removes on --yes under setEnabled 2.3 with the listed binding", async () => {
+    await remove("local-work");
 
     expect(dispatchMock).toHaveBeenCalledWith(
       "providers.setEnabled",
@@ -218,11 +337,12 @@ describe("managed local profile mutations", () => {
         providerId: "claude-code",
         enabled: true,
         profileAction: { type: "remove", profileId: "local-work" },
+        expectedLocalBindingVersion: BINDING,
       },
-      expect.anything(),
+      expect.objectContaining({ requiredHostMethodVersion: SET_ENABLED_FLOOR }),
     );
     expect(promptMock.question).not.toHaveBeenCalled();
-    expect(result.exitCode).toBe(0);
+    expect(host.deleted).toBe(true);
   });
 
   describe("removal confirmation", () => {
@@ -247,28 +367,44 @@ describe("managed local profile mutations", () => {
       }
     });
 
-    it("removes after a confirmed prompt", async () => {
-      await buildProfileRemoveCommand({
+    const removeAtPrompt = () =>
+      buildProfileRemoveCommand({
         provider: "claude",
         profile: "local-work",
         yes: false,
       })(makeCtx());
 
+    it("removes after a confirmed prompt", async () => {
+      await removeAtPrompt();
+
       expect(promptMock.question).toHaveBeenCalledTimes(1);
-      expect(mutationCalls()).toEqual(["providers.setEnabled"]);
+      expect(host.deleted).toBe(true);
     });
 
     it("sends nothing when the prompt is declined", async () => {
       promptMock.question.mockResolvedValue("n");
 
-      await expect(
-        buildProfileRemoveCommand({
-          provider: "claude",
-          profile: "local-work",
-          yes: false,
-        })(makeCtx()),
-      ).rejects.toMatchObject({ message: "traycer: profile not removed." });
-      expect(mutationCalls()).toEqual([]);
+      await expect(removeAtPrompt()).rejects.toMatchObject({
+        message: "traycer: profile not removed.",
+      });
+      expect(writeCalls()).toEqual([]);
+    });
+
+    it("deletes nothing when the folder is rebound while the prompt is open", async () => {
+      promptMock.question.mockImplementationOnce(async () => {
+        host.binding = BINDING + 1;
+        return "y";
+      });
+
+      await expect(removeAtPrompt()).rejects.toThrow("binding changed");
+
+      expect(writeCalls()).toEqual(["providers.setEnabled"]);
+      expect(dispatchMock).toHaveBeenLastCalledWith(
+        "providers.setEnabled",
+        expect.objectContaining({ expectedLocalBindingVersion: BINDING }),
+        expect.anything(),
+      );
+      expect(host.deleted).toBe(false);
     });
   });
 
@@ -280,68 +416,89 @@ describe("managed local profile mutations", () => {
         yes: false,
       })(nonInteractive()),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
-    expect(promptMock.question).not.toHaveBeenCalled();
-    expect(mutationCalls()).toEqual([]);
+    expect(writeCalls()).toEqual([]);
   });
 
   it.each([
-    "no-such-profile",
-    "dup",
-    "unique-alias",
-    "removed-alias",
-    "synced-alias",
-    "pending-alias",
-    "detached-alias",
-    "ambient-alias",
-  ])(
-    "requires one removable local row even with --yes (%s)",
-    async (profile) => {
-      await expect(
-        buildProfileRemoveCommand({ provider: "claude", profile, yes: true })(
-          nonInteractive(),
-        ),
-      ).rejects.toMatchObject({ exitCode: 1 });
-      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
-        "providers.list",
-      ]);
+    ["rename", () => rename("local-work")],
+    ["toggle", () => toggle("local-work")],
+    ["remove", () => remove("local-work")],
+  ] as const)(
+    "%s applies nothing when the binding changed after the list",
+    async (_name, run) => {
+      host.afterList = () => {
+        host.binding = BINDING + 1;
+      };
+
+      await expect(run()).rejects.toThrow("binding changed");
+
+      expect(writeCalls()).toHaveLength(1);
+      expect(host.applied).toEqual([]);
+      expect(host.deleted).toBe(false);
     },
   );
 
-  it("keeps a synced alias off the local rename path", async () => {
-    await expect(
-      buildProfileRenameCommand({
-        provider: "claude",
-        profile: "synced-alias",
-        label: "Name",
-      })(makeCtx()),
-    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.AUTH_REJECTED });
-    expect(mutationCalls()).toEqual([]);
-  });
+  describe("an older host", () => {
+    it.each([
+      ["rename", () => rename("local-work"), "setEnabled"],
+      ["remove", () => remove("local-work"), "setEnabled"],
+      ["toggle", () => toggle("local-work"), "setProfileEnabled"],
+    ] as const)(
+      "refuses %s below its floor with one attempt and no fallback",
+      async (_n, run, line) => {
+        if (line === "setEnabled") host.setEnabledMinor = 2;
+        else host.setProfileEnabledMinor = 0;
 
-  it("surfaces a revoked write without falling back or retrying", async () => {
-    const refusal = new Error("write refused");
-    dispatchMock.mockResolvedValueOnce(listed).mockRejectedValueOnce(refusal);
-    await expect(
-      buildProfileSetEnabledCommand({
-        provider: "claude",
-        profile: "local-work",
-        enabled: false,
-      })(makeCtx()),
-    ).rejects.toBe(refusal);
-    expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
-      "providers.list",
-      "providers.setProfileEnabled",
-    ]);
-  });
+        await expect(run()).rejects.toThrow("guarded write");
 
-  it("never switches a synced row locally", async () => {
-    await expect(
-      buildProfileSetEnabledCommand({
-        provider: "claude",
-        profile: "synced-work",
-        enabled: false,
-      })(makeCtx()),
-    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.AUTH_REJECTED });
-    expect(mutationCalls()).toEqual([]);
+        expect(writeCalls()).toHaveLength(1);
+        expect(host.applied).toEqual([]);
+        expect(host.deleted).toBe(false);
+      },
+    );
+  });
+});
+
+describe("managed writes refuse targets the host does not list as local", () => {
+  const commands = [
+    ["rename", rename],
+    ["toggle", toggle],
+    ["remove", remove],
+  ] as const;
+
+  describe.each([
+    ["an unknown id", "no-such-profile", {}],
+    ["a synced lookalike with no local listing", "synced-alias", {}],
+    ["an environment item even when listed on this host", "item-alias", {}],
+    ["an ambiguous alias", "dup", {}],
+    ["an ambiguous canonical id", "unique-alias", {}],
+    ["a removed profile", "removed-alias", {}],
+    ["a placeholder-only row", "pending-alias", {}],
+    ["the ambient row", "ambient-alias", {}],
+    ["a row whose binding is unknown", "unknown-alias", {}],
+    ["a row with no presence", "bare-alias", {}],
+    ["no local list", "local-alias", { onHostOnly: null }],
+    ["no item evidence", "local-alias", { placement: null }],
+    ["no personal listing", "local-alias", { scope: null }],
+    [
+      "inconsistent placement",
+      "local-alias",
+      { placement: { kind: "environment", environmentId: "other" } },
+    ],
+    [
+      "an unsettled placement",
+      "local-alias",
+      { placement: { kind: "unsettled" } },
+    ],
+    ["no placement", "local-alias", { placement: { kind: "none" } }],
+  ] as const)("%s", (_name, profile, overrides) => {
+    it.each(commands)("%s sends nothing", async (_verb, run) => {
+      host.list = listOf(overrides);
+
+      await expect(run(profile)).rejects.toMatchObject({ exitCode: 1 });
+
+      expect(writeCalls()).toEqual([]);
+      expect(host.applied).toEqual([]);
+    });
   });
 });

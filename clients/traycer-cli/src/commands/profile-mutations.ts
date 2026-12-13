@@ -22,11 +22,11 @@ import {
   type callHostRpcWithDispatch,
   PLAIN_DISPATCH,
   toAgentCliError,
-  type HostRpcDispatch,
 } from "../internal/host-rpc";
 import {
   describeProvider,
   isAmbientProfileId,
+  type LocalProfileBinding,
   parseProfileArgument,
   parseProviderArgument,
   printable,
@@ -40,25 +40,12 @@ import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
 
 /**
- * Rename and remove ride `providers.setEnabled` as its `profileAction`, a
- * field the 2.1 minor added. Below 2.1 the field is stripped and what is left
- * is a plain "enable this provider" - so these calls name the floor, and an
- * older host refuses them before anything is sent.
+ * Earlier minors strip unknown fields. The action requires 2.1 to avoid
+ * enabling the provider by mistake, and a local binding guard requires 2.3.
  */
-const PROFILE_ACTION_DISPATCH: HostRpcDispatch = {
-  responseTimeoutMs: null,
-  requiredHostMethodVersion: {
-    method: "providers.setEnabled",
-    version: { major: 2, minor: 1 },
-  },
-  signal: null,
-  failFast: false,
-  reauthenticate: "always",
-  idempotencyKey: null,
-};
-
 async function applyProfileAction(
   request: typeof callHostRpcWithDispatch,
+  binding: LocalProfileBinding | null,
   providerId: ProviderId,
   profileAction: ProviderProfileActionV22,
 ): Promise<void> {
@@ -67,8 +54,14 @@ async function applyProfileAction(
       "providers.setEnabled",
       // `enabled` is the carrier method's own field and is not read when a
       // profile action is present; `true` matches what the GUI sends.
-      { providerId, enabled: true, profileAction },
-      PROFILE_ACTION_DISPATCH,
+      { providerId, enabled: true, profileAction, ...binding },
+      {
+        ...PLAIN_DISPATCH,
+        requiredHostMethodVersion: {
+          method: "providers.setEnabled",
+          version: { major: 2, minor: binding === null ? 1 : 3 },
+        },
+      },
     ),
   );
 }
@@ -136,7 +129,10 @@ export function buildProfileRenameCommand(opts: {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
     const label = parseProfileLabel(opts.label);
-    const { row, request, record } = await readListedProfile(providerId, typed);
+    const { row, request, record, binding } = await readListedProfile(
+      providerId,
+      typed,
+    );
     let profileId = row?.profileId ?? typed;
     let savedLabel = label;
     if (record !== null) {
@@ -170,7 +166,7 @@ export function buildProfileRenameCommand(opts: {
       );
       savedLabel = named.label;
     } else {
-      await applyProfileAction(request, providerId, {
+      await applyProfileAction(request, binding, providerId, {
         type: "rename",
         profileId,
         label,
@@ -218,7 +214,10 @@ export function buildProfileSetEnabledCommand(opts: {
   return async () => {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
-    const { row, request, record } = await readListedProfile(providerId, typed);
+    const { row, request, record, binding } = await readListedProfile(
+      providerId,
+      typed,
+    );
     const profileId = row?.profileId ?? typed;
     const response =
       record !== null
@@ -232,8 +231,16 @@ export function buildProfileSetEnabledCommand(opts: {
         : await toAgentCliError(
             request(
               "providers.setProfileEnabled",
-              { providerId, profileId, enabled: opts.enabled },
-              PLAIN_DISPATCH,
+              { providerId, profileId, enabled: opts.enabled, ...binding },
+              binding === null
+                ? PLAIN_DISPATCH
+                : {
+                    ...PLAIN_DISPATCH,
+                    requiredHostMethodVersion: {
+                      method: "providers.setProfileEnabled",
+                      version: { major: 1, minor: 1 },
+                    },
+                  },
             ),
           );
     return {
@@ -299,7 +306,10 @@ export function buildProfileRemoveCommand(opts: {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
     if (isAmbientProfileId(typed)) throw ambientNotRemovable();
-    const { row, request, record } = await readListedProfile(providerId, typed);
+    const { row, request, record, binding } = await readListedProfile(
+      providerId,
+      typed,
+    );
     let profileId = row?.profileId ?? typed;
     if (isAmbientProfileId(profileId)) throw ambientNotRemovable();
     if (
@@ -341,7 +351,7 @@ export function buildProfileRemoveCommand(opts: {
       await confirmRemoval(question);
     }
     if (record === null) {
-      await applyProfileAction(request, providerId, {
+      await applyProfileAction(request, binding, providerId, {
         type: "remove",
         profileId,
       });

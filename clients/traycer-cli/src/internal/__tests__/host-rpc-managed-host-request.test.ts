@@ -135,8 +135,19 @@ async function readThenPrepareWrite(): Promise<
   return () =>
     request(
       "providers.setProfileEnabled",
-      { providerId: "claude-code", profileId: "work", enabled: false },
-      PLAIN_DISPATCH,
+      {
+        providerId: "claude-code",
+        profileId: "work",
+        enabled: false,
+        expectedLocalBindingVersion: 7,
+      },
+      {
+        ...PLAIN_DISPATCH,
+        requiredHostMethodVersion: {
+          method: "providers.setProfileEnabled",
+          version: { major: 1, minor: 1 },
+        },
+      },
     );
 }
 
@@ -147,6 +158,13 @@ describe("createManagedHostRequest", () => {
     const second = write();
     const token = await serve({ profileId: "work", enabled: false });
     await expect(second).resolves.toMatchObject({ enabled: false });
+    expect(
+      peer.sockets[1]?.sent.find((frame) => frame.kind === "request"),
+    ).toMatchObject({
+      method: "providers.setProfileEnabled",
+      schemaVersion: { major: 1, minor: 1 },
+      params: { expectedLocalBindingVersion: 7 },
+    });
     expect(token).toBe(
       encodeManagedCliOpen({ token: "token-2", taskCapability: null }),
     );
@@ -177,5 +195,94 @@ describe("createManagedHostRequest", () => {
       code: CLI_ERROR_CODES.AUTH_REJECTED,
     });
     expect(peer.sockets).toHaveLength(1);
+  });
+
+  describe("a guarded profile write against a host that negotiates the older minor", () => {
+    const GUARDED_SET_ENABLED = {
+      providerId: "claude-code",
+      enabled: true,
+      profileAction: { type: "remove", profileId: "work" },
+      expectedLocalBindingVersion: 7,
+    } as const;
+
+    async function answerOpenWith(
+      method: string,
+      negotiated: { readonly major: number; readonly minor: number },
+    ): Promise<void> {
+      const socket = await peer.nextSocket();
+      socket.fireOpen();
+      const open = await socket.waitForFrame(
+        (frame) => frame.kind === "open",
+        undefined,
+      );
+      if (open.kind !== "open") throw new Error("Expected a managed open");
+      const optional = open.optionalManifest ?? {};
+      if (!(method in open.manifest || method in optional))
+        throw new Error("Expected the client to advertise the method");
+      const older = (entries: typeof open.manifest) =>
+        method in entries ? { ...entries, [method]: negotiated } : entries;
+      socket.fireMessage({
+        kind: "openAck",
+        manifest: older(open.manifest),
+        optionalManifest: older(optional),
+        capabilities: [],
+      });
+    }
+
+    it.each([
+      [
+        "a guarded rename or remove when providers.setEnabled negotiates 2.2",
+        "providers.setEnabled",
+        { major: 2, minor: 2 },
+        () =>
+          createManagedHostRequest()(
+            "providers.setEnabled",
+            GUARDED_SET_ENABLED,
+            {
+              ...PLAIN_DISPATCH,
+              requiredHostMethodVersion: {
+                method: "providers.setEnabled",
+                version: { major: 2, minor: 3 },
+              },
+            },
+          ),
+      ],
+      [
+        "a guarded toggle when providers.setProfileEnabled negotiates 1.0",
+        "providers.setProfileEnabled",
+        { major: 1, minor: 0 },
+        () =>
+          createManagedHostRequest()(
+            "providers.setProfileEnabled",
+            {
+              providerId: "claude-code",
+              profileId: "work",
+              enabled: false,
+              expectedLocalBindingVersion: 7,
+            },
+            {
+              ...PLAIN_DISPATCH,
+              requiredHostMethodVersion: {
+                method: "providers.setProfileEnabled",
+                version: { major: 1, minor: 1 },
+              },
+            },
+          ),
+      ],
+    ] as const)(
+      "refuses %s after the open alone, with no request and no retry",
+      async (_name, method, negotiated, send) => {
+        await Promise.all([
+          expect(send()).rejects.toMatchObject({
+            code: "DOWNGRADE_UNSUPPORTED",
+          }),
+          answerOpenWith(method, negotiated),
+        ]);
+        expect(peer.sockets).toHaveLength(1);
+        expect(peer.sockets[0]?.sent.map((frame) => frame.kind)).toEqual([
+          "open",
+        ]);
+      },
+    );
   });
 });
