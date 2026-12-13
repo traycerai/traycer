@@ -741,6 +741,7 @@ export const {
   deferred,
   mocks,
   mount,
+  openTask,
   seed,
   waitForCreateChats,
 } = fixture;

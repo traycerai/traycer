@@ -10,6 +10,7 @@ import {
   markedRuns,
   mocks,
   mount,
+  openTask,
   pendingDispatchInFlight,
   publishAccountBinding,
   pendingSendSurfaceKey,
@@ -17,7 +18,6 @@ import {
   receiptRecordedFor,
   recoveryDraftIdOf,
   reloadFromMain,
-  returnUnissuedLandingSandboxSend,
   seedUnconfirmedMarked,
   seedMarkedClaim,
   servedPending,
@@ -223,35 +223,23 @@ describe("a claimed marked row whose sandbox ended", () => {
 });
 
 describe("an unconfirmed marked row", () => {
-  it("offers no Cancel, and its landing unwind still writes through the renderer", async () => {
+  it("offers Cancel, which returns it through the renderer's own write and no return-driver", async () => {
     publishAccountBinding();
     const row = await seedUnconfirmedMarked();
     answerHost(SANDBOX_HOST, CODEX_READY);
+    openTask(true, []);
     mount();
 
+    const cancel = await screen.findByRole("button", { name: "Cancel the message" });
+    fireEvent.click(cancel);
+
     await waitFor(() => {
-      expect(document.body.textContent).toContain("fix the login bug");
+      expect(main.commits).toBe(1);
     });
-    expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
-    expect(screen.queryByTestId("sandbox-refusal-cancel")).toBeNull();
-    expect(syncCount("return-driver")).toBe(0);
-
-    const raw = main.raw(row.pendingKey);
-    expect(raw).not.toBeNull();
-    const returned = await returnUnissuedLandingSandboxSend(
-      row.id,
-      "epic-1",
-      "user-1",
-      raw ?? "",
-      0,
-      () => true,
-    );
-
-    expect(returned).toBe(true);
     expect(writesTo(row.pendingKey)).toContain("put");
     expect(syncCount("return-driver")).toBe(0);
-    expect(main.commits).toBe(1);
     expect(main.drafts.size).toBe(1);
     expect(main.raw(row.pendingKey)).toBe("null");
+    expect(createChatCalls()).toEqual([]);
   });
 });

@@ -2170,22 +2170,23 @@ async function wakeMarkedClaim(
   queryClient: QueryClient,
   binding: ReturnType<typeof useHostBinding>,
   refetchRows: () => Promise<unknown>,
-): Promise<void> {
+): Promise<"awake" | "settled"> {
   const send = usePendingSandboxSendStore.getState().sends[id];
-  if (send === undefined || (send.dispatch ?? null) === null || !reservation()) return;
+  if (send === undefined || (send.dispatch ?? null) === null || !reservation()) return "settled";
   const boundary = holdMarkedWakeBoundary(send);
-  if (boundary === null) return;
+  if (boundary === null) return "settled";
   const outcome = await startSandboxWake(queryClient, binding, hostId, "send");
   if (outcome?.kind === "awake") {
     void refetchRows();
-    return;
+    return "awake";
   }
   const after = usePendingSandboxSendStore.getState().sends[id];
   const dispatch = after?.dispatch ?? null;
-  if (after === undefined || dispatch === null || !reservation()) return;
+  if (after === undefined || dispatch === null || !reservation()) return "settled";
   await recordMarkedWakeFailure(after, dispatch, environment(), boundary,
     outcome?.kind === "failed" ? outcome.failureCode : undefined, reservation);
   void refetchRows();
+  return "settled";
 }
 
 /**
@@ -2253,6 +2254,11 @@ function MarkedPendingDispatchDriver(props: {
   const retryDue = retryDecision?.effects.includes("retry") === true;
   const retryWakes = retryDue && retryDecision?.effects.includes("wake") === true;
   const observed = transitionPendingSend(stored, event, served);
+  // Legacy ends its wake once the row leaves rest or the wake was refused.
+  const wakeSettled = environment.host !== "resting" || dispatch.blocker === "wake";
+  useEffect(() => {
+    if (waking && wakeSettled) setWaking(false);
+  }, [waking, wakeSettled]);
   // Polls while the kernel asks, as the legacy lifecycle does.
   const polling = observed.effects.includes("poll");
   useEffect(() => {
@@ -2316,10 +2322,13 @@ function MarkedPendingDispatchDriver(props: {
           reservation,
         );
         if (retried.result !== "held") askedRecord.current = asked;
-        if (retried.wake)
-          await wakeMarkedClaim(send.id, dispatch.input.hostId, reservation,
-            () => latestEnvironment.current, queryClient, binding, refetchRows);
-        if (retryWakes) setWaking(false);
+        const woke = retried.wake
+          ? await wakeMarkedClaim(send.id, dispatch.input.hostId, reservation,
+            () => latestEnvironment.current, queryClient, binding, refetchRows)
+          : "settled";
+        // An awake answer keeps the wake marked until the row reads it awake,
+        // as legacy's does; anything else ends it now.
+        if (retryWakes && woke !== "awake") setWaking(false);
         return;
       }
       const answer = await recordObservedMarkedUncertainty(
