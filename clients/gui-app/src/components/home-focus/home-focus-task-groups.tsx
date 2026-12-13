@@ -413,7 +413,7 @@ function TaskGroupChatRow(props: {
           className={ROW_BODY_CLASS}
           data-testid="home-focus-task-group-agent-body"
         >
-          {agent.surface === "gui" ? (
+          {agent.surface === "chat" ? (
             <OpenTaskChatMark
               epicId={epicId}
               chat={{
