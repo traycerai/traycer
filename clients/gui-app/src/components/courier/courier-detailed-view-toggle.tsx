@@ -1,17 +1,19 @@
 import {
-  createContext,
   use,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type Dispatch,
   type ReactNode,
   type RefObject,
-  type SetStateAction,
 } from "react";
 import { Eye } from "lucide-react";
+import {
+  CourierViewEyeScopeContext,
+  type ViewEyePress,
+  type ViewEyeScope,
+} from "@/components/courier/courier-view-eye-scope";
 import { Button } from "@/components/ui/button";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import {
@@ -30,31 +32,6 @@ import {
 
 /** How long the eye keeps its words after a press that switched the view. */
 export const VIEW_EYE_WORDS_AFTER_SWITCH_MS = 2000;
-
-/**
- * What a press leaves for the eye that follows it. A switch can move the eye
- * between the footer row and its own row (Detailed view draws the full
- * question card in the composer's place), and the eye drawn there is a new
- * button: it keeps the words up to the same moment and takes the focus.
- */
-interface ViewEyePress {
-  /** Until when the words stay after the last press that switched. */
-  wordsUntil: number;
-  /** Whether the press had the focus, which the next eye drawn takes. */
-  focusPending: boolean;
-}
-
-interface ViewEyeScope {
-  readonly chatId: string;
-  readonly loaded: boolean;
-  readonly hasMessages: boolean;
-  /** How many eyes the composer's footer row draws now: 0 or 1. */
-  readonly rowEyes: number;
-  readonly setRowEyes: Dispatch<SetStateAction<number>>;
-  readonly press: RefObject<ViewEyePress>;
-}
-
-const ViewEyeScopeContext = createContext<ViewEyeScope | null>(null);
 
 /**
  * The chat whose view the eye under its composer switches. The eye sits at
@@ -77,7 +54,9 @@ export function CourierViewEyeScope(props: {
     [chatId, loaded, hasMessages, rowEyes],
   );
   return (
-    <ViewEyeScopeContext value={scope}>{props.children}</ViewEyeScopeContext>
+    <CourierViewEyeScopeContext value={scope}>
+      {props.children}
+    </CourierViewEyeScopeContext>
   );
 }
 
@@ -90,11 +69,11 @@ export function CourierViewEyeSuppressed(props: {
   readonly children: ReactNode;
 }): ReactNode {
   // Always the provider, so opening the conversation remounts nothing under it.
-  const scope = use(ViewEyeScopeContext);
+  const scope = use(CourierViewEyeScopeContext);
   return (
-    <ViewEyeScopeContext value={props.when ? null : scope}>
+    <CourierViewEyeScopeContext value={props.when ? null : scope}>
       {props.children}
-    </ViewEyeScopeContext>
+    </CourierViewEyeScopeContext>
   );
 }
 
@@ -104,7 +83,7 @@ export function CourierViewEyeSuppressed(props: {
  * been written in, the pick is also the view the bots made after it start in.
  */
 export function CourierRowEye(): ReactNode {
-  const scope = use(ViewEyeScopeContext);
+  const scope = use(CourierViewEyeScopeContext);
   if (scope === null) return null;
   return <ChatViewEye scope={scope} inRow />;
 }
@@ -119,7 +98,7 @@ export function CourierBareEyeRow(props: {
   /** The frame the dock gives the row, the composer's own width and gutters. */
   readonly frame: (row: ReactNode) => ReactNode;
 }): ReactNode {
-  const scope = use(ViewEyeScopeContext);
+  const scope = use(CourierViewEyeScopeContext);
   const shown = useCourierViewEyeShown(
     scope?.chatId ?? "",
     scope?.loaded ?? false,
