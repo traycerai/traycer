@@ -1,5 +1,6 @@
 import {
   isPersonReactionEmoji,
+  type PersonReaction,
   type PersonReactionEmoji,
 } from "@traycer/protocol/host/courier/person-reaction";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -12,18 +13,20 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 
 /**
- * The stored record that holds the bot's send `blockId` in an assistant row:
+ * The stored record that holds the bot's send `blockId` in an assistant row,
+ * from the row's last record and its send-record map:
  * what a person's reaction to that bubble names (`onMessageId`). `null` while
  * the row is the live turn's, which has no record yet to name, so its bubbles
  * take no reaction until the turn is stored.
  */
 export function sendRecordIdOf(
-  model: ChatMessageModel,
+  persistentMessageId: string | null,
+  sendRecordIds: ReadonlyMap<string, string> | undefined,
   blockId: string,
 ): string | null {
-  const last = model.persistentMessageId;
+  const last = persistentMessageId;
   if (last === null || isTransientLiveAssistantMessageId(last)) return null;
-  return model.sendRecordIds?.get(blockId) ?? last;
+  return sendRecordIds?.get(blockId) ?? last;
 }
 
 /** The bubble a person's reaction names: a send's tool block in an assistant row. */
@@ -93,8 +96,20 @@ export const NO_COURIER_REACTIONS: CourierReactions = {
 export function pairCourierReactions(
   messages: ReadonlyArray<ChatMessageModel>,
 ): CourierReactions {
+  // One cheap pass first: a chat with no reaction stops here, building no send
+  // index and reading no authors.
+  let anyBotStamp = false;
+  let anyPersonReaction = false;
+  for (const message of messages) {
+    const facts = rowReactionFactsOf(message);
+    if (facts.botStamps.length > 0) anyBotStamp = true;
+    if (facts.personReaction !== null) anyPersonReaction = true;
+  }
+  if (!anyBotStamp && !anyPersonReaction) return NO_COURIER_REACTIONS;
   const bot = botReactionsOf(messages);
-  const people = personReactionsOf(messages);
+  const people = anyPersonReaction
+    ? personReactionsOf(messages)
+    : NO_PERSON_REACTIONS;
   const botReactionByMessageId = standing(bot.latest);
   const personNames = new Map(people.names);
   // Whose message each bot reaction or clear names, for the line that says so;
@@ -138,21 +153,103 @@ function nameOfRow(message: ChatMessageModel): string | null {
   return label === null || label.length === 0 ? null : label;
 }
 
+/** One accepted `traycer_react` call's stamp, as a row holds it. */
+interface BotStamp {
+  readonly messageId: string;
+  readonly emoji: string | null;
+}
+
+/**
+ * What one row holds for pairing, read once per row object: rows a streamed
+ * token leaves unchanged keep their identity, so only the changed row is
+ * walked again.
+ *
+ * - `botStamps`: the bot's stamped `traycer_react` calls, nested ones (a
+ *   subagent's card) included, in the order the calls started, which the
+ *   nesting does not keep.
+ * - `personReaction`: the person's reaction the row is, or `null`.
+ * - `sendKeys`: the row's sends to the person that reached them (a completed
+ *   call with no error, as the conversation draws them; a refused or running
+ *   send takes no reaction), nested ones included.
+ */
+interface RowReactionFacts {
+  readonly botStamps: ReadonlyArray<BotStamp>;
+  readonly personReaction: PersonReaction | null;
+  readonly sendKeys: ReadonlyArray<string>;
+}
+
+const NO_ROW_REACTION_FACTS: RowReactionFacts = {
+  botStamps: [],
+  personReaction: null,
+  sendKeys: [],
+};
+
+const rowReactionFacts = new WeakMap<ChatMessageModel, RowReactionFacts>();
+
+function rowReactionFactsOf(message: ChatMessageModel): RowReactionFacts {
+  const cached = rowReactionFacts.get(message);
+  if (cached !== undefined) return cached;
+  const facts = readRowReactionFacts(message);
+  rowReactionFacts.set(message, facts);
+  return facts;
+}
+
+function readRowReactionFacts(message: ChatMessageModel): RowReactionFacts {
+  if (message.role !== "assistant") {
+    const personReaction = personReactionOfRow(message);
+    return personReaction === null
+      ? NO_ROW_REACTION_FACTS
+      : { ...NO_ROW_REACTION_FACTS, personReaction };
+  }
+  const stamps: { readonly stamp: BotStamp; readonly startedAt: number }[] = [];
+  const sendKeys: string[] = [];
+  const visit = (node: SegmentBlockNode): void => {
+    if ("kind" in node && node.kind === "tool") {
+      if (node.personReaction !== undefined) {
+        stamps.push({
+          stamp: {
+            messageId: node.personReaction.messageId,
+            emoji: node.personReaction.emoji,
+          },
+          startedAt: node.startedAt,
+        });
+      }
+      if (
+        node.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT &&
+        node.status === "completed" &&
+        node.error === null
+      ) {
+        const record = sendRecordIdOf(
+          message.persistentMessageId,
+          message.sendRecordIds,
+          node.id,
+        );
+        if (record !== null) sendKeys.push(courierSendKey(record, node.id));
+      }
+    }
+    for (const child of segmentBlockChildren(node)) visit(child);
+  };
+  for (const segment of message.segments) visit(segment);
+  if (stamps.length === 0 && sendKeys.length === 0) {
+    return NO_ROW_REACTION_FACTS;
+  }
+  // Stable: calls that started together keep the order they were met in.
+  stamps.sort((a, b) => a.startedAt - b.startedAt);
+  return {
+    botStamps: stamps.map(({ stamp }) => stamp),
+    personReaction: null,
+    sendKeys,
+  };
+}
+
 /** The bot's latest reaction on each person message: the last call wins. */
 function botReactionsOf(messages: ReadonlyArray<ChatMessageModel>): {
   readonly latest: ReadonlyMap<string, string | null>;
 } {
   const latest = new Map<string, string | null>();
   for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const segment of message.segments) {
-      if (segment.kind !== "tool" || segment.personReaction === undefined) {
-        continue;
-      }
-      latest.set(
-        segment.personReaction.messageId,
-        segment.personReaction.emoji,
-      );
+    for (const stamp of rowReactionFactsOf(message).botStamps) {
+      latest.set(stamp.messageId, stamp.emoji);
     }
   }
   return { latest };
@@ -164,20 +261,33 @@ interface LatestPersonReaction {
   readonly pending: boolean;
 }
 
-/** Each person's standing reaction on each bot send: their last row wins. */
-function personReactionsOf(messages: ReadonlyArray<ChatMessageModel>): {
+interface PersonReactions {
   readonly bySend: ReadonlyMap<
     string,
     ReadonlyMap<string, PersonReactionEmoji>
   >;
   readonly pendingBySend: ReadonlyMap<string, ReadonlySet<string>>;
   readonly names: ReadonlyMap<string, string>;
-} {
-  const sends = personSendKeysOf(messages);
+}
+
+const NO_PERSON_REACTIONS: PersonReactions = {
+  bySend: new Map(),
+  pendingBySend: new Map(),
+  names: new Map(),
+};
+
+/** Each person's standing reaction on each bot send: their last row wins. */
+function personReactionsOf(
+  messages: ReadonlyArray<ChatMessageModel>,
+): PersonReactions {
+  const sends = new Set<string>();
+  for (const message of messages) {
+    for (const key of rowReactionFactsOf(message).sendKeys) sends.add(key);
+  }
   const latest = new Map<string, Map<string, LatestPersonReaction>>();
   const names = new Map<string, string>();
   for (const message of messages) {
-    const reaction = personReactionOfRow(message);
+    const reaction = rowReactionFactsOf(message).personReaction;
     if (reaction === null) continue;
     const key = courierSendKey(reaction.onMessageId, reaction.onBlockId);
     // A reaction names a bubble only by its address, which nothing checked
@@ -216,33 +326,6 @@ function personReactionsOf(messages: ReadonlyArray<ChatMessageModel>): {
 
 /** What a user row the host has not stored yet says under itself. */
 const SENDING_STATUS = "Sending";
-
-/**
- * Every bot send to the person the rows hold, by {@link courierSendKey}: the
- * bubbles a person's reaction may name. Sends inside a subagent's card count,
- * as the conversation draws them.
- */
-function personSendKeysOf(
-  messages: ReadonlyArray<ChatMessageModel>,
-): ReadonlySet<string> {
-  const keys = new Set<string>();
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    const visit = (node: SegmentBlockNode): void => {
-      if (
-        "kind" in node &&
-        node.kind === "tool" &&
-        node.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
-      ) {
-        const record = sendRecordIdOf(message, node.id);
-        if (record !== null) keys.add(courierSendKey(record, node.id));
-      }
-      for (const child of segmentBlockChildren(node)) visit(child);
-    };
-    for (const segment of message.segments) visit(segment);
-  }
-  return keys;
-}
 
 /**
  * The entries still holding a reaction a person can see: a clear (`null`)

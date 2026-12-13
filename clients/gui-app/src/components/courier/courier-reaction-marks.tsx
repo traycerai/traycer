@@ -62,8 +62,9 @@ function ReactionPicture(
 }
 
 /**
- * The bot's reaction under the person's bubble, on the bubble's side: emoji
- * only, named for a screen reader. Draws nothing, and takes no room, without
+ * The bot's reaction under the person's bubble, on the bubble's side (the
+ * column's own alignment: the viewer's on the right, a teammate's on the
+ * left): emoji only, named for a screen reader. Draws nothing, and takes no room, without
  * one.
  */
 export function CourierBotReactionMark(props: {
@@ -74,7 +75,7 @@ export function CourierBotReactionMark(props: {
   return (
     <div
       data-testid="courier-bot-reactions"
-      className="mt-1 flex max-w-[86%] min-w-0 self-end"
+      className="mt-1 flex max-w-[86%] min-w-0"
     >
       <ReactionPicture
         emoji={props.emoji}

@@ -2388,6 +2388,12 @@ interface AssistantTurnAccumulator {
    */
   sendRecordIds: Map<string, string> | null;
   /**
+   * How many of `blocks` are already mapped in `sendRecordIds`: each merge
+   * maps only the blocks the previous record brought, so a turn of many
+   * records indexes each block once.
+   */
+  sendRecordIndexedBlocks: number;
+  /**
    * The record's OWN `turnId`, not this turn's accumulator key.
    *
    * The two differ, and the difference is load-bearing: `assistantTurnKey`
@@ -3066,12 +3072,18 @@ function addAssistantMessageToAccumulator(
     // Every send to the person not mapped yet came from the record folded last:
     // the earlier ones were mapped at their own merge.
     const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
-    for (const block of existing.blocks) {
+    for (
+      let index = existing.sendRecordIndexedBlocks;
+      index < existing.blocks.length;
+      index += 1
+    ) {
+      const block = existing.blocks[index];
       if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
         sendRecordIds.set(block.blockId, existing.messageId);
       }
     }
     existing.sendRecordIds = sendRecordIds;
+    existing.sendRecordIndexedBlocks = existing.blocks.length;
     ownedTurnBlocks(existing).push(...message.blocks);
     addAssistantImageProjection(
       existing,
@@ -3121,6 +3133,7 @@ function addAssistantMessageToAccumulator(
     messageId: message.messageId,
     turnMessageIds: null,
     sendRecordIds: null,
+    sendRecordIndexedBlocks: 0,
     turnId: message.turnId,
     sender: message.sender,
     startedAt: message.startedAt,
@@ -4379,6 +4392,7 @@ function renderLiveAssistant(
     messageId: transientLiveAssistantMessageId(liveAssistant.turnId),
     turnMessageIds: null,
     sendRecordIds: null,
+    sendRecordIndexedBlocks: 0,
     // The live row always has a real turn id - it is what the host is
     // streaming against - so no `ts:` synthetic can reach here.
     turnId: liveAssistant.turnId,

@@ -361,7 +361,8 @@ export function computeStableTranscriptListRows(
   return anyChanged ? { byKey: next, result } : previous;
 }
 
-function sameSendRecordIds(
+/** Whether two rows' send-record maps hold the same entries. */
+export function sameSendRecordIds(
   a: ReadonlyMap<string, string> | undefined,
   b: ReadonlyMap<string, string> | undefined,
 ): boolean {
