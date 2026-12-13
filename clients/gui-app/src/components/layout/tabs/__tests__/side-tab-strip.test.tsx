@@ -4035,10 +4035,16 @@ describe("<SideTabStrip />", () => {
       const id = describer.getAttribute("aria-describedby");
       const marks = id === null ? null : document.getElementById(id);
       if (marks === null) return "";
-      const labels = [...marks.querySelectorAll("[aria-label]")].map(
+      // The out-of-sight copies the marks measure themselves by are not read.
+      const read = marks.cloneNode(true);
+      if (!(read instanceof HTMLElement)) return "";
+      for (const hidden of read.querySelectorAll("[aria-hidden='true']")) {
+        hidden.remove();
+      }
+      const labels = [...read.querySelectorAll("[aria-label]")].map(
         (node) => node.getAttribute("aria-label") ?? "",
       );
-      return [marks.textContent, ...labels].join(" ").trim();
+      return [read.textContent, ...labels].join(" ").trim();
     }
 
     /** The card opener in `id`'s drawer row: its name and description. */
