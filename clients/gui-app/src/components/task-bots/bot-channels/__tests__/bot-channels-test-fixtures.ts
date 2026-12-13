@@ -8,6 +8,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
   BotChannelWrite,
@@ -111,6 +112,8 @@ interface ServerState {
   bindingsGate: Promise<void> | null;
   /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
+  /** Providers whose options read answers not connected. */
+  optionsClosed: readonly string[];
   /** When set, the options list has a second page holding these. */
   moreOptions: Array<{ key: string; label: string }> | null;
   /** Teams options keyed by the cursor the server received; null cursor is "root". */
@@ -138,6 +141,8 @@ interface ServerState {
   removeGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
+  descriptors: ConnectorTriggerDescriptor[];
+  descriptorsFailure: BotConnectorSettingsFailure | null;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
   /** Fails each picture.get with this. */
@@ -381,6 +386,8 @@ function answerRead(
         }
       );
     case "options.list":
+      if (state.optionsClosed.includes(request.query.provider))
+        return { kind: "not_connected" };
       if (state.optionsFailureByCursor !== null) {
         const failure =
           state.optionsFailureByCursor[request.query.cursor ?? "root"];
@@ -395,6 +402,19 @@ function answerRead(
         }
       );
   }
+}
+
+/** The trigger descriptors the server lists, unless told to fail. */
+function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
+  return (
+    state.descriptorsFailure ?? {
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: state.descriptors },
+      },
+    }
+  );
 }
 
 type PictureRequest = Extract<
@@ -488,6 +508,7 @@ export function createServer(init: Partial<ServerState>): Server {
     audienceUpdateFailure: null,
     bindingsGate: null,
     optionsGate: null,
+    optionsClosed: [],
     moreOptions: null,
     optionsByCursor: null,
     optionsFailureByCursor: null,
@@ -500,6 +521,8 @@ export function createServer(init: Partial<ServerState>): Server {
     onBindingUpdateFailure: null,
     removeGate: null,
     removalAnsweredAt: null,
+    descriptors: [],
+    descriptorsFailure: null,
     picture: {
       pictureId: null,
       pictureUrl: null,
@@ -562,6 +585,8 @@ export function createServer(init: Partial<ServerState>): Server {
       case "picture.stage":
       case "picture.update":
         return answerPicture(request);
+      case "descriptors.list":
+        return answerDescriptors(state);
     }
   };
   const respond = async (
@@ -594,6 +619,11 @@ export function createServer(init: Partial<ServerState>): Server {
       const asked = answer(request);
       if (state.pictureStageGate !== null) await state.pictureStageGate;
       return asked;
+    }
+    if (request.op === "bindings.update" && state.bindingUpdateGate !== null) {
+      const committed = answer(request);
+      await state.bindingUpdateGate;
+      return committed;
     }
     const gate = gateFor(state, request);
     if (gate !== null) await gate;

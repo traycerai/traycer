@@ -143,9 +143,10 @@ const WRITE_CALLS: {
 } = {
   "environment.configuration.items.put": putConfigurationItem,
   "environment.configuration.items.delete": deleteConfigurationItem,
-  "environment.configuration.mcpServers.delete": deleteConfigurationMcpServer,
-  "environment.configuration.mcpServers.setEnabled":
-    setConfigurationMcpServerEnabled,
+  "environment.configuration.mcpServers.delete": (cloud, request) =>
+    deleteConfigurationMcpServer(cloud, request, null),
+  "environment.configuration.mcpServers.setEnabled": (cloud, request) =>
+    setConfigurationMcpServerEnabled(cloud, request, null),
   "environment.configuration.policy.put": putConfigurationPolicy,
   "environment.members.invite": inviteConfigurationMember,
   "environment.members.setRole": setConfigurationMemberRole,

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  ConnectorRevisionConflictError,
+  disconnectConfigurationConnectorService,
   listConfigurationConnectors,
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
+  startConfigurationConnectorInstall,
 } from "../configuration-connectors";
 import {
   EnvironmentCloudError,
@@ -13,14 +16,21 @@ import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
 const ENVIRONMENT_ID = "team-a";
 const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
-const OTHER_SERVER_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const UPDATED_AT = "2026-12-12T08:30:00.000Z";
 const toolsSnapshot = {
   serverId: MCP_SERVER_ID,
-  updatedAt: "2026-12-12T08:30:00.000Z",
+  updatedAt: UPDATED_AT,
 } as const;
-const noActionSnapshot = { tools: null, install: null } as const;
-const githubActionSnapshot = { tools: toolsSnapshot, install: null } as const;
+const installSnapshot = {
+  installKey: INSTALL_KEY,
+  ownershipGeneration: OWNERSHIP_GENERATION,
+  credentialRevision: 3,
+} as const;
+const OTHER_SERVER_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+const noSnapshot = { tools: null, install: null } as const;
+const githubSnapshot = { tools: toolsSnapshot, install: null } as const;
 const install = {
   id: "github:installation:opaque-7f4c",
   environmentId: ENVIRONMENT_ID,
@@ -46,7 +56,10 @@ const slackActionSnapshot = {
   },
 } as const;
 
-function cloudReturning(body: unknown): {
+function cloudAnswering(
+  status: number,
+  body: unknown,
+): {
   readonly cloud: EnvironmentCloud;
   readonly requests: EnvironmentTransportRequest[];
 } {
@@ -57,11 +70,18 @@ function cloudReturning(body: unknown): {
       ...cloud,
       transport: async (request) => {
         requests.push(request);
-        return { status: 200, text: JSON.stringify(body) };
+        return { status, text: JSON.stringify(body) };
       },
     },
     requests,
   };
+}
+
+function cloudReturning(body: unknown): {
+  readonly cloud: EnvironmentCloud;
+  readonly requests: EnvironmentTransportRequest[];
+} {
+  return cloudAnswering(200, body);
 }
 
 describe("listConfigurationConnectorInstalls", () => {
@@ -175,14 +195,14 @@ describe("listConfigurationConnectors", () => {
             status: "connected",
             installs: [],
           },
-          actionSnapshot: githubActionSnapshot,
+          actionSnapshot: githubSnapshot,
           futureConnectorFact: true,
         },
         {
           catalogueId: "linear",
           tools: { status: "disconnected", serverId: null },
           events: null,
-          actionSnapshot: noActionSnapshot,
+          actionSnapshot: noSnapshot,
         },
         {
           catalogueId: "slack",
@@ -223,13 +243,13 @@ describe("listConfigurationConnectors", () => {
             status: "connected",
             installs: [],
           },
-          actionSnapshot: githubActionSnapshot,
+          actionSnapshot: githubSnapshot,
         },
         {
           catalogueId: "linear",
           tools: { status: "disconnected", serverId: null },
           events: null,
-          actionSnapshot: noActionSnapshot,
+          actionSnapshot: noSnapshot,
         },
         {
           catalogueId: "slack",
@@ -276,12 +296,73 @@ describe("listConfigurationConnectors", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("refuses a combined row that omits its action snapshot", async () => {
+    const { cloud, requests } = cloudReturning({
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: { status: "connected", serverId: MCP_SERVER_ID },
+          events: null,
+        },
+      ],
+    });
+
+    const failure = await listConfigurationConnectors(
+      cloud,
+      ENVIRONMENT_ID,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "unavailable" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("masks a removed environment as not readable", async () => {
+    const { cloud, requests } = cloudAnswering(404, {
+      code: "environment_not_found",
+    });
+
+    const failure = await listConfigurationConnectors(
+      cloud,
+      ENVIRONMENT_ID,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({
+      kind: "not_readable",
+      message: "Could not read connectors.",
+    });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("keeps an unrelated 404 code invalid", async () => {
+    const { cloud, requests } = cloudAnswering(404, { code: "not_found" });
+
+    const failure = await listConfigurationConnectors(
+      cloud,
+      ENVIRONMENT_ID,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "invalid" });
+    expect(requests).toHaveLength(1);
+  });
+
   it.each([
     {
       catalogueId: "github",
       tools: null,
       events: null,
-      actionSnapshot: noActionSnapshot,
+      actionSnapshot: noSnapshot,
     },
     {
       catalogueId: "github",
@@ -296,7 +377,7 @@ describe("listConfigurationConnectors", () => {
       catalogueId: "github",
       tools: null,
       events: { status: "connected", installs: [] },
-      actionSnapshot: noActionSnapshot,
+      actionSnapshot: noSnapshot,
     },
     {
       catalogueId: "slack",
@@ -335,6 +416,335 @@ describe("listConfigurationConnectors", () => {
       expect(failure).toBeInstanceOf(EnvironmentCloudError);
       expect(failure).toMatchObject({ kind: "unavailable" });
       expect(requests).toHaveLength(1);
+    },
+  );
+});
+
+const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
+const serviceSnapshot = {
+  tools: toolsSnapshot,
+  install: installSnapshot,
+} as const;
+
+function requestPath(url: string | undefined): string {
+  return new URL(url ?? "https://invalid").pathname;
+}
+
+describe("connector service actions", () => {
+  it("posts the combined snapshot on Slack start and returns only the page", async () => {
+    const { cloud, requests } = cloudAnswering(200, { url: slackStartUrl });
+
+    await expect(
+      startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        "slack",
+        serviceSnapshot,
+      ),
+    ).resolves.toEqual({ url: slackStartUrl });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`,
+    );
+    expect(requests[0]?.body).toEqual({ actionSnapshot: serviceSnapshot });
+  });
+
+  it("refuses a start answer that is not the authorization page", async () => {
+    const { cloud, requests } = cloudAnswering(200, { kind: "connected" });
+
+    const failure = await startConfigurationConnectorInstall(
+      cloud,
+      ENVIRONMENT_ID,
+      "slack",
+      serviceSnapshot,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "unavailable" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body).toEqual({ actionSnapshot: serviceSnapshot });
+  });
+
+  it("does not post a snapshot the start schema refuses", async () => {
+    const { cloud, requests } = cloudAnswering(200, { url: slackStartUrl });
+
+    const failure = await startConfigurationConnectorInstall(
+      cloud,
+      ENVIRONMENT_ID,
+      "slack",
+      {
+        tools: { serverId: "not-a-uuid", updatedAt: UPDATED_AT },
+        install: null,
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({
+      kind: "invalid",
+      message: "Couldn't connect. Try again.",
+    });
+    expect(requests).toHaveLength(0);
+  });
+
+  it("posts the combined snapshot once to the service disconnect route", async () => {
+    const { cloud, requests } = cloudAnswering(200, {
+      status: "disconnected",
+    });
+
+    await disconnectConfigurationConnectorService(
+      cloud,
+      ENVIRONMENT_ID,
+      "github",
+      githubSnapshot,
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/github/disconnect`,
+    );
+    expect(requests[0]?.body).toEqual({ actionSnapshot: githubSnapshot });
+    expect(
+      requests.some((request) =>
+        requestPath(request.url).includes("/connector-installs/"),
+      ),
+    ).toBe(false);
+  });
+
+  it("does not post a stale snapshot again after revision_conflict", async () => {
+    const attempts: readonly {
+      readonly snapshot: typeof serviceSnapshot | typeof githubSnapshot;
+      readonly message: string;
+      readonly run: (cloud: EnvironmentCloud) => Promise<unknown>;
+    }[] = [
+      {
+        snapshot: serviceSnapshot,
+        message: "Couldn't connect. Try again.",
+        run: (cloud) =>
+          startConfigurationConnectorInstall(
+            cloud,
+            ENVIRONMENT_ID,
+            "slack",
+            serviceSnapshot,
+          ),
+      },
+      {
+        snapshot: githubSnapshot,
+        message: "Couldn't disconnect. Try again.",
+        run: (cloud) =>
+          disconnectConfigurationConnectorService(
+            cloud,
+            ENVIRONMENT_ID,
+            "github",
+            githubSnapshot,
+          ),
+      },
+    ];
+
+    for (const attempt of attempts) {
+      const { cloud, requests } = cloudAnswering(409, {
+        code: "revision_conflict",
+      });
+      const failure = await attempt.run(cloud).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
+      expect(failure).toMatchObject({
+        kind: "invalid",
+        message: attempt.message,
+      });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.body).toEqual({ actionSnapshot: attempt.snapshot });
+    }
+  });
+
+  it.each([
+    [
+      "connect",
+      "Could not connect this connector.",
+      (cloud: EnvironmentCloud) =>
+        startConfigurationConnectorInstall(
+          cloud,
+          ENVIRONMENT_ID,
+          "slack",
+          serviceSnapshot,
+        ),
+      slackStartUrl,
+    ],
+    [
+      "disconnect",
+      "Could not disconnect this connector.",
+      (cloud: EnvironmentCloud) =>
+        disconnectConfigurationConnectorService(
+          cloud,
+          ENVIRONMENT_ID,
+          "github",
+          githubSnapshot,
+        ),
+      null,
+    ],
+  ] as const)(
+    "does not accept a %s answer after the sign-in changes",
+    async (_name, message, run, url) => {
+      const requests: EnvironmentTransportRequest[] = [];
+      let signedIn = true;
+      const origin = createEnvironmentCloud("fixture bearer");
+      const cloud: EnvironmentCloud = {
+        ...origin,
+        onOriginSignIn: () => signedIn,
+        transport: async (request) => {
+          requests.push(request);
+          signedIn = false;
+          return {
+            status: 200,
+            text: JSON.stringify(
+              url === null ? { status: "disconnected" } : { url },
+            ),
+          };
+        },
+      };
+
+      const failure = await run(cloud).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).toMatchObject({ kind: "no_response", message });
+      expect(requests).toHaveLength(1);
+    },
+  );
+});
+
+const directStartCases = [
+  {
+    provider: "linear",
+    origin: "https://linear.app",
+    foreignOrigin: "https://gitlab.com",
+    url: "https://linear.app/oauth/authorize?state=linear",
+  },
+  {
+    provider: "gitlab",
+    origin: "https://gitlab.com",
+    foreignOrigin: "https://linear.app",
+    url: "https://gitlab.com/oauth/authorize?state=gitlab",
+  },
+  {
+    provider: "jira",
+    origin: "https://auth.atlassian.com",
+    foreignOrigin: "https://identity.pagerduty.com",
+    url: "https://auth.atlassian.com/authorize?state=jira",
+  },
+  {
+    provider: "pagerduty",
+    origin: "https://identity.pagerduty.com",
+    foreignOrigin: "https://auth.atlassian.com",
+    url: "https://identity.pagerduty.com/oauth/authorize?state=pagerduty",
+  },
+  {
+    provider: "discord",
+    origin: "https://discord.com",
+    foreignOrigin: "https://login.microsoftonline.com",
+    url: "https://discord.com/oauth2/authorize?state=discord",
+  },
+  {
+    provider: "teams",
+    origin: "https://login.microsoftonline.com",
+    foreignOrigin: "https://discord.com",
+    url: "https://login.microsoftonline.com/tenant-id/v2.0/adminconsent?state=teams",
+  },
+] as const;
+
+describe("direct connector starts", () => {
+  it.each(directStartCases)(
+    "posts the rendered snapshot to $provider and accepts its pinned origin",
+    async ({ provider, url }) => {
+      const { cloud, requests } = cloudReturning({ url });
+
+      await expect(
+        startConfigurationConnectorInstall(
+          cloud,
+          ENVIRONMENT_ID,
+          provider,
+          serviceSnapshot,
+        ),
+      ).resolves.toEqual({ url });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.method).toBe("POST");
+      expect(requestPath(requests[0]?.url)).toBe(
+        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/${provider}/start`,
+      );
+      expect(requests[0]?.body).toEqual({
+        actionSnapshot: serviceSnapshot,
+      });
+    },
+  );
+
+  it.each(directStartCases)(
+    "rejects a $provider start URL on another provider's origin",
+    async ({ provider, foreignOrigin }) => {
+      const url = `${foreignOrigin}/oauth/authorize?state=foreign`;
+      const { cloud, requests } = cloudReturning({ url });
+
+      const failure = await startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        provider,
+        serviceSnapshot,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).toMatchObject({
+        kind: "invalid",
+        message: "Couldn't connect. Try again.",
+      });
+      expect(requests).toHaveLength(1);
+      expect(requestPath(requests[0]?.url)).toBe(
+        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/${provider}/start`,
+      );
+      expect(requests[0]?.body).toEqual({
+        actionSnapshot: serviceSnapshot,
+      });
+    },
+  );
+
+  it.each(directStartCases)(
+    "rejects a hostile origin for $provider",
+    async ({ provider }) => {
+      const { cloud, requests } = cloudReturning({
+        url: "https://oauth.attacker.example/authorize?state=hostile",
+      });
+
+      const failure = await startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        provider,
+        serviceSnapshot,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).toMatchObject({ kind: "invalid" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.body).toEqual({
+        actionSnapshot: serviceSnapshot,
+      });
     },
   );
 });

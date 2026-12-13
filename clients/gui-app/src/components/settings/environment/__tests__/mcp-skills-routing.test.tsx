@@ -23,12 +23,13 @@ import {
 } from "./mcp-skills-test-support";
 import {
   hostIdsOf,
-  mountTeamPageOnPoolBuild,
+  mountSignedInTeamPageOnPoolBuild,
   poolSource,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   requireViewingHostClient,
   resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -44,7 +45,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
 }));
 // The viewing host is a second host, so a request's recorded host says which
 // client sent it.
@@ -130,7 +131,10 @@ function negotiateEverywhere(): void {
 describe("MCP servers and Skills on a build with a server pool", () => {
   it("reads and writes MCP servers through authn, on no computer", async () => {
     negotiateEverywhere();
-    const harness = mountTeamPageOnPoolBuild(poolSource("editor"), handlers);
+    const harness = mountSignedInTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlers,
+    );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
@@ -171,7 +175,10 @@ describe("MCP servers and Skills on a build with a server pool", () => {
 
   it("reads and writes Skills through the pool", async () => {
     negotiateEverywhere();
-    const harness = mountTeamPageOnPoolBuild(poolSource("editor"), handlers);
+    const harness = mountSignedInTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlers,
+    );
     render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
     await userEvent.click(

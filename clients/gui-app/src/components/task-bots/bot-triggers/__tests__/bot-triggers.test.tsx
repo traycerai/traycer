@@ -1,0 +1,2369 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingRead,
+  ConnectorBindingWrite,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import {
+  BotConnectorSettingsClientContext,
+  sameSignIn,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
+import { useBotTriggers } from "@/hooks/bot-triggers/use-bot-triggers";
+import { botConnectorQueryKeys, isBotConnectorRead } from "@/lib/query-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const BOT: ConnectorBotKey = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "chat-1",
+};
+const BOT_B: ConnectorBotKey = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "chat-b",
+};
+const STAMP = "2026-12-12T08:30:00.000Z";
+const LATER = "2026-12-12T10:00:00.000Z";
+
+const PUSH_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    {
+      kind: "push",
+      label: "Push",
+      sender: "either",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [{ key: "branch", type: "string", required: true }],
+    },
+  ],
+};
+
+const LINEAR: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: "L1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const LINEAR_L2: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: "L2",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const LINEAR_DISCONNECTED: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: null,
+  connected: false,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const LINEAR_NO_INSTALL: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: null,
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const WEBHOOK: BotTriggerServiceAdvertisement = {
+  provider: "webhook",
+  installKey: null,
+  connected: false,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const GITHUB: BotTriggerServiceAdvertisement = {
+  provider: "github",
+  installKey: "G1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const SENTRY: BotTriggerServiceAdvertisement = {
+  provider: "sentry",
+  installKey: "S1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const JIRA: BotTriggerServiceAdvertisement = {
+  provider: "jira",
+  installKey: "J1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+
+function stored(input: {
+  readonly id: string;
+  readonly provider: ConnectorBindingWrite["provider"];
+  readonly installKey: string;
+  readonly scopeKey: string;
+  readonly triggers: ConnectorBindingWrite["triggers"];
+}): ConnectorBindingWrite {
+  return {
+    id: input.id,
+    provider: input.provider,
+    installKey: input.installKey,
+    ...BOT,
+    scopeKey: input.scopeKey,
+    triggers: input.triggers,
+    createdByUserId: "user-1",
+    createdAt: STAMP,
+    updatedAt: STAMP,
+  };
+}
+
+const MAIN_ONLY = stored({
+  id: "b1",
+  provider: "linear",
+  installKey: "L1",
+  scopeKey: "repo:1",
+  triggers: [{ kind: "push", parameters: { branch: "main" } }],
+});
+const SECOND = stored({
+  id: "b2",
+  provider: "linear",
+  installKey: "L1",
+  scopeKey: "repo:2",
+  triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+});
+/** Two push instances and a kind this form does not show. */
+const MULTI = stored({
+  id: "b1",
+  provider: "linear",
+  installKey: "L1",
+  scopeKey: "repo:1",
+  triggers: [
+    { kind: "push", parameters: { branch: "main", extra: "kept" } },
+    { kind: "push", parameters: { branch: "other", extra: "second" } },
+    { kind: "future_kind", parameters: { depth: 3 } },
+  ],
+});
+const JIRA_ROW = stored({
+  id: "j1",
+  provider: "jira",
+  installKey: "J1",
+  scopeKey: "repo:9",
+  triggers: [{ kind: "push", parameters: { branch: "main" } }],
+});
+const SLACK_ROW = stored({
+  id: "s1",
+  provider: "slack",
+  installKey: "T1",
+  scopeKey: "channel:C1",
+  triggers: [{ kind: "mention", parameters: {} }],
+});
+
+interface ServerState {
+  bindings: ConnectorBindingRead[];
+  options: Array<{ key: string; label: string }>;
+  optionsFailure: BotConnectorSettingsFailure | null;
+  /** Providers whose options.list answers not_connected on every page. */
+  optionsClosed: readonly string[];
+  /** First-page nextCursor. Null means the list is complete. */
+  optionsCursor: string | null;
+  /** Providers whose options.list answers not_connected once a cursor is sent. */
+  closedOnCursor: readonly string[];
+  bindingsFailure: BotConnectorSettingsFailure | null;
+  writeFailure: BotConnectorSettingsFailure | null;
+  listHold: Promise<void> | null;
+  removeHold: Promise<void> | null;
+  /** Holds bindings.update until it settles, so a late failure can be aimed. */
+  writeHold: Promise<void> | null;
+  /** Holds a bindings.update acknowledgement after the server has stored it. */
+  writeAnswerHold: Promise<void> | null;
+  /** Holds a bindings.list answer, read when the request arrives. */
+  listAnswerHold: Promise<void> | null;
+  /** Holds later options pages, one promise each, in the order they are asked. */
+  optionsHolds: Array<Promise<void>>;
+}
+
+/**
+ * A class instance, as the session's client is: the app keys a query by an
+ * instance's identity, where a plain object would be hashed by its fields.
+ */
+/**
+ * The sign-in the fake clients answer for: the session moves on every change
+ * of who is signed in, so the same person signing out and in is a new one.
+ */
+let signInSession = 0;
+let liveIdentity: string | null = null;
+
+function moveIdentity(next: string | null): void {
+  if (liveIdentity === next) return;
+  liveIdentity = next;
+  signInSession += 1;
+}
+
+class FakeClient implements BotConnectorSettingsClient {
+  readonly #respond: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult>;
+  readonly #credential = 0;
+  readonly #listeners = new Set<() => void>();
+
+  constructor(
+    respond: (
+      request: BotConnectorSettingsRequest,
+    ) => Promise<BotConnectorSettingsResult>,
+  ) {
+    this.#respond = respond;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** Tells the section the client's sign-in may have moved. */
+  notify(): void {
+    for (const listener of [...this.#listeners]) listener();
+  }
+
+  signIn(): BotConnectorSignIn | null {
+    const { status, contextMetadata } = useAuthStore.getState();
+    const identity = contextMetadata?.userId ?? null;
+    if (status !== "signed-in" || identity === null) return null;
+    return {
+      identity,
+      session: signInSession,
+      credential: this.#credential,
+    };
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+    origin: BotConnectorSignIn,
+  ): Promise<BotConnectorSettingsResult> {
+    if (!sameSignIn(this.signIn(), origin)) {
+      return Promise.resolve({ kind: "unauthorized" });
+    }
+    return this.#respond(request);
+  }
+}
+
+interface Server {
+  readonly state: ServerState;
+  readonly requests: BotConnectorSettingsRequest[];
+  readonly client: FakeClient;
+  /** Another client instance over the same answers. */
+  readonly anotherClient: () => FakeClient;
+}
+
+function createServer(init: Partial<ServerState>): Server {
+  const state: ServerState = {
+    bindings: [],
+    options: [
+      { key: "repo:1", label: "Repo One" },
+      { key: "repo:2", label: "Repo Two" },
+    ],
+    optionsFailure: null,
+    optionsClosed: [],
+    optionsCursor: null,
+    closedOnCursor: [],
+    bindingsFailure: null,
+    writeFailure: null,
+    listHold: null,
+    removeHold: null,
+    writeHold: null,
+    writeAnswerHold: null,
+    listAnswerHold: null,
+    optionsHolds: [],
+    ...init,
+  };
+  const requests: BotConnectorSettingsRequest[] = [];
+  const answer = (
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult => {
+    switch (request.op) {
+      case "bindings.list":
+        return (
+          state.bindingsFailure ?? {
+            kind: "ok",
+            answer: { op: "bindings.list", bindings: [...state.bindings] },
+          }
+        );
+      case "options.list": {
+        if (state.optionsFailure !== null) return state.optionsFailure;
+        const provider = request.query.provider;
+        if (state.optionsClosed.includes(provider)) {
+          return { kind: "not_connected" };
+        }
+        const cursor = request.query.cursor;
+        if (cursor !== undefined && state.closedOnCursor.includes(provider)) {
+          return { kind: "not_connected" };
+        }
+        return {
+          kind: "ok",
+          answer: {
+            op: "options.list",
+            page: {
+              options: state.options,
+              nextCursor: cursor === undefined ? state.optionsCursor : null,
+            },
+          },
+        };
+      }
+      case "bindings.create":
+        if (state.writeFailure !== null) return state.writeFailure;
+        state.bindings = [...state.bindings, request.binding];
+        return {
+          kind: "ok",
+          answer: { op: "bindings.create", binding: request.binding },
+        };
+      case "bindings.update": {
+        if (state.writeFailure !== null) return state.writeFailure;
+        const updated = { ...request.binding, updatedAt: LATER };
+        state.bindings = state.bindings.map((row) =>
+          row.id === updated.id ? updated : row,
+        );
+        return {
+          kind: "ok",
+          answer: { op: "bindings.update", binding: updated },
+        };
+      }
+      case "bindings.remove":
+        if (state.writeFailure !== null) return state.writeFailure;
+        state.bindings = state.bindings.filter(
+          (row) => row.id !== request.query.bindingId,
+        );
+        return { kind: "ok", answer: { op: "bindings.remove" } };
+      default:
+        return { kind: "unavailable" };
+    }
+  };
+  const respond = async (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
+    requests.push(request);
+    if (request.op === "bindings.list" && state.listHold !== null) {
+      await state.listHold;
+    }
+    if (request.op === "bindings.list" && state.listAnswerHold !== null) {
+      const read = answer(request);
+      await state.listAnswerHold;
+      return read;
+    }
+    if (request.op === "bindings.remove" && state.removeHold !== null) {
+      await state.removeHold;
+    }
+    if (request.op === "bindings.update" && state.writeHold !== null) {
+      await state.writeHold;
+    }
+    if (request.op === "bindings.update" && state.writeAnswerHold !== null) {
+      const committed = answer(request);
+      await state.writeAnswerHold;
+      return committed;
+    }
+    if (request.op === "options.list" && request.query.cursor !== undefined) {
+      const hold = state.optionsHolds.shift();
+      if (hold !== undefined) await hold;
+    }
+    return answer(request);
+  };
+  const client = new FakeClient(respond);
+  return {
+    state,
+    requests,
+    client,
+    anotherClient: () => new FakeClient(respond),
+  };
+}
+
+function readScope(client: FakeClient) {
+  const signIn = client.signIn();
+  if (signIn === null) throw new Error("expected a sign-in");
+  return { client, signIn };
+}
+
+function bindingsKey(server: Server) {
+  return botConnectorQueryKeys.bindings(readScope(server.client), BOT);
+}
+
+function cachedTriggers(queryClient: QueryClient, server: Server) {
+  const list = queryClient.getQueryData<readonly ConnectorBindingRead[]>(
+    bindingsKey(server),
+  );
+  if (list === undefined) throw new Error("bindings cache is empty");
+  const row = list.find((item) => item.id === "b1");
+  if (row === undefined) throw new Error("b1 is not cached");
+  return row.triggers;
+}
+
+function saveGateText(): string {
+  return screen.getByTestId("triggers-save-blocked").textContent;
+}
+
+async function invalidateOptions(
+  queryClient: QueryClient,
+  server: Server,
+): Promise<void> {
+  await queryClient.invalidateQueries({
+    predicate: (query) =>
+      isBotConnectorRead(query.queryKey, readScope(server.client), BOT) &&
+      query.queryKey[1] === "options",
+  });
+}
+
+function only<Op extends BotConnectorSettingsRequest["op"]>(
+  server: Server,
+  op: Op,
+): Array<Extract<BotConnectorSettingsRequest, { readonly op: Op }>> {
+  return server.requests.filter(
+    (
+      request,
+    ): request is Extract<BotConnectorSettingsRequest, { readonly op: Op }> =>
+      request.op === op,
+  );
+}
+
+function single<T>(list: readonly T[]): T {
+  const [first, ...rest] = list;
+  if (first === undefined || rest.length > 0) {
+    throw new Error(`expected exactly one, got ${list.length}`);
+  }
+  return first;
+}
+
+let issued = 0;
+function newId(): string {
+  issued += 1;
+  return issued === 1 ? "id-new" : `id-new-${issued}`;
+}
+
+function now(): string {
+  return STAMP;
+}
+
+interface MountOptions {
+  readonly injected: boolean;
+  readonly bot: ConnectorBotKey;
+  readonly environmentKind: "personal" | "team" | null;
+  readonly services: readonly BotTriggerServiceAdvertisement[];
+  readonly onConnectors: () => void;
+  readonly canEdit?: boolean;
+  /** When set, this client is the session instead of `server.client`. */
+  readonly client?: FakeClient;
+}
+
+let capturedWrite: (() => Promise<boolean>) | null = null;
+
+const BASE: MountOptions = {
+  injected: true,
+  bot: BOT,
+  environmentKind: "team",
+  services: [LINEAR],
+  onConnectors: () => undefined,
+};
+
+function Harness(props: MountOptions) {
+  const controller = useBotTriggers({
+    bot: props.bot,
+    environmentKind: props.environmentKind,
+    services: props.services,
+    now,
+    newId,
+    canEdit: props.canEdit ?? true,
+  });
+  return (
+    <>
+      <span data-testid="triggers-save-blocked">
+        {controller.saveBlocked ? "blocked" : "open"}
+      </span>
+      <button
+        type="button"
+        data-testid="triggers-capture-write"
+        onClick={() => {
+          const write = controller.writes.at(0);
+          capturedWrite = write === undefined ? null : write.write;
+        }}
+      >
+        Capture write
+      </button>
+      <button
+        type="button"
+        data-testid="triggers-run-captured"
+        onClick={() => {
+          if (capturedWrite === null) return;
+          void capturedWrite();
+        }}
+      >
+        Run captured
+      </button>
+      <BotTriggersSection
+        controller={controller}
+        bot={props.bot}
+        showSave
+        onConnectors={props.onConnectors}
+      />
+    </>
+  );
+}
+
+function triggerTree(
+  queryClient: QueryClient,
+  server: Server,
+  options: MountOptions,
+) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext
+        value={options.injected ? (options.client ?? server.client) : null}
+      >
+        <Harness {...options} />
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>
+  );
+}
+
+function mount(server: Server, options: MountOptions): QueryClient {
+  return renderTriggers(server, options).queryClient;
+}
+
+function renderTriggers(
+  server: Server,
+  options: MountOptions,
+): {
+  readonly queryClient: QueryClient;
+  readonly rerender: (next: MountOptions) => void;
+} {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
+    },
+  });
+  const view = render(triggerTree(queryClient, server, options));
+  return {
+    queryClient,
+    rerender: (next) => {
+      view.rerender(triggerTree(queryClient, server, next));
+    },
+  };
+}
+
+function signIn(userId: string): void {
+  moveIdentity(userId);
+  act(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
+      contextMetadata: { userId, username: userId },
+      subscriptionStatus: "FREE",
+    });
+  });
+}
+
+function signOut(): void {
+  moveIdentity(null);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+}
+
+beforeEach(() => {
+  issued = 0;
+  capturedWrite = null;
+  signIn("user-1");
+});
+
+afterEach(() => {
+  cleanup();
+  signOut();
+});
+
+/** Radix's select: open with the keyboard, then commit the named option. */
+function openCombobox(name: string): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name }), {
+    key: "ArrowDown",
+  });
+}
+
+function chooseOption(name: string): void {
+  const item = screen.getByRole("option", { name });
+  fireEvent.focus(item);
+  fireEvent.keyDown(item, { key: "Enter" });
+}
+
+function saveButton(): HTMLButtonElement {
+  const element = screen.getByRole("button", { name: "Save" });
+  if (!(element instanceof HTMLButtonElement)) throw new Error("Save");
+  return element;
+}
+
+function namedInput(name: string): HTMLInputElement {
+  const element = screen.getByRole("textbox", { name });
+  if (!(element instanceof HTMLInputElement)) throw new Error(name);
+  return element;
+}
+
+function branchInput(): HTMLInputElement {
+  return namedInput("branch");
+}
+
+function nth(list: readonly HTMLElement[], index: number): HTMLElement {
+  const element = list.at(index);
+  if (element === undefined) throw new Error(`no element at ${index}`);
+  return element;
+}
+
+function isChecked(element: HTMLElement): boolean {
+  return element.getAttribute("aria-checked") === "true";
+}
+
+function branchValue(testId: string): string {
+  const element = screen.getByTestId(testId);
+  if (!(element instanceof HTMLInputElement)) throw new Error(testId);
+  return element.value;
+}
+
+function controlDisabled(element: HTMLElement): boolean {
+  if (
+    element instanceof HTMLButtonElement ||
+    element instanceof HTMLInputElement
+  ) {
+    return element.disabled;
+  }
+  return element.getAttribute("aria-disabled") === "true";
+}
+
+/** The service section has drawn: the bindings read answered and the scope list is in. */
+async function scopeLoaded(): Promise<HTMLElement> {
+  return screen.findByRole("combobox", { name: "Scope" });
+}
+
+describe("Triggers section while closed", () => {
+  it("draws only the heading and asks for nothing when signed out", () => {
+    signOut();
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, BASE);
+
+    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(server.requests).toEqual([]);
+  });
+
+  it("draws only the heading and asks for nothing when no client is injected", () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, { ...BASE, injected: false });
+
+    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(server.requests).toEqual([]);
+  });
+
+  it.each<BotConnectorSettingsFailure>([
+    { kind: "forbidden" },
+    { kind: "not_found" },
+    { kind: "unauthorized" },
+  ])(
+    "draws only the heading when the bindings read answers $kind",
+    async (failure) => {
+      const server = createServer({
+        bindings: [MAIN_ONLY],
+        bindingsFailure: failure,
+      });
+      mount(server, BASE);
+
+      await waitFor(() => {
+        expect(only(server, "bindings.list")).toHaveLength(1);
+        expect(screen.queryByTestId("bot-triggers-loading")).toBeNull();
+      });
+
+      expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+      expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByText("Linear")).toBeNull();
+      expect(screen.queryByText("Repo One")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(only(server, "options.list")).toHaveLength(0);
+    },
+  );
+});
+
+describe("Triggers reads", () => {
+  it("asks the first options page without a cursor, by the service's install and scope kind", async () => {
+    const server = createServer({});
+    mount(server, BASE);
+
+    await scopeLoaded();
+
+    const asked = single(only(server, "options.list"));
+    expect(asked.query).toStrictEqual({
+      taskId: "task-1",
+      botOwnerKey: "owner-1",
+      botChatId: "chat-1",
+      provider: "linear",
+      installKey: "L1",
+      scopeKind: "repo",
+    });
+    expect(Object.hasOwn(asked.query, "cursor")).toBe(false);
+  });
+
+  it("keeps every binding the bot has in the shared cache while the view draws only its own services", async () => {
+    const server = createServer({ bindings: [MULTI, SLACK_ROW] });
+    const queryClient = mount(server, BASE);
+
+    await scopeLoaded();
+
+    expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual([
+      MULTI,
+      SLACK_ROW,
+    ]);
+    expect(screen.queryByText("channel:C1")).toBeNull();
+    expect(screen.queryByText("Slack")).toBeNull();
+    expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
+  });
+
+  it.each<"personal" | null>(["personal", null])(
+    "hides GitHub when the environment kind is %s",
+    async (environmentKind) => {
+      const server = createServer({});
+      mount(server, {
+        ...BASE,
+        environmentKind,
+        services: [GITHUB, LINEAR],
+      });
+
+      await screen.findByText("Linear");
+
+      expect(screen.queryByText("GitHub")).toBeNull();
+      expect(
+        only(server, "options.list").filter(
+          (request) => request.query.provider === "github",
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("keeps GitHub and Sentry settings closed until the current install can be read", async () => {
+    const server = createServer({});
+    mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
+
+    await screen.findByText("Linear");
+
+    expect(screen.queryByText("GitHub")).toBeNull();
+    expect(screen.queryByText("Sentry")).toBeNull();
+    expect(
+      only(server, "options.list").filter(
+        (request) =>
+          request.query.provider === "github" ||
+          request.query.provider === "sentry",
+      ),
+    ).toEqual([]);
+  });
+
+  it("asks for a scope kind only when the descriptor lists more than one", async () => {
+    const server = createServer({});
+    mount(server, BASE);
+    await scopeLoaded();
+    expect(screen.queryByRole("combobox", { name: "Scope kind" })).toBeNull();
+    cleanup();
+
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["repo", "org"] },
+        },
+      ],
+    });
+
+    expect(
+      await screen.findByRole("combobox", { name: "Scope kind" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("Triggers services", () => {
+  it("names Webhook and gives it no Connectors button", async () => {
+    const server = createServer({});
+    mount(server, { ...BASE, services: [WEBHOOK] });
+
+    await screen.findByText("Webhook");
+
+    expect(screen.queryByTestId("bot-trigger-connectors-webhook")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
+
+  it("links a service that is not connected to Connectors", async () => {
+    const onConnectors = vi.fn();
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [LINEAR_DISCONNECTED],
+      onConnectors,
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Connectors" }));
+
+    expect(onConnectors).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
+
+  it("links a connected service whose scope list answers not connected, with no scope select", async () => {
+    const onConnectors = vi.fn();
+    const server = createServer({ optionsFailure: { kind: "not_connected" } });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, onConnectors });
+
+    await user.click(
+      await screen.findByTestId("bot-trigger-connectors-linear"),
+    );
+
+    expect(onConnectors).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Push" })).toBeNull();
+  });
+
+  it("names a connected service with no install and draws no Connectors button or scope select", async () => {
+    const server = createServer({});
+    mount(server, { ...BASE, services: [LINEAR_NO_INSTALL] });
+
+    await screen.findByText("Linear");
+
+    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
+});
+
+describe("Triggers reconnect", () => {
+  it("keeps a disconnected service's triggers inactive and restores them without creating", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { rerender } = renderTriggers(server, {
+      ...BASE,
+      services: [LINEAR_DISCONNECTED],
+    });
+
+    const retained = await screen.findByTestId("bot-trigger-kind-b1-push");
+    expect(isChecked(retained)).toBe(true);
+    expect(controlDisabled(retained)).toBe(true);
+    expect(branchInput().disabled).toBe(true);
+    expect(branchInput().value).toBe("main");
+    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "options.list")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+
+    rerender(BASE);
+
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    expect(branchInput().value).toBe("main");
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      false,
+    );
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("hides a binding the read omitted and does not delete it", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient } = renderTriggers(server, {
+      ...BASE,
+      services: [LINEAR_DISCONNECTED],
+    });
+    expect(
+      controlDisabled(await screen.findByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(true);
+    server.state.bindings = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: bindingsKey(server),
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("refetches triggers and marks Channels stale when the service disconnects, keeping the edit", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    const channelsKey = botConnectorQueryKeys.channels(
+      readScope(server.client),
+      BOT,
+    );
+    queryClient.setQueryData(channelsKey, []);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    expect(only(server, "bindings.list")).toHaveLength(1);
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    expect(branchInput().value).toBe("topic");
+    expect(controlDisabled(branchInput())).toBe(true);
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(true);
+    expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
+    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("saves a returned row after the advertisement install changes and holds the edit while disconnected", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    expect(saveButton().disabled).toBe(false);
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    expect(branchInput().value).toBe("topic");
+    expect(controlDisabled(branchInput())).toBe(true);
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+
+    rerender({ ...BASE, services: [LINEAR_L2] });
+
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    const update = single(only(server, "bindings.update"));
+    expect(update.binding.installKey).toBe("L1");
+    expect(update.binding.triggers).toStrictEqual([
+      { kind: "push", parameters: { branch: "topic" } },
+    ]);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("does not let a hidden draft block the advertisement that replaced it", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+
+    rerender({ ...BASE, services: [LINEAR_L2] });
+
+    await scopeLoaded();
+    expect(saveButton().disabled).toBe(true);
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.create")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.create")).binding.installKey).toBe(
+      "L2",
+    );
+  });
+
+  it("marks Channels stale while the bindings reload is still in flight", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    const channelsKey = botConnectorQueryKeys.channels(
+      readScope(server.client),
+      BOT,
+    );
+    queryClient.setQueryData(channelsKey, []);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    server.state.listHold = hold;
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    await waitFor(() => {
+      expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
+    });
+    release();
+    server.state.listHold = null;
+  });
+});
+
+describe("Triggers create", () => {
+  it("creates the unprefixed option key, and keeps Save off while a checked trigger lacks a required parameter", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    expect(saveButton().disabled).toBe(true);
+
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    expect(branchInput().value).toBe("");
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.change(branchInput(), { target: { value: "main" } });
+    expect(saveButton().disabled).toBe(false);
+    await user.click(saveButton());
+
+    await screen.findByTestId("bot-trigger-remove-id-new");
+    const created = single(only(server, "bindings.create"));
+    expect(created.binding).toStrictEqual({
+      id: "id-new",
+      provider: "linear",
+      installKey: "L1",
+      ...BOT,
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "main" } }],
+      createdByUserId: "user-1",
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    });
+    expect(Object.hasOwn(created.binding, "environmentId")).toBe(false);
+    expect(only(server, "bindings.list")).toHaveLength(2);
+  });
+});
+
+describe("Triggers update", () => {
+  it("edits only the shown branch and sends every other stored trigger and parameter back as read", async () => {
+    const server = createServer({ bindings: [MULTI] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    expect(branchInput().value).toBe("main");
+
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    const update = single(only(server, "bindings.update"));
+    expect(update.binding).toStrictEqual({
+      ...MULTI,
+      updatedAt: STAMP,
+      triggers: [
+        { kind: "push", parameters: { branch: "release", extra: "kept" } },
+        { kind: "push", parameters: { branch: "other", extra: "second" } },
+        { kind: "future_kind", parameters: { depth: 3 } },
+      ],
+    });
+    expect(Object.hasOwn(update.binding, "environmentId")).toBe(false);
+  });
+
+  it("unchecking Push removes every push instance and keeps the kinds the form does not show", async () => {
+    const server = createServer({ bindings: [MULTI] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    const existingPush = nth(
+      screen.getAllByRole("checkbox", { name: "Push" }),
+      0,
+    );
+    expect(isChecked(existingPush)).toBe(true);
+
+    await user.click(existingPush);
+
+    expect(isChecked(existingPush)).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    const update = single(only(server, "bindings.update"));
+    expect(update.binding.triggers).toStrictEqual([
+      { kind: "future_kind", parameters: { depth: 3 } },
+    ]);
+    expect(update.binding.updatedAt).toBe(STAMP);
+    expect(Object.hasOwn(update.binding, "environmentId")).toBe(false);
+  });
+
+  it("sends the stamp the last read gave on the next write", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+      expect(only(server, "bindings.list")).toHaveLength(2);
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    fireEvent.change(branchInput(), { target: { value: "hotfix" } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    const [first, second] = only(server, "bindings.update");
+    expect(first.binding.updatedAt).toBe(STAMP);
+    expect(second.binding.updatedAt).toBe(LATER);
+  });
+});
+
+describe("Triggers remove", () => {
+  it("hides the row at once and sends the removal on Save", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
+    expect(screen.queryByText("Repo One")).toBeNull();
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    const removal = single(only(server, "bindings.remove"));
+    expect(removal.query).toStrictEqual({ ...BOT, bindingId: "b1" });
+    expect(Object.hasOwn(removal.query, "environmentId")).toBe(false);
+  });
+
+  it("does not remove a row the refreshed list already omitted", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer({ bindings: [MAIN_ONLY, SECOND] });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    const [first, second] = screen.getAllByRole("button", { name: "Remove" });
+    await user.click(first);
+    await user.click(second);
+    server.state.removeHold = hold;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+
+    queryClient.setQueryData(bindingsKey(server), [MAIN_ONLY]);
+    server.state.removeHold = null;
+    release();
+
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(true);
+    });
+    expect(only(server, "bindings.remove")).toHaveLength(1);
+    expect(single(only(server, "bindings.remove")).query.bindingId).toBe("b1");
+  });
+});
+
+const NOTE_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    {
+      kind: "push",
+      label: "Push",
+      sender: "either",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [
+        { key: "branch", type: "string", required: true },
+        { key: "note", type: "string", required: false },
+      ],
+    },
+  ],
+};
+
+describe("Triggers write answers", () => {
+  it("keeps a touched branch on a newer row and sends it on the next Save", async () => {
+    const row = stored({
+      id: "b1",
+      provider: "linear",
+      installKey: "L1",
+      scopeKey: "repo:1",
+      triggers: [
+        { kind: "push", parameters: { branch: "main", note: "kept" } },
+        { kind: "push", parameters: { branch: "other", extra: "second" } },
+        { kind: "future_kind", parameters: { depth: 3 } },
+      ],
+    });
+    const server = createServer({ bindings: [row] });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [{ ...LINEAR, descriptor: NOTE_DESCRIPTOR }],
+    });
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    const fresh: ConnectorBindingRead = {
+      ...row,
+      updatedAt: LATER,
+      triggers: [
+        { kind: "push", parameters: { branch: "main", note: "theirs" } },
+        { kind: "future_kind", parameters: { depth: 9 } },
+      ],
+    };
+    server.state.bindings = [fresh];
+    server.state.writeFailure = { kind: "stale" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+      expect(branchInput().value).toBe("release");
+      expect(namedInput("note").value).toBe("theirs");
+    });
+    expect(
+      screen.getByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeTruthy();
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      updatedAt: STAMP,
+      triggers: [
+        { kind: "push", parameters: { branch: "release", note: "kept" } },
+        { kind: "push", parameters: { branch: "other", extra: "second" } },
+        { kind: "future_kind", parameters: { depth: 3 } },
+      ],
+    });
+
+    server.state.writeFailure = null;
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    const second = only(server, "bindings.update")[1];
+    expect(second.binding).toStrictEqual({
+      ...fresh,
+      triggers: [
+        { kind: "push", parameters: { branch: "release", note: "theirs" } },
+        { kind: "future_kind", parameters: { depth: 9 } },
+      ],
+    });
+    expect(Object.hasOwn(second.binding, "environmentId")).toBe(false);
+  });
+
+  it("does not write a row the reread no longer has", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindings = [];
+    server.state.writeFailure = { kind: "stale" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps the edit and reads nothing again when the write is unavailable", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.writeFailure = { kind: "unavailable" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(branchInput().value).toBe("release");
+    expect(
+      screen.getByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeTruthy();
+    expect(only(server, "bindings.list")).toHaveLength(1);
+  });
+});
+
+describe("Triggers reads that fail", () => {
+  it("says the bindings read failed and loads on Retry", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      bindingsFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, BASE);
+
+    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+
+    server.state.bindingsFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Linear")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+  });
+
+  it("keeps a branch edit through an outage and sends it after Retry", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindingsFailure = { kind: "unavailable" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: bindingsKey(server),
+      });
+    });
+
+    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    server.state.bindingsFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(
+      single(only(server, "bindings.update")).binding.triggers,
+    ).toStrictEqual([{ kind: "push", parameters: { branch: "release" } }]);
+  });
+
+  it("keeps a branch edit while the bindings read is in flight", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    const gate = Promise.withResolvers<void>();
+    server.state.listHold = gate.promise;
+    act(() => {
+      void queryClient.resetQueries({
+        queryKey: bindingsKey(server),
+      });
+    });
+
+    expect(await screen.findByTestId("bot-triggers-loading")).toBeTruthy();
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+      expect(saveButton().disabled).toBe(false);
+    });
+  });
+});
+
+describe("Triggers held across sign-in, disconnect, and undo", () => {
+  it("drops an edit when the sign-in changes and does not send it", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, BASE);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    expect(saveButton().disabled).toBe(false);
+
+    signIn("user-2");
+    act(() => {
+      server.client.notify();
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    expect(saveButton().disabled).toBe(true);
+    expect(saveGateText()).toBe("open");
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("keeps a chosen scope blocking save until the bindings read settles", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer({});
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+    expect(saveGateText()).toBe("open");
+
+    server.state.listHold = hold;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).toContain("Repo One");
+
+    release();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).toContain("Repo One");
+
+    server.state.bindingsFailure = { kind: "unavailable" };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(saveGateText()).toBe("blocked");
+
+    server.state.bindingsFailure = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Scope" }).textContent,
+      ).toContain("Repo One");
+    });
+
+    let resume = (): void => undefined;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    server.state.listHold = paused;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+    });
+    rerender({ ...BASE, services: [WEBHOOK] });
+    await waitFor(() => {
+      expect(screen.getByText("Webhook")).toBeTruthy();
+    });
+    expect(saveGateText()).toBe("blocked");
+    rerender(BASE);
+    resume();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).toContain("Repo One");
+  });
+
+  it("clears a held new draft once a settled read no longer shows its card", async () => {
+    const server = createServer({});
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+
+    rerender({ ...BASE, services: [WEBHOOK] });
+
+    await screen.findByText("Webhook");
+    await waitFor(() => {
+      expect(saveGateText()).toBe("open");
+    });
+
+    rerender(BASE);
+    await scopeLoaded();
+    expect(saveButton().disabled).toBe(true);
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).not.toContain("Repo One");
+  });
+
+  it("disables a retained row when options say not connected and still saves the other provider", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY, JIRA_ROW] });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, {
+      ...BASE,
+      services: [LINEAR, JIRA],
+    });
+    const linearBranch = await screen.findByTestId(
+      "bot-trigger-param-b1-push-branch",
+    );
+    const jiraBranch = await screen.findByTestId(
+      "bot-trigger-param-j1-push-branch",
+    );
+    fireEvent.change(linearBranch, { target: { value: "topic" } });
+    server.state.optionsClosed = ["linear"];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(true);
+    });
+    expect(branchValue("bot-trigger-param-b1-push-branch")).toBe("topic");
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      true,
+    );
+    expect(screen.getByTestId("bot-trigger-connectors-linear")).toBeTruthy();
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-j1-push")),
+    ).toBe(false);
+    fireEvent.change(jiraBranch, { target: { value: "hotfix" } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: "j1",
+      installKey: "J1",
+      triggers: [{ kind: "push", parameters: { branch: "hotfix" } }],
+    });
+    expect(branchValue("bot-trigger-param-b1-push-branch")).toBe("topic");
+
+    server.state.optionsClosed = [];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    expect(only(server, "bindings.update")[1].binding).toMatchObject({
+      id: "b1",
+      installKey: "L1",
+      triggers: [{ kind: "push", parameters: { branch: "topic" } }],
+    });
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("closes the provider when a later options page says not connected", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-more-linear");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(true);
+    });
+    expect(branchInput().disabled).toBe(true);
+    expect(branchInput().value).toBe("topic");
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      true,
+    );
+    expect(screen.getByTestId("bot-trigger-connectors-linear")).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(only(server, "options.list").at(-1)?.query.cursor).toBe("next");
+
+    server.state.closedOnCursor = [];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    expect(branchInput().value).toBe("topic");
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("does not replay a parameter edit that was put back onto a newer row", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    fireEvent.change(branchInput(), { target: { value: "main" } });
+    expect(branchInput().value).toBe("main");
+    expect(saveButton().disabled).toBe(true);
+
+    server.state.bindings = [
+      {
+        ...MAIN_ONLY,
+        updatedAt: LATER,
+        triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+      },
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("dev");
+    });
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("does not replay a toggle that was put back onto a newer row", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    const checkbox = await screen.findByTestId("bot-trigger-kind-b1-push");
+    await user.click(checkbox);
+    await user.click(checkbox);
+    expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
+      true,
+    );
+    expect(saveButton().disabled).toBe(true);
+
+    server.state.bindings = [
+      {
+        ...MAIN_ONLY,
+        updatedAt: LATER,
+        triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+      },
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("dev");
+    });
+    expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
+      true,
+    );
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("leaves triggers inactive when the dialog cannot edit", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, { ...BASE, canEdit: false });
+
+    expect(
+      controlDisabled(await screen.findByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(true);
+    expect(branchInput().disabled).toBe(true);
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      true,
+    );
+    expect(saveButton().disabled).toBe(true);
+    expect(saveGateText()).toBe("open");
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+});
+
+describe("Triggers scope labels", () => {
+  it("shows an option whose label sanitizes to nothing as its key", async () => {
+    const server = createServer({
+      options: [{ key: "repo:2", label: "‮ \n\t" }],
+    });
+    mount(server, BASE);
+    await scopeLoaded();
+
+    openCombobox("Scope");
+
+    expect(screen.getByRole("option", { name: "repo:2" })).toBeTruthy();
+  });
+
+  it("shows a stored scope the loaded page does not list by its key", async () => {
+    const missing = { ...MAIN_ONLY, scopeKey: "repo:9" };
+    const server = createServer({ bindings: [missing] });
+    mount(server, BASE);
+    await scopeLoaded();
+
+    expect(screen.getByText("repo:9")).toBeTruthy();
+    expect(branchInput().value).toBe("main");
+  });
+
+  it("shows a stored scope whose label sanitizes to nothing by its key", async () => {
+    const server = createServer({
+      bindings: [{ ...MAIN_ONLY, scopeKey: "repo:2" }],
+      options: [{ key: "repo:2", label: "‮ \n\t" }],
+    });
+    mount(server, BASE);
+    await scopeLoaded();
+
+    expect(screen.getByText("repo:2")).toBeTruthy();
+  });
+});
+
+function deferred(): { readonly promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("Triggers page, save, and conflict races", () => {
+  it("ignores a stale later options page after the first page recovers", async () => {
+    const first = deferred();
+    const second = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+      optionsHolds: [first.promise, second.promise],
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-more-linear");
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+    });
+
+    server.state.closedOnCursor = [];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    server.state.closedOnCursor = ["linear"];
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    expect(
+      await screen.findByTestId("bot-trigger-more-spinner-linear"),
+    ).toBeTruthy();
+
+    first.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(screen.getByTestId("bot-trigger-more-spinner-linear")).toBeTruthy();
+
+    server.state.closedOnCursor = [];
+    second.resolve();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("bot-trigger-more-spinner-linear"),
+      ).toBeNull();
+    });
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+  });
+
+  it("ignores a stale later options page after the client is replaced", async () => {
+    const later = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+      optionsHolds: [later.promise],
+    });
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-more-linear");
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+    });
+
+    rerender({ ...BASE, client: server.anotherClient() });
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    later.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+  });
+
+  it("does not send a captured write once the bindings read is unsettled", async () => {
+    const held = deferred();
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("triggers-capture-write"));
+
+    server.state.listHold = held.promise;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+    });
+    fireEvent.click(screen.getByTestId("triggers-run-captured"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    held.resolve();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(branchInput().value).toBe("release");
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+  });
+
+  it("does not send a later update after bindings leave the settled state", async () => {
+    const removeHeld = deferred();
+    const listHeld = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      removeHold: removeHeld.promise,
+    });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await screen.findByTestId("bot-trigger-param-b2-push-branch");
+    await user.click(screen.getByTestId("bot-trigger-remove-b1"));
+    fireEvent.change(screen.getByTestId("bot-trigger-param-b2-push-branch"), {
+      target: { value: "topic" },
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+
+    server.state.listHold = listHeld.promise;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(only(server, "bindings.list").length).toBeGreaterThan(1);
+    });
+    removeHeld.resolve();
+    server.state.removeHold = null;
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    listHeld.resolve();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(branchValue("bot-trigger-param-b2-push-branch")).toBe("topic");
+    });
+  });
+
+  it("rereads a landed update when a read from before it was still in flight and the next edit stops", async () => {
+    const write = deferred();
+    const staleRead = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      writeHold: write.promise,
+    });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await screen.findByTestId("bot-trigger-param-b2-push-branch");
+    fireEvent.change(screen.getByTestId("bot-trigger-param-b1-push-branch"), {
+      target: { value: "release" },
+    });
+    fireEvent.change(screen.getByTestId("bot-trigger-param-b2-push-branch"), {
+      target: { value: "topic" },
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    const reads = only(server, "bindings.list").length;
+    server.state.listAnswerHold = staleRead.promise;
+    act(() => {
+      void queryClient.refetchQueries({
+        queryKey: bindingsKey(server),
+        exact: true,
+      });
+    });
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(reads + 1);
+    });
+    server.state.writeHold = null;
+    write.resolve();
+    await waitFor(() => {
+      expect(server.state.bindings[0].triggers).toEqual([
+        { kind: "push", parameters: { branch: "release" } },
+      ]);
+    });
+
+    server.state.listAnswerHold = null;
+    staleRead.resolve();
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(queryClient.getQueryState(bindingsKey(server))?.fetchStatus).toBe(
+        "idle",
+      );
+    });
+
+    expect(cachedTriggers(queryClient, server)).toEqual([
+      { kind: "push", parameters: { branch: "release" } },
+    ]);
+    expect(branchValue("bot-trigger-param-b1-push-branch")).toBe("release");
+    expect(branchValue("bot-trigger-param-b2-push-branch")).toBe("topic");
+    expect(only(server, "bindings.update")).toHaveLength(1);
+  });
+
+  it("forgets an edit once a settled conflict reload shows its row gone", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindings = [];
+    server.state.writeFailure = { kind: "stale" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+      expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    });
+    server.state.bindings = [MAIN_ONLY];
+    server.state.writeFailure = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps an edit when the conflict reload settles while disconnected", async () => {
+    const held = deferred();
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindings = [];
+    server.state.writeFailure = { kind: "stale" };
+    server.state.listHold = held.promise;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+    held.resolve();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    });
+
+    server.state.bindings = [MAIN_ONLY];
+    server.state.writeFailure = null;
+    rerender(BASE);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+    });
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("does not mark the next sign-in when an earlier save fails late", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    signIn("user-2");
+    act(() => {
+      server.client.notify();
+    });
+    server.state.writeFailure = { kind: "unavailable" };
+    held.resolve();
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("keeps a new edit when an older save retires after the same sign-in returns", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    rerender({ ...BASE, bot: BOT_B });
+    await screen.findByTestId("bot-trigger-param-b1-push-branch");
+    rerender(BASE);
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    fireEvent.change(branchInput(), { target: { value: "fresh" } });
+    expect(saveButton().disabled).toBe(false);
+
+    held.resolve();
+    server.state.writeHold = null;
+    await act(async () => {
+      await held.promise;
+      await Promise.resolve();
+    });
+
+    expect(branchInput().value).toBe("fresh");
+    expect(saveButton().disabled).toBe(false);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(single(only(server, "bindings.update")).binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "old" } },
+    ]);
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "fresh" } },
+    ]);
+  });
+
+  it("keeps a newer bindings revision when an older post-commit response arrives", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeAnswerHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(server.state.bindings[0].triggers).toEqual([
+      { kind: "push", parameters: { branch: "old" } },
+    ]);
+
+    rerender({ ...BASE, bot: BOT_B });
+    await screen.findByTestId("bot-trigger-param-b1-push-branch");
+    rerender(BASE);
+    await waitFor(() => {
+      expect(branchInput().value).toBe("old");
+    });
+    fireEvent.change(branchInput(), { target: { value: "fresh" } });
+    server.state.writeAnswerHold = null;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+      expect(branchInput().value).toBe("fresh");
+      expect(cachedTriggers(queryClient, server)).toEqual([
+        { kind: "push", parameters: { branch: "fresh" } },
+      ]);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+
+    held.resolve();
+    await act(async () => {
+      await held.promise;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(cachedTriggers(queryClient, server)).toEqual([
+      { kind: "push", parameters: { branch: "fresh" } },
+    ]);
+    expect(branchInput().value).toBe("fresh");
+    expect(only(server, "bindings.update")).toHaveLength(2);
+    expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "fresh" } },
+    ]);
+  });
+
+  it("keeps a newer read from the same millisecond when an older post-commit response arrives", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    const held = deferred();
+    const refresh = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeAnswerHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    const newer: ConnectorBindingWrite["triggers"] = [
+      { kind: "push", parameters: { branch: "newer" } },
+    ];
+    server.state.bindings = server.state.bindings.map((row) => ({
+      ...row,
+      triggers: newer,
+    }));
+    await act(() =>
+      queryClient.refetchQueries({
+        queryKey: bindingsKey(server),
+        exact: true,
+      }),
+    );
+    expect(cachedTriggers(queryClient, server)).toEqual(newer);
+
+    const reads = only(server, "bindings.list").length;
+    server.state.listHold = refresh.promise;
+    server.state.writeAnswerHold = null;
+    held.resolve();
+    await waitFor(() => {
+      expect(only(server, "bindings.list").length).toBeGreaterThan(reads);
+    });
+    expect(cachedTriggers(queryClient, server)).toEqual(newer);
+
+    server.state.listHold = null;
+    refresh.resolve();
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+    expect(cachedTriggers(queryClient, server)).toEqual(newer);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+  });
+
+  it("rereads a write the server took after its view moved on and a fresh read came back without it", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    const main = [{ kind: "push", parameters: { branch: "main" } }];
+    expect(server.state.bindings[0].triggers).toEqual(main);
+    const sawCount = queryClient.getQueryState(
+      bindingsKey(server),
+    )?.dataUpdateCount;
+
+    rerender({ ...BASE, bot: BOT_B });
+    await screen.findByTestId("bot-trigger-param-b1-push-branch");
+    rerender(BASE);
+    await waitFor(() => {
+      const state = queryClient.getQueryState(bindingsKey(server));
+      expect(state?.dataUpdateCount).toBeGreaterThan(sawCount ?? 0);
+      expect(state?.fetchStatus).toBe("idle");
+    });
+    expect(cachedTriggers(queryClient, server)).toEqual(main);
+
+    server.state.writeHold = null;
+    held.resolve();
+
+    const old = [{ kind: "push", parameters: { branch: "old" } }];
+    await waitFor(() => {
+      expect(cachedTriggers(queryClient, server)).toEqual(old);
+      expect(branchInput().value).toBe("old");
+    });
+    expect(server.state.bindings[0].triggers).toEqual(old);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+  });
+
+  it("keeps Save usable when another Triggers view mounts during a save", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeAnswerHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    render(triggerTree(queryClient, server, BASE));
+    await waitFor(() => {
+      expect(screen.getAllByRole("combobox", { name: "Scope" })).toHaveLength(
+        2,
+      );
+    });
+    server.state.writeAnswerHold = null;
+    held.resolve();
+
+    await waitFor(() => {
+      expect(screen.queryAllByTestId("bot-triggers-save-spinner")).toHaveLength(
+        0,
+      );
+      expect(cachedTriggers(queryClient, server)).toEqual([
+        { kind: "push", parameters: { branch: "old" } },
+      ]);
+    });
+    const [first] = screen.getAllByRole("textbox", { name: "branch" });
+    fireEvent.change(first, { target: { value: "again" } });
+    const [firstSave] = screen.getAllByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(firstSave).toHaveProperty("disabled", false);
+    });
+    await user.click(firstSave);
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "again" } },
+    ]);
+  });
+
+  it("retires a held options page when the scope returns to a cached first page", async () => {
+    const later = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+      optionsHolds: [later.promise],
+    });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["repo", "org"] },
+        },
+      ],
+    });
+    await screen.findByTestId("bot-trigger-more-linear");
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+    });
+
+    openCombobox("Scope kind");
+    chooseOption("org");
+    await waitFor(() => {
+      expect(
+        only(server, "options.list").some(
+          (request) => request.query.scopeKind === "org",
+        ),
+      ).toBe(true);
+    });
+    openCombobox("Scope kind");
+    chooseOption("repo");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Scope kind" }).textContent,
+      ).toContain("repo");
+    });
+
+    later.resolve();
+    await act(async () => {
+      await later.promise;
+      await Promise.resolve();
+    });
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(branchInput().disabled).toBe(false);
+  });
+});
