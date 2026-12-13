@@ -21,6 +21,7 @@ import {
   servedRetryRequestId,
   subsequencePrefix,
   syncCount,
+  untilBoundaryPassed,
   syncKinds,
   usePendingSandboxSendStore,
   waitForCreateChats,
@@ -134,6 +135,7 @@ describe("an accepted create whose receipt main did not record", () => {
 
       // The host answers its own opening again with the chat and nothing more.
       mocks.createChatDeferred = Promise.resolve({ chatId: row.chatId });
+      await untilBoundaryPassed(row);
       fireEvent.click(retry);
 
       await waitForCreateChats(2);

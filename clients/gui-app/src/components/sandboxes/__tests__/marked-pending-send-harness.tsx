@@ -8,7 +8,7 @@
  * choose their desktop storage when they load.
  */
 import { afterEach, beforeEach, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
 import { v4 as uuidv4 } from "uuid";
 import {
   PENDING_SEND_SURFACE_PREFIX,
@@ -120,7 +120,8 @@ type OutcomeKind =
   | "refuse-driver"
   | "uncertain-driver"
   | "retry-driver"
-  | "return-driver";
+  | "return-driver"
+  | "wake-failed-driver";
 
 interface ScriptedOutcome {
   readonly answer: DriverOutcome;
@@ -441,6 +442,34 @@ class FakeMain {
           request.token,
           (raw) => this.retried(raw, request.pendingId, request.requestId),
         );
+      case "wake-failed-driver":
+        return this.writeClaimed(
+          request.kind,
+          request.pendingId,
+          request.token,
+          (raw) => {
+            const dispatch = raw.dispatch;
+            if (
+              !isRecord(dispatch) ||
+              dispatch.status !== "sending" ||
+              Object.keys(dispatch).length !== 3
+            )
+              return null;
+            return {
+              stageRaw: null,
+              pendingRaw: JSON.stringify({
+                ...raw,
+                dispatch: {
+                  ...dispatch,
+                  blocker: "wake",
+                  ...(request.failureCode === null
+                    ? {}
+                    : { wakeFailureCode: request.failureCode }),
+                },
+              }),
+            };
+          },
+        );
       case "return-driver": {
         this.returnReasons.push(request.reason);
         return this.writeProof(
@@ -568,27 +597,28 @@ class FakeMain {
     strict: boolean,
   ): PendingLandingDriverObservationResult {
     const slot = this.live(pendingId, token);
-    if (slot === null) return "held";
-    // A strict boundary may also be taken on an unissued, unclaimed proof.
-    if (strict ? slot.state === "claimed" && slot.unissued : slot.state !== "claimed" || slot.unissued)
+    // A claim's boundary, or an unclaimed record's stage-run boundary on an
+    // unissued proof.
+    if (
+      slot === null ||
+      (slot.state === "claimed") === slot.unissued
+    )
       return "held";
     this.slots.delete(pendingId);
     const original = recordOf(slot.pendingRaw);
     const prior = original.observationRequestedAt;
+    const at = Date.now();
     if (strict) {
-      // Real main holds a clock that has not passed the last boundary; this
-      // one always passes it, so a test never races the millisecond.
-      const at =
-        typeof prior === "number" ? Math.max(Date.now(), prior + 1) : Date.now();
-      const raw = JSON.stringify({ ...original, observationRequestedAt: at });
-      this.entries.set(pendingKeyOf(pendingId), raw);
-      return { kind: "observed", raw };
+      // A dispatch-phase wake's boundary: strictly after the last.
+      if (typeof prior === "number" && at <= prior) return "held";
+    } else if (
+      (slot.state === "claimed" && typeof prior !== "number") ||
+      (prior !== undefined && (typeof prior !== "number" || at < prior))
+    ) {
+      // A clock that went back holds; the same millisecond keeps it.
+      return "held";
     }
-    if (typeof prior !== "number") return "held";
-    const raw = JSON.stringify({
-      ...original,
-      observationRequestedAt: Math.max(Date.now(), prior),
-    });
+    const raw = JSON.stringify({ ...original, observationRequestedAt: at });
     this.entries.set(pendingKeyOf(pendingId), raw);
     return { kind: "observed", raw };
   }
@@ -600,9 +630,12 @@ class FakeMain {
     requestId: string,
   ): DriverWrite | null {
     const { dispatch, observationRequestedAt: prior } = raw;
+    const retryable =
+      isRecord(dispatch) &&
+      (dispatch.status === "uncertain" ||
+        (dispatch.status === "sending" && dispatch.blocker === "wake"));
     if (
-      !isRecord(dispatch) ||
-      dispatch.status !== "uncertain" ||
+      !retryable ||
       typeof prior !== "number" ||
       raw.retryHandledId === requestId
     )
@@ -614,15 +647,20 @@ class FakeMain {
     const request = recordOf(mailbox);
     if (request.id !== requestId || !dispatchRetryHolds(raw, request))
       return null;
+    // Main holds a boundary the clock has not strictly passed.
+    const at = Date.now();
+    if (at <= prior) return null;
     return {
       stageRaw: null,
       pendingRaw: JSON.stringify({
         ...raw,
-        dispatch: { ...dispatch, status: "sending" },
+        dispatch: {
+          input: dispatch.input,
+          status: "sending",
+          delivery: dispatch.delivery,
+        },
         retryHandledId: requestId,
-        // The real boundary is a clock read that must pass the last one;
-        // here it always does, so a test never races the millisecond.
-        observationRequestedAt: Math.max(Date.now(), prior + 1),
+        observationRequestedAt: at,
       }),
     };
   }
@@ -737,6 +775,9 @@ const preferenceModule = await import("@/lib/persist/preference-storage");
 const dispatchModule = await import("@/lib/sandboxes/pending-sandbox-dispatch");
 const sendStore = await import("@/stores/sandboxes/pending-sandbox-send-store");
 const stageStore = await import("@/stores/composer/staged-sandbox-store");
+const ownershipModule = await import(
+  "@/lib/sandboxes/pending-sandbox-send-ownership"
+);
 const sendModule = await import("@/lib/sandboxes/pending-sandbox-send");
 const sendFixtures = await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
 const chatSurfaces = await import(
@@ -941,6 +982,12 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
     retryKey: retryKeyOf(id),
   };
   seedHandoffStage(id);
+  // A refused stage is where the setup line offers its exits, Cancel included.
+  useStagedSandboxStore
+    .getState()
+    .report(pendingSendSurfaceKey(id), { failure: { kind: "not-sent" } });
+  // This window handed the send in: it is the unconfirmed send's origin.
+  ownershipModule.markPendingSandboxSendHanded(id);
   const send = sendFixtures.pendingSend({
     id,
     landingSource: LANDING_SOURCE,
@@ -952,6 +999,18 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
   await useStagedSandboxStore.persist.rehydrate();
   main.clearCalls();
   return row;
+}
+
+/**
+ * Wait until the clock has strictly passed the last boundary main holds for
+ * the row: a Retry or a send-again asked sooner would be held by main.
+ */
+export async function untilBoundaryPassed(row: MarkedRow): Promise<void> {
+  const boundary = servedPending(row)?.observationRequestedAt;
+  if (typeof boundary !== "number") return;
+  await waitFor(() => {
+    if (Date.now() <= boundary) throw new Error("the boundary has not passed");
+  });
 }
 
 /** Main's pending record for the row, parsed; `null` when none is served. */

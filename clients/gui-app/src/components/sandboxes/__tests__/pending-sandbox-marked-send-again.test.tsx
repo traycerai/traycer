@@ -14,6 +14,7 @@ import {
   stageRetryKeyOf,
   subsequencePrefix,
   syncCount,
+  untilBoundaryPassed,
   syncKinds,
   waitForCreateChats,
   writesTo,
@@ -37,6 +38,7 @@ describe("a refused marked row's send-again, consumed by its owner under main's 
     expect(servedPending(row)?.dispatch).toBeNull();
 
     mocks.createChatRefusal = null;
+    await untilBoundaryPassed(row);
     fireEvent.click(sendAgain);
 
     await waitForCreateChats(2);

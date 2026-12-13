@@ -20,6 +20,7 @@ import {
   servedStage,
   subsequencePrefix,
   syncCount,
+  untilBoundaryPassed,
   syncKinds,
   toast,
   waitForCreateChats,
@@ -215,6 +216,7 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     });
 
     mocks.createChatError = chatClosedRefusal();
+    await untilBoundaryPassed(row);
     fireEvent.click(retry);
 
     await waitForCreateChats(2);
