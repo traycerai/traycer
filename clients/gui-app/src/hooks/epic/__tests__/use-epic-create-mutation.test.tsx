@@ -2,7 +2,15 @@ import type { ReactNode } from "react";
 import { rm } from "node:fs/promises";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type {
   ListTasksResponse,
   TaskLight,
@@ -40,7 +48,11 @@ import {
   mayHaveReachedHost,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { UNARY_CAPABILITY_IDEMPOTENCY_KEY, type ClientFrame, type HostFrame } from "@traycer/protocol/framework/ws-protocol";
+import {
+  UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+  type ClientFrame,
+  type HostFrame,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   acceptedCreateOpenAck,
   createQueuedEpicRequester,
@@ -56,12 +68,13 @@ import {
   type LandingSendDeadline,
 } from "@/lib/epics/held-landing-sends";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
-import {
-  installDesktopLandingSends,
-} from "@/lib/persist/landing-sends-port";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { draftMirrorAttemptSignal } from "@/lib/drafts/draft-mirror-write-lifetime";
-import type { HostClient, HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  HostClient,
+  HostRequester,
+} from "@traycer-clients/shared/host-client/host-client";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type {
   RequestOfMethod,
@@ -105,13 +118,17 @@ interface CapturedCreateVariables {
   readonly repairSignal?: AbortSignal;
 }
 
-type CapturedMutationVariables =
-  RequestOfMethod<HostRpcRegistry, "epic.create"> & {
-    readonly deadline?: LandingSendDeadline;
-    readonly deadlineOwnsOutcome?: true;
-    readonly repairSignal?: AbortSignal;
-    readonly issueCurrent?: (client: HostClient<HostRpcRegistry> | null) => boolean;
-  };
+type CapturedMutationVariables = RequestOfMethod<
+  HostRpcRegistry,
+  "epic.create"
+> & {
+  readonly deadline?: LandingSendDeadline;
+  readonly deadlineOwnsOutcome?: true;
+  readonly repairSignal?: AbortSignal;
+  readonly issueCurrent?: (
+    client: HostClient<HostRpcRegistry> | null,
+  ) => boolean;
+};
 
 interface CapturedCreateOptions {
   readonly onMutate: (
@@ -159,11 +176,15 @@ const testState = vi.hoisted(() => ({
     | ((cause: unknown, variables: CapturedMutationVariables) => unknown)
     | null,
   capturedMapVariables: null as CapturedMutationConfig["mapVariables"] | null,
-  capturedDispatchSignalFor:
-    null as CapturedMutationConfig["dispatchSignalFor"] | null,
-  capturedIdempotencyKey: null as CapturedMutationConfig["idempotencyKey"] | null,
-  capturedRequiredHostMethodVersion:
-    null as CapturedMutationConfig["requiredHostMethodVersion"] | null,
+  capturedDispatchSignalFor: null as
+    | CapturedMutationConfig["dispatchSignalFor"]
+    | null,
+  capturedIdempotencyKey: null as
+    | CapturedMutationConfig["idempotencyKey"]
+    | null,
+  capturedRequiredHostMethodVersion: null as
+    | CapturedMutationConfig["requiredHostMethodVersion"]
+    | null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -174,9 +195,8 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
-  const actual = await importOriginal<
-    typeof import("@/hooks/host/use-host-query")
-  >();
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
   return {
     ...actual,
     useHostMutation: (
@@ -317,11 +337,19 @@ function startAbsentDeadlineLookup(input: {
   readonly epicId: string;
   readonly hostId: string;
 }): {
-  readonly lookupStarted: Promise<{ readonly method: string; readonly taskIds: readonly string[] }>;
-  readonly result: Promise<"landed" | "deadline-absent" | "deadline-given-up" | "awaiting-readiness">;
+  readonly lookupStarted: Promise<{
+    readonly method: string;
+    readonly taskIds: readonly string[];
+  }>;
+  readonly result: Promise<
+    "landed" | "deadline-absent" | "deadline-given-up" | "awaiting-readiness"
+  >;
   readonly releaseLookup: () => void;
 } {
-  const lookupStarted = Promise.withResolvers<{ readonly method: string; readonly taskIds: readonly string[] }>();
+  const lookupStarted = Promise.withResolvers<{
+    readonly method: string;
+    readonly taskIds: readonly string[];
+  }>();
   const lookupGate = Promise.withResolvers<void>();
   const deadlineLookup = (async (
     method: string,
@@ -330,17 +358,34 @@ function startAbsentDeadlineLookup(input: {
     lookupStarted.resolve({ method, taskIds: params.taskIds });
     await lookupGate.promise;
     return {
-      tasks: Object.fromEntries(params.taskIds.map((taskId) => [taskId, { status: "confirmed-absent" }])),
+      tasks: Object.fromEntries(
+        params.taskIds.map((taskId) => [
+          taskId,
+          { status: "confirmed-absent" },
+        ]),
+      ),
     };
   }) as HostRequester<HostRpcRegistry>["request"];
   const result = decideAtDeadline(
-    { accountId: "user-1", hostId: input.hostId, epicId: input.epicId, lookupBudget: "transport" },
-    { clientFor: (hostId) => hostId === input.hostId
-      ? { request: deadlineLookup, requestWithSignal: deadlineLookup }
-      : null },
+    {
+      accountId: "user-1",
+      hostId: input.hostId,
+      epicId: input.epicId,
+      lookupBudget: "transport",
+    },
+    {
+      clientFor: (hostId) =>
+        hostId === input.hostId
+          ? { request: deadlineLookup, requestWithSignal: deadlineLookup }
+          : null,
+    },
     Date.now() + HELD_LANDING_SEND_DEADLINE_MS,
   );
-  return { lookupStarted: lookupStarted.promise, result, releaseLookup: () => lookupGate.resolve() };
+  return {
+    lookupStarted: lookupStarted.promise,
+    result,
+    releaseLookup: () => lookupGate.resolve(),
+  };
 }
 
 interface QueueCaseResources {
@@ -357,13 +402,41 @@ interface QueueCaseResources {
 }
 
 /** Own each started request even if a test aborts before it observes the socket. */
-function ownQueueCase(signal: AbortSignal, queue: QueuedEpicRequester, queryClient: QueryClient, otherQueues: readonly QueuedEpicRequester[]) {
+/** Run a case's cleanup after its body, reporting both failures when both fail. */
+async function finishOwnedCase(
+  finish: () => Promise<void>,
+  bodyFailed: boolean,
+  bodyError: unknown,
+  message: string,
+): Promise<void> {
+  try {
+    await finish();
+  } catch (error: unknown) {
+    if (bodyFailed) throw new AggregateError([bodyError, error], message);
+    throw error;
+  }
+  if (bodyFailed) throw bodyError;
+}
+
+function ownQueueCase(
+  signal: AbortSignal,
+  queue: QueuedEpicRequester,
+  queryClient: QueryClient,
+  otherQueues: readonly QueuedEpicRequester[],
+) {
   const queues = [queue, ...otherQueues];
   const previousAuth = useAuthStore.getState();
   const resources: QueueCaseResources = {
-    main: null, unmount: null, deadline: null, releaseLookup: null,
-    releaseRetry: null, result: null, lookup: null, transport: null,
-    flushProjection: null, disposeProjection: null,
+    main: null,
+    unmount: null,
+    deadline: null,
+    releaseLookup: null,
+    releaseRetry: null,
+    result: null,
+    lookup: null,
+    transport: null,
+    flushProjection: null,
+    disposeProjection: null,
   };
   const interrupted = Promise.withResolvers<void>();
   const requests: Promise<void>[] = [];
@@ -374,15 +447,28 @@ function ownQueueCase(signal: AbortSignal, queue: QueuedEpicRequester, queryClie
   let released = false;
   let lateRequest = false;
   let cleanupPhase = "not-started";
-  const removal: { state: "not-started" | "pending" | "completed" | "failed" } = { state: "not-started" };
+  const removal: { state: "not-started" | "pending" | "completed" | "failed" } =
+    { state: "not-started" };
   let finishPromise: Promise<void> | null = null;
   const attempt = (operation: () => void): void => {
-    try { operation(); } catch (error: unknown) { incomplete = true; errors.push(error); }
+    try {
+      operation();
+    } catch (error: unknown) {
+      incomplete = true;
+      errors.push(error);
+    }
   };
-  const stopRequests = queues.map((item) => item.onRequest((request) => {
-    if (cleanupStarted) lateRequest = true;
-    requests.push(request.completion.then(() => undefined, () => undefined));
-  }));
+  const stopRequests = queues.map((item) =>
+    item.onRequest((request) => {
+      if (cleanupStarted) lateRequest = true;
+      requests.push(
+        request.completion.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+    }),
+  );
   const release = (): void => {
     if (released) return;
     released = true;
@@ -393,7 +479,9 @@ function ownQueueCase(signal: AbortSignal, queue: QueuedEpicRequester, queryClie
     attempt(() => resources.deadline?.stop());
     if (resources.disposeProjection !== null)
       attempt(() => setLandingDraftDesktopProjectionBridge(null));
-    attempt(() => { if (vi.isFakeTimers()) vi.clearAllTimers(); });
+    attempt(() => {
+      if (vi.isFakeTimers()) vi.clearAllTimers();
+    });
     attempt(() => vi.useRealTimers());
   };
   const onAbort = (): void => {
@@ -423,19 +511,157 @@ function ownQueueCase(signal: AbortSignal, queue: QueuedEpicRequester, queryClie
   const acquireMain = (): Promise<LandingSendsTestMain> => {
     signal.throwIfAborted();
     if (cleanupStarted) throw new Error("queue teardown already started");
-    startup = LandingSendsTestMain.start(null).then((main) => {
-      if (signal.aborted || cleanupStarted) {
+    startup = LandingSendsTestMain.start(null).then(
+      (main) => {
+        if (signal.aborted || cleanupStarted) {
+          incomplete = true;
+          main.stop();
+          throw new Error("queue main acquired after teardown started");
+        }
+        resources.main = main;
+        return main;
+      },
+      (error: unknown) => {
         incomplete = true;
-        main.stop();
-        throw new Error("queue main acquired after teardown started");
-      }
-      resources.main = main;
-      return main;
-    }, (error: unknown) => {
-      incomplete = true;
-      throw error;
-    });
+        throw error;
+      },
+    );
     return wait(startup);
+  };
+  // Abort and teardown state change across awaits: read them through calls so
+  // one check does not narrow them for the rest of a phase.
+  const aborted = (): boolean => signal.aborted;
+  const canContinue = (): boolean => !signal.aborted && !incomplete;
+  const drain = async (start: () => Promise<unknown>): Promise<void> => {
+    if (aborted()) {
+      incomplete = true;
+      return;
+    }
+    try {
+      const done = await Promise.race([
+        start().then(() => true),
+        interrupted.promise.then(() => false),
+      ]);
+      if (!done) incomplete = true;
+    } catch (error: unknown) {
+      incomplete = true;
+      errors.push(error);
+    }
+  };
+  const allRequestCount = (): number =>
+    queues.reduce((total, item) => total + item.requestCompletions().length, 0);
+  const settleOwnedOperations = async (): Promise<void> => {
+    const owned = [
+      startup,
+      resources.result,
+      resources.lookup,
+      resources.transport,
+      ...requests,
+    ].filter((item) => item !== null);
+    cleanupPhase = "owned-operations";
+    if (aborted()) {
+      incomplete = true;
+      return;
+    }
+    const all = Promise.allSettled(owned);
+    await drain(() => all);
+    if (aborted()) return;
+    const outcomes = await all;
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected") {
+        incomplete = true;
+        errors.push(outcome.reason);
+      }
+    }
+  };
+  const flushProjectionForTeardown = async (): Promise<void> => {
+    const beforeProjection = resources.main;
+    if (!aborted() && beforeProjection !== null) {
+      cleanupPhase = "disk-before-projection";
+      await drain(() => beforeProjection.disk.flush());
+    }
+    cleanupPhase = "projection-flush";
+    const flushProjection = resources.flushProjection;
+    if (!aborted() && flushProjection !== null) await drain(flushProjection);
+  };
+  const releaseSharedState = (): void => {
+    cleanupPhase = "projection-dispose";
+    attempt(() => resources.disposeProjection?.());
+    resources.disposeProjection = null;
+    for (const item of queues) attempt(() => item.releaseIdle());
+    attempt(() => useAuthStore.setState(previousAuth));
+    attempt(() => {
+      testState.useRealHostMutation = false;
+    });
+    attempt(() => queryClient.clear());
+    for (const stop of stopRequests) attempt(stop);
+  };
+  const removeDirectory = (main: LandingSendsTestMain): Promise<void> => {
+    removal.state = "pending";
+    const work = rm(main.directory, { recursive: true, force: true }).then(
+      () => {
+        removal.state = "completed";
+      },
+      (error: unknown) => {
+        removal.state = "failed";
+        throw error;
+      },
+    );
+    void work.catch(() => undefined);
+    return work;
+  };
+  const teardownMain = async (requestCount: number): Promise<void> => {
+    const main = resources.main;
+    if (main === null) return;
+    cleanupPhase = "main-stop";
+    attempt(() => main.stop());
+    if (!canContinue()) {
+      incomplete = true;
+      return;
+    }
+    cleanupPhase = "service-flush";
+    await drain(() => main.service.flush());
+    if (canContinue()) {
+      cleanupPhase = "disk-flush";
+      await drain(() => main.disk.flush());
+    }
+    if (allRequestCount() !== requestCount) incomplete = true;
+    if (canContinue()) {
+      cleanupPhase = "durability-check";
+      attempt(() => {
+        if (
+          !main.service.isDrained() ||
+          main.service.unsavedStores().length > 0 ||
+          !main.disk.isDrained()
+        ) {
+          incomplete = true;
+          errors.push(
+            new Error("queued create main has unfinished or unsaved writes"),
+          );
+        }
+      });
+    }
+    if (canContinue() && errors.length === 0 && !lateRequest) {
+      cleanupPhase = "remove-directory";
+      await drain(() => removeDirectory(main));
+    }
+  };
+  const reportTeardown = (): void => {
+    const removalDisposition = (): string =>
+      removal.state === "pending" ? "uncertain" : removal.state;
+    if (incomplete || aborted())
+      errors.push(
+        new Error(
+          `queued create fixture teardown incomplete: ${cleanupPhase}; removal=${removalDisposition()}`,
+        ),
+      );
+    if (errors.length > 0)
+      throw new AggregateError(
+        errors,
+        incomplete || aborted()
+          ? `queued create fixture cleanup failed: teardown incomplete: ${cleanupPhase}; removal=${removalDisposition()}`
+          : "queued create fixture cleanup failed",
+      );
   };
   const finish = (): Promise<void> => {
     if (finishPromise !== null) return finishPromise;
@@ -444,92 +670,15 @@ function ownQueueCase(signal: AbortSignal, queue: QueuedEpicRequester, queryClie
     finishPromise = finished.promise;
     void (async () => {
       release();
-      const drain = async (start: () => Promise<unknown>): Promise<void> => {
-        if (signal.aborted) { incomplete = true; return; }
-        try {
-          const done = await Promise.race([
-            start().then(() => true),
-            interrupted.promise.then(() => false),
-          ]);
-          if (!done) incomplete = true;
-        } catch (error: unknown) { incomplete = true; errors.push(error); }
-      };
-      const owned = [startup, resources.result, resources.lookup, resources.transport, ...requests]
-        .filter((item) => item !== null);
-      cleanupPhase = "owned-operations";
-      if (signal.aborted) incomplete = true;
-      else {
-        const all = Promise.allSettled(owned);
-        await drain(() => all);
-        if (!signal.aborted) {
-          const outcomes = await all;
-          for (const outcome of outcomes) {
-            if (outcome.status === "rejected") { incomplete = true; errors.push(outcome.reason); }
-          }
-        }
-      }
-      const beforeProjection = resources.main;
-      if (!signal.aborted && beforeProjection !== null) {
-        cleanupPhase = "disk-before-projection";
-        await drain(() => beforeProjection.disk.flush());
-      }
-      cleanupPhase = "projection-flush";
-      const flushProjection = resources.flushProjection;
-      if (!signal.aborted && flushProjection !== null)
-        await drain(flushProjection);
-      cleanupPhase = "projection-dispose";
-      attempt(() => resources.disposeProjection?.());
-      resources.disposeProjection = null;
-      for (const item of queues) attempt(() => item.releaseIdle());
-      attempt(() => useAuthStore.setState(previousAuth));
-      attempt(() => { testState.useRealHostMutation = false; });
-      attempt(() => queryClient.clear());
-      for (const stop of stopRequests) attempt(stop);
-      const allRequestCount = (): number => queues.reduce((total, item) => total + item.requestCompletions().length, 0);
+      await settleOwnedOperations();
+      await flushProjectionForTeardown();
+      releaseSharedState();
       const requestCount = allRequestCount();
       if (lateRequest || requestCount !== requests.length) incomplete = true;
-      const main = resources.main;
-      if (main !== null) {
-        cleanupPhase = "main-stop";
-        attempt(() => main.stop());
-        if (!signal.aborted && !incomplete) {
-          cleanupPhase = "service-flush";
-          await drain(() => main.service.flush());
-          if (!signal.aborted && !incomplete) {
-            cleanupPhase = "disk-flush";
-            await drain(() => main.disk.flush());
-          }
-          if (allRequestCount() !== requestCount) incomplete = true;
-          if (!signal.aborted && !incomplete) {
-            cleanupPhase = "durability-check";
-            attempt(() => {
-              if (!main.service.isDrained() || main.service.unsavedStores().length > 0 || !main.disk.isDrained()) {
-                incomplete = true;
-                errors.push(new Error("queued create main has unfinished or unsaved writes"));
-              }
-            });
-          }
-          if (!signal.aborted && !incomplete && errors.length === 0 && !lateRequest) {
-            cleanupPhase = "remove-directory";
-            await drain(() => {
-              removal.state = "pending";
-              const work = rm(main.directory, { recursive: true, force: true }).then(
-                () => { removal.state = "completed"; },
-                (error: unknown) => { removal.state = "failed"; throw error; },
-              );
-              void work.catch(() => undefined);
-              return work;
-            });
-          }
-        } else incomplete = true;
-      }
+      await teardownMain(requestCount);
       if (allRequestCount() !== requestCount) incomplete = true;
       signal.removeEventListener("abort", onAbort);
-      const removalDisposition = (): string => removal.state === "pending" ? "uncertain" : removal.state;
-      if (incomplete || signal.aborted)
-        errors.push(new Error(`queued create fixture teardown incomplete: ${cleanupPhase}; removal=${removalDisposition()}`));
-      if (errors.length > 0) throw new AggregateError(errors,
-        incomplete || signal.aborted ? `queued create fixture cleanup failed: teardown incomplete: ${cleanupPhase}; removal=${removalDisposition()}` : "queued create fixture cleanup failed");
+      reportTeardown();
     })().then(finished.resolve, finished.reject);
     return finishPromise;
   };
@@ -933,7 +1082,9 @@ describe("useEpicCreateForClient", () => {
 });
 
 describe("useEpicCreateForClient queued dispatch lifetime", () => {
-  it("keeps an unstamped create live through the real host socket", async ({ signal }) => {
+  it("keeps an unstamped create live through the real host socket", async ({
+    signal,
+  }) => {
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0 },
@@ -957,10 +1108,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         contextMetadata: { userId: "user-1", username: "user-1" },
       });
       testState.useRealHostMutation = true;
-      const rendered = renderHook(
-        () => useEpicCreateForClient(requester),
-        { wrapper: makeWrapper(queryClient) },
-      );
+      const rendered = renderHook(() => useEpicCreateForClient(requester), {
+        wrapper: makeWrapper(queryClient),
+      });
       owned.resources.unmount = rendered.unmount;
       const mutationVariables: CapturedMutationVariables = {
         epic: {
@@ -982,28 +1132,45 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         owner: null,
         chat: null,
       };
-      const resultPromise = rendered.result.current.mutateAsync(mutationVariables);
+      const resultPromise =
+        rendered.result.current.mutateAsync(mutationVariables);
       const result = resultPromise.then(
         (value) => ({ kind: "resolved" as const, value }),
         (error: unknown) => ({ kind: "rejected" as const, error }),
       );
       owned.resources.result = result;
-      const socket = await owned.wait(nextSocketBeforeMutationSettles({ nextSocket, result }));
-      const request = queue.requestCompletions().find(({ method }) => method === "epic.create")?.completion;
-      if (request === undefined) throw new Error("the live create transport did not start");
+      const socket = await owned.wait(
+        nextSocketBeforeMutationSettles({ nextSocket, result }),
+      );
+      const request = queue
+        .requestCompletions()
+        .find(({ method }) => method === "epic.create")?.completion;
+      if (request === undefined)
+        throw new Error("the live create transport did not start");
       const transport = observeTransportCompletion(request);
       owned.resources.transport = transport;
-      const opened = await owned.wait(Promise.race([
-        writeOpen(socket).then(() => ({ kind: "open" as const })),
-        transport.then((outcome) => ({ kind: "transport" as const, outcome })),
-      ]));
-      if (opened.kind !== "open") throw new Error("the live create settled before OPEN");
+      const opened = await owned.wait(
+        Promise.race([
+          writeOpen(socket).then(() => ({ kind: "open" as const })),
+          transport.then((outcome) => ({
+            kind: "transport" as const,
+            outcome,
+          })),
+        ]),
+      );
+      if (opened.kind !== "open")
+        throw new Error("the live create settled before OPEN");
       const requestWritten = socket.nextSend();
       socket.fireMessage(acceptedCreateOpenAck());
-      const first = await owned.wait(Promise.race([
-        requestWritten.then((frame) => ({ kind: "frame" as const, frame })),
-        transport.then((outcome) => ({ kind: "transport" as const, outcome })),
-      ]));
+      const first = await owned.wait(
+        Promise.race([
+          requestWritten.then((frame) => ({ kind: "frame" as const, frame })),
+          transport.then((outcome) => ({
+            kind: "transport" as const,
+            outcome,
+          })),
+        ]),
+      );
       if (first.kind !== "frame" || first.frame.kind !== "request")
         throw new Error("the live create settled before its request frame");
       const frame = first.frame;
@@ -1041,24 +1208,42 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
-    } finally {
-      try { await owned.finish(); } catch (error: unknown) {
-        if (bodyFailed) throw new AggregateError([bodyError, error], "queue case and cleanup failed");
-        throw error;
-      }
     }
-    if (bodyFailed) throw bodyError;
+    await finishOwnedCase(
+      owned.finish,
+      bodyFailed,
+      bodyError,
+      "queue case and cleanup failed",
+    );
   });
 
-  it.for(["same-client", "same-host-replacement", "different-host-replacement"] as const)(
+  it.for([
+    "same-client",
+    "same-host-replacement",
+    "different-host-replacement",
+  ] as const)(
     "checks the original create authority after the hook's client changes: %s",
     async (scenario, { signal }) => {
       const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+        defaultOptions: {
+          queries: { retry: false, gcTime: 0 },
+          mutations: { retry: false },
+        },
       });
-      const original = createQueuedEpicRequesterForIdentity({ hostId: "host-original", userId: "user-1", retryPolicy: null });
-      const replacementHostId = scenario === "different-host-replacement" ? "host-replacement" : "host-original";
-      const replacement = createQueuedEpicRequesterForIdentity({ hostId: replacementHostId, userId: "user-1", retryPolicy: null });
+      const original = createQueuedEpicRequesterForIdentity({
+        hostId: "host-original",
+        userId: "user-1",
+        retryPolicy: null,
+      });
+      const replacementHostId =
+        scenario === "different-host-replacement"
+          ? "host-replacement"
+          : "host-original";
+      const replacement = createQueuedEpicRequesterForIdentity({
+        hostId: replacementHostId,
+        userId: "user-1",
+        retryPolicy: null,
+      });
       const owned = ownQueueCase(signal, original, queryClient, [replacement]);
       const { resources } = owned;
       let bodyFailed = false;
@@ -1067,7 +1252,11 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         signal.throwIfAborted();
         useAuthStore.setState({
           status: "signed-in",
-          profile: { userId: "user-1", userName: "User One", email: "user-1@example.com" },
+          profile: {
+            userId: "user-1",
+            userName: "User One",
+            email: "user-1@example.com",
+          },
           contextMetadata: { userId: "user-1", username: "user-1" },
         });
         testState.useRealHostMutation = true;
@@ -1075,27 +1264,51 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         expect(originalHostId).toBe("host-original");
         expect(replacement.requester).not.toBe(original.requester);
         expect(replacement.requester.getActiveHostId()).toBe(replacementHostId);
-        if (scenario === "same-host-replacement") expect(replacementHostId).toBe(originalHostId);
+        if (scenario === "same-host-replacement")
+          expect(replacementHostId).toBe(originalHostId);
         const rendered = renderHook(
-          ({ client }: { readonly client: HostClient<HostRpcRegistry> }) => useEpicCreateForClient(client),
-          { initialProps: { client: original.requester }, wrapper: makeWrapper(queryClient) },
+          ({ client }: { readonly client: HostClient<HostRpcRegistry> }) =>
+            useEpicCreateForClient(client),
+          {
+            initialProps: { client: original.requester },
+            wrapper: makeWrapper(queryClient),
+          },
         );
         resources.unmount = rendered.unmount;
         const originalMutate = rendered.result.current.mutateAsync;
-        rendered.rerender({ client: scenario === "same-client" ? original.requester : replacement.requester });
+        rendered.rerender({
+          client:
+            scenario === "same-client"
+              ? original.requester
+              : replacement.requester,
+        });
         expect(rendered.result.current.mutateAsync).toBe(originalMutate);
         const checkedClients: Array<HostClient<HostRpcRegistry> | null> = [];
         const variables: CapturedMutationVariables = {
           epic: {
-            id: "epic-original-client-authority", title: "Original client authority",
-            initialUserPrompt: "Original host message", ticketCount: 0, specCount: 0,
-            storyCount: 0, reviewCount: 0, status: "active", createdAt: Date.now(),
-            updatedAt: Date.now(), createdBy: "user-1", version: "1",
+            id: "epic-original-client-authority",
+            title: "Original client authority",
+            initialUserPrompt: "Original host message",
+            ticketCount: 0,
+            specCount: 0,
+            storyCount: 0,
+            reviewCount: 0,
+            status: "active",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            createdBy: "user-1",
+            version: "1",
           },
-          repoIdentifiers: [], workspaces: [], owner: null, chat: null,
+          repoIdentifiers: [],
+          workspaces: [],
+          owner: null,
+          chat: null,
           issueCurrent: (actual) => {
             checkedClients.push(actual);
-            return actual === original.requester && actual.getActiveHostId() === originalHostId;
+            return (
+              actual === original.requester &&
+              actual.getActiveHostId() === originalHostId
+            );
           },
         };
         const operation = originalMutate(variables);
@@ -1105,72 +1318,156 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         );
         resources.result = result;
         if (scenario !== "same-client") {
-          const first = await owned.wait(Promise.race([
-            result.then((outcome) => ({ kind: "result" as const, outcome })),
-            original.nextSocket().then(() => ({ kind: "original-socket" as const })),
-            replacement.nextSocket().then(() => ({ kind: "replacement-socket" as const })),
-          ]));
-          if (first.kind !== "result") throw new Error("a stale client create opened a host socket");
+          const first = await owned.wait(
+            Promise.race([
+              result.then((outcome) => ({ kind: "result" as const, outcome })),
+              original
+                .nextSocket()
+                .then(() => ({ kind: "original-socket" as const })),
+              replacement
+                .nextSocket()
+                .then(() => ({ kind: "replacement-socket" as const })),
+            ]),
+          );
+          if (first.kind !== "result")
+            throw new Error("a stale client create opened a host socket");
           expect(first.outcome.kind).toBe("rejected");
-          if (first.outcome.kind !== "rejected") throw new Error("a stale client create unexpectedly resolved");
+          if (first.outcome.kind !== "rejected")
+            throw new Error("a stale client create unexpectedly resolved");
           expect(first.outcome.error).toBeInstanceOf(HostRequestAbortedError);
           expect(first.outcome.error).toMatchObject({
-            method: "epic.create", requestId: "client-cancelled", mayHaveDispatched: false,
+            method: "epic.create",
+            requestId: "client-cancelled",
+            mayHaveDispatched: false,
           });
-          if (!(first.outcome.error instanceof HostRpcError)) throw new Error("the stale client refusal was not a typed host error");
-          expect(hostWriteFailureOutcome(first.outcome.error, replacementHostId)).toBe("not-sent");
+          if (!(first.outcome.error instanceof HostRpcError))
+            throw new Error(
+              "the stale client refusal was not a typed host error",
+            );
+          expect(
+            hostWriteFailureOutcome(first.outcome.error, replacementHostId),
+          ).toBe("not-sent");
           expect(checkedClients).toContain(replacement.requester);
-          expect(original.requestCompletions().filter(({ method }) => method === "epic.create")).toEqual([]);
-          expect(replacement.requestCompletions().filter(({ method }) => method === "epic.create")).toEqual([]);
-          expect([...original.sockets(), ...replacement.sockets()].flatMap(({ sentFrames }) =>
-            sentFrames.filter((frame) => frame.kind === "request" && frame.method === "epic.create"))).toEqual([]);
+          expect(
+            original
+              .requestCompletions()
+              .filter(({ method }) => method === "epic.create"),
+          ).toEqual([]);
+          expect(
+            replacement
+              .requestCompletions()
+              .filter(({ method }) => method === "epic.create"),
+          ).toEqual([]);
+          expect(
+            [...original.sockets(), ...replacement.sockets()].flatMap(
+              ({ sentFrames }) =>
+                sentFrames.filter(
+                  (frame) =>
+                    frame.kind === "request" && frame.method === "epic.create",
+                ),
+            ),
+          ).toEqual([]);
         } else {
-          const socket = await owned.wait(nextSocketBeforeMutationSettles({ nextSocket: original.nextSocket, result }));
-          const request = original.requestCompletions().find(({ method }) => method === "epic.create")?.completion;
-          if (request === undefined) throw new Error("the same-client create did not reach transport");
+          const socket = await owned.wait(
+            nextSocketBeforeMutationSettles({
+              nextSocket: original.nextSocket,
+              result,
+            }),
+          );
+          const request = original
+            .requestCompletions()
+            .find(({ method }) => method === "epic.create")?.completion;
+          if (request === undefined)
+            throw new Error("the same-client create did not reach transport");
           const transport = observeTransportCompletion(request);
           resources.transport = transport;
-          const opened = await owned.wait(Promise.race([
-            writeOpen(socket).then(() => ({ kind: "open" as const })),
-            transport.then((outcome) => ({ kind: "transport" as const, outcome })),
-          ]));
-          if (opened.kind !== "open") throw new Error("the same-client create ended before OPEN");
+          const opened = await owned.wait(
+            Promise.race([
+              writeOpen(socket).then(() => ({ kind: "open" as const })),
+              transport.then((outcome) => ({
+                kind: "transport" as const,
+                outcome,
+              })),
+            ]),
+          );
+          if (opened.kind !== "open")
+            throw new Error("the same-client create ended before OPEN");
           const sent = socket.nextSend();
           socket.fireMessage(acceptedCreateOpenAck());
-          const next = await owned.wait(Promise.race([
-            sent.then((frame) => ({ kind: "frame" as const, frame })),
-            transport.then((outcome) => ({ kind: "transport" as const, outcome })),
-          ]));
+          const next = await owned.wait(
+            Promise.race([
+              sent.then((frame) => ({ kind: "frame" as const, frame })),
+              transport.then((outcome) => ({
+                kind: "transport" as const,
+                outcome,
+              })),
+            ]),
+          );
           if (next.kind !== "frame" || next.frame.kind !== "request")
-            throw new Error("the same-client create ended before its request frame");
+            throw new Error(
+              "the same-client create ended before its request frame",
+            );
           const frame = next.frame;
           expect(frame.method).toBe("epic.create");
-          expect(frame.params).toEqual({ epic: variables.epic, repoIdentifiers: [], workspaces: [], owner: null, chat: null });
+          expect(frame.params).toEqual({
+            epic: variables.epic,
+            repoIdentifiers: [],
+            workspaces: [],
+            owner: null,
+            chat: null,
+          });
           expect(frame.params).not.toHaveProperty("issueCurrent");
           expect(checkedClients.length).toBeGreaterThanOrEqual(2);
-          expect(checkedClients.every((client) => client === original.requester)).toBe(true);
+          expect(
+            checkedClients.every((client) => client === original.requester),
+          ).toBe(true);
           socket.fireMessage({
-            kind: "response", requestId: frame.requestId, method: frame.method,
+            kind: "response",
+            requestId: frame.requestId,
+            method: frame.method,
             schemaVersion: frame.schemaVersion,
-            result: { roomInfo: null, task: null, initialTurnStarted: true }, error: null,
+            result: { roomInfo: null, task: null, initialTurnStarted: true },
+            error: null,
           });
           expect((await owned.wait(result)).kind).toBe("resolved");
-          expect(original.sockets().flatMap(({ sentFrames }) => sentFrames.filter((sentFrame) =>
-            sentFrame.kind === "request" && sentFrame.method === "epic.create"))).toEqual([frame]);
-          expect(replacement.requestCompletions().filter(({ method }) => method === "epic.create")).toEqual([]);
-          expect(replacement.sockets().flatMap(({ sentFrames }) => sentFrames.filter((sentFrame) =>
-            sentFrame.kind === "request" && sentFrame.method === "epic.create"))).toEqual([]);
+          expect(
+            original
+              .sockets()
+              .flatMap(({ sentFrames }) =>
+                sentFrames.filter(
+                  (sentFrame) =>
+                    sentFrame.kind === "request" &&
+                    sentFrame.method === "epic.create",
+                ),
+              ),
+          ).toEqual([frame]);
+          expect(
+            replacement
+              .requestCompletions()
+              .filter(({ method }) => method === "epic.create"),
+          ).toEqual([]);
+          expect(
+            replacement
+              .sockets()
+              .flatMap(({ sentFrames }) =>
+                sentFrames.filter(
+                  (sentFrame) =>
+                    sentFrame.kind === "request" &&
+                    sentFrame.method === "epic.create",
+                ),
+              ),
+          ).toEqual([]);
         }
       } catch (error: unknown) {
         bodyFailed = true;
         bodyError = error;
-      } finally {
-        try { await owned.finish(); } catch (error: unknown) {
-          if (bodyFailed) throw new AggregateError([bodyError, error], "client identity case and cleanup failed");
-          throw error;
-        }
       }
-      if (bodyFailed) throw bodyError;
+      await finishOwnedCase(
+        owned.finish,
+        bodyFailed,
+        bodyError,
+        "client identity case and cleanup failed",
+      );
     },
   );
 
@@ -1187,11 +1484,18 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const { requester, nextSocket, requestCompletions } =
         createQueuedEpicRequester(null);
       let unmount: (() => void) | null = null;
-      let result: Promise<{ readonly kind: "resolved"; readonly value: unknown } | { readonly kind: "rejected"; readonly error: unknown }> | null = null;
+      let result: Promise<
+        | { readonly kind: "resolved"; readonly value: unknown }
+        | { readonly kind: "rejected"; readonly error: unknown }
+      > | null = null;
       let transport: Promise<TransportCompletionOutcome> | null = null;
       const interrupted = Promise.withResolvers<void>();
       const abort = (): void => {
-        try { requester.dispose(); } finally { interrupted.resolve(); }
+        try {
+          requester.dispose();
+        } finally {
+          interrupted.resolve();
+        }
       };
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) interrupted.resolve();
@@ -1211,7 +1515,11 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         finishPromise = (async () => {
           const errors: unknown[] = [];
           const attempt = (action: () => void): void => {
-            try { action(); } catch (error: unknown) { errors.push(error); }
+            try {
+              action();
+            } catch (error: unknown) {
+              errors.push(error);
+            }
           };
           attempt(() => unmount?.());
           attempt(() => requester.dispose());
@@ -1223,10 +1531,16 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           if (!completed || signal.aborted)
             errors.push(new Error("queued create fixture drain incomplete"));
           attempt(() => useAuthStore.setState(previousAuth));
-          attempt(() => { testState.useRealHostMutation = false; });
+          attempt(() => {
+            testState.useRealHostMutation = false;
+          });
           attempt(() => queryClient.clear());
           signal.removeEventListener("abort", abort);
-          if (errors.length > 0) throw new AggregateError(errors, "queued create fixture cleanup failed");
+          if (errors.length > 0)
+            throw new AggregateError(
+              errors,
+              "queued create fixture cleanup failed",
+            );
         })();
         return finishPromise;
       };
@@ -1235,7 +1549,11 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         signal.throwIfAborted();
         useAuthStore.setState({
           status: "signed-in",
-          profile: { userId: "user-1", userName: "User One", email: "user-1@example.com" },
+          profile: {
+            userId: "user-1",
+            userName: "User One",
+            email: "user-1@example.com",
+          },
           contextMetadata: { userId: "user-1", username: "user-1" },
         });
         testState.useRealHostMutation = true;
@@ -1270,41 +1588,76 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (value) => ({ kind: "resolved" as const, value }),
           (error: unknown) => ({ kind: "rejected" as const, error }),
         );
-        const socket = await wait(nextSocketBeforeMutationSettles({ nextSocket, result }));
-        const request = requestCompletions().find(({ method }) => method === "epic.create")?.completion;
-        if (request === undefined) throw new Error("the create transport did not start");
+        const socket = await wait(
+          nextSocketBeforeMutationSettles({ nextSocket, result }),
+        );
+        const request = requestCompletions().find(
+          ({ method }) => method === "epic.create",
+        )?.completion;
+        if (request === undefined)
+          throw new Error("the create transport did not start");
         transport = observeTransportCompletion(request);
         await wait(writeOpen(socket));
         signal.throwIfAborted();
         expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
         if (scenario === "invalidated") issueCurrent = false;
-        const nextFrame = socket.nextSend().then((frame) => ({ kind: "frame" as const, frame }));
+        const nextFrame = socket
+          .nextSend()
+          .then((frame) => ({ kind: "frame" as const, frame }));
         socket.fireMessage(acceptedCreateOpenAck());
-        const first = await wait(Promise.race([
-          nextFrame,
-          transport.then((outcome) => ({ kind: "transport" as const, outcome })),
-        ]));
+        const first = await wait(
+          Promise.race([
+            nextFrame,
+            transport.then((outcome) => ({
+              kind: "transport" as const,
+              outcome,
+            })),
+          ]),
+        );
         signal.throwIfAborted();
         if (scenario === "invalidated") {
           expect(first.kind).toBe("transport");
-          if (first.kind !== "transport") throw new Error("invalidated create issued a frame");
+          if (first.kind !== "transport")
+            throw new Error("invalidated create issued a frame");
           expect(first.outcome.kind).toBe("rejected");
           expect((await wait(result)).kind).toBe("rejected");
-          expect(socket.sentFrames.filter((frame) => frame.kind === "request" && frame.method === "epic.create")).toEqual([]);
+          expect(
+            socket.sentFrames.filter(
+              (frame) =>
+                frame.kind === "request" && frame.method === "epic.create",
+            ),
+          ).toEqual([]);
         } else {
           expect(first.kind).toBe("frame");
           if (first.kind !== "frame" || first.frame.kind !== "request")
             throw new Error("live create did not issue its request frame");
           const frame = first.frame;
-          expect(frame).toMatchObject({ method: "epic.create", idempotencyKey: variables.epic.id });
-          expect(frame.params).toEqual({ epic: variables.epic, repoIdentifiers: [], workspaces: [], owner: null, chat: null });
+          expect(frame).toMatchObject({
+            method: "epic.create",
+            idempotencyKey: variables.epic.id,
+          });
+          expect(frame.params).toEqual({
+            epic: variables.epic,
+            repoIdentifiers: [],
+            workspaces: [],
+            owner: null,
+            chat: null,
+          });
           socket.fireMessage({
-            kind: "response", requestId: frame.requestId, method: frame.method,
+            kind: "response",
+            requestId: frame.requestId,
+            method: frame.method,
             schemaVersion: frame.schemaVersion,
-            result: { roomInfo: null, task: null, initialTurnStarted: true }, error: null,
+            result: { roomInfo: null, task: null, initialTurnStarted: true },
+            error: null,
           });
           expect((await wait(result)).kind).toBe("resolved");
-          expect(socket.sentFrames.filter((sent) => sent.kind === "request" && sent.method === "epic.create")).toEqual([frame]);
+          expect(
+            socket.sentFrames.filter(
+              (sent) =>
+                sent.kind === "request" && sent.method === "epic.create",
+            ),
+          ).toEqual([frame]);
         }
       } finally {
         await finish();
@@ -1312,8 +1665,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     },
   );
 
-
-  it("keeps a queued create sealed at the wall-clock cutoff while the deadline lookup is held", async ({ signal }) => {
+  it("keeps a queued create sealed at the wall-clock cutoff while the deadline lookup is held", async ({
+    signal,
+  }) => {
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0 },
@@ -1332,7 +1686,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const desktop = await owned.acquireMain();
       const origin = desktop.openWindow("origin");
       installDesktopLandingSends(origin.landingSends);
-      const projection = createDesktopPerWindowProjectionBridge({ update: origin.updateWindowState });
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: origin.updateWindowState,
+      });
       resources.flushProjection = () => projection.flush();
       resources.disposeProjection = () => projection.dispose();
       setLandingDraftDesktopProjectionBridge(projection);
@@ -1357,10 +1713,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       resources.deadline = pressDeadline;
 
       testState.useRealHostMutation = true;
-      const rendered = renderHook(
-        () => useEpicCreateForClient(requester),
-        { wrapper: makeWrapper(queryClient) },
-      );
+      const rendered = renderHook(() => useEpicCreateForClient(requester), {
+        wrapper: makeWrapper(queryClient),
+      });
       resources.unmount = rendered.unmount;
       const mutationVariables: CapturedMutationVariables = {
         epic: {
@@ -1392,13 +1747,19 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (error: unknown) => ({ kind: "rejected" as const, error }),
         );
       resources.result = resultPromise;
-      const socket = await owned.wait(nextSocketBeforeMutationSettles({
-        nextSocket,
-        result: resultPromise,
-      }));
-      const requestCompletion = requestCompletions().find(({ method }) => method === "epic.create")?.completion;
+      const socket = await owned.wait(
+        nextSocketBeforeMutationSettles({
+          nextSocket,
+          result: resultPromise,
+        }),
+      );
+      const requestCompletion = requestCompletions().find(
+        ({ method }) => method === "epic.create",
+      )?.completion;
       if (requestCompletion === undefined)
-        throw new Error("expected the underlying transport request after socket creation");
+        throw new Error(
+          "expected the underlying transport request after socket creation",
+        );
       transportCompletion = observeTransportCompletion(requestCompletion);
       resources.transport = transportCompletion;
       await owned.wait(writeOpen(socket));
@@ -1410,17 +1771,33 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       vi.setSystemTime(cutoff);
       expect(pressDeadline.signal.aborted).toBe(false);
 
-      const deadlineLookup = startAbsentDeadlineLookup({ epicId, hostId: "host-1" });
+      const deadlineLookup = startAbsentDeadlineLookup({
+        epicId,
+        hostId: "host-1",
+      });
       resources.releaseLookup = deadlineLookup.releaseLookup;
       resources.lookup = deadlineLookup.result;
       vi.advanceTimersByTime(0);
-      const lookupStart = await owned.wait(Promise.race([
-        deadlineLookup.lookupStarted.then((request) => ({ kind: "started" as const, request })),
-        deadlineLookup.result.then((result) => ({ kind: "settled" as const, result })),
-      ]));
+      const lookupStart = await owned.wait(
+        Promise.race([
+          deadlineLookup.lookupStarted.then((request) => ({
+            kind: "started" as const,
+            request,
+          })),
+          deadlineLookup.result.then((result) => ({
+            kind: "settled" as const,
+            result,
+          })),
+        ]),
+      );
       if (lookupStart.kind !== "started")
-        throw new Error(`deadline decision ended before lookup: ${lookupStart.result}`);
-      expect(lookupStart.request).toEqual({ method: "epic.getTaskContexts", taskIds: [epicId] });
+        throw new Error(
+          `deadline decision ended before lookup: ${lookupStart.result}`,
+        );
+      expect(lookupStart.request).toEqual({
+        method: "epic.getTaskContexts",
+        taskIds: [epicId],
+      });
       expect(desktop.draftIds("origin")).toContain(draftId);
 
       const nextSocketSend = socket.nextSend().then((frame) => ({
@@ -1428,10 +1805,15 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         frame,
       }));
       socket.fireMessage(acceptedCreateOpenAck());
-      const transportOrFrame = await owned.wait(Promise.race([
-        transportCompletion.then((outcome) => ({ kind: "transport" as const, outcome })),
-        nextSocketSend,
-      ]));
+      const transportOrFrame = await owned.wait(
+        Promise.race([
+          transportCompletion.then((outcome) => ({
+            kind: "transport" as const,
+            outcome,
+          })),
+          nextSocketSend,
+        ]),
+      );
       expect(transportOrFrame.kind).toBe("transport");
       if (transportOrFrame.kind !== "transport")
         throw new Error("the expired queued create reached the host socket");
@@ -1448,9 +1830,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (frame) => frame.kind === "request" && frame.method === "epic.create",
         ),
       ).toEqual([]);
-      expect(socket.sentFrames.filter((frame) => frame.kind === "cancel")).toEqual(
-        [],
-      );
+      expect(
+        socket.sentFrames.filter((frame) => frame.kind === "cancel"),
+      ).toEqual([]);
       expect(desktop.draftIds("origin")).toContain(draftId);
 
       deadlineLookup.releaseLookup();
@@ -1460,16 +1842,18 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
-    } finally {
-      try { await owned.finish(); } catch (error: unknown) {
-        if (bodyFailed) throw new AggregateError([bodyError, error], "queue case and cleanup failed");
-        throw error;
-      }
     }
-    if (bodyFailed) throw bodyError;
+    await finishOwnedCase(
+      owned.finish,
+      bodyFailed,
+      bodyError,
+      "queue case and cleanup failed",
+    );
   });
 
-  it("keeps an aborted queued guard closed after the clock rolls back", async ({ signal }) => {
+  it("keeps an aborted queued guard closed after the clock rolls back", async ({
+    signal,
+  }) => {
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0 },
@@ -1488,7 +1872,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const desktop = await owned.acquireMain();
       const origin = desktop.openWindow("origin");
       installDesktopLandingSends(origin.landingSends);
-      const projection = createDesktopPerWindowProjectionBridge({ update: origin.updateWindowState });
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: origin.updateWindowState,
+      });
       resources.flushProjection = () => projection.flush();
       resources.disposeProjection = () => projection.dispose();
       setLandingDraftDesktopProjectionBridge(projection);
@@ -1516,10 +1902,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const cutoff = pressedAt + HELD_LANDING_SEND_DEADLINE_MS;
 
       testState.useRealHostMutation = true;
-      const rendered = renderHook(
-        () => useEpicCreateForClient(requester),
-        { wrapper: makeWrapper(queryClient) },
-      );
+      const rendered = renderHook(() => useEpicCreateForClient(requester), {
+        wrapper: makeWrapper(queryClient),
+      });
       resources.unmount = rendered.unmount;
       const mutationVariables: CapturedMutationVariables = {
         epic: {
@@ -1551,13 +1936,19 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (error: unknown) => ({ kind: "rejected" as const, error }),
         );
       resources.result = resultPromise;
-      const socket = await owned.wait(nextSocketBeforeMutationSettles({
-        nextSocket,
-        result: resultPromise,
-      }));
-      const requestCompletion = requestCompletions().find(({ method }) => method === "epic.create")?.completion;
+      const socket = await owned.wait(
+        nextSocketBeforeMutationSettles({
+          nextSocket,
+          result: resultPromise,
+        }),
+      );
+      const requestCompletion = requestCompletions().find(
+        ({ method }) => method === "epic.create",
+      )?.completion;
       if (requestCompletion === undefined)
-        throw new Error("expected the underlying transport request after socket creation");
+        throw new Error(
+          "expected the underlying transport request after socket creation",
+        );
       transportCompletion = observeTransportCompletion(requestCompletion);
       resources.transport = transportCompletion;
       await owned.wait(writeOpen(socket));
@@ -1565,26 +1956,47 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       expect(socket.sentFrames[0]?.kind).toBe("open");
 
       vi.advanceTimersByTime(1_000);
-      const deadlineLookup = startAbsentDeadlineLookup({ epicId, hostId: "host-1" });
+      const deadlineLookup = startAbsentDeadlineLookup({
+        epicId,
+        hostId: "host-1",
+      });
       resources.releaseLookup = deadlineLookup.releaseLookup;
       resources.lookup = deadlineLookup.result;
-      const lookupStart = await owned.wait(Promise.race([
-        deadlineLookup.lookupStarted.then((request) => ({ kind: "started" as const, request })),
-        deadlineLookup.result.then((result) => ({ kind: "settled" as const, result })),
-      ]));
+      const lookupStart = await owned.wait(
+        Promise.race([
+          deadlineLookup.lookupStarted.then((request) => ({
+            kind: "started" as const,
+            request,
+          })),
+          deadlineLookup.result.then((result) => ({
+            kind: "settled" as const,
+            result,
+          })),
+        ]),
+      );
       if (lookupStart.kind !== "started")
-        throw new Error(`deadline decision ended before lookup: ${lookupStart.result}`);
-      expect(lookupStart.request).toEqual({ method: "epic.getTaskContexts", taskIds: [epicId] });
+        throw new Error(
+          `deadline decision ended before lookup: ${lookupStart.result}`,
+        );
+      expect(lookupStart.request).toEqual({
+        method: "epic.getTaskContexts",
+        taskIds: [epicId],
+      });
       expect(pressDeadline.signal.aborted).toBe(true);
       expect(desktop.draftIds("origin")).toContain(draftId);
       const queuedSend = socket.nextSend().then((frame) => ({
         kind: "frame" as const,
         frame,
       }));
-      const waiterOutcomeOrFrame = await owned.wait(Promise.race([
-        resultPromise.then((outcome) => ({ kind: "waiter" as const, outcome })),
-        queuedSend,
-      ]));
+      const waiterOutcomeOrFrame = await owned.wait(
+        Promise.race([
+          resultPromise.then((outcome) => ({
+            kind: "waiter" as const,
+            outcome,
+          })),
+          queuedSend,
+        ]),
+      );
       expect(waiterOutcomeOrFrame.kind).toBe("waiter");
       if (waiterOutcomeOrFrame.kind !== "waiter")
         throw new Error("the timed-out queued create reached the host socket");
@@ -1601,10 +2013,15 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
 
       vi.setSystemTime(cutoff - 1);
       socket.fireMessage(acceptedCreateOpenAck());
-      const rollbackTransportOrFrame = await owned.wait(Promise.race([
-        transportCompletion.then((outcome) => ({ kind: "transport" as const, outcome })),
-        queuedSend,
-      ]));
+      const rollbackTransportOrFrame = await owned.wait(
+        Promise.race([
+          transportCompletion.then((outcome) => ({
+            kind: "transport" as const,
+            outcome,
+          })),
+          queuedSend,
+        ]),
+      );
       expect(rollbackTransportOrFrame.kind).toBe("transport");
       if (rollbackTransportOrFrame.kind !== "transport")
         throw new Error("the clock rollback reopened the expired create frame");
@@ -1616,9 +2033,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (frame) => frame.kind === "request" && frame.method === "epic.create",
         ),
       ).toEqual([]);
-      expect(socket.sentFrames.filter((frame) => frame.kind === "cancel")).toEqual(
-        [],
-      );
+      expect(
+        socket.sentFrames.filter((frame) => frame.kind === "cancel"),
+      ).toEqual([]);
 
       deadlineLookup.releaseLookup();
       expect(await owned.wait(deadlineLookup.result)).toBe("deadline-absent");
@@ -1627,16 +2044,18 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
-    } finally {
-      try { await owned.finish(); } catch (error: unknown) {
-        if (bodyFailed) throw new AggregateError([bodyError, error], "queue case and cleanup failed");
-        throw error;
-      }
     }
-    if (bodyFailed) throw bodyError;
+    await finishOwnedCase(
+      owned.finish,
+      bodyFailed,
+      bodyError,
+      "queue case and cleanup failed",
+    );
   });
 
-  it("settles an issued create waiter while its socket and deadline lookup remain live", async ({ signal }) => {
+  it("settles an issued create waiter while its socket and deadline lookup remain live", async ({
+    signal,
+  }) => {
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0 },
@@ -1655,7 +2074,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const desktop = await owned.acquireMain();
       const origin = desktop.openWindow("origin");
       installDesktopLandingSends(origin.landingSends);
-      const projection = createDesktopPerWindowProjectionBridge({ update: origin.updateWindowState });
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: origin.updateWindowState,
+      });
       resources.flushProjection = () => projection.flush();
       resources.disposeProjection = () => projection.dispose();
       setLandingDraftDesktopProjectionBridge(projection);
@@ -1683,10 +2104,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const cutoff = pressedAt + HELD_LANDING_SEND_DEADLINE_MS;
 
       testState.useRealHostMutation = true;
-      const rendered = renderHook(
-        () => useEpicCreateForClient(requester),
-        { wrapper: makeWrapper(queryClient) },
-      );
+      const rendered = renderHook(() => useEpicCreateForClient(requester), {
+        wrapper: makeWrapper(queryClient),
+      });
       resources.unmount = rendered.unmount;
       const mutationVariables: CapturedMutationVariables = {
         epic: {
@@ -1718,13 +2138,19 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (error: unknown) => ({ kind: "rejected" as const, error }),
         );
       resources.result = resultPromise;
-      const socket = await owned.wait(nextSocketBeforeMutationSettles({
-        nextSocket,
-        result: resultPromise,
-      }));
-      const requestCompletion = requestCompletions().find(({ method }) => method === "epic.create")?.completion;
+      const socket = await owned.wait(
+        nextSocketBeforeMutationSettles({
+          nextSocket,
+          result: resultPromise,
+        }),
+      );
+      const requestCompletion = requestCompletions().find(
+        ({ method }) => method === "epic.create",
+      )?.completion;
       if (requestCompletion === undefined)
-        throw new Error("expected the underlying transport request after socket creation");
+        throw new Error(
+          "expected the underlying transport request after socket creation",
+        );
       transportCompletion = observeTransportCompletion(requestCompletion);
       resources.transport = transportCompletion;
       await owned.wait(writeOpen(socket));
@@ -1748,16 +2174,32 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       expect(firstFrame).not.toHaveProperty("params.repairSignal");
 
       vi.advanceTimersByTime(1_000);
-      const deadlineLookup = startAbsentDeadlineLookup({ epicId, hostId: "host-1" });
+      const deadlineLookup = startAbsentDeadlineLookup({
+        epicId,
+        hostId: "host-1",
+      });
       resources.releaseLookup = deadlineLookup.releaseLookup;
       resources.lookup = deadlineLookup.result;
-      const lookupStart = await owned.wait(Promise.race([
-        deadlineLookup.lookupStarted.then((request) => ({ kind: "started" as const, request })),
-        deadlineLookup.result.then((result) => ({ kind: "settled" as const, result })),
-      ]));
+      const lookupStart = await owned.wait(
+        Promise.race([
+          deadlineLookup.lookupStarted.then((request) => ({
+            kind: "started" as const,
+            request,
+          })),
+          deadlineLookup.result.then((result) => ({
+            kind: "settled" as const,
+            result,
+          })),
+        ]),
+      );
       if (lookupStart.kind !== "started")
-        throw new Error(`deadline decision ended before lookup: ${lookupStart.result}`);
-      expect(lookupStart.request).toEqual({ method: "epic.getTaskContexts", taskIds: [epicId] });
+        throw new Error(
+          `deadline decision ended before lookup: ${lookupStart.result}`,
+        );
+      expect(lookupStart.request).toEqual({
+        method: "epic.getTaskContexts",
+        taskIds: [epicId],
+      });
       expect(pressDeadline.signal.aborted).toBe(true);
       const outcome = await owned.wait(resultPromise);
       expect(outcome.kind).toBe("rejected");
@@ -1770,9 +2212,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       });
       expect(desktop.draftIds("origin")).toContain(draftId);
       expect(socket.closeCalls).toEqual([]);
-      expect(socket.sentFrames.filter((frame) => frame.kind === "cancel")).toEqual(
-        [],
-      );
+      expect(
+        socket.sentFrames.filter((frame) => frame.kind === "cancel"),
+      ).toEqual([]);
 
       socket.fireMessage({
         kind: "response",
@@ -1783,7 +2225,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         error: null,
       });
       expect(await owned.wait(resultPromise)).toBe(outcome);
-      expect(await owned.wait(transportCompletion)).toEqual({ kind: "resolved" });
+      expect(await owned.wait(transportCompletion)).toEqual({
+        kind: "resolved",
+      });
       vi.setSystemTime(cutoff - 1);
       expect(pressDeadline.signal.aborted).toBe(true);
       expect(socket.closeCalls).toEqual([]);
@@ -1794,7 +2238,8 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       expect(
         sockets().flatMap(({ sentFrames }) =>
           sentFrames.filter(
-            (frame) => frame.kind === "request" && frame.method === "epic.create",
+            (frame) =>
+              frame.kind === "request" && frame.method === "epic.create",
           ),
         ),
       ).toEqual([firstFrame]);
@@ -1802,16 +2247,18 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
-    } finally {
-      try { await owned.finish(); } catch (error: unknown) {
-        if (bodyFailed) throw new AggregateError([bodyError, error], "queue case and cleanup failed");
-        throw error;
-      }
     }
-    if (bodyFailed) throw bodyError;
+    await finishOwnedCase(
+      owned.finish,
+      bodyFailed,
+      bodyError,
+      "queue case and cleanup failed",
+    );
   });
 
-  it("keeps the earlier keyed frame ambiguous while refusing a post-deadline replay", async ({ signal }) => {
+  it("keeps the earlier keyed frame ambiguous while refusing a post-deadline replay", async ({
+    signal,
+  }) => {
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0 },
@@ -1821,15 +2268,15 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     const retrySleeping = Promise.withResolvers<void>();
     const releaseRetry = Promise.withResolvers<void>();
     const queue = createQueuedEpicRequester({
-        maxRetries: 1,
-        initialDelayMs: 1,
-        maxDelayMs: 1,
-        sleep: () => {
-          retrySleeping.resolve();
-          return releaseRetry.promise;
-        },
-        random: () => 0.5,
-      });
+      maxRetries: 1,
+      initialDelayMs: 1,
+      maxDelayMs: 1,
+      sleep: () => {
+        retrySleeping.resolve();
+        return releaseRetry.promise;
+      },
+      random: () => 0.5,
+    });
     const { requester, nextSocket, sockets, requestCompletions } = queue;
     const owned = ownQueueCase(signal, queue, queryClient, []);
     const { resources } = owned;
@@ -1842,7 +2289,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const desktop = await owned.acquireMain();
       const origin = desktop.openWindow("origin");
       installDesktopLandingSends(origin.landingSends);
-      const projection = createDesktopPerWindowProjectionBridge({ update: origin.updateWindowState });
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: origin.updateWindowState,
+      });
       resources.flushProjection = () => projection.flush();
       resources.disposeProjection = () => projection.dispose();
       setLandingDraftDesktopProjectionBridge(projection);
@@ -1868,10 +2317,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       resources.deadline = pressDeadline;
 
       testState.useRealHostMutation = true;
-      const rendered = renderHook(
-        () => useEpicCreateForClient(requester),
-        { wrapper: makeWrapper(queryClient) },
-      );
+      const rendered = renderHook(() => useEpicCreateForClient(requester), {
+        wrapper: makeWrapper(queryClient),
+      });
       resources.unmount = rendered.unmount;
       const mutationVariables: CapturedMutationVariables = {
         epic: {
@@ -1903,13 +2351,19 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
           (error: unknown) => ({ kind: "rejected" as const, error }),
         );
       resources.result = resultPromise;
-      const firstSocket = await owned.wait(nextSocketBeforeMutationSettles({
-        nextSocket,
-        result: resultPromise,
-      }));
-      const requestCompletion = requestCompletions().find(({ method }) => method === "epic.create")?.completion;
+      const firstSocket = await owned.wait(
+        nextSocketBeforeMutationSettles({
+          nextSocket,
+          result: resultPromise,
+        }),
+      );
+      const requestCompletion = requestCompletions().find(
+        ({ method }) => method === "epic.create",
+      )?.completion;
       if (requestCompletion === undefined)
-        throw new Error("expected the underlying transport request after socket creation");
+        throw new Error(
+          "expected the underlying transport request after socket creation",
+        );
       transportCompletion = observeTransportCompletion(requestCompletion);
       resources.transport = transportCompletion;
       await owned.wait(writeOpen(firstSocket));
@@ -1937,22 +2391,38 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       const cutoff = pressDeadline.startedAt + HELD_LANDING_SEND_DEADLINE_MS;
 
       vi.advanceTimersByTime(1_000);
-      const deadlineLookup = startAbsentDeadlineLookup({ epicId, hostId: "host-1" });
+      const deadlineLookup = startAbsentDeadlineLookup({
+        epicId,
+        hostId: "host-1",
+      });
       resources.releaseLookup = deadlineLookup.releaseLookup;
       resources.lookup = deadlineLookup.result;
-      const lookupStart = await owned.wait(Promise.race([
-        deadlineLookup.lookupStarted.then((request) => ({ kind: "started" as const, request })),
-        deadlineLookup.result.then((result) => ({ kind: "settled" as const, result })),
-      ]));
+      const lookupStart = await owned.wait(
+        Promise.race([
+          deadlineLookup.lookupStarted.then((request) => ({
+            kind: "started" as const,
+            request,
+          })),
+          deadlineLookup.result.then((result) => ({
+            kind: "settled" as const,
+            result,
+          })),
+        ]),
+      );
       if (lookupStart.kind !== "started")
-        throw new Error(`deadline decision ended before lookup: ${lookupStart.result}`);
-      expect(lookupStart.request).toEqual({ method: "epic.getTaskContexts", taskIds: [epicId] });
+        throw new Error(
+          `deadline decision ended before lookup: ${lookupStart.result}`,
+        );
+      expect(lookupStart.request).toEqual({
+        method: "epic.getTaskContexts",
+        taskIds: [epicId],
+      });
       expect(pressDeadline.signal.aborted).toBe(true);
       expect(desktop.draftIds("origin")).toContain(draftId);
       expect(firstSocket.closeCalls).toEqual([]);
-      expect(firstSocket.sentFrames.filter((frame) => frame.kind === "cancel")).toEqual(
-        [],
-      );
+      expect(
+        firstSocket.sentFrames.filter((frame) => frame.kind === "cancel"),
+      ).toEqual([]);
 
       deadlineLookup.releaseLookup();
       expect(await owned.wait(deadlineLookup.result)).toBe("deadline-absent");
@@ -1962,7 +2432,10 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
 
       const replaySocketOrTransport = Promise.race([
         nextSocket().then((socket) => ({ kind: "socket" as const, socket })),
-        transportCompletion.then((outcome) => ({ kind: "transport" as const, outcome })),
+        transportCompletion.then((outcome) => ({
+          kind: "transport" as const,
+          outcome,
+        })),
       ]);
       releaseRetry.resolve();
       const retryAttempt = await owned.wait(replaySocketOrTransport);
@@ -1974,10 +2447,18 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
         await owned.wait(writeOpen(retryAttempt.socket));
         const secondRequestWritten = retryAttempt.socket.nextSend();
         retryAttempt.socket.fireMessage(acceptedKeyedRetryOpenAck());
-        const afterReplay = await owned.wait(Promise.race([
-          secondRequestWritten.then((frame) => ({ kind: "frame" as const, frame })),
-          transportCompletion.then((settled) => ({ kind: "transport" as const, settled })),
-        ]));
+        const afterReplay = await owned.wait(
+          Promise.race([
+            secondRequestWritten.then((frame) => ({
+              kind: "frame" as const,
+              frame,
+            })),
+            transportCompletion.then((settled) => ({
+              kind: "transport" as const,
+              settled,
+            })),
+          ]),
+        );
         if (afterReplay.kind === "frame") {
           replayFrame = afterReplay.frame;
           retryAttempt.socket.drop();
@@ -1989,7 +2470,9 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
 
       expect(transportOutcome.kind).toBe("rejected");
       if (transportOutcome.kind !== "rejected")
-        throw new Error("expected the real retry transport to remain ambiguous");
+        throw new Error(
+          "expected the real retry transport to remain ambiguous",
+        );
       expect(mayHaveReachedHost(transportOutcome.error)).toBe(true);
       expect(replayFrame).toBeNull();
       const waiterOutcome = await owned.wait(resultPromise);
@@ -2005,7 +2488,8 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
       expect(
         sockets().flatMap(({ sentFrames }) =>
           sentFrames.filter(
-            (frame) => frame.kind === "request" && frame.method === "epic.create",
+            (frame) =>
+              frame.kind === "request" && frame.method === "epic.create",
           ),
         ),
       ).toEqual([firstFrame]);
@@ -2013,13 +2497,13 @@ describe("useEpicCreateForClient queued dispatch lifetime", () => {
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
-    } finally {
-      try { await owned.finish(); } catch (error: unknown) {
-        if (bodyFailed) throw new AggregateError([bodyError, error], "queue case and cleanup failed");
-        throw error;
-      }
     }
-    if (bodyFailed) throw bodyError;
+    await finishOwnedCase(
+      owned.finish,
+      bodyFailed,
+      bodyError,
+      "queue case and cleanup failed",
+    );
   });
 });
 

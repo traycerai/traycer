@@ -418,14 +418,15 @@ function hostQueryView<TResult extends object>(
   entryHash: (() => string) | null,
 ): TResult & { readonly computerNeeded: boolean } {
   const view = new Proxy(result, {
-    get: (target, key, receiver) =>
-      key === "computerNeeded"
-        ? computerNeeded
-        : key === "entryHash" && entryHash !== null
-          ? entryHash()
-          : Reflect.get(target, key, receiver),
-    has: (target, key) => key === "computerNeeded" ||
-      (key === "entryHash" && entryHash !== null) || Reflect.has(target, key),
+    get: (target, key, receiver) => {
+      if (key === "computerNeeded") return computerNeeded;
+      if (key === "entryHash" && entryHash !== null) return entryHash();
+      return Reflect.get(target, key, receiver);
+    },
+    has: (target, key) =>
+      key === "computerNeeded" ||
+      (key === "entryHash" && entryHash !== null) ||
+      Reflect.has(target, key),
   });
   if (!hasComputerNeeded(view)) {
     throw new Error("The computer-needed view lost its field");
@@ -445,7 +446,8 @@ function withQueryEntryHash<TResult extends object>(
   entryHash: () => string,
 ): TResult & { readonly computerNeeded: boolean; readonly entryHash: string } {
   const view = hostQueryView(result, computerNeeded, entryHash);
-  if (!hasQueryEntryHash(view)) throw new Error("The query view lost its entry hash");
+  if (!hasQueryEntryHash(view))
+    throw new Error("The query view lost its entry hash");
   return view;
 }
 
@@ -625,16 +627,13 @@ export function useHostQueryWithResponseMap<
     ...tablePollingOptions,
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
-    ...(method === "host.status"
-      ? { structuralSharing: shareHostStatus }
-      : {}),
+    ...(method === "host.status" ? { structuralSharing: shareHostStatus } : {}),
     ...(method === "epic.getTaskContexts"
       ? {
           structuralSharing: (previous: unknown, incoming: unknown) => {
             const share = baseOptions.structuralSharing;
             let shared: unknown = incoming;
-            if (typeof share === "function")
-              shared = share(previous, incoming);
+            if (typeof share === "function") shared = share(previous, incoming);
             else if (share !== false)
               shared = replaceEqualDeep(previous, incoming);
             return admitTaskContextsWrite(queryKey, shared);
@@ -673,8 +672,10 @@ export function useHostQueryWithResponseMap<
     },
   });
   const result = useQuery<TData, HostRpcError, TData>(finalOptions);
-  return withQueryEntryHash(result, computerNeeded, () =>
-    queryClient.defaultQueryOptions(finalOptions).queryHash,
+  return withQueryEntryHash(
+    result,
+    computerNeeded,
+    () => queryClient.defaultQueryOptions(finalOptions).queryHash,
   );
 }
 
@@ -807,7 +808,10 @@ export interface UseHostMutationOptions<
    * the same sentence wherever it is decided. Returning `cause` unchanged is
    * the identity, and omitting the option is the same thing.
    */
-  readonly mapDispatchError?: (cause: unknown, variables: TVariables) => unknown;
+  readonly mapDispatchError?: (
+    cause: unknown,
+    variables: TVariables,
+  ) => unknown;
   /** Cancellation is read at the actual dispatch, including redispatch. */
   readonly signalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)

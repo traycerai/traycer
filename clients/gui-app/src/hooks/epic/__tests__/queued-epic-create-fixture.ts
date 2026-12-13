@@ -1,19 +1,42 @@
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { WsRpcClient } from "@traycer-clients/shared/host-transport/ws-rpc-client";
-import { createRetryingMessenger, type TransportRetryPolicy } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import {
+  createRetryingMessenger,
+  type TransportRetryPolicy,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import { SERVES_EVERY_INSTALLED_MAJOR, splitConnectionManifest } from "@traycer/protocol/framework/capability-manifest";
-import { UNARY_CAPABILITY_IDEMPOTENCY_KEY, UNARY_CAPABILITY_PERSISTENT_SESSION, type ClientFrame, type HostFrame } from "@traycer/protocol/framework/ws-protocol";
-import type { IWebSocketFactory, WebSocketCloseEvent, WebSocketErrorEvent, WebSocketLike, WebSocketMessageEvent, WebSocketOpenEvent } from "@traycer-clients/shared/host-transport/ws-factory";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+} from "@traycer/protocol/framework/capability-manifest";
+import {
+  UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+  UNARY_CAPABILITY_PERSISTENT_SESSION,
+  type ClientFrame,
+  type HostFrame,
+} from "@traycer/protocol/framework/ws-protocol";
+import type {
+  IWebSocketFactory,
+  WebSocketCloseEvent,
+  WebSocketErrorEvent,
+  WebSocketLike,
+  WebSocketMessageEvent,
+  WebSocketOpenEvent,
+} from "@traycer-clients/shared/host-transport/ws-factory";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { HostRequestOptions, IHostMessenger, RequestOfMethod, ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  HostRequestOptions,
+  IHostMessenger,
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 
 export class CreateMutationSocket implements WebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
@@ -21,7 +44,10 @@ export class CreateMutationSocket implements WebSocketLike {
   onerror: ((event: WebSocketErrorEvent) => void) | null = null;
   onclose: ((event: WebSocketCloseEvent) => void) | null = null;
   readonly sentFrames: ClientFrame[] = [];
-  readonly closeCalls: Array<{ readonly code: number; readonly reason: string }> = [];
+  readonly closeCalls: Array<{
+    readonly code: number;
+    readonly reason: string;
+  }> = [];
   private readonly sendWaiters: Array<(frame: ClientFrame) => void> = [];
 
   send(data: string): void {
@@ -36,7 +62,11 @@ export class CreateMutationSocket implements WebSocketLike {
   }
 
   drop(): void {
-    this.onclose?.({ code: 1006, reason: "test transport drop", wasClean: false });
+    this.onclose?.({
+      code: 1006,
+      reason: "test transport drop",
+      wasClean: false,
+    });
   }
 
   nextSend(): Promise<ClientFrame> {
@@ -63,7 +93,9 @@ export interface QueuedEpicRequester {
   readonly sockets: () => readonly CreateMutationSocket[];
   readonly requestCompletions: () => readonly QueuedEpicRequest[];
   readonly nextRequest: (method: string) => Promise<QueuedEpicRequest>;
-  readonly onRequest: (listener: (request: QueuedEpicRequest) => void) => () => void;
+  readonly onRequest: (
+    listener: (request: QueuedEpicRequest) => void,
+  ) => () => void;
   readonly releaseIdle: () => void;
 }
 
@@ -104,14 +136,20 @@ export function createQueuedEpicRequesterForIdentity(input: {
       : createRetryingMessenger<HostRpcRegistry>(transport, input.retryPolicy);
   const requestCompletions: QueuedEpicRequest[] = [];
   const requestListeners = new Set<(request: QueuedEpicRequest) => void>();
-  const requestWaiters: Array<{ readonly method: string; readonly resolve: (request: QueuedEpicRequest) => void }> = [];
-  const observeRequest = (method: string, completion: Promise<unknown>): void => {
+  const requestWaiters: Array<{
+    readonly method: string;
+    readonly resolve: (request: QueuedEpicRequest) => void;
+  }> = [];
+  const observeRequest = (
+    method: string,
+    completion: Promise<unknown>,
+  ): void => {
     const request = { method, completion };
     requestCompletions.push(request);
     for (const listener of requestListeners) listener(request);
     for (let index = requestWaiters.length - 1; index >= 0; index -= 1) {
       const waiter = requestWaiters[index];
-      if (waiter !== undefined && waiter.method === method) {
+      if (waiter.method === method) {
         requestWaiters.splice(index, 1);
         waiter.resolve(request);
       }
@@ -152,15 +190,19 @@ export function createQueuedEpicRequesterForIdentity(input: {
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
   });
   const accountId = input.userId;
-  const user = accountId === null ? null : (() => {
-    const base = createAuthenticatedUserFixture(undefined);
-    return { ...base, user: { ...base.user, id: accountId } };
-  })();
+  const user =
+    accountId === null
+      ? null
+      : (() => {
+          const base = createAuthenticatedUserFixture(undefined);
+          return { ...base, user: { ...base.user, id: accountId } };
+        })();
   spine.setRequestContext(
     createRequestContextFixture({
       origin: "renderer",
       ...(user === null ? {} : { user }),
-      bearerToken: input.userId === null ? "mutation-test-token" : `token-${input.userId}`,
+      bearerToken:
+        input.userId === null ? "mutation-test-token" : `token-${input.userId}`,
     }),
   );
   return {
@@ -169,11 +211,15 @@ export function createQueuedEpicRequesterForIdentity(input: {
     requestCompletions: () => requestCompletions,
     onRequest: (listener) => {
       requestListeners.add(listener);
-      return () => { requestListeners.delete(listener); };
+      return () => {
+        requestListeners.delete(listener);
+      };
     },
     releaseIdle: () => transport.releaseIdleLocalSessions(),
     nextRequest: (method) => {
-      const existing = requestCompletions.find((request) => request.method === method);
+      const existing = requestCompletions.find(
+        (request) => request.method === method,
+      );
       return existing === undefined
         ? new Promise((resolve) => requestWaiters.push({ method, resolve }))
         : Promise.resolve(existing);
@@ -186,8 +232,14 @@ export function createQueuedEpicRequesterForIdentity(input: {
   };
 }
 
-export function createQueuedEpicRequester(retryPolicy: TransportRetryPolicy | null) {
-  return createQueuedEpicRequesterForIdentity({ hostId: "host-1", userId: null, retryPolicy });
+export function createQueuedEpicRequester(
+  retryPolicy: TransportRetryPolicy | null,
+) {
+  return createQueuedEpicRequesterForIdentity({
+    hostId: "host-1",
+    userId: null,
+    retryPolicy,
+  });
 }
 
 export function acceptedCreateOpenAck(): HostFrame {
