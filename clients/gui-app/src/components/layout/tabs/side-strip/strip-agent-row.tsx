@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { NestedChatStatusGlyph } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { NestedChatStatusGlyph } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {

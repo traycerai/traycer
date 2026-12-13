@@ -159,7 +159,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
   "gui-app/src/components/epic-canvas/sidebar/epic-browser-sidebar-row.tsx": 1,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-artifact-search.tsx": 7,
-  "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx": 3,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-filter.ts": 2,
   // First-use dropdown mounting: Enter/Space/ArrowDown open a row dropdown on
   // its first press, and that key is replayed once the menu root mounts.

@@ -26,7 +26,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { cloudSummary } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-row-fixtures";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   setCloudChats,
   setRunningChats,
@@ -171,12 +171,25 @@ function bot(id: string, title: string, overrides = {}) {
 }
 
 /** The task's own cloud row for a thread, task-visible or private. */
-function published(chatId: string, visibility: "task" | "private") {
-  const chat = cloudSummary(chatId, null, chatId);
+function published(
+  chatId: string,
+  visibility: "task" | "private",
+): CloudChatSummary {
   return {
-    ...chat,
-    visibility,
     identity: { taskId: EPIC_ID, chatId, ownerUserId: ME },
+    ownerHostId: "host-b",
+    createdAt: 100,
+    visibility,
+    title: chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 300,
+    headSha256: null,
+    publishedAt: 300,
+    throughRecordSeq: null,
+    isOwnedByViewer: true,
   };
 }
 

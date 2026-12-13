@@ -1234,114 +1234,28 @@ describe("a bot's Delete bot", () => {
       expect(mounted.requested).toEqual([]);
     });
 
-    it("keeps another bot's Delete and Archive off while a nested delete of a bot runs, and until the task drops it", async () => {
-      const chats = [
-        ...pair,
-        chatProjection(WORKER_ID, {
-          title: "Notes worker",
-          hostId: HOST_ID,
-          userId: OWNER_ID,
-          parentId: BOT_ID,
-        }),
-      ];
-      const confirmOpenChange = vi.fn();
-      const mounted = mountScenario(
-        scenarioOf(chats, {
-          alongside: (
-            <AgentDeleteConfirmDialog
-              nodeId={BOT_ID}
-              open
-              onOpenChange={confirmOpenChange}
-              title='Delete agent "Release helper"?'
-              description="It is deleted for good."
-              cascadeSummary={null}
-              actionLabel="Delete"
-              isPending={false}
-              blockedReason={null}
-              onConfirm={() => undefined}
-            />
-          ),
-        }),
-      );
-      const release = mounted.hold(BOT_ID);
-      // The row's confirm is pressed with no settings open: the scenario's
-      // modal settings would hide it.
-      act(() => {
-        closeBotSettings();
-      });
-      const confirm = await screen.findByRole("dialog", {
-        name: 'Delete agent "Release helper"?',
-      });
-      fireEvent.click(
-        within(confirm).getByRole("checkbox", {
-          name: "Also delete all 1 nested agent",
-        }),
-      );
-      fireEvent.click(
-        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
-      );
-      await waitFor(() => {
-        expect(mounted.deletes).toEqual([WORKER_ID, BOT_ID]);
-      });
-      act(() => {
-        seedTask(mounted.store, pair, []);
-      });
-      const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
-      expect(useBotLeavingStore.getState().leaving).toEqual({
-        [leavingKey]: "delete",
-      });
-
-      // The other bot's settings are what refuse. The confirm is modal, so the
-      // dialog behind it is hidden from the accessibility tree.
-      openSettingsOf(SIBLING_ID);
-      const note = await screen.findByText("A task needs at least one bot.");
-      const buttons = ["Delete bot", "Archive bot"].map((name) =>
-        screen.getByRole("button", { name, hidden: true }),
-      );
-      for (const button of buttons) {
-        expect(button.hasAttribute("disabled")).toBe(true);
-        expect(button.getAttribute("aria-describedby")).toBe(note.id);
-        fireEvent.click(button);
-      }
-      expect(mounted.deletes).toEqual([WORKER_ID, BOT_ID]);
-      expect(mounted.archives).toEqual([]);
-
-      release();
-      // The confirm closes once the nested delete has succeeded.
-      await waitFor(() => {
-        expect(confirmOpenChange).toHaveBeenCalledWith(false);
-      });
-      // Deleted, but the task still lists it: it is still leaving.
-      expect(useBotLeavingStore.getState().leaving).toEqual({
-        [leavingKey]: "delete",
-      });
-      act(() => {
-        seedTask(mounted.store, [pair[1]], []);
-      });
-
-      expect(useBotLeavingStore.getState().leaving).toEqual({});
-    });
-
-    it("keeps a bot deleted under a worker recorded as leaving when the run stops at the worker, until the task drops it", async () => {
-      // A bot filed under a worker, which states itself a worker, and one
-      // other bot. The worker's nested delete takes the bot first.
-      const botUnderWorker = botChat({ parentId: WORKER_ID });
-      const worker = chatProjection(WORKER_ID, {
-        title: "Notes worker",
+    it("keeps a bot deleted under a thread recorded as leaving when the run stops at the thread, until the task drops it", async () => {
+      // A bot filed under a thread of the surviving bot. The thread's nested
+      // delete takes the bot first.
+      const other = botChat({ id: SIBLING_ID, title: "Docs helper" });
+      const thread = chatProjection(THREAD_ID, {
+        title: "Changelog thread",
         hostId: HOST_ID,
         userId: OWNER_ID,
-        chatKind: "agent",
+        chatKind: "thread",
+        parentId: SIBLING_ID,
+        threadOf: SIBLING_ID,
       });
-      const other = botChat({ id: SIBLING_ID, title: "Docs helper" });
+      const botUnderThread = botChat({ parentId: THREAD_ID });
       const mounted = mountScenario(
-        scenarioOf([worker, botUnderWorker, other], {
-          refusedDeletes: [WORKER_ID],
+        scenarioOf([other, thread, botUnderThread], {
+          refusedDeletes: [THREAD_ID],
           alongside: (
             <AgentDeleteConfirmDialog
-              nodeId={WORKER_ID}
+              nodeId={THREAD_ID}
               open
               onOpenChange={() => undefined}
-              title='Delete agent "Notes worker"?'
+              title='Delete agent "Changelog thread"?'
               description="It is deleted for good."
               cascadeSummary={null}
               actionLabel="Delete"
@@ -1356,7 +1270,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       const confirm = await screen.findByRole("dialog", {
-        name: 'Delete agent "Notes worker"?',
+        name: 'Delete agent "Changelog thread"?',
       });
       fireEvent.click(
         within(confirm).getByRole("checkbox", {
@@ -1367,13 +1281,13 @@ describe("a bot's Delete bot", () => {
         within(confirm).getByRole("button", { name: "Delete 2 agents" }),
       );
 
-      // The bot's delete went through; the worker's was refused.
+      // The bot's delete went through; the thread's was refused.
       expect(
         await within(confirm).findByText(
-          /stopped at “Notes worker”: Deletion was refused\./,
+          /stopped at “Changelog thread”: Deletion was refused\./,
         ),
       ).toBeTruthy();
-      expect(mounted.deletes).toEqual([BOT_ID, WORKER_ID]);
+      expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
       expect(useBotLeavingStore.getState().leaving).toEqual({
         [leavingKey]: "delete",
@@ -1387,11 +1301,11 @@ describe("a bot's Delete bot", () => {
         expect(button.getAttribute("aria-describedby")).toBe(note.id);
         fireEvent.click(button);
       }
-      expect(mounted.deletes).toEqual([BOT_ID, WORKER_ID]);
+      expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       expect(mounted.archives).toEqual([]);
 
       act(() => {
-        seedTask(mounted.store, [worker, other], []);
+        seedTask(mounted.store, [other, thread], []);
       });
 
       expect(useBotLeavingStore.getState().leaving).toEqual({});

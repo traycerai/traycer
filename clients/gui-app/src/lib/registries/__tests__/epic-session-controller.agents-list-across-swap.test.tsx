@@ -12,7 +12,6 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { agentReparentRoute } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -363,21 +362,12 @@ describe("the agents list across an in-place session swap", () => {
       );
     });
 
-    it("refuses to move a provisional chat, then allows it once its list answer serves it", async () => {
+    it("holds a chat as provisional until its list answer serves it", async () => {
       const swapped = await swapAcross(direction, false);
       const successorState = (): OpenEpicState =>
         swapped.successor.store.getState();
-      const node = {
-        id: CHAT_A,
-        family: "agent" as const,
-        type: "chat" as const,
-        parentId: null,
-      };
 
       expect(isProvisionalRecordRow(successorState(), CHAT_A)).toBe(true);
-      expect(agentReparentRoute(successorState(), node, direction.to)).toBe(
-        "unavailable",
-      );
 
       act(() => {
         successorState().applyChatRecords(
@@ -389,9 +379,6 @@ describe("the agents list across an in-place session swap", () => {
         expect(successorState().chats.byId[CHAT_A].title).toBe("A served"),
       );
       expect(isProvisionalRecordRow(successorState(), CHAT_A)).toBe(false);
-      expect(agentReparentRoute(successorState(), node, direction.to)).toBe(
-        "registry-rpc",
-      );
     });
 
     it("keeps a chat the answer omits out of the publication-target coverage", async () => {

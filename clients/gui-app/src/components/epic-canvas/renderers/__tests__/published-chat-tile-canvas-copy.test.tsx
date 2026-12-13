@@ -253,9 +253,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     openCanvasChat(node);
     renderCanvasWithCloudChatRow(true);
     await advanceLegendListTime(0);
-    fireEvent.click(
-      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
-    );
+    fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
 
     const clickedNode = await waitFor(() => {
       const candidate = canvasChatNode(OWNER_NODE.id);
@@ -547,9 +545,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     openCanvasChat(node);
     renderCanvasWithCloudChatRow(true);
     await advanceLegendListTime(0);
-    fireEvent.click(
-      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
-    );
+    fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
 
     const clickedNode = await waitFor(() => {
       const candidate = canvasChatNode(OWNER_NODE.id);

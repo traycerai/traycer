@@ -32,8 +32,7 @@ import {
 // and what Chrome decides for focus modality (`:focus-visible`) and hit testing.
 // The logic - the open and close delays, the hand-off inside a group, the
 // dismissed-until-the-pointer-leaves latch, menus shutting every card - is in
-// `components/ui/__tests__/hover-card.test.tsx`, and the production trees'
-// groups in `sidebar-row-first-use-overlays.test.tsx` and `epic-sidebar.test.tsx`.
+// `components/ui/__tests__/hover-card.test.tsx`.
 //
 // A card outlives its close by a fade, so "open" here is `data-state="open"`;
 // and a claim that nothing happens is a window watched in the page's own frame
