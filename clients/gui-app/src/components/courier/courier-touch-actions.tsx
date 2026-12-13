@@ -132,10 +132,6 @@ const STRIP = "[data-courier-touch-key]";
 const INTERACTIVE =
   'a[href], button, input, textarea, select, summary, [role="button"], [role="link"], [contenteditable="true"]';
 
-/** What a key can move to. */
-const TABBABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
-
 /** A card or menu opened from one of the actions, drawn outside the strip. */
 const POPPER = "[data-radix-popper-content-wrapper]";
 
@@ -152,10 +148,11 @@ const LONG_PRESS_MS = 500;
  * completed tap on a bubble's own words selects it, or lets it go when it is
  * selected, while a tap on anything a tap completes on (a link, the thread's
  * chip, a card's button) is left to it. A key reaches the actions from a
- * focused bubble: Tab, Enter or Space shows them and Tab enters them;
- * Shift+Tab from the first goes back to the bubble, Tab from the last on to
- * what follows the message, and Escape takes them away and returns to the
- * bubble.
+ * focused bubble: Enter or Space shows them and moves to the first, the
+ * arrow keys, Home and End move along them, and Escape takes them away and
+ * returns to the bubble. Tab or Shift+Tab in them takes them away and hands
+ * the key back to the bubble, from which the browser moves on as it would,
+ * through the message's own links and chips.
  */
 export function CourierTouchLayer(props: {
   readonly children: ReactNode;
@@ -169,6 +166,10 @@ export function CourierTouchLayer(props: {
     let pressedAt: number | null = null;
     const onPress = (event: PointerEvent): void => {
       pressedAt = event.timeStamp;
+    };
+    // A press the browser took over (a drag that scrolled) is no long press.
+    const onCancel = (): void => {
+      pressedAt = null;
     };
     const onTap = (event: MouseEvent): void => {
       const target = event.target;
@@ -191,13 +192,15 @@ export function CourierTouchLayer(props: {
       if (!(target instanceof HTMLElement)) return;
       const key = selection.keyOf(target);
       if (key !== null) onBubbleKey(selection, key, event);
-      else onStripKey(selection, layer, target, event);
+      else onStripKey(selection, target, event);
     };
     root.addEventListener("pointerdown", onPress, true);
+    root.addEventListener("pointercancel", onCancel, true);
     root.addEventListener("click", onTap);
     root.addEventListener("keydown", onKey);
     return () => {
       root.removeEventListener("pointerdown", onPress, true);
+      root.removeEventListener("pointercancel", onCancel, true);
       root.removeEventListener("click", onTap);
       root.removeEventListener("keydown", onKey);
     };
@@ -219,36 +222,33 @@ function toggle(selection: CourierTouchSelection, key: string): void {
   else selection.select(key);
 }
 
-/** A key on a focused bubble: Enter or Space shows its actions, Tab enters them. */
+/** Enter or Space on a focused bubble shows its actions and moves to the first. */
 function onBubbleKey(
   selection: CourierTouchSelection,
   key: string,
   event: KeyboardEvent,
 ): void {
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault();
-    toggle(selection, key);
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  if (selection.selected() === key) {
+    selection.release(key, "fade");
     return;
   }
-  if (event.key !== "Tab" || event.shiftKey) return;
-  // Drawn now, so the key lands in it.
+  // Drawn now, so the focus lands in it.
   flushSync(() => {
     selection.select(key);
   });
-  const first = selection.entry(key)?.strip?.querySelector("button") ?? null;
-  if (first === null) return;
-  event.preventDefault();
-  first.focus();
+  selection.entry(key)?.strip?.querySelector("button")?.focus();
 }
 
 /**
- * A key in a strip: Shift+Tab from its first action goes back to the bubble,
- * Tab from its last on to what follows the message, Escape takes the actions
- * away and returns to the bubble, all without scrolling.
+ * A key in a strip, a toolbar: the arrow keys, Home and End move along its
+ * actions; Escape takes them away and returns to the bubble; Tab or
+ * Shift+Tab takes them away and returns to the bubble without stopping the
+ * key, so the browser moves on from the bubble as it would.
  */
 function onStripKey(
   selection: CourierTouchSelection,
-  layer: HTMLElement,
   target: HTMLElement,
   event: KeyboardEvent,
 ): void {
@@ -256,40 +256,27 @@ function onStripKey(
   const key = strip?.getAttribute("data-courier-touch-key") ?? null;
   const entry = key === null ? null : selection.entry(key);
   if (strip === null || key === null || entry === null) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    selection.release(key, "fade");
+  if (event.key === "Escape" || event.key === "Tab") {
+    if (event.key === "Escape") event.preventDefault();
+    selection.release(key, event.key === "Tab" ? "now" : "fade");
     entry.bubble.focus({ preventScroll: true });
     return;
   }
-  if (event.key !== "Tab") return;
   const buttons = [...strip.querySelectorAll("button")];
-  if (event.shiftKey && target === buttons.at(0)) {
-    event.preventDefault();
-    entry.bubble.focus({ preventScroll: true });
-    return;
-  }
-  if (!event.shiftKey && target === buttons.at(-1)) {
-    const next = nextTabbable(entry.bubble, layer);
-    if (next === null) return;
-    event.preventDefault();
-    selection.release(key, "now");
-    next.focus();
-  }
+  const at = buttons.indexOf(target as HTMLButtonElement);
+  if (at < 0) return;
+  const next = toolbarStep(event.key, at, buttons.length);
+  if (next === null) return;
+  event.preventDefault();
+  buttons[next]?.focus();
 }
 
-/** The first control a key reaches after the message the bubble is in. */
-function nextTabbable(
-  bubble: HTMLElement,
-  layer: HTMLElement,
-): HTMLElement | null {
-  const group = bubble.closest(BUBBLE_GROUP) ?? bubble;
-  for (const element of document.querySelectorAll<HTMLElement>(TABBABLE)) {
-    if (group.contains(element) || layer.contains(element)) continue;
-    const after =
-      group.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING;
-    if (after !== 0 && element.getClientRects().length > 0) return element;
-  }
+/** Where an arrow key, Home or End moves to along `count` actions, wrapping. */
+function toolbarStep(key: string, at: number, count: number): number | null {
+  if (key === "ArrowRight") return (at + 1) % count;
+  if (key === "ArrowLeft") return (at - 1 + count) % count;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
   return null;
 }
 
@@ -451,6 +438,11 @@ function TouchLine(props: {
     if (entry !== null) entry.strip = strip;
     const scroller = scrollParent(bubble);
     const measure = (inCommit: boolean): void => {
+      // A toolbar: its actions are reached from the bubble and by the arrow
+      // keys, never by Tab from elsewhere in the page.
+      for (const button of strip.querySelectorAll("button")) {
+        button.tabIndex = -1;
+      }
       const next = placeTouchStrip({
         bubble,
         column,
@@ -506,6 +498,8 @@ function TouchLine(props: {
           ref={stripRef}
           data-testid="courier-bubble-line"
           data-courier-touch-key={key}
+          role="toolbar"
+          aria-label="Message actions"
           data-placement={place?.kind}
           onAnimationEnd={() => {
             if (!selected) setFading(false);
@@ -627,8 +621,8 @@ function visiblePane(scroller: HTMLElement | null, layer: HTMLElement): Band {
  * the strip and the 8px gap free, centred on the part of the bubble in view;
  * otherwise 16px in from the sender's edge, 21px past the bubble's bottom
  * edge, or its top edge; where neither is clear, held in view at the
- * bubble's nearest visible edge, moved off any control. `null` where nowhere
- * in view is clear.
+ * bubble's nearest visible edge, moved off any control and any message's
+ * words. `null` where nowhere in view is clear.
  */
 function placeTouchStrip(input: {
   readonly bubble: HTMLElement;
@@ -684,6 +678,12 @@ function placeTouchStrip(input: {
   if (clear(left, below)) return at("below", left, below);
   const above = b.top - EDGE_HANG_PX;
   if (clear(left, above)) return at("above", left, above);
+  // Held: over no control and no message's words either.
+  const words = wordsIn(layer, view);
+  const clearOfWords = (left: number, top: number): boolean => {
+    const box = { left, right: left + width, top, bottom: top + height };
+    return !words.some((line) => overlaps(box, line));
+  };
   // Held in view from the bubble's nearest visible edge inwards (its bottom,
   // else its top, else the foot of the view), the first spot clear of every
   // control.
@@ -703,13 +703,36 @@ function placeTouchStrip(input: {
       ? [start - step, start + step]
       : [start + step, start - step];
     for (const top of tops) {
-      if (top >= lowest && top <= highest && clear(left, top)) {
+      if (
+        top >= lowest &&
+        top <= highest &&
+        clear(left, top) &&
+        clearOfWords(left, top)
+      ) {
         return at("held", left, top);
       }
     }
     step += HOLD_STEP_PX;
   }
   return null;
+}
+
+/** The lines of every message's words in view, which a held strip must not cover. */
+function wordsIn(layer: HTMLElement, view: Band): ReadonlyArray<Band> {
+  const root = layer.parentElement ?? layer;
+  const range = document.createRange();
+  const lines: Band[] = [];
+  for (const bubble of root.querySelectorAll(
+    "[data-courier-bubble], [data-courier-bubble-box]",
+  )) {
+    const box = bubble.getBoundingClientRect();
+    if (box.bottom < view.top || box.top > view.bottom) continue;
+    range.selectNodeContents(bubble);
+    for (const line of range.getClientRects()) {
+      if (line.width > 0 && line.height > 0) lines.push(line);
+    }
+  }
+  return lines;
 }
 
 /** The controls in the conversation the strip's targets must not cover. */
