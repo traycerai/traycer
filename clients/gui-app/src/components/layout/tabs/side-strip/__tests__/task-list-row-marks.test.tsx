@@ -25,6 +25,7 @@ import { HEADER_STRIP_SCROLL_TEST_ID } from "../../header-strip-geometry";
 import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * What a Tasks-list row shows of its task, through the real list: the agent
@@ -225,6 +226,8 @@ interface Scene {
   readonly threads: ReadonlyArray<string>;
   /** The failure's chat id, when it is not the bot `chat-fail`. */
   readonly failedChat: string | null;
+  /** Further chats of the task, as its projection holds them. */
+  readonly extraChats: ReadonlyArray<ChatProjection>;
 }
 
 const NOTHING: Scene = {
@@ -237,6 +240,7 @@ const NOTHING: Scene = {
   workers: [],
   threads: [],
   failedChat: null,
+  extraChats: [],
 };
 
 const ASK_CHAT = "chat-ask";
@@ -269,6 +273,7 @@ function stage(scenes: ReadonlyArray<Scene>): void {
           hostId: HOST,
           updatedAt: 3,
         }),
+        ...scene.extraChats,
         ...scene.threads.map((id) =>
           chatProjection(id, {
             title: id,
@@ -561,6 +566,69 @@ describe("where the two readings of Failed differ", () => {
 
     expect(marksOf(row)).toEqual(["failed"]);
   });
+});
+
+describe("a failed worker no listed bot holds", () => {
+  const WORKERS = [
+    {
+      kind: "archived",
+      chat: chatProjection("chat-fail-lost", {
+        title: "Lost",
+        chatKind: "agent",
+        parentId: "bot",
+        archivedAt: 5,
+        hostId: HOST,
+        updatedAt: 2,
+      }),
+    },
+    {
+      kind: "under no listed bot",
+      chat: chatProjection("chat-fail-lost", {
+        title: "Lost",
+        chatKind: "agent",
+        parentId: "bot-gone",
+        hostId: HOST,
+        updatedAt: 2,
+      }),
+    },
+  ] as const;
+
+  it.each(WORKERS)(
+    "lights no row of a task with a session when it is $kind",
+    async ({ chat }) => {
+      stage([
+        {
+          ...NOTHING,
+          session: true,
+          failed: true,
+          failedChat: chat.id,
+          extraChats: [chat],
+        },
+      ]);
+      tabIndicators.fromCloudRows = true;
+      const row = await rowOf(OTHER);
+
+      expect(marksOf(row)).toEqual([]);
+    },
+  );
+
+  it.each(WORKERS)(
+    "lights the row of a task with no session, which has only the tab's reading, when it is $kind",
+    async ({ chat }) => {
+      stage([
+        {
+          ...NOTHING,
+          session: false,
+          failed: true,
+          failedChat: chat.id,
+        },
+      ]);
+      tabIndicators.fromCloudRows = true;
+      const row = await rowOf(OTHER);
+
+      expect(marksOf(row)).toEqual(["failed"]);
+    },
+  );
 });
 
 describe("in the phone's drawer", () => {
