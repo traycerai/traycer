@@ -642,7 +642,11 @@ const PALETTE_CTX: CommandContext = {
   targetGroupId: null,
 };
 
-function botItem(chatId: string, label: string): CommandItem {
+function botItem(
+  chatId: string,
+  label: string,
+  appearance: ChatAppearance | null,
+): CommandItem {
   return {
     id: `bot:${EPIC_ID}:${chatId}`,
     label,
@@ -654,7 +658,7 @@ function botItem(chatId: string, label: string): CommandItem {
     actionId: null,
     run: () => undefined,
     subpage: null,
-    botChat: { taskId: EPIC_ID, chatId, hostId: HOST_ID },
+    botMark: { chatId, appearance },
   };
 }
 
@@ -663,8 +667,8 @@ function BotsRootList(props: PaletteRootListProps): ReactNode {
     <RootView
       {...props}
       items={[
-        botItem(BOT_ID, "Release helper"),
-        botItem(PLANNER_ID, "Planning helper"),
+        botItem(BOT_ID, "Release helper", OWN_LOOK),
+        botItem(PLANNER_ID, "Planning helper", PLANNER_LOOK),
       ]}
       loading={false}
     />
