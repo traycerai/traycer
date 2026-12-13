@@ -175,6 +175,19 @@ function threadNameFromAnchor(text: string): string {
 }
 
 /**
+ * The message a thread started from, for looking up its text or its bubble:
+ * `null` for a fresh thread, and for one whose starting message was removed,
+ * since an edit can bring back a message under the same id.
+ */
+export function liveThreadAnchorId(
+  chat: Pick<ChatProjection, "anchorMessageId" | "anchorRemovedAt">,
+): string | null {
+  return chat.anchorRemovedAt === undefined
+    ? (chat.anchorMessageId ?? null)
+    : null;
+}
+
+/**
  * What a thread is called: its title; or, while it has none, the name the
  * message it branched from gives it, which is the title it is created with;
  * or "New thread" until its first message names it.
@@ -797,7 +810,9 @@ function reuseNewChat(input: {
 
 /**
  * The viewer's thread of `botChatId` from the bot message `anchorMessageId`:
- * the oldest, should an earlier client have made more than one.
+ * the oldest, should an earlier client have made more than one. A thread whose
+ * starting message was removed is from none: a message now under that id is
+ * another one, which gets no chip from it and may start its own thread.
  */
 export function viewersThreadAt(
   chats: Readonly<Record<string, ChatProjection>>,
@@ -820,6 +835,7 @@ function isViewersThread(
 ): boolean {
   return (
     chat.threadOf === botChatId &&
+    chat.anchorRemovedAt === undefined &&
     (chat.anchorMessageId ?? null) === anchorMessageId &&
     chat.ownedByViewer &&
     chat.archivedAt === null

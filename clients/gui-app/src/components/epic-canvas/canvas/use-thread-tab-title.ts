@@ -1,7 +1,10 @@
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import {
+  liveThreadAnchorId,
+  threadDisplayTitle,
+} from "@/lib/bots-in-tasks/start-thread";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -54,6 +57,6 @@ function threadTabFacts(
     title: chat.title,
     botChatId,
     botHostId: bot?.hostId ?? hostId,
-    anchorMessageId: chat.anchorMessageId ?? null,
+    anchorMessageId: liveThreadAnchorId(chat),
   };
 }

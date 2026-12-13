@@ -1,6 +1,9 @@
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import {
+  liveThreadAnchorId,
+  threadDisplayTitle,
+} from "@/lib/bots-in-tasks/start-thread";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** A thread row's name, the same one its chip and header show. */
@@ -13,7 +16,7 @@ export function useThreadDisplayTitle(input: {
   const { thread, bot } = input;
   const anchorMessageId = useEpicStore((s) =>
     Object.hasOwn(s.chats.byId, thread.id)
-      ? (s.chats.byId[thread.id].anchorMessageId ?? null)
+      ? liveThreadAnchorId(s.chats.byId[thread.id])
       : null,
   );
   const anchorText = useThreadAnchorText({

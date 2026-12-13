@@ -19,7 +19,10 @@ import type {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import {
+  liveThreadAnchorId,
+  threadDisplayTitle,
+} from "@/lib/bots-in-tasks/start-thread";
 import type { HostRpcRegistry } from "@/lib/host";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -203,7 +206,7 @@ function messageSearchOf(
 /**
  * The names of the task's untitled threads that branched from a message, as
  * their rows name them: from the message's text while its bot's chat is open
- * here, else the untitled thread's name.
+ * here and still holds it, else the untitled thread's name.
  */
 function anchoredThreadTitles(
   epicId: string,
@@ -215,13 +218,14 @@ function anchoredThreadTitles(
   const byId = new Map(chats.map((chat) => [chat.id, chat]));
   for (const thread of chats) {
     if (thread.title.length > 0 || thread.threadOf === null) continue;
-    const anchorMessageId = Object.hasOwn(slice.byId, thread.id)
-      ? (slice.byId[thread.id].anchorMessageId ?? "")
-      : "";
-    if (anchorMessageId.length === 0) continue;
+    if (!Object.hasOwn(slice.byId, thread.id)) continue;
+    const record = slice.byId[thread.id];
+    if ((record.anchorMessageId ?? "").length === 0) continue;
+    // A removed start keeps the untitled name: its id may name a replacement.
+    const anchorMessageId = liveThreadAnchorId(record);
     const bot = byId.get(thread.threadOf);
     const handle =
-      bot === undefined
+      bot === undefined || anchorMessageId === null
         ? null
         : getChatSessionRegistry().peek(
             epicId,
@@ -229,7 +233,7 @@ function anchoredThreadTitles(
             bot.hostId ?? sessionHostId,
           );
     const anchorText =
-      handle === null
+      handle === null || anchorMessageId === null
         ? null
         : anchorTextIn(handle.store.getState().messages, anchorMessageId);
     titles.set(thread.id, threadDisplayTitle("", anchorText));

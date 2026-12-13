@@ -1,10 +1,7 @@
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
-import {
-  useThreadAnchorRemoved,
-  useThreadAnchorText,
-} from "@/components/courier/use-thread-anchor-text";
+import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -23,6 +20,8 @@ interface ThreadStartFacts {
   readonly createdAt: number;
   readonly anchorMessageId: string | null;
   readonly anchorAt: number | null;
+  /** The thread's host says its starting message was removed from the bot's chat. */
+  readonly anchorRemoved: boolean;
 }
 
 /**
@@ -39,14 +38,15 @@ export function CourierThreadStart(props: {
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId, props.sessionHostId)),
   );
-  const anchorSource = {
+  // A removed start's id may name its replacement now, so its text is not
+  // looked up.
+  const anchorText = useThreadAnchorText({
     taskId: props.taskId,
     botChatId: facts?.botChatId ?? props.chatId,
     botHostId: facts?.botHostId ?? null,
-    anchorMessageId: facts?.anchorMessageId ?? null,
-  };
-  const anchorText = useThreadAnchorText(anchorSource);
-  const anchorRemoved = useThreadAnchorRemoved(anchorSource);
+    anchorMessageId:
+      facts === null || facts.anchorRemoved ? null : facts.anchorMessageId,
+  });
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
@@ -69,7 +69,7 @@ export function CourierThreadStart(props: {
         </h2>
         <p className="m-0 text-ui-sm text-muted-foreground">
           Started by <b className="font-semibold text-foreground/80">you</b>
-          {startedSuffix(facts, anchorRemoved)}
+          {startedSuffix(facts)}
         </p>
       </div>
     </div>
@@ -77,17 +77,15 @@ export function CourierThreadStart(props: {
 }
 
 /**
- * How the thread started: when, for a fresh one; else from which message,
- * unless that message is known to be gone from the bot's chat.
+ * How the thread started: when, for a fresh one; else from which message, or
+ * from a deleted one when the thread's host says an edit or a delete in the
+ * bot's chat removed it.
  */
-function startedSuffix(
-  facts: ThreadStartFacts,
-  anchorRemoved: boolean,
-): string {
+function startedSuffix(facts: ThreadStartFacts): string {
   if (facts.anchorMessageId === null) {
     return ` at ${courierClockLabel(facts.createdAt)}`;
   }
-  if (anchorRemoved) return " from a message that was since removed";
+  if (facts.anchorRemoved) return " from a deleted message";
   return facts.anchorAt === null
     ? " from a message"
     : ` from a message at ${courierClockLabel(facts.anchorAt)}`;
@@ -114,5 +112,6 @@ function threadStartFacts(
     createdAt: chat.createdAt,
     anchorMessageId: chat.anchorMessageId ?? null,
     anchorAt: chat.anchorAt ?? null,
+    anchorRemoved: chat.anchorRemovedAt !== undefined,
   };
 }

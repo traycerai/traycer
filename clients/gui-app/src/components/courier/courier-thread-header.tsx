@@ -15,7 +15,10 @@ import {
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import { displayTitle } from "@/lib/display-title";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import {
+  liveThreadAnchorId,
+  threadDisplayTitle,
+} from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -128,6 +131,6 @@ function threadHeaderFacts(
       bot === null || bot.title.length === 0 ? BOT_NAME_FALLBACK : bot.title,
     botHostId: bot?.hostId ?? sessionHostId,
     title: chat.title,
-    anchorMessageId: chat.anchorMessageId ?? null,
+    anchorMessageId: liveThreadAnchorId(chat),
   };
 }
