@@ -193,7 +193,7 @@ describe("queueWithoutPersistedPrompts keeps the queue's optional keys", () => {
 });
 
 describe("queuePausedAfterError", () => {
-  function paused(pausedReason: string | null): ChatQueueState {
+  function paused(pausedReason: string | null): OpenChatQueueState {
     return { ...queue([]), status: "paused", pausedReason };
   }
 
