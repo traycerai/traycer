@@ -646,3 +646,186 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     ).toBeNull();
   });
 });
+
+test.describe("a phone reopening over recent text and a cold saved row", () => {
+  async function openPhone(
+    page: Page,
+    seed: Seed,
+    incomplete: boolean,
+    heightCap: number | null,
+  ): Promise<void> {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const cap = heightCap === null ? "" : `&heightCap=${String(heightCap)}`;
+    const suffix = incomplete
+      ? `&incompleteRow=${encodeURIComponent(seed.anchorRowKey)}`
+      : "";
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
+        `&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}` +
+        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}${cap}`,
+    );
+    await page.waitForFunction(() => "__chatScrollProbe" in window);
+    await waitForSkeletonComplete(page);
+    await openWithheld(page, seed, "held");
+    await page.waitForFunction((key) => {
+      const probe = window.__chatScrollProbe;
+      const ordinal = probe.ordinalOf(key);
+      return (
+        ordinal !== null &&
+        probe
+          .frameLog()
+          .some(
+            (line) =>
+              line.includes("loadRange ") &&
+              line.endsWith(`[${String(ordinal)},${String(ordinal)}]`),
+          )
+      );
+    }, seed.anchorRowKey);
+  }
+
+  async function expectHeldAndCold(page: Page, key: string): Promise<void> {
+    await settle(page, 20);
+    // An offscreen placeholder has no element. Read the actual spans.
+    const waiting = await page.evaluate((row) => {
+      const probe = window.__chatScrollProbe;
+      const ordinal = probe.ordinalOf(row);
+      const range = probe.hydratedRange();
+      if (ordinal === null || range === null)
+        throw new Error("missing saved ordinal");
+      return {
+        pending: probe.pendingRestore() !== null,
+        loaded: range.spans.some(
+          (span) => span.fromOrdinal <= ordinal && ordinal < span.toOrdinal,
+        ),
+        reading: probe.readingRow()?.placeholder,
+      };
+    }, key);
+    expect(waiting).toEqual({ pending: true, loaded: false, reading: false });
+    // The virtual list keeps extra nodes beyond the visible messages.
+    const readable = await page.locator(SCROLL).evaluate((scroll) => {
+      const box = scroll.getBoundingClientRect();
+      return Array.from(scroll.querySelectorAll("p, li")).some((element) => {
+        const rect = element.getBoundingClientRect();
+        return (
+          rect.top >= box.top &&
+          rect.bottom <= box.bottom &&
+          rect.height > 0 &&
+          element.textContent.trim().length > 0
+        );
+      });
+    });
+    expect(readable).toBe(true);
+  }
+
+  for (const saved of [
+    { title: "whole row", seed: LONG_ROW_ANCHOR, cap: null },
+    { title: "part of a long turn", seed: PART_ANCHOR, cap: null },
+    {
+      title: "whole row outside the tail slice",
+      seed: LONG_ROW_ANCHOR,
+      cap: 20_000,
+    },
+    { title: "part outside the tail slice", seed: PART_ANCHOR, cap: 20_000 },
+  ]) {
+    test(`keeps recent text visible across hide and remount until the saved ${saved.title} loads`, async ({
+      page,
+    }) => {
+      await openPhone(page, saved.seed, false, saved.cap);
+      if (saved.cap !== null) {
+        const view = await settle(page, 20);
+        expect(view.scrollHeight).toBeLessThanOrEqual(saved.cap);
+      }
+      await expectHeldAndCold(page, saved.seed.anchorRowKey);
+      const scroll = page.locator(SCROLL);
+      await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+      await expect(scroll).toBeHidden();
+      await page.evaluate(() => window.__chatScrollProbe.show());
+      await expect(scroll).toBeVisible();
+      await expectHeldAndCold(page, saved.seed.anchorRowKey);
+
+      const original = await scroll.elementHandle();
+      await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
+      await page.waitForFunction((element) => !element.isConnected, original);
+      await expect(scroll).toBeVisible();
+      await expectHeldAndCold(page, saved.seed.anchorRowKey);
+      expect(
+        await page.evaluate(() => window.__chatScrollProbe.saved()),
+      ).toMatchObject({
+        anchorMessageId: saved.seed.anchorMessageId,
+        offset: saved.seed.offset,
+      });
+      // An append can name a new last row before sending its body.
+      await page.evaluate(() => window.__chatScrollProbe.appendTurn());
+      await page.waitForFunction(() => {
+        const range = window.__chatScrollProbe.hydratedRange();
+        return (
+          range !== null &&
+          range.spans.every((span) => span.toOrdinal < range.rowCount)
+        );
+      });
+      await expectHeldAndCold(page, saved.seed.anchorRowKey);
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await page.waitForFunction(
+        () => window.__chatScrollProbe.pendingRestore() === null,
+      );
+      await settle(page, 20);
+      const top = await itemTop(page, saved.seed.anchorMessageId);
+      if (top === null) throw new Error("saved row was not drawn");
+      expect(Math.abs(top - saved.seed.offset)).toBeLessThanOrEqual(2);
+    });
+  }
+
+  test("a newer jump gets its own read before the saved reply arrives", async ({
+    page,
+  }) => {
+    await openPhone(page, LONG_ROW_ANCHOR, false, null);
+    const jump = 500;
+    await page.evaluate(
+      (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+      jump,
+    );
+    await page.waitForFunction(
+      (ordinal) =>
+        window.__chatScrollProbe
+          .frameLog()
+          .some(
+            (line) =>
+              line.includes("loadRange ") &&
+              line.endsWith(`[${String(ordinal)},${String(ordinal)}]`),
+          ),
+      jump,
+    );
+    expect(
+      await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
+    ).toBeNull();
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await settle(page, 20);
+    expect(await itemTop(page, LONG_ROW)).toBeNull();
+  });
+
+  test("an incomplete saved row ends the restore and follows latest", async ({
+    page,
+  }) => {
+    await openPhone(page, LONG_ROW_ANCHOR, true, null);
+    await expectHeldAndCold(page, LONG_ROW);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await page.waitForFunction(
+      () => window.__chatScrollProbe.pendingRestore() === null,
+    );
+    const view = await settle(page, 20);
+    expect(view.mode).toBe("following-end");
+    expect(view.fromEnd).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate((key) => {
+        const probe = window.__chatScrollProbe;
+        const ordinal = probe.ordinalOf(key);
+        const range = probe.hydratedRange();
+        if (ordinal === null || range === null)
+          throw new Error("row not indexed");
+        return range.spans.some(
+          (span) => span.fromOrdinal <= ordinal && ordinal < span.toOrdinal,
+        );
+      }, LONG_ROW),
+    ).toBe(false);
+  });
+});

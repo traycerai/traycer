@@ -2162,6 +2162,17 @@ function useChatTileAttachmentScope(input: {
   );
 }
 
+function tileOwnerUserId(props: ChatTileSessionViewProps): string | null {
+  // The tile's own owner: the live tile's tab names it, a published copy's
+  // tile does, and its cloud row when it has one.
+  return (
+    props.ownerUserId ??
+    props.titleOwner?.ownerUserId ??
+    props.cloudChat?.identity.ownerUserId ??
+    null
+  );
+}
+
 function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const {
     blockId: composerHighlightBlockId,
@@ -2177,13 +2188,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierSkin = useCourierChatSkin(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
-  // The tile's own owner: the live tile's tab names it, a published copy's
-  // tile does, and its cloud row when it has one.
-  const ownerUserId =
-    props.ownerUserId ??
-    props.titleOwner?.ownerUserId ??
-    props.cloudChat?.identity.ownerUserId ??
-    null;
+  const ownerUserId = tileOwnerUserId(props);
   const tileChatOwner = useMemo(
     () => ({ hostId: props.ownerHostId ?? null, userId: ownerUserId }),
     [ownerUserId, props.ownerHostId],
@@ -2205,6 +2210,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     (range: OrdinalRange | null): void => {
       viewHandle.store.getState().reportVisibleTranscriptRange(range);
     },
+    [viewHandle],
+  );
+  const holdTranscriptOrdinal = useCallback(
+    (ordinal: number) =>
+      viewHandle.store.getState().holdTranscriptOrdinal(ordinal),
     [viewHandle],
   );
   // Find → hydration bridge: the row chat find reads to confirm an index hit.
@@ -3017,6 +3027,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                 messages={view.messages}
                                 activeTurnId={view.activeTurnId}
                                 transcriptWindow={view.transcriptWindow}
+                                holdTranscriptOrdinal={holdTranscriptOrdinal}
+                                transcriptJumpPending={
+                                  transcriptJump !== undefined
+                                }
                                 onVisibleOrdinalRangeChange={
                                   onVisibleOrdinalRangeChange
                                 }
@@ -6499,6 +6513,8 @@ export interface ChatSessionMessagesSurfaceProps {
   /** The transcript index on the windowed line; `null` on the legacy line.
    *  See `ChatMessagesProps.transcriptWindow`. */
   readonly transcriptWindow: TranscriptWindow | null;
+  readonly holdTranscriptOrdinal?: ChatSessionState["holdTranscriptOrdinal"];
+  readonly transcriptJumpPending?: boolean;
   /** Viewport-driven hydration report; see `ChatMessagesProps`. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
   /** Chat find's index-read hydration; see `ChatMessagesProps`. */
@@ -6588,6 +6604,8 @@ export function ChatSessionMessagesSurface(
         payerHostId={props.tabHostId}
         messages={props.messages}
         transcriptWindow={props.transcriptWindow}
+        holdTranscriptOrdinal={props.holdTranscriptOrdinal}
+        transcriptJumpPending={props.transcriptJumpPending}
         onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
         onFindReadOrdinalChange={props.onFindReadOrdinalChange}
         baselineEpoch={props.baselineEpoch}

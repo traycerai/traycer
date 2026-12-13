@@ -5372,7 +5372,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         state.transcriptWindow,
         TRANSCRIPT_WINDOW_MAX_BYTES,
         visibleTranscriptRange,
-        requiredHydrationOrdinalsOf(state),
+        requiredHydrationOrdinalsOf(state).all,
       );
       if (evicted === state.transcriptWindow) return;
       publishWindowedTranscript(evicted, null);
@@ -6600,20 +6600,25 @@ export function createChatSessionStoreWithNotificationDependencies(
     let activeTurnWriteMark = 0;
 
     /**
-     * The mark each outstanding range request was sent under.
+     * The write mark and original wait for each outstanding range request.
+     * The saved row and the viewport can take turns driving the same planner.
+     * Changing which one owns the timer doesn't cancel the other read.
      *
      * Retired when its answer arrives, whatever became of it, so this tracks
      * the ledger's open ranges rather than accumulating. The bulk clears sit
      * beside the ledger's own (`authorityBoundary`, `dropAll`), because a
      * request those abandon is one no answer will ever retire.
      */
-    const hydrationRequestMarks = new Map<string, number>();
+    const hydrationRequestMarks = new Map<
+      string,
+      { readonly mark: number; wait: HydrationRequest | null }
+    >();
 
     /** The mark a request was sent under, retired from the map. */
     const takeHydrationRequestMark = (
       requestId: string,
     ): number | undefined => {
-      const mark = hydrationRequestMarks.get(requestId);
+      const mark = hydrationRequestMarks.get(requestId)?.mark;
       hydrationRequestMarks.delete(requestId);
       return mark;
     };
@@ -7000,8 +7005,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     /**
      * Release the slot an unanswered range request is holding.
      *
-     * The slot is the dedup key: while it holds a request for a range, every
-     * later plan for that same range is suppressed as already-asked. That is
+     * Only the current plan owns a timer. A later plan for a range already
+     * on the wire can resume its original wait until the deadline. That is
      * right for a request that is going to be answered, and a wedge for one
      * that is not - a `loadRange` or its response dropped on a stream that
      * stays OPEN clears nothing, and the visible gap then stays placeholders
@@ -7047,12 +7052,16 @@ export function createChatSessionStoreWithNotificationDependencies(
       state: ChatSessionState,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
-      const required = requiredHydrationOrdinalsOf(state);
-      const planned = planTranscriptHydration(
-        transcript,
-        visibleTranscriptRange,
-        required,
-      );
+      const { blocking, all } = requiredHydrationOrdinalsOf(state);
+      // A hold must not change the usual transcript order among questions,
+      // jumps and Find results. Plan those together ahead of passive holds.
+      const priority =
+        blocking.length > 0 && all.length > blocking.length
+          ? planTranscriptHydration(transcript, null, blocking)
+          : null;
+      const planned =
+        priority ??
+        planTranscriptHydration(transcript, visibleTranscriptRange, all);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -7070,7 +7079,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // is protected from eviction for as long as it is required.
       const resumeAt = Math.min(servedPrefix.toOrdinal, planned.toOrdinal - 1);
       let target = resumeAt;
-      for (const ordinal of required) {
+      for (const ordinal of all) {
         if (ordinal >= planned.fromOrdinal && ordinal < target)
           target = ordinal;
       }
@@ -7096,11 +7105,44 @@ export function createChatSessionStoreWithNotificationDependencies(
           hydrationRequestTimer = null;
           inFlightHydrationRequest = null;
           if (pendingTail === request) pendingTail = null;
+          const entry = hydrationRequestMarks.get(request.requestId);
+          if (entry !== undefined) entry.wait = null;
           // Release the wait, but a late answer can still seat via the ledger.
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
       );
+    };
+
+    const resumeMatchingRead = (
+      range: OrdinalRange,
+      epoch: number,
+      now: number,
+    ): boolean => {
+      // During a live turn a later read can carry writes a previous one
+      // missed. Leave the streaming repair sequence in charge of those reads.
+      if (get().activeTurn !== null) return false;
+      // Only an exact match is safe for a middle gap. A wider request can
+      // be truncated before the saved row. This map shares the ledger's cap.
+      for (const { mark, wait } of hydrationRequestMarks.values()) {
+        if (
+          wait !== null &&
+          wait.epoch === epoch &&
+          wait.range.fromOrdinal === range.fromOrdinal &&
+          wait.range.toOrdinal === range.toOrdinal &&
+          wait.deadline > now &&
+          mark === activeTurnWriteMark &&
+          !recovery.rangeAnswerIsStale({
+            requestId: wait.requestId,
+            fromOrdinal: range.fromOrdinal,
+            servedCount: range.toOrdinal - range.fromOrdinal,
+          })
+        ) {
+          awaitHydration(wait);
+          return true;
+        }
+      }
+      return false;
     };
 
     const keepHydrationWait = (
@@ -7115,13 +7157,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         active.range.toOrdinal === range.toOrdinal
       )
         return true;
+      const now = performance.now();
+      if (resumeMatchingRead(range, transcript.epoch, now)) return true;
       const tail = pendingTail;
       if (
         tail === null ||
         tail.epoch !== transcript.epoch ||
         range.toOrdinal !== transcript.rowCount ||
         tail.range.toOrdinal !== range.toOrdinal ||
-        tail.deadline <= performance.now() ||
+        tail.deadline <= now ||
         recovery.rangeAnswerIsStale({
           requestId: tail.requestId,
           fromOrdinal: tail.range.fromOrdinal,
@@ -7185,7 +7229,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // Dated on the way out: what this answer can be missing is decided by the
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
-      hydrationRequestMarks.set(requestId, activeTurnWriteMark);
+      hydrationRequestMarks.set(requestId, {
+        mark: activeTurnWriteMark,
+        wait: state.activeTurn === null ? request : null,
+      });
       if (repairs) {
         pendingCatchUp = null;
         if (catchUpBudget !== null) {
@@ -7249,7 +7296,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        hydrationRequestMarks.set(widerRequestId, activeTurnWriteMark);
+        hydrationRequestMarks.set(widerRequestId, {
+          mark: activeTurnWriteMark,
+          wait: null,
+        });
         client.requestTranscriptRange({
           requestId: widerRequestId,
           epoch: transcriptWindow.epoch,
@@ -7862,7 +7912,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           state.transcriptWindow,
           Math.max(0, current - overBytes),
           visibleTranscriptRange,
-          requiredHydrationOrdinalsOf(state),
+          requiredHydrationOrdinalsOf(state).all,
         );
         if (window !== state.transcriptWindow) {
           publishWindowedTranscript(window, null);
@@ -10142,7 +10192,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           visibleTranscriptRange,
           // And the row a pending question lives on, which is re-planned with
           // no viewport to scroll away from and would loop hardest of all.
-          requiredHydrationOrdinalsOf(get()),
+          requiredHydrationOrdinalsOf(get()).all,
         );
         if (frame.range.truncatedAtOrdinal !== undefined) {
           servedPrefix = {
@@ -12368,7 +12418,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestTranscriptOrdinal: (ordinal: number | null) => {
         if (get().jumpTargetOrdinal === ordinal) return;
         set({ jumpTargetOrdinal: ordinal });
-        if (ordinal !== null) requestPlannedHydration();
+        if (ordinal !== null || get().heldReadOrdinals.length > 0) {
+          requestPlannedHydration();
+        }
       },
 
       /**
@@ -12382,7 +12434,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
         set({ findReadOrdinal: ordinal });
-        if (ordinal !== null) requestPlannedHydration();
+        if (ordinal !== null || get().heldReadOrdinals.length > 0) {
+          requestPlannedHydration();
+        }
       },
 
       /**
@@ -17267,9 +17321,9 @@ function pendingInterviewOrdinals(
  * The ordinals hydration must reach beyond the viewport, as the STORE currently
  * holds them.
  *
- * Three sources, and they are here together because `planTranscriptHydration`
- * takes one list: the pending interviews' answer cards, a transcript JUMP
- * whose target is cold, and the row a chat find index read must confirm.
+ * Questions, jumps and Find reads block a user action. Other surfaces
+ * can hold rows without moving the viewport. Every one of these rows
+ * needs eviction protection even when a blocking read goes first.
  *
  * The jump one is not an optimization. A cross-tile jump waits for its target
  * to appear before it scrolls, and a scroll is what moves the viewport, which
@@ -17279,27 +17333,25 @@ function pendingInterviewOrdinals(
  *
  * The find read is the same circle with no scroll at all at the end of it: it
  * never moves the viewport, so nothing but this list will ever fetch its row.
- * A held read (a bot thread's post) is a find read that lasts while it is shown.
  */
-function requiredHydrationOrdinalsOf(
-  state: ChatSessionState,
-): ReadonlyArray<number> {
-  const interviews = pendingInterviewOrdinals(
-    state.transcriptDerived === null
-      ? null
-      : state.transcriptDerived.interviewAnswerability,
+function requiredHydrationOrdinalsOf(state: ChatSessionState): {
+  readonly blocking: readonly number[];
+  readonly all: readonly number[];
+} {
+  let blocking = pendingInterviewOrdinals(
+    state.transcriptDerived?.interviewAnswerability ?? null,
     state.pendingInterviews,
   );
-  let ordinals = interviews;
-  for (const extra of [
-    state.jumpTargetOrdinal,
-    state.findReadOrdinal,
-    ...state.heldReadOrdinals,
-  ]) {
-    if (extra === null || ordinals.includes(extra)) continue;
-    ordinals = [...ordinals, extra];
+  for (const ordinal of [state.jumpTargetOrdinal, state.findReadOrdinal]) {
+    if (ordinal !== null && !blocking.includes(ordinal)) {
+      blocking = [...blocking, ordinal];
+    }
   }
-  return ordinals;
+  let all = blocking;
+  for (const ordinal of state.heldReadOrdinals) {
+    if (!all.includes(ordinal)) all = [...all, ordinal];
+  }
+  return { blocking, all };
 }
 
 /**
