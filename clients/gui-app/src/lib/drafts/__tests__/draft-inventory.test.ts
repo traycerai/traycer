@@ -1,3 +1,4 @@
+import { accountOwnerKey } from "@traycer-clients/shared/account-owner-key";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -186,8 +187,11 @@ describe("landing rows", () => {
       scope: LANDING_SCOPE,
       filter: "current",
       landing: [
-        landingTab({ id: "theirs", ownerAccountId: "user-a" }),
-        landingTab({ id: "mine", ownerAccountId: "user-b" }),
+        landingTab({
+          id: "theirs",
+          ownerAccountHash: accountOwnerKey("user-a"),
+        }),
+        landingTab({ id: "mine", ownerAccountHash: accountOwnerKey("user-b") }),
         landingTab({ id: "unowned" }),
       ],
     });

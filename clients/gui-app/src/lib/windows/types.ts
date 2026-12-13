@@ -103,8 +103,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
-  /** The person signed in when main first saved the draft; main stamps it. */
-  readonly ownerAccountId?: string;
+  /** The account hash of the person who started the draft; main stamps it. */
+  readonly ownerAccountHash?: string;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
   /** Host that owns or is adopting the mirrored row. */

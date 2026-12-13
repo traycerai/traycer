@@ -126,10 +126,11 @@ export interface PerWindowLandingDraft {
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /**
-   * The person signed in when main first saved the draft. Main stamps it; the
-   * renderer hides, and keeps, another person's drafts.
+   * The account hash of the person signed in when main first saved the
+   * draft, never the account id. Main stamps it; the renderer hides, and
+   * keeps, another person's drafts.
    */
-  readonly ownerAccountId?: string;
+  readonly ownerAccountHash?: string;
   /**
    * The host the draft was opened for (a draft that names its machine).
    * Present only while the draft has one.

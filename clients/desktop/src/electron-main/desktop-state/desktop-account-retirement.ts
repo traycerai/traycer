@@ -82,11 +82,12 @@ export function bindDesktopAccountRetirement(
 
 /**
  * Serves the windows the tabs of the person the session holds. A launch starts
- * signed out until the stored session is restored, so a sign-out counts only
- * once this launch has held an account; a sign-in in progress changes nothing.
+ * signed out until the stored session is restored, so the windows are served
+ * no tabs until the session names someone, and a sign-out counts only once
+ * this launch has held an account; a sign-in in progress changes nothing.
  */
 export function bindWindowsAccount(
-  windows: Pick<PerWindowState, "switchAccount">,
+  windows: Pick<PerWindowState, "switchAccount" | "holdTabsUntilAccount">,
   session: DesktopAuthSession,
 ): () => void {
   let heldAccount = false;
@@ -97,6 +98,7 @@ export function bindWindowsAccount(
     heldAccount = true;
     windows.switchAccount(accountId);
   };
+  windows.holdTabsUntilAccount();
   follow(session.get());
   session.on("change", follow);
   return () => session.off("change", follow);
