@@ -11,8 +11,14 @@ import type {
 } from "@traycer/protocol/host/environment-schemas";
 import {
   failedHostsText,
+  offHostIds,
+  offHostsText,
+  owedHosts,
+  removalRetryHelps,
   removalWithFailures,
 } from "@/components/settings/secrets/secret-removal-lines";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import { authQueryKeys } from "@/lib/query-keys";
 import type {
   DetailsHostStatus,
   DetailsItemStatus,
@@ -52,12 +58,14 @@ export function secretsHostSummary(
 /**
  * A removal still under way: its outcome, then a host that couldn't delete
  * its copy ("Cleanup requested · dev-box couldn't delete its copy"), else
- * which hosts still hold one ("Cleanup requested · waiting for dev-box"). A
- * host the removal names by id only takes its name from the page's host rows.
+ * which hosts still hold one ("Cleanup requested · waiting for dev-box") and
+ * how many of them are off and delete theirs when they next start. A host
+ * the removal names by id only takes its name from the page's host rows.
  */
 export function pendingRemovalSummary(
   removal: EnvironmentSecretRemovalV12,
   hosts: readonly DetailsHostStatus[],
+  offHosts: ReadonlySet<string>,
 ): string {
   const nameOf = (target: EnvironmentSecretRemovalV12["targets"][number]) =>
     target.hostName ??
@@ -66,13 +74,13 @@ export function pendingRemovalSummary(
   const label = removalLabel(removal.outcome);
   const failed = failedHostsText(removal, nameOf);
   if (failed !== null) return `${label} · ${failed}`;
-  const waiting = removal.targets.filter(
-    (target) => target.target === "host" && target.state === "requested",
-  );
-  if (waiting.length > 1)
-    return `${label} · waiting for ${waiting.length} hosts`;
-  if (waiting.length === 0) return label;
-  return `${label} · waiting for ${nameOf(waiting[0])}`;
+  const { waiting, off } = owedHosts(removal, offHosts);
+  const parts = [label];
+  if (waiting.length > 1) parts.push(`waiting for ${waiting.length} hosts`);
+  if (waiting.length === 1) parts.push(`waiting for ${nameOf(waiting[0])}`);
+  const offText = offHostsText(off, waiting.length > 0);
+  if (offText !== null) parts.push(offText);
+  return parts.join(" · ");
 }
 
 /**
@@ -93,6 +101,7 @@ function secretInventory(
   subject: DetailsSubject,
   list: SecretsList,
   hosts: readonly DetailsHostStatus[],
+  offHosts: ReadonlySet<string>,
 ): readonly DetailsItemStatus[] {
   const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1_000;
   return [
@@ -132,9 +141,9 @@ function secretInventory(
               retryable: false,
             }
           : {
-              summary: pendingRemovalSummary(removed.removal, hosts),
+              summary: pendingRemovalSummary(removed.removal, hosts, offHosts),
               at: null,
-              retryable: true,
+              retryable: removalRetryHelps(removed.removal, offHosts),
             }),
       })),
   ];
@@ -156,10 +165,11 @@ function newestRemoval(
 function singleSecretSummary(
   removal: EnvironmentSecretRemovalV12 | null,
   hosts: readonly DetailsHostStatus[],
+  offHosts: ReadonlySet<string>,
 ): string {
   if (removal === null) return "Set";
   if (removal.outcome === "destroyed") return removalLabel(removal.outcome);
-  return pendingRemovalSummary(removal, hosts);
+  return pendingRemovalSummary(removal, hosts, offHosts);
 }
 
 async function singleSecretDetails(
@@ -185,12 +195,13 @@ async function singleSecretDetails(
     versions?.removal ?? null,
     removed?.removal ?? null,
   );
+  const offHosts = cachedOffHostIds(context);
   return {
     title,
     status: {
       ...status,
-      summary: singleSecretSummary(removal, status.hosts),
-      retryable: removal !== null && removal.outcome !== "destroyed",
+      summary: singleSecretSummary(removal, status.hosts, offHosts),
+      retryable: removal !== null && removalRetryHelps(removal, offHosts),
       currentVersion: current === undefined ? null : String(current.ordinal),
       reason: removal === null ? null : hostsRemovedLine(removal),
     },
@@ -266,6 +277,42 @@ function cachedSandboxIds(
   );
 }
 
+/**
+ * The hosts the viewer's registry last read off. Nothing is read for it: an
+ * unread registry leaves every owed host waited on, as before.
+ */
+function cachedOffHostIds(
+  context: DetailsProviderContext,
+): ReadonlySet<string> {
+  const viewerId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  // Read each query's own state: the key holds the AuthService, whose hash
+  // is not stable enough to look the same query up again by key.
+  const registry = context.queryClient
+    .getQueryCache()
+    .findAll({ queryKey: authQueryKeys.registeredHostsAll() })
+    .flatMap((query) => {
+      const data = query.state.data;
+      return query.queryKey.at(-1) !== viewerId ||
+        !isHostList(data) ||
+        query.state.status !== "success"
+        ? []
+        : [{ data, at: query.state.dataUpdatedAt }];
+    })
+    .toSorted((a, b) => b.at - a.at)
+    .at(0)?.data;
+  return offHostIds(registry);
+}
+
+/** A registry answer; the sandbox list shares the key prefix. */
+function isHostList(value: unknown): value is HostListResponse {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "hosts" in value &&
+    Array.isArray(value.hosts)
+  );
+}
+
 export async function loadSecretDetails(
   subject: DetailsSubject,
   context: DetailsProviderContext,
@@ -285,7 +332,12 @@ export async function loadSecretDetails(
       ...status,
       summary: sandboxIds === null ? "" : secretsHostSummary(sandboxes),
       hosts: sandboxes,
-      items: secretInventory(subject, list, status.hosts),
+      items: secretInventory(
+        subject,
+        list,
+        status.hosts,
+        cachedOffHostIds(context),
+      ),
     },
   };
 }
