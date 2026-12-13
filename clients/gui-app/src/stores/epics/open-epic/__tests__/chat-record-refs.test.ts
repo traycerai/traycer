@@ -14,6 +14,7 @@ import {
   EMPTY_CHAT_RECORD_REFS,
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
+  chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   type ChatRecordRefRow,
   type ChatRecordRefs,
@@ -639,6 +640,71 @@ describe("a thread's removed start on the references", () => {
     expect(
       applyChatRecordRefRemoval(filled, "chat-a").byKey[key],
     ).toBeUndefined();
+  });
+
+  describe("the entries it lost", () => {
+    const lostKeys = (refs: ChatRecordRefs): string[] => Object.keys(refs.lost);
+
+    it("holds a chat a snapshot no longer lists, and clears it when a row brings it back", () => {
+      const held = chatRecordRefsFromSnapshot(
+        EMPTY_CHAT_RECORD_REFS,
+        [stating(FIRST)],
+        null,
+        true,
+      );
+      expect(lostKeys(held)).toEqual([]);
+
+      const omitted = chatRecordRefsFromSnapshot(held, [], null, true);
+      expect(lostKeys(omitted)).toEqual([key]);
+
+      const returned = applyChatRecordRefUpsert(
+        omitted,
+        stating(undefined),
+        true,
+      );
+      expect(lostKeys(returned)).toEqual([]);
+    });
+
+    it("holds a chat a removal drops", () => {
+      const held = chatRecordRefsFromSnapshot(
+        EMPTY_CHAT_RECORD_REFS,
+        [stating(FIRST)],
+        null,
+        true,
+      );
+
+      expect(lostKeys(applyChatRecordRefRemoval(held, "chat-a"))).toEqual([
+        key,
+      ]);
+    });
+
+    it("holds nothing for a chat it never listed", () => {
+      const refs = chatRecordRefsFromSnapshot(
+        EMPTY_CHAT_RECORD_REFS,
+        [row("chat-b", "owner-1", null)],
+        null,
+        true,
+      );
+
+      expect(lostKeys(applyChatRecordRefRemoval(refs, "chat-a"))).toEqual([]);
+    });
+
+    it("is emptied for a new viewer", () => {
+      const held = chatRecordRefsFromSnapshot(
+        chatRecordRefsFromSnapshot(
+          EMPTY_CHAT_RECORD_REFS,
+          [stating(FIRST)],
+          null,
+          true,
+        ),
+        [],
+        null,
+        true,
+      );
+      expect(lostKeys(held)).toEqual([key]);
+
+      expect(lostKeys(chatRecordRefsForNewViewer(held))).toEqual([]);
+    });
   });
 
   describe("through the store", () => {
