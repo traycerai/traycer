@@ -293,7 +293,7 @@ export function BotNameBesideMarks(props: {
 
 /**
  * The least of 6rem and the full width of `ref`'s text, read again whenever
- * the element changes size; `null` until it is laid out.
+ * the element changes size or the title changes; `null` until it is laid out.
  */
 function useNameFloor(
   ref: RefObject<HTMLSpanElement | null>,
@@ -306,7 +306,7 @@ function useNameFloor(
       return undefined;
     }
     const update = (): void => {
-      const natural = element.scrollWidth;
+      const natural = textWidth(element);
       if (natural === 0) return;
       const rem = Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize,
@@ -322,4 +322,18 @@ function useNameFloor(
     };
   }, [ref, title]);
   return floor;
+}
+
+/**
+ * The width the element's text takes, measured over the text itself rather
+ * than its box: the box carries the floor this measure sets, so after a
+ * rename from a long title to a short one its own widths would still report
+ * the old floor.
+ */
+function textWidth(element: HTMLElement): number {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  // Zero, as for anything not laid out, where ranges have no geometry.
+  if (typeof range.getBoundingClientRect !== "function") return 0;
+  return Math.ceil(range.getBoundingClientRect().width);
 }
