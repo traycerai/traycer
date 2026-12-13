@@ -1115,6 +1115,19 @@ function dotsReading(page: Page) {
   });
 }
 
+/** The dot's colour at `opacity`, composited over the line's background, against that background. */
+async function dotContrast(page: Page, opacity: number): Promise<number> {
+  const reading = await dotsReading(page);
+  const dot = await toRgba(page, reading.colour);
+  const background = await toRgba(page, reading.background);
+  const blended = {
+    r: dot.r * opacity + background.r * (1 - opacity),
+    g: dot.g * opacity + background.g * (1 - opacity),
+    b: dot.b * opacity + background.b * (1 - opacity),
+  };
+  return contrast(blended, background);
+}
+
 for (const theme of ["light", "dark"] as const) {
   test.describe(`the typing dots, ${theme}`, () => {
     test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
@@ -1122,35 +1135,28 @@ for (const theme of ["light", "dark"] as const) {
     test.describe("with motion reduced", () => {
       test.use({ reducedMotion: "reduce" });
 
-      // The dots are decoration (the words carry the step), so the bar is 3:1
-      // against the line's own background, composited at the dots' opacity.
-      // The ratios the run measured are in the assertion message.
-      test("stay at 0.75 or more and keep 3:1 against the line", async ({
+      // The dots keep the same 4.5:1 as the words, against the line's own
+      // background, composited at the dots' opacity. The ratio the run
+      // measured is in the assertion message.
+      test("stay at 0.9 or more and keep 4.5:1 against the line", async ({
         page,
       }) => {
         await open(page, { theme });
         await expect(page.locator(STATUS)).toBeVisible();
         const reading = await dotsReading(page);
-        const dot = await toRgba(page, reading.colour);
-        const background = await toRgba(page, reading.background);
-        const blended = {
-          r: dot.r * reading.opacity + background.r * (1 - reading.opacity),
-          g: dot.g * reading.opacity + background.g * (1 - reading.opacity),
-          b: dot.b * reading.opacity + background.b * (1 - reading.opacity),
-        };
-        const ratio = contrast(blended, background);
+        const ratio = await dotContrast(page, reading.opacity);
         expect(
           reading.opacity,
           `dot opacity ${String(reading.opacity)}, contrast ${ratio.toFixed(2)}:1`,
-        ).toBeGreaterThanOrEqual(0.75);
+        ).toBeGreaterThanOrEqual(0.9);
         expect(
           ratio,
           `dot contrast ${ratio.toFixed(2)}:1 at opacity ${String(reading.opacity)}`,
-        ).toBeGreaterThanOrEqual(3);
+        ).toBeGreaterThanOrEqual(4.5);
       });
     });
 
-    test("with motion on, no dot goes below 0.75 over two seconds", async ({
+    test("with motion on, no dot goes below 0.89 over two seconds, and keeps 4.5:1 there", async ({
       page,
     }) => {
       await open(page, { theme });
@@ -1182,10 +1188,15 @@ for (const theme of ["light", "dark"] as const) {
           ),
       );
       expect(seen.samples).toBeGreaterThan(30);
+      const ratio = await dotContrast(page, seen.min);
       expect(
         seen.min,
         `lowest dot opacity ${String(seen.min)}, highest ${String(seen.max)}`,
-      ).toBeGreaterThanOrEqual(0.74);
+      ).toBeGreaterThanOrEqual(0.89);
+      expect(
+        ratio,
+        `dot contrast ${ratio.toFixed(2)}:1 at the lowest opacity ${String(seen.min)}`,
+      ).toBeGreaterThanOrEqual(4.5);
       expect(seen.max, "the dots do move").toBeGreaterThan(seen.min + 0.05);
     });
   });
