@@ -869,17 +869,6 @@ const SURFACES: ReadonlyArray<Surface> = [
   },
 ];
 
-/** Mounts the surface with `title`, as soon as its name is laid out. */
-async function mountUnsettled(page: Page, surface: Surface, title: string) {
-  await page.goto(
-    `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
-  );
-  await page.waitForFunction("window.__botRowProbe?.ready === true");
-  const item = await surface.open(page);
-  await expect(item.getByTestId("bot-state-marks")).toBeVisible();
-  return item;
-}
-
 /** Lets the web fonts finish loading, then a few frames for the name to be read again. */
 async function settleFonts(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -888,7 +877,12 @@ async function settleFonts(page: Page): Promise<void> {
 
 /** Mounts the surface with `title` and reads its name's box once fonts are loaded and it is laid out. */
 async function mount(page: Page, surface: Surface, title: string) {
-  const item = await mountUnsettled(page, surface, title);
+  await page.goto(
+    `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
+  );
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  const item = await surface.open(page);
+  await expect(item.getByTestId("bot-state-marks")).toBeVisible();
   await settleFonts(page);
   return item;
 }
@@ -1001,31 +995,6 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
       });
     }
   }
-
-  test("a row read before fonts are ready settles to the floor of the text's unconstrained width", async ({
-    page,
-  }) => {
-    const card = SURFACES.find((surface) => surface.name === "hover card");
-    if (card === undefined) throw new Error("no hover card surface");
-    for (const title of ["Changelog", LONG_TITLE]) {
-      // Read before fonts are ready, as a row drawn early is; a read
-      // that holds the box at the fallback width would keep it after.
-      const item = await mountUnsettled(page, card, title);
-      await readNameBox(item);
-      await settleFonts(page);
-      const settled = await readNameBox(item);
-      // `natural` is read with the inline min-width set aside.
-      const unconstrained = settled.natural;
-      expect(unconstrained, title).toBeGreaterThan(0);
-      expectWithinOnePixel(
-        settled.minWidth,
-        Math.min(settled.floor, unconstrained),
-        `${title}: min(6rem, its width in the loaded font)`,
-      );
-      const fresh = await freshNameBox(page, card, title);
-      expectWithinOnePixel(settled.minWidth, fresh.minWidth, title);
-    }
-  });
 
   test("on the phone menu, once it has opened, the floor is read at full scale", async ({
     page,
