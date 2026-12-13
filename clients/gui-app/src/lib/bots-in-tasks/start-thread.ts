@@ -22,6 +22,7 @@ import {
   clearPendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   BLOCK_SEPARATOR,
@@ -154,7 +155,9 @@ function namesAnchorOccurrence(version: NegotiatedMethodVersion): boolean {
 /**
  * The appearance a thread started from `anchor` names, or `null` when it names
  * none: a person's row without an occurrence, or a bot block whose holding
- * message the bot's chat, as held here, does not name exactly once. A thread
+ * message the bot's chat, as held here, does not name exactly once, that it
+ * names only by a running turn's stand-in id (which the host never stored),
+ * or that a running turn also holds the block under the same id. A thread
  * that names none is still made; it is just never marked as started from a
  * deleted message.
  */
@@ -170,8 +173,17 @@ function anchorOccurrenceOf(
   }
   const session = getChatSessionRegistry().peek(taskId, botChatId, hostId);
   if (session === null) return null;
+  const { messages, liveAssistantMessage } = session.store.getState();
+  if (
+    liveAssistantMessage !== null &&
+    liveAssistantMessage.blocks.some(
+      (block) => block.blockId === anchor.messageId,
+    )
+  ) {
+    return null;
+  }
   let holderMessageId: string | null = null;
-  for (const message of session.store.getState().messages) {
+  for (const message of messages) {
     if (message.role !== "assistant") continue;
     if (!message.blocks.some((block) => block.blockId === anchor.messageId)) {
       continue;
@@ -179,7 +191,10 @@ function anchorOccurrenceOf(
     if (holderMessageId !== null) return null;
     holderMessageId = message.messageId;
   }
-  return holderMessageId === null ? null : { kind: "block", holderMessageId };
+  return holderMessageId === null ||
+    isTransientLiveAssistantMessageId(holderMessageId)
+    ? null
+    : { kind: "block", holderMessageId };
 }
 
 /**

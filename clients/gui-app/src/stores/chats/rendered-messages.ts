@@ -657,6 +657,7 @@ function nestedSteeredUsersSignature(
       [
         message.messageId,
         message.timestamp,
+        message.occurrenceId ?? "",
         extractPlainTextFromComposerJSONContent(message.message.content),
       ].join(":"),
     ];
