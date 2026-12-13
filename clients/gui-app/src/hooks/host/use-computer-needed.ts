@@ -5,11 +5,9 @@ import { useServedByCloud } from "@/lib/host/serving-decision";
 
 /**
  * Whether a call of `method` through a requester naming `requesterHostId`
- * needs a computer this app cannot reach: the method runs on a computer
- * (`target-host` or `sender-host`), and the requester names Traycer cloud,
- * or names no host while the cloud serves. Dispatch refuses such a call
- * `E_COMPUTER_NEEDED` before anything is sent; a read settles on that answer
- * at once instead of waiting for a computer.
+ * needs a computer this app cannot reach. Reads of a computer method or a
+ * task's cloud chat list settle on `E_COMPUTER_NEEDED` before sending when
+ * the requester names the cloud, or names no host while the cloud serves.
  */
 export function useComputerNeededFor(
   requesterHostId: string | null,
@@ -25,7 +23,14 @@ export function isComputerNeeded(
   servedByCloud: boolean,
 ): boolean {
   const route = hostRpcRouteOf(method);
-  if (route !== "target-host" && route !== "sender-host") return false;
+  // The pool serves only the viewer's drafts directory under this method.
+  // A task read must still settle locally, including in a batch.
+  if (
+    route !== "target-host" &&
+    route !== "sender-host" &&
+    method !== "epic.listCloudChats"
+  )
+    return false;
   return (
     requesterHostId === POOL_HOST_ID ||
     (requesterHostId === null && servedByCloud)

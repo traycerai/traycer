@@ -1,0 +1,341 @@
+import { createElement, use, useEffect, useRef } from "react";
+import {
+  QueryClientContext,
+  queryOptions,
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryFunction,
+} from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftsListResponse } from "@traycer/protocol/host";
+import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  onWritePress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { rebindCloudDraftImageClientForHost } from "@/lib/drafts/cloud-draft-image-recovery";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
+import {
+  draftsCloudScopeId,
+  setPoolDraftsCloudScopeId,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  readCloudDraft,
+  type CloudDraftReadOutcome,
+} from "@/lib/drafts/cloud-draft-reader";
+import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
+import {
+  deletePoolDraft,
+  savePoolDraft,
+  type PoolDraft,
+  type PoolDraftRow,
+  type PoolDraftSaveResult,
+} from "@/lib/drafts/pool-drafts";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { useServedByCloud } from "@/lib/host/serving-decision";
+import { queryClient as appQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  withHostMutationErrorBoundary,
+  withHostQueryErrorBoundary,
+} from "@/lib/query/host-query-error-boundary";
+import {
+  authorizesCloudCapability,
+  type AuthState,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+
+const checkListAccess = cloudVerdictPreflight("drafts.list");
+const snapshotOptions = {
+  retry: false,
+  gcTime: 0,
+  refetchOnMount: "always",
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
+
+function draftViewer(state: AuthState): string | null {
+  return authorizesCloudCapability(state.status)
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
+}
+
+function usePoolDraftClient() {
+  const binding = useHostBinding();
+  // Without a pool the tier resolver returns the surface computer. It
+  // cannot answer for another computer's published drafts.
+  const client = usePoolTierHostClient(
+    readProcessHostRpcTierPlan().pool !== null
+      ? (binding?.hostClient ?? null)
+      : null,
+  );
+  const readiness = useReactiveHostReadiness(client);
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const authorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const ready =
+    authorized &&
+    viewer !== null &&
+    readiness.canExecute &&
+    readiness.hostId === POOL_HOST_ID &&
+    readiness.requestContextUserId === viewer;
+  return { client: ready ? client : null, viewer };
+}
+
+function poolDraftListOptions(
+  viewer: string | null,
+  client: HostClient<HostRpcRegistry> | null,
+) {
+  return queryOptions<DraftsListResponse>({
+    ...snapshotOptions,
+    staleTime: Infinity,
+    queryKey: [
+      ...hostQueryKeys.methodScope(POOL_HOST_ID, "drafts.list"),
+      viewer,
+    ],
+    queryFn:
+      client === null || viewer === null
+        ? skipToken
+        : ({ signal }) =>
+            withHostQueryErrorBoundary("drafts.list", () => {
+              checkListAccess();
+              if (client.getRequestContextUserId() !== viewer)
+                throw hostClientUnavailableError("drafts.list");
+              return client.requestAsVersion(
+                "drafts.list",
+                {},
+                { ...DRAFT_LIST_OPTIONS, signal },
+              );
+            }),
+  });
+}
+
+function usePoolDraftList(
+  client: HostClient<HostRpcRegistry> | null,
+  source: "ingest" | "dialog" | "picker",
+) {
+  const viewer = client?.getRequestContextUserId() ?? null;
+  const query = useQuery(
+    {
+      ...poolDraftListOptions(viewer, client),
+      enabled: client !== null && source !== "picker",
+      refetchOnMount: source === "dialog" ? "always" : false,
+    },
+    use(QueryClientContext) ?? appQueryClient,
+  );
+  const scopeId = query.data?.scopeId ?? null;
+  const listed = query.isSuccess;
+  useEffect(() => {
+    if (listed && viewer !== null) setPoolDraftsCloudScopeId(viewer, scopeId);
+  }, [listed, viewer, scopeId]);
+  return query;
+}
+
+/** Only the serving peer may install published replicas in the local stores. */
+export function PoolDraftsIngestMount() {
+  return useServedByCloud() ? createElement(PoolDraftsIngest) : null;
+}
+
+function PoolDraftsIngest(): null {
+  const { client } = usePoolDraftClient();
+  useEffect(() => {
+    if (client !== null)
+      rebindCloudDraftImageClientForHost(POOL_HOST_ID, client);
+  }, [client]);
+  usePoolDraftList(client, "ingest");
+  useCloudDraftsIngest(client, client === null ? null : POOL_HOST_ID);
+  return null;
+}
+
+/** The picker only observes the account snapshot. Opening the dialog refreshes it. */
+export function usePoolDrafts(refreshOnOpen: boolean) {
+  return usePoolDraftList(
+    usePoolDraftClient().client,
+    refreshOnOpen ? "dialog" : "picker",
+  );
+}
+
+function refreshPoolDrafts(
+  queryClient: QueryClient,
+  viewerUserId: string | null,
+  landing: boolean,
+): void {
+  if (
+    viewerUserId === null ||
+    viewerUserId !== draftViewer(useAuthStore.getState())
+  )
+    return;
+  void queryClient.invalidateQueries({
+    queryKey: poolDraftListOptions(viewerUserId, null).queryKey,
+    exact: true,
+  });
+  // A landing draft also has a local mirror. The directory's normal ingest
+  // and absence sweep reconcile it without disturbing unsaved local edits.
+  if (!landing) return;
+  const taskId = draftsCloudScopeId(POOL_HOST_ID);
+  if (taskId !== null)
+    void queryClient.invalidateQueries({
+      queryKey: cloudChatListQueryKey({
+        hostId: POOL_HOST_ID,
+        taskId,
+        viewerUserId,
+      }),
+      exact: true,
+    });
+}
+
+/** Only the opened row needs its head. A listing carries no hand-back marker. */
+export function usePoolDraftEditableHere(row: PoolDraftRow): boolean {
+  const { client, viewer: ownerUserId } = usePoolDraftClient();
+  const taskId = row.poolScopeId ?? null;
+  const identity =
+    taskId === null || ownerUserId === null
+      ? null
+      : { taskId, ownerUserId, chatId: row.id };
+  const readHead: QueryFunction<CloudDraftReadOutcome> | typeof skipToken =
+    client === null || identity === null
+      ? skipToken
+      : ({ signal }) =>
+          withHostQueryErrorBoundary("epic.resolveCloudChatHead", () =>
+            readCloudDraft({
+              identity,
+              sha256Hex: webCryptoSha256Hex,
+              port: createHostCloudChatReadPort(
+                client,
+                () => authorizesCloudCapability(useAuthStore.getState().status),
+                signal,
+              ),
+            }),
+          );
+  const head = useQuery(
+    queryOptions({
+      ...snapshotOptions,
+      queryKey: [
+        ...hostQueryKeys.methodScope(POOL_HOST_ID, "epic.resolveCloudChatHead"),
+        identity,
+        "draft",
+      ],
+      queryFn: readHead,
+    }),
+  );
+  return (
+    head.data?.kind === "ok" &&
+    head.data.record.kind === "draft" &&
+    head.data.record.surfaceKind === row.poolDraft.kind &&
+    head.data.record.hostLocal.hostId === row.ownerHostId &&
+    head.data.record.hostLocal.handsBackPoolEdits === true
+  );
+}
+
+export interface PoolDraftSavePress {
+  readonly viewer: string | null;
+  readonly write: WritePress;
+}
+
+export function useSavePoolDraft() {
+  const { client, viewer } = usePoolDraftClient();
+  const queryClient = useQueryClient();
+  const takeWritePress = useWritePress();
+  const landingSaved = useRef(false);
+  const { mutateAsync } = useMutation<
+    PoolDraftSaveResult,
+    HostRpcError,
+    {
+      readonly draft: PoolDraft;
+      readonly content: JsonContent;
+      readonly press: PoolDraftSavePress;
+    }
+  >({
+    mutationKey: hostQueryKeys.methodScope(POOL_HOST_ID, "drafts.upsert"),
+    mutationFn: ({ draft, content, press }) =>
+      withHostMutationErrorBoundary<PoolDraftSaveResult>(
+        "drafts.upsert",
+        async () => {
+          if (
+            client === null ||
+            press.viewer === null ||
+            press.viewer !== draftViewer(useAuthStore.getState()) ||
+            press.viewer !== client.getRequestContextUserId()
+          )
+            throw hostClientUnavailableError("drafts.upsert");
+          const saved = await onWritePress(
+            press.write,
+            "drafts.upsert",
+            null,
+            () => savePoolDraft(client, draft, content),
+          );
+          if (typeof saved === "string") return saved;
+          if (
+            !writePressEnded(press.write) &&
+            press.viewer === draftViewer(useAuthStore.getState())
+          ) {
+            landingSaved.current = saved.kind === "landing";
+            queryClient.setQueryData(
+              poolDraftListOptions(press.viewer, client).queryKey,
+              (list) =>
+                list && {
+                  ...list,
+                  drafts: list.drafts.map((row) =>
+                    row.draftId === saved.draftId ? saved : row,
+                  ),
+                },
+            );
+          }
+          return "saved";
+        },
+      ),
+    gcTime: 0,
+  });
+  return {
+    capture: (): PoolDraftSavePress => ({ viewer, write: takeWritePress() }),
+    mutateAsync,
+    refresh: () => refreshPoolDrafts(queryClient, viewer, landingSaved.current),
+  };
+}
+
+export function useDeletePoolDraft() {
+  const { client, viewer } = usePoolDraftClient();
+  const queryClient = use(QueryClientContext) ?? appQueryClient;
+  return useMutation<
+    boolean,
+    HostRpcError,
+    {
+      readonly draftId: string;
+      readonly landing: boolean;
+      readonly press: WritePress;
+    }
+  >(
+    {
+      mutationKey: hostQueryKeys.methodScope(POOL_HOST_ID, "drafts.delete"),
+      mutationFn: ({ draftId, press }) =>
+        withHostMutationErrorBoundary("drafts.delete", () => {
+          if (client === null)
+            throw hostClientUnavailableError("drafts.delete");
+          return onWritePress(press, "drafts.delete", null, () =>
+            deletePoolDraft(client, draftId),
+          );
+        }),
+      gcTime: 0,
+      onSuccess: (_, { landing }) => {
+        refreshPoolDrafts(queryClient, viewer, landing);
+      },
+    },
+    queryClient,
+  );
+}

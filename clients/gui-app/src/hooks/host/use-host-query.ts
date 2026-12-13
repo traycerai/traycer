@@ -24,6 +24,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   callEnvironmentIdOf,
   hostRpcRouteOf,
@@ -131,6 +132,8 @@ export interface UseHostQueryWithResponseMapOptions<
   TData,
   TRequestContext = undefined,
 > extends HostQueryEntryArgs<Registry, Method> {
+  /** The drafts directory rechecks the viewer's recorded scope at dispatch. */
+  readonly poolDraftsScopeId?: () => string | null;
   /**
    * Opt into the method's declared response allowance without losing query
    * cancellation. HostClient rejects values the scheduling policy disallows;
@@ -230,7 +233,7 @@ export type UseHostQueryOptions<
     Method,
     ResponseOfMethod<Registry, Method>
   >,
-  "mapResponse"
+  "mapResponse" | "poolDraftsScopeId"
 >;
 
 function runHostQueryPreflight(
@@ -463,13 +466,28 @@ export function useHostQueryWithResponseMap<
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
     getConditionPollEpisodeCoordinator(queryClient);
-  const { queryKey, servingHostId, canExecute, computerNeeded } =
-    useHostQueryEntry<Registry, Method>({
-      client,
-      method,
-      params,
-      cacheKeyIdentity: args.cacheKeyIdentity,
-    });
+  const {
+    queryKey,
+    servingHostId,
+    canExecute,
+    computerNeeded: needsComputer,
+  } = useHostQueryEntry<Registry, Method>({
+    client,
+    method,
+    params,
+    cacheKeyIdentity: args.cacheKeyIdentity,
+  });
+  const poolDraftsDirectory = (payload: unknown): boolean =>
+    method === "epic.listCloudChats" &&
+    servingHostId === POOL_HOST_ID &&
+    typeof payload === "object" &&
+    payload !== null &&
+    "taskId" in payload &&
+    typeof payload.taskId === "string" &&
+    payload.taskId === args.poolDraftsScopeId?.();
+  const requiresComputer = (payload: unknown) =>
+    needsComputer && !poolDraftsDirectory(payload);
+  const computerNeeded = requiresComputer(params);
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
     (hostRpcRouteOf(method) === "account-wide" ||
@@ -513,6 +531,8 @@ export function useHostQueryWithResponseMap<
         const buildRequest = args.buildRequest;
         const payload =
           buildRequest === undefined ? params : buildRequest(params);
+        // A queued read can outlive the viewer's drafts scope.
+        if (requiresComputer(payload)) throw computerNeededError(method);
         const requirement = args.requiredHostMethodVersion?.() ?? null;
         const requestContext = args.captureRequestContext?.(signal);
         if (
