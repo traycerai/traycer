@@ -49,6 +49,7 @@ import {
   chatSubscribeV154,
   chatSubscribeV155,
   chatSubscribeV156,
+  chatSubscribeV157,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -726,11 +727,15 @@ import {
   browserReplStopCellV10,
 } from "@traycer/protocol/host/host-agent-capabilities";
 import {
+  hostPortForwardAcquireLeaseUpgradeV10ToV11,
   hostPortForwardAcquireLeaseV10,
+  hostPortForwardAcquireLeaseV11,
   hostPortForwardLeaseEndedV10,
   hostPortForwardReleaseLeaseV10,
   portForwardCutLeaseV10,
+  portForwardListForHostUpgradeV10ToV11,
   portForwardListForHostV10,
+  portForwardListForHostV11,
   portForwardStopV10,
 } from "@traycer/protocol/host/port-forward";
 import { hostGetRuntimeCapabilitiesV10 } from "@traycer/protocol/host/runtime-capabilities/contracts";
@@ -5824,6 +5829,18 @@ export const providersNativeMutateUpgradeV15ToV16 = defineUpgradePath<
   upgradeRequest: (request) => ({ ...request, account: null }),
   upgradeResponse: (response) => response,
 });
+
+/**
+ * The floor an owner attaches to `host.portForward.acquireLease` when the
+ * forward's port is below 1024: a lease host below it refuses the acquire
+ * pre-send with `HostMethodVersionUnsatisfiedError`, so the agent is told to
+ * update that machine rather than getting a schema rejection.
+ */
+export const PORT_FORWARD_LOW_PORT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.portForward.acquireLease",
+    version: { major: 1, minor: 1 },
+  };
 
 /**
  * Floors attached to account-scoped Antigravity native reads and writes so a
@@ -12266,11 +12283,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "host.portForward.acquireLease": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostPortForwardAcquireLeaseV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostPortForwardAcquireLeaseV11,
+          upgradeFromPreviousVersion:
+            hostPortForwardAcquireLeaseUpgradeV10ToV11,
+          // Ports 1-1023 in the answer are VALUE growth over 1.0. Emission
+          // gated: a 1.0 owner never asks for one, and the lease host answers
+          // a 1.0 owner without an OS-chosen port below 1024.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -12305,11 +12331,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "portForward.listForHost": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: portForwardListForHostV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: portForwardListForHostV11,
+          upgradeFromPreviousVersion: portForwardListForHostUpgradeV10ToV11,
+          // Rows on ports 1-1023 are VALUE growth over 1.0. Emission gated:
+          // host dispatch serves a 1.0 caller
+          // `projectPortForwardListForHostBeforeLowPorts`, which drops them.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -17490,7 +17524,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 56,
+      latestMinor: 57,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17740,6 +17774,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         55: { contract: chatSubscribeV155 },
         // @1.56: 1.55's schema; the host handles reactions. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
         56: { contract: chatSubscribeV156 },
+        // @1.57: chat port-forward rows on ports 1-1023. The host withholds
+        // such a row from every older line (`withholdLowPortChatForwards`).
+        57: { contract: chatSubscribeV157 },
       },
     },
   },

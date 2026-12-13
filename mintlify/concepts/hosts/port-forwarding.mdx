@@ -12,8 +12,8 @@ Traffic travels over the connection your hosts already hold. Both ends are loopb
 Agents create forwards with the **Forward Port** tool. You can't start one from the app yourself; ask the agent, for example "forward the dev server to my laptop".
 
 - One end is always the agent's own host. The other is another host on your account.
-- The listening machine tries the same port number first, so `localhost:5173` stays `localhost:5173` and OAuth redirects, CORS allowlists and browser storage keep working. If that port is taken, another port is used and the agent is told which.
-- Only unprivileged ports (1024–65535) can be forwarded, and Traycer's own ports can't be.
+- The listening machine tries the same port number first, so `localhost:5173` stays `localhost:5173` and OAuth redirects, CORS allowlists and browser storage keep working. If that port is taken, or the listening machine doesn't allow it, another port is used and the agent is told which.
+- Any port from 1 to 65535 can be forwarded, except Traycer's own ports. To forward a port below 1024, both hosts need a current version of Traycer.
 - Each consumer of a server gets its own forward.
 
 ## When A Forward Ends
