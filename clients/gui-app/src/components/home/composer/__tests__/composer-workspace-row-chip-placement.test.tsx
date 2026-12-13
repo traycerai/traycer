@@ -16,9 +16,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
  * names, so a strip mounted beside the picker - the state the move corrects -
  * fails it.
  *
- * The row's `overflow-hidden` is why the move matters beyond looks: it clipped
- * anything a child overhung with, which is what sliced the per-region mark off
- * the chips before L-94 deleted that mark outright.
+ * The row clips across only (`overflow-x-clip`), not up and down, so a
+ * control's touch hit area can reach above and below the row; across, it still
+ * clips anything a child overhangs with, which is what sliced the per-region
+ * mark off the chips before that mark was deleted outright.
  */
 function renderRow() {
   return render(
@@ -83,5 +84,9 @@ describe("composer workspace row chip placement", () => {
     const cell = picker.parentElement?.parentElement;
     expect(cell).not.toBe(usage.parentElement);
     expect(usage.parentElement).toBe(cell?.parentElement);
+    // The row clips across only, so a touch hit area can reach above and below.
+    const rowClasses = usage.parentElement?.classList;
+    expect(rowClasses?.contains("overflow-x-clip")).toBe(true);
+    expect(rowClasses?.contains("overflow-hidden")).toBe(false);
   });
 });
