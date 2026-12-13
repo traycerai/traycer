@@ -340,6 +340,19 @@ describe("the sample sidebar's body", () => {
     expect(screen.queryByLabelText("Workers")).toBeNull();
   });
 
+  it("reads each sample worker's idle time on the compact ladder", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const times = [
+      ...sidebarBody().querySelectorAll('[data-testid="chat-row-idle-time"]'),
+    ].map((time) => time.textContent);
+    expect(times).toEqual(
+      SAMPLE_SIDEBAR_AGENTS.map((agent) =>
+        agent.idleMinutes === 0 ? "now" : `${String(agent.idleMinutes)}m`,
+      ),
+    );
+  });
+
   it("shows a resource usage chip on each agent row when agent rows readings are on", () => {
     useLayoutEditorStore.getState().select("railBots");
     useLayoutStore

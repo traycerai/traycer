@@ -132,7 +132,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     waitForCanvasHandle,
   } = canvas;
 
-  it("keeps the live pool stream when a real sidebar click sees negotiated chat.subscribe 1.8", async () => {
+  it("keeps the live pool stream when a real cloud chat press sees negotiated chat.subscribe 1.8", async () => {
     installRealPoolChatTransport();
     createCanvasAuthority("dead");
     useEpicCanvasStore
@@ -141,9 +141,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     renderCanvasWithCloudChatRow(true);
     await advanceLegendListTime(0);
 
-    fireEvent.click(
-      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
-    );
+    fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
 
     await waitFor(() => {
       expect(canvasChatNode(OWNER_NODE.id)).toMatchObject({
@@ -155,7 +153,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     });
     const clickedNode = canvasChatNode(OWNER_NODE.id);
     if (clickedNode === null) {
-      throw new Error("expected the sidebar click to persist a live tile");
+      throw new Error("expected the cloud chat press to persist a live tile");
     }
     const livePool = await waitForCanvasHandle(clickedNode, "pool");
     expect(livePool.servingHostId).toBe(POOL_ID);
@@ -213,9 +211,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       .openEpicTabWithId(TAB_ID, TASK_ID, "Pool task");
     renderCanvasWithCloudChatRow(true);
     await advanceLegendListTime(0);
-    fireEvent.click(
-      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
-    );
+    fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
 
     const node = await waitFor(() => {
       const clickedNode = canvasChatNode(OWNER_NODE.id);

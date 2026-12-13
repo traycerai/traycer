@@ -24,7 +24,7 @@ import {
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { ArtifactRowView } from "@/components/epic-canvas/sidebar/artifact-row-view";
 import { ChatRowView } from "@/components/epic-canvas/sidebar/chat-row-view";
-import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
   LeftPanelBody,
   type LeftPanelDefinition,

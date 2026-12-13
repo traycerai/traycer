@@ -114,7 +114,7 @@ import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { chatActivityIndicator } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
 
-export interface SidebarChatSharingValue {
+interface SidebarChatSharingValue {
   readonly visibilitySupport: CloudChatVisibilitySupport;
   readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummary>;
   readonly hasCollaborators: boolean;
@@ -293,14 +293,14 @@ interface ChatRowArchiveEntry {
  * Distinct from {@link ChatRowArchiveDecision}, which is what the row renders
  * from once those inputs plus the resolved status kind have been folded.
  */
-export interface ChatRowArchiveInputs {
+interface ChatRowArchiveInputs {
   readonly supported: boolean;
   readonly isArchived: boolean;
   readonly pending: boolean;
   readonly onToggle: () => void;
 }
 
-export interface ChatRowArchiveDecision {
+interface ChatRowArchiveDecision {
   readonly entry: ChatRowArchiveEntry | null;
   readonly showButton: boolean;
 }
@@ -441,13 +441,13 @@ export function chatRowArchiveState(args: {
 }
 
 /** A chat row's write gates, one per control, each on the host it is sent to. */
-export interface ChatRowWriteRoutes {
+interface ChatRowWriteRoutes {
   readonly rename: ChatWriteRoute;
   readonly archive: ChatWriteRoute;
   readonly delete: ChatWriteRoute;
 }
 
-export interface ChatRowManageEntriesProps {
+interface ChatRowManageEntriesProps {
   readonly nodeId: string;
   readonly canMutate: boolean;
   /**
