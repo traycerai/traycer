@@ -2068,14 +2068,17 @@ export function HostOverviewPanel(props: {
       scope={scope}
     />
   );
-  const secretsTab =
-    host.sandbox === null && inventoryBinding === null ? null : (
+  let secretsTab: ReactNode = null;
+  if (host.sandbox !== null) {
+    secretsTab = (
       <HostOverviewSecretsTab
-        binding={inventoryBinding}
         hostState={host.health.state}
         sandbox={host.sandbox}
       />
     );
+  } else if (inventoryBinding !== null) {
+    secretsTab = <HostOverviewSecretsTab binding={inventoryBinding} />;
+  }
   const costsTab =
     host.sandbox === null ? null : (
       <HostOverviewCostsTab sandbox={host.sandbox} />

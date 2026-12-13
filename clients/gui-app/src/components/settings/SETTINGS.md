@@ -6782,8 +6782,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   and, on a team sandbox, created by, plus the team pod's
   room line). On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
-  On first visit to Secrets, the signed-in viewer's host list confirms the
-  selected host belongs to the environment reported by its status and binding.
+  Only a registry-confirmed computer starts the additional inventory reads.
+  A sandbox keeps its own panel even while its summary is pending. An unknown
+  kind starts no inventory reads. On first visit to Secrets, the signed-in
+  viewer's environment host list must also identify the selected host as a
+  computer in the environment reported by its status and binding.
   Changing the selected configuration, viewer, owner or generation hides
   the old inventory. The selected team must match the bound environment.
   This computer's independent ownership read must also agree, including

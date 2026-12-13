@@ -17,21 +17,22 @@ import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 
-export function HostOverviewSecretsTab(props: {
-  readonly hostState: HostHealthState;
-  readonly sandbox: HostScopeSandbox | null;
-  /** The grant panel also works while the host's binding is unavailable. */
-  readonly binding?: EnvironmentHostBinding | null;
-}): ReactNode {
+export function HostOverviewSecretsTab(
+  props:
+    | {
+        readonly hostState: HostHealthState;
+        readonly sandbox: HostScopeSandbox;
+      }
+    | { readonly binding: EnvironmentHostBinding },
+): ReactNode {
   return (
     <HostOverviewTabSections>
-      {props.sandbox === null ? null : (
+      {"sandbox" in props ? (
         <SandboxSecretsPanel
           hostState={props.hostState}
           sandbox={props.sandbox}
         />
-      )}
-      {props.binding ? (
+      ) : (
         <EnvironmentInventory
           key={JSON.stringify([
             props.binding.hostId,
@@ -43,7 +44,7 @@ export function HostOverviewSecretsTab(props: {
           ])}
           binding={props.binding}
         />
-      ) : null}
+      )}
     </HostOverviewTabSections>
   );
 }
@@ -76,7 +77,8 @@ function EnvironmentInventory({
   );
   const host = membership?.hosts.find((row) => row.hostId === binding.hostId);
   const listed =
-    host !== undefined && !(ownerKind === "user" && host.hasLocalRow === true);
+    host?.kind === "personal" &&
+    !(ownerKind === "user" && host.hasLocalRow === true);
   const secrets = useSecretsRead({
     method: "environment.secrets.list",
     params: { environmentId },

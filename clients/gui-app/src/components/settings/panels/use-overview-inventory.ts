@@ -11,6 +11,7 @@ import {
   generationsAgree,
   type HostOwnership,
 } from "@traycer-clients/shared/host-client/host-ownership";
+import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 import {
   configurationOf,
@@ -109,6 +110,18 @@ interface InventoryAuthority {
   readonly local: HostOwnership | null;
 }
 
+/** A missing sandbox summary says nothing about the kind of host. */
+function isInventoryComputer(host: HostScopeOption | null): boolean {
+  return (
+    host !== null &&
+    (host.kind === "personal" || host.kind === "machine") &&
+    host.item?.hostId === host.hostId &&
+    host.item.kind === host.kind &&
+    host.sandbox === null &&
+    (host.entry === null || !isSandboxHostDirectoryEntry(host.entry))
+  );
+}
+
 /** The local owner can advance before either registry or guest status. */
 function useInventoryAuthority(
   scope: HostScope,
@@ -124,7 +137,8 @@ function useInventoryAuthority(
     !ownership.isEnabled ||
     !ownership.isSuccess ||
     ownership.isFetching ||
-    ownership.data.hostId !== scope.hostId
+    ownership.data.hostId !== scope.hostId ||
+    ownership.data.kind !== scope.host.kind
   )
     return null;
   return { viewer, pick, local: ownership.data };
@@ -144,7 +158,6 @@ function inventorySubject(
     host.kind,
     host.item?.owner,
     host.entry?.owner,
-    host.sandbox?.summary?.environmentId,
   ]);
 }
 
@@ -215,7 +228,7 @@ function matchesPlacement(
 
 function registryAgrees(
   host: HostScopeOption,
-  { ownerKind, ownerId, environmentId }: EnvironmentHostBinding["environment"],
+  { ownerKind, ownerId }: EnvironmentHostBinding["environment"],
 ): boolean {
   const team = ownerKind === "organization";
   if (host.kind === "machine" && !team) return false;
@@ -226,11 +239,7 @@ function registryAgrees(
     )
       return false;
   }
-  const summary = host.sandbox?.summary;
-  return (
-    !summary ||
-    (summary.hostId === host.hostId && summary.environmentId === environmentId)
-  );
+  return true;
 }
 
 /** Personal and unbound both answer explicit=false. The viewer's host list
@@ -240,7 +249,10 @@ export function useOverviewInventoryBinding(
   usable: boolean,
 ): EnvironmentHostBinding | null {
   const { hostId, client, host } = scope;
-  const authority = useInventoryAuthority(scope, usable);
+  const authority = useInventoryAuthority(
+    scope,
+    usable && isInventoryComputer(host),
+  );
   const requester = useRequesterHostId(client);
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
   const bindingSupported = useHostMethodSupport(

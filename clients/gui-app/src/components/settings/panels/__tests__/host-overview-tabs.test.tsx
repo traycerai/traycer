@@ -64,6 +64,7 @@ interface EnvironmentAnswer {
 const cloudReads = vi.hoisted(() => ({
   viewerId: "owner-a",
   requests: [] as string[],
+  listRequests: [] as string[],
   authorized: true,
   environments: {} as Record<string, EnvironmentAnswer>,
   ownership: null as HostOwnership | null,
@@ -142,6 +143,7 @@ vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
           [],
         ).queryKey,
         queryFn: async () => {
+          cloudReads.listRequests.push(call.environmentId);
           const { park } = cloudReads;
           if (park?.environmentId === call.environmentId) {
             park.entered.resolve();
@@ -434,6 +436,7 @@ afterEach(() => {
   hostBindingMock.current = null;
   window.innerWidth = initialInnerWidth;
   cloudReads.requests = [];
+  cloudReads.listRequests = [];
   cloudReads.authorized = true;
   cloudReads.environments = {};
   cloudReads.park = null;
@@ -1227,8 +1230,20 @@ function mountBound(hostId: string, binding: Binding) {
     "environment.host.read": { major: 1, minor: 1 },
   });
   hostBindingMock.current = bindingWith(fixture.client);
-  scopeOverrides.current = scopeFrom(hostId, fixture);
-  cloudReads.ownership = { ...ownershipOf(binding), hostId };
+  const registered = { ...ownershipOf(binding), hostId };
+  cloudReads.ownership = registered;
+  scopeOverrides.current = {
+    ...scopeFrom(hostId, fixture),
+    host: hostScopeOptionFixture({
+      hostId,
+      kind: registered.kind,
+      item: {
+        ...sandboxHostListItemFixture(hostId, null, false),
+        kind: registered.kind,
+        owner: registered.owner,
+      },
+    }),
+  };
   useSettingsEnvironmentPickStore.setState({
     pick:
       binding.owner === "user"
@@ -1355,19 +1370,27 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     }
     expect(new Set(cloudReads.requests)).toEqual(new Set(["env-personal"]));
 
-    cloudReads.environments["env-personal"] = { ...personal, hosts: [] };
-    await refetchCloud(view.queryClient, "env-personal");
     const body = screen.getByTestId("host-overview-tab-body");
-    await within(body).findByText(
-      "Environment details are unavailable for this host.",
-    );
-    for (const gone of ["LIVE_KEY", "LIVE_VAR", "LOG_LEVEL"]) {
-      expect(body.textContent).not.toContain(gone);
-    }
+    const sandbox: EnvironmentHostRecordV12 = {
+      ...hostRow("host-a", "LOG_LEVEL"),
+      kind: "sandbox",
+    };
+    for (const hosts of [[sandbox], []]) {
+      const before = cloudReads.requests.length;
+      cloudReads.environments["env-personal"] = { ...personal, hosts };
+      await refetchCloud(view.queryClient, "env-personal");
+      await within(body).findByText(
+        "Environment details are unavailable for this host.",
+      );
+      for (const gone of ["LIVE_KEY", "LIVE_VAR", "LOG_LEVEL"]) {
+        expect(body.textContent).not.toContain(gone);
+      }
+      expect(cloudReads.requests.slice(before)).toEqual([]);
 
-    cloudReads.environments["env-personal"] = personal;
-    await refetchCloud(view.queryClient, "env-personal");
-    await within(body).findByText("LIVE_KEY");
+      cloudReads.environments["env-personal"] = personal;
+      await refetchCloud(view.queryClient, "env-personal");
+      await within(body).findByText("LIVE_KEY");
+    }
     cloudReads.authorized = false;
     view.rerender();
     expect(body.textContent).not.toContain("LIVE_KEY");
@@ -1606,6 +1629,88 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await act(() => view.queryClient.cancelQueries({ queryKey: key }));
       expect(body.textContent).not.toContain("TEAM_KEY");
     });
+  });
+
+  it("starts no inventory reads while the kind resolves or a sandbox wakes with an old report", async () => {
+    const hostId = "host-a";
+    const environmentId = PERSONAL.environmentId;
+    mountBound(hostId, PERSONAL);
+    scopeOverrides.current = {
+      ...scopeOverrides.current,
+      host: hostScopeOptionFixture({
+        hostId,
+        isLocalMachine: false,
+        registered: false,
+        kind: null,
+      }),
+    };
+    const view = renderPanelPersistent();
+    const key = membershipKey(environmentId);
+    view.queryClient.setQueryDefaults(key, { gcTime: Infinity });
+    const report = (variable: string, at: number): void => {
+      const row: EnvironmentHostRecordV12 = {
+        ...hostRow(hostId, variable),
+        kind: "sandbox",
+        lastReportedAt: at,
+      };
+      cloudReads.environments[environmentId] = {
+        ...named("LIVE_KEY", variable),
+        hosts: [row],
+      };
+      view.queryClient.setQueryData(key, { hosts: [row] });
+    };
+    report("OLD_VAR", 1);
+    await waitForBinding(view.queryClient);
+    view.rerender();
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+
+    const showSandbox = (
+      state: "suspended" | "awake",
+      resolved: boolean,
+    ): void => {
+      scopeOverrides.current = {
+        ...scopeOverrides.current,
+        host: hostScopeOptionFixture({
+          hostId,
+          isLocalMachine: false,
+          kind: "sandbox",
+          item: {
+            ...sandboxHostListItemFixture(hostId, state, false),
+            owner: { kind: "user", id: PERSONAL.ownerId },
+          },
+          sandbox: {
+            state,
+            frozen: false,
+            teamOwned: false,
+            ownerKind: "user",
+            summary: resolved
+              ? sandboxSummaryFixture({
+                  hostId,
+                  environmentId,
+                  state,
+                  phase: "ready",
+                  lastTransitionAt: state === "awake" ? 2 : 1,
+                })
+              : null,
+          },
+        }),
+      };
+      view.rerender();
+    };
+    showSandbox("suspended", false);
+    await selectHostOverviewTab("secrets");
+    const pane = screen.getByTestId("host-overview-tab-panel-secrets");
+    expect(pane.textContent).not.toContain("OLD_VAR");
+    showSandbox("suspended", true);
+    showSandbox("awake", true);
+    expect(within(pane).getByTestId("sandbox-card-secrets")).toBeTruthy();
+    expect(pane.textContent).not.toContain("OLD_VAR");
+    report("NEW_VAR", 3);
+    view.rerender();
+    expect(pane.textContent).not.toContain("NEW_VAR");
+    expect(pane.textContent).not.toContain("LIVE_KEY");
+    expect(cloudReads.listRequests).toEqual([]);
+    expect(cloudReads.requests).toEqual([]);
   });
 
   it.each([

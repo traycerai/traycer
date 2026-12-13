@@ -49,7 +49,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     search: { contributesTo: "page" },
     label: "Secrets",
     description:
-      "Environment secrets and variables, plus grants and network events on sandboxes.",
+      "Secret and variable names on computers. Grants, readiness, and network events on sandboxes.",
     breadcrumb: "Overview",
     availableWhen: alwaysAvailable,
     keywords: ["sandbox", "secrets", "variables", "grants", "network"],
