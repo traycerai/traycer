@@ -100,6 +100,9 @@ interface Reading {
   /** The name's right edge and the marks' left edge, or `null` with no marks. */
   readonly nameRight: number;
   readonly marksLeft: number | null;
+  /** The right edge of the last drawn part, and of the marks' box. */
+  readonly partsRight: number | null;
+  readonly markRight: number | null;
   readonly hasTime: boolean;
   readonly foldedWordsKept: boolean;
   readonly chips: number;
@@ -132,6 +135,8 @@ function read(row: Locator): Promise<Reading> {
       return {
         ...base,
         parts: [],
+        partsRight: null,
+        markRight: null,
         pips: [],
         more: null,
         fit: null,
@@ -151,10 +156,12 @@ function read(row: Locator): Promise<Reading> {
     ];
     const found: Array<{ readonly name: string; readonly left: number }> = [];
     const clipped: string[] = [];
+    let partsRight = Number.NEGATIVE_INFINITY;
     for (const [label, selector] of tags) {
       for (const part of drawn(marks, selector)) {
         const box = part.getBoundingClientRect();
         found.push({ name: label, left: box.left });
+        partsRight = Math.max(partsRight, box.right);
         if (
           box.left < markBox.left - 0.5 ||
           box.right > markBox.right + 0.5 ||
@@ -188,6 +195,8 @@ function read(row: Locator): Promise<Reading> {
     return {
       ...base,
       parts: found.map((part) => part.name),
+      partsRight: found.length === 0 ? null : partsRight,
+      markRight: markBox.right,
       pips: drawn(marks, "[data-pip]").map(
         (pip) => pip.getAttribute("data-pip") ?? "",
       ),
@@ -331,39 +340,6 @@ for (const form of FORMS) {
   });
 }
 
-/** What the selected all-three row needs in full, and the room it has, in CSS pixels. */
-function roomOf(row: Locator): Promise<{
-  readonly rowWidth: number;
-  readonly needed: number;
-  readonly fit: string | null;
-}> {
-  return row.evaluate((rowElement) => {
-    const width = (selector: string): number =>
-      rowElement.querySelector<HTMLElement>(selector)?.offsetWidth ?? 0;
-    const marks = rowElement.querySelector('[data-testid="task-row-marks"]');
-    const measure = marks?.querySelector("[aria-hidden]");
-    const labelsInFull =
-      measure?.firstElementChild instanceof HTMLElement
-        ? measure.firstElementChild.offsetWidth
-        : 0;
-    const name = rowElement.querySelector<HTMLElement>(
-      '[data-testid="task-list-row-name"] .header-tab-title-text',
-    );
-    // The gap between the meter and the labels is 6px.
-    const needed =
-      (name?.scrollWidth ?? 0) +
-      width('[data-testid="side-tab-meter"]') +
-      6 +
-      labelsInFull +
-      width('[data-testid="task-row-panel-toggle"]');
-    return {
-      rowWidth: rowElement.getBoundingClientRect().width,
-      needed,
-      fit: marks?.getAttribute("data-marks-fit") ?? null,
-    };
-  });
-}
-
 test.describe("a list that is widened or narrowed after its labels folded", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
@@ -396,25 +372,43 @@ test.describe("a list that is widened or narrowed after its labels folded", () =
   });
 });
 
-test.describe("the selected row in the phone's drawer", () => {
-  test.use({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
-
-  test("is drawn in full wherever its name, its full marks and its toggle fit", async ({
-    page,
-  }, testInfo) => {
-    await openList(page, PHONE, "");
-    const room = await roomOf(rowOf(page, "everything"));
-    const slack = room.rowWidth - room.needed;
-    testInfo.annotations.push({
-      type: "room",
-      description: `row ${String(room.rowWidth)}px, needed ${String(room.needed)}px, slack ${String(slack)}px, fit ${String(room.fit)}`,
+for (const form of [PHONE, DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
+  test.describe(`folded labels at ${form.name}`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      deviceScaleFactor: 1,
     });
-    // Beyond the row's own insets and gaps (about 16px), the marks have room.
-    if (slack >= 16) {
-      expect(room.fit, JSON.stringify(room)).toBe("full");
-    }
+
+    test("fold only once the name is at its floor, and sit at the marks' trailing edge", async ({
+      page,
+    }) => {
+      await openList(page, form, "");
+      let folded = 0;
+      for (const id of ROWS.filter(hasLabel)) {
+        const reading = await read(rowOf(page, id));
+        if (reading.fit !== "glyphs") continue;
+        folded += 1;
+        const floor = Math.min(96, reading.nameNatural);
+        expect
+          .soft(
+            reading.nameWidth,
+            `${id}: folded beside a name ${String(reading.nameWidth)} wide, its floor ${String(floor)}`,
+          )
+          .toBeLessThanOrEqual(floor + 1);
+        expect
+          .soft(
+            reading.markRight === null || reading.partsRight === null
+              ? 0
+              : reading.markRight - reading.partsRight,
+            `${id}: the gap inside the marks' box, after its last mark`,
+          )
+          .toBeLessThanOrEqual(1);
+      }
+      // Each form of the list folds its selected all-three row.
+      expect(folded, "rows folded").toBeGreaterThan(0);
+    });
   });
-});
+}
 
 test.describe("in the phone's drawer", () => {
   test.use({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
