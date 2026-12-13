@@ -7953,9 +7953,9 @@ describe("what a range answer owes the active turn", () => {
       ],
     });
 
-    expect(activeTurnOrdinalsOf(response, "t-9")).toEqual([10]);
-    expect(activeTurnOrdinalsOf(response, "t-8")).toEqual([9]);
-    expect(activeTurnOrdinalsOf(response, null)).toEqual([]);
+    expect(activeTurnOrdinalsOf(response, "t-9", false)).toEqual([10]);
+    expect(activeTurnOrdinalsOf(response, "t-8", false)).toEqual([9]);
+    expect(activeTurnOrdinalsOf(response, null, false)).toEqual([]);
 
     // A STEER row of the same turn is NOT one of its assistant rows, so the
     // row-id scan finds nothing here even though the answer carries the turn's
@@ -7969,7 +7969,7 @@ describe("what a range answer owes the active turn", () => {
       rowIds: ["steer:q-9"],
       messages: [assistantMessage("m-10", "t-9", 10)],
     });
-    expect(activeTurnOrdinalsOf(steerOnly, "t-9")).toEqual([]);
+    expect(activeTurnOrdinalsOf(steerOnly, "t-9", false)).toEqual([]);
   });
 
   it("reports whether the fold installed the answer's own copies", () => {

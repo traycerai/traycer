@@ -2230,128 +2230,182 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
-  it.each(["running", "idle", "written", "settled", "echo"])(
-    "limits a deferred snapshot retry to current slices (%s)",
-    (phase) => {
+  function startDeferredTailRead(
+    harness: WindowedHarness,
+    running: boolean,
+    tail: string,
+  ): { reply: RangeFrame; blocks: AssistantBlocks; rowIds: string[] } {
+    const blocks: AssistantBlocks[number][] = [
+      textBlock("prefix", "x".repeat(1100000)),
+    ];
+    for (let n = 0; n < 10; n++) {
+      const id = String(n);
+      blocks.push(
+        {
+          type: "steer",
+          blockId: "s" + id,
+          status: "completed",
+          timestamp: 10,
+          queueItemId: "q" + id,
+          messageId: "u" + id,
+          content: { type: "doc" },
+          mode: "safe_point",
+          sender: null,
+        },
+        textBlock("next" + id, "reply"),
+      );
+    }
+    if (tail === "steer") {
+      blocks.splice(2);
+      blocks[0] = textBlock("prefix", "x".repeat(1024 * 1024 - 4096));
+    }
+    const messages = [assistantWithBlocks("assistant-10", 10, "t-9", blocks)];
+    const rows = projectTranscriptRows({
+      messages,
+      events: [],
+      activeTurnId: running ? "t-9" : null,
+      chatId: CHAT_ID,
+    });
+    expect(rows).toHaveLength(tail === "steer" ? 2 : 21);
+    const rowIds = rows.map((row) => row.rowId);
+    const start = windowedSnapshot({
+      epoch: 1,
+      rowCount: rows.length,
+      tailFromOrdinal: rows.length,
+      tailMessages: [],
+      accumulatedFileChangeCount: 0,
+    });
+    harness.callbacks().onWindowedSnapshot({
+      ...start,
+      snapshot: {
+        ...start.snapshot,
+        runStatus: running ? "running" : "idle",
+        activeTurn: running ? runningTurn("t-9") : null,
+      },
+    });
+    const skeleton = splitTurnSkeleton();
+    harness.callbacks().onSkeletonChunk({
+      ...skeleton,
+      chunk: {
+        ...skeleton.chunk,
+        entries: rows.map((row) => ({
+          rowId: row.rowId,
+          createdAt: 10,
+          role:
+            row.source.kind === "steer"
+              ? ("user" as const)
+              : ("assistant" as const),
+          byteLength: 128,
+          bodyDigest: row.rowId,
+        })),
+      },
+    });
+    vi.advanceTimersByTime(31000);
+    expect(harness.rangeRequests).toHaveLength(2);
+    const retry = harness.rangeRequests[1];
+    expect(retry.fromOrdinal).toBe(tail === "steer" ? 0 : 1);
+    expect(harness.handle.store.getState().activeTurn).toBeNull();
+    if (tail !== "whole") {
+      const last = rowIds.length - 1;
+      const first = rangeFrame({
+        requestId: retry.requestId,
+        epoch: 1,
+        fromOrdinal: retry.fromOrdinal,
+        rowIds: rowIds.slice(retry.fromOrdinal, last),
+        messages,
+      });
+      harness.callbacks().onRange({
+        ...first,
+        range: { ...first.range, truncatedAtOrdinal: last },
+      });
+      expect(harness.rangeRequests[2].fromOrdinal).toBe(last);
+      expect(harness.handle.store.getState().messages).toContainEqual(
+        messages[0],
+      );
+    }
+    const pending = harness.rangeRequests.at(-1);
+    if (!pending) throw new Error("Missing deferred tail read");
+    const reply = rangeFrame({
+      requestId: pending.requestId,
+      epoch: 1,
+      fromOrdinal: pending.fromOrdinal,
+      rowIds: rowIds.slice(pending.fromOrdinal),
+      messages,
+    });
+    return { reply, blocks, rowIds };
+  }
+
+  function updateDeferredTurn(
+    harness: WindowedHarness,
+    phase: string,
+    rowIds: string[],
+  ): void {
+    if (phase === "written" || phase === "settled") {
+      harness.callbacks().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: {
+          type: "text.delta",
+          blockId: "next9",
+          timestamp: 11,
+          delta: " latest",
+        },
+      });
+    }
+    if (phase === "echo") {
+      const ordinal = rowIds.length === 2 ? 0 : 20;
+      harness.callbacks().onIndexChanged(
+        indexChangedFrame({
+          epoch: 1,
+          rowCount: rowIds.length,
+          indexRevision: 1,
+          changes: [
+            {
+              type: "updated",
+              entries: [
+                {
+                  ordinal,
+                  entry: {
+                    rowId: rowIds[ordinal],
+                    createdAt: 10,
+                    role: "assistant",
+                    byteLength: 128,
+                    bodyDigest: "latest",
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    }
+    if (phase === "settled") completeActiveTurn(harness.callbacks());
+  }
+
+  it.each([
+    { phase: "running", tail: "whole" },
+    { phase: "idle", tail: "whole" },
+    { phase: "written", tail: "whole" },
+    { phase: "settled", tail: "whole" },
+    { phase: "echo", tail: "whole" },
+    { phase: "echo", tail: "split" },
+    { phase: "echo", tail: "steer" },
+    { phase: "written", tail: "split" },
+  ])(
+    "limits a deferred snapshot retry to current slices ($phase, tail $tail)",
+    ({ phase, tail }) => {
       const running = phase !== "idle";
       vi.useFakeTimers();
       const harness = createWindowedHarness();
       try {
-        const blocks: AssistantBlocks[number][] = [
-          textBlock("prefix", "x".repeat(1100000)),
-        ];
-        for (let n = 0; n < 10; n++) {
-          const id = String(n);
-          blocks.push(
-            {
-              type: "steer",
-              blockId: "s" + id,
-              status: "completed",
-              timestamp: 10,
-              queueItemId: "q" + id,
-              messageId: "u" + id,
-              content: { type: "doc" },
-              mode: "safe_point",
-              sender: null,
-            },
-            textBlock("next" + id, "reply"),
-          );
-        }
-        const messages = [
-          assistantWithBlocks("assistant-10", 10, "t-9", blocks),
-        ];
-        const rows = projectTranscriptRows({
-          messages,
-          events: [],
-          activeTurnId: running ? "t-9" : null,
-          chatId: CHAT_ID,
-        });
-        expect(rows).toHaveLength(21);
-        const start = windowedSnapshot({
-          epoch: 1,
-          rowCount: 21,
-          tailFromOrdinal: 21,
-          tailMessages: [],
-          accumulatedFileChangeCount: 0,
-        });
-        harness.callbacks().onWindowedSnapshot({
-          ...start,
-          snapshot: {
-            ...start.snapshot,
-            runStatus: running ? "running" : "idle",
-            activeTurn: running ? runningTurn("t-9") : null,
-          },
-        });
-        const skeleton = splitTurnSkeleton();
-        harness.callbacks().onSkeletonChunk({
-          ...skeleton,
-          chunk: {
-            ...skeleton.chunk,
-            entries: rows.map((row) => ({
-              rowId: row.rowId,
-              createdAt: 10,
-              role:
-                row.source.kind === "steer"
-                  ? ("user" as const)
-                  : ("assistant" as const),
-              byteLength: 128,
-              bodyDigest: row.rowId,
-            })),
-          },
-        });
-        vi.advanceTimersByTime(31000);
-        expect(harness.rangeRequests).toHaveLength(2);
-        const retry = harness.rangeRequests[1];
-        expect(retry.fromOrdinal).toBe(1);
-        expect(harness.handle.store.getState().activeTurn).toBeNull();
-        const reply = rangeFrame({
-          requestId: retry.requestId,
-          epoch: 1,
-          fromOrdinal: 1,
-          rowIds: rows.slice(1).map((row) => row.rowId),
-          messages,
-        });
-        if (phase === "written" || phase === "settled") {
-          harness.callbacks().onBlockDelta({
-            kind: "blockDelta",
-            hasBinaryPayload: false,
-            epicId: EPIC_ID,
-            chatId: CHAT_ID,
-            event: {
-              type: "text.delta",
-              blockId: "next9",
-              timestamp: 11,
-              delta: " latest",
-            },
-          });
-        }
-        if (phase === "echo") {
-          harness.callbacks().onIndexChanged(
-            indexChangedFrame({
-              epoch: 1,
-              rowCount: 21,
-              indexRevision: 1,
-              changes: [
-                {
-                  type: "updated",
-                  entries: [
-                    {
-                      ordinal: 20,
-                      entry: {
-                        rowId: rows[20].rowId,
-                        createdAt: 10,
-                        role: "assistant",
-                        byteLength: 128,
-                        bodyDigest: "latest",
-                      },
-                    },
-                  ],
-                },
-              ],
-            }),
-          );
-        }
-        if (phase === "settled") completeActiveTurn(harness.callbacks());
+        const { reply, blocks, rowIds } = startDeferredTailRead(
+          harness,
+          running,
+          tail,
+        );
+        updateDeferredTurn(harness, phase, rowIds);
         harness
           .callbacks()
           .onRange({ ...reply, range: { ...reply.range, reachedEnd: true } });
@@ -2362,30 +2416,60 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           expect(harness.rangeRequests[2].fromOrdinal).toBe(1);
           return;
         }
-        if (phase === "echo") {
-          expect(state.transcriptWindow.staleSpans[0].fromOrdinal).toBe(1);
-          expect(harness.rangeRequests).toHaveLength(3);
-          const updated = assistantWithBlocks("assistant-10", 10, "t-9", [
-            ...blocks.slice(0, -1),
-            textBlock("next9", "latest"),
-          ]);
+        if (phase === "echo" || phase === "written") {
+          expect(state.transcriptWindow.staleSpans.length).toBeGreaterThan(0);
+          const count = tail === "whole" ? 3 : 4;
+          expect(harness.rangeRequests).toHaveLength(count);
+          const repair = harness.rangeRequests[count - 1];
+          if (tail === "whole") raiseActiveTurn(harness.callbacks(), "t-9");
+          const updated = assistantWithBlocks(
+            "assistant-10",
+            10,
+            "t-9",
+            tail === "steer"
+              ? [textBlock("prefix", "latest"), blocks[1]]
+              : [...blocks.slice(0, -1), textBlock("next9", "reply latest")],
+          );
           harness.callbacks().onRange({
             ...reply,
             range: {
               ...reply.range,
-              requestId: harness.lastRangeRequestId(),
+              requestId: repair.requestId,
+              fromOrdinal: repair.fromOrdinal,
+              rowIds: rowIds.slice(repair.fromOrdinal),
               messages: [updated],
               reachedEnd: true,
             },
           });
           const repaired = harness.handle.store.getState();
-          repaired.reportVisibleTranscriptRange({
-            fromOrdinal: 20,
-            toOrdinal: 21,
-          });
           expect(repaired.activeTurn?.turnId).toBe("t-9");
           expect(repaired.messages).toContainEqual(updated);
-          expect(harness.rangeRequests).toHaveLength(3);
+          expect(harness.rangeRequests).toHaveLength(count);
+          if (tail === "steer") {
+            // The repair supplied the turn's text via the steer. The earlier
+            // assistant row still needs its own range when it comes into view.
+            repaired.reportVisibleTranscriptRange({
+              fromOrdinal: 0,
+              toOrdinal: 2,
+            });
+            expect(harness.rangeRequests[count]).toMatchObject({
+              fromOrdinal: 0,
+              toOrdinal: 0,
+            });
+            harness.callbacks().onRange(
+              rangeFrame({
+                requestId: harness.rangeRequests[count].requestId,
+                epoch: 1,
+                fromOrdinal: 0,
+                rowIds: [rowIds[0]],
+                messages: [updated],
+              }),
+            );
+            expect(harness.handle.store.getState().messages).toContainEqual(
+              updated,
+            );
+            expect(harness.rangeRequests).toHaveLength(count + 1);
+          }
           return;
         }
         expect(state.activeTurn?.turnId ?? null).toBe(running ? "t-9" : null);
@@ -2395,6 +2479,137 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       } finally {
         harness.handle.dispose();
         vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["delta", "echo", "reconnect", "next turn"])(
+    "repairs a deferred prefix even when the last row belongs to someone else (%s)",
+    (phase) => {
+      const harness = createWindowedHarness();
+      try {
+        const start = windowedSnapshot({
+          epoch: 1,
+          rowCount: 2,
+          tailFromOrdinal: 2,
+          tailMessages: [],
+          accumulatedFileChangeCount: 0,
+        });
+        const running: WindowedSnapshotFrame = {
+          ...start,
+          snapshot: {
+            ...start.snapshot,
+            runStatus: "running",
+            activeTurn: runningTurn("t-9"),
+          },
+        };
+        harness.callbacks().onWindowedSnapshot(running);
+        const skeleton = splitTurnSkeleton();
+        const rowIds = [assistantRowId("t-9"), "later"];
+        const sendIndex = (digest: string): void =>
+          harness.callbacks().onSkeletonChunk({
+            ...skeleton,
+            chunk: {
+              ...skeleton.chunk,
+              entries: [
+                {
+                  rowId: rowIds[0],
+                  createdAt: 10,
+                  role: "assistant",
+                  byteLength: 850 * 1024,
+                  bodyDigest: digest,
+                },
+                {
+                  rowId: rowIds[1],
+                  createdAt: 11,
+                  role: "user",
+                  byteLength: 300 * 1024,
+                  bodyDigest: "later",
+                },
+              ],
+            },
+          });
+        sendIndex("before");
+        const prefix = rangeFrame({
+          requestId: harness.lastRangeRequestId(),
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: [rowIds[0]],
+          messages: [turnBodyAt("before", 1)],
+        });
+        harness.callbacks().onRange({
+          ...prefix,
+          range: { ...prefix.range, truncatedAtOrdinal: 1 },
+        });
+        expect(publishedTurnText(harness)).toBe("before");
+        const last = rangeFrame({
+          requestId: harness.lastRangeRequestId(),
+          epoch: 1,
+          fromOrdinal: 1,
+          rowIds: [rowIds[1]],
+          messages: [userMessage("later", 11)],
+        });
+        streamTextDelta(harness, " latest");
+        if (phase !== "delta") updateDeferredTurn(harness, "echo", rowIds);
+        expect(harness.handle.store.getState().transcriptWindow.spans).toEqual(
+          [],
+        );
+        expect(publishedTurnText(harness)).toBe("before");
+        if (phase === "next turn") {
+          completeActiveTurn(harness.callbacks());
+          raiseActiveTurn(harness.callbacks(), "t-10");
+          streamTextDelta(harness, "new turn");
+        }
+        if (phase === "reconnect") {
+          harness.callbacks().onWindowedSnapshot(running);
+          sendIndex("latest");
+          expect(harness.rangeRequests).toHaveLength(3);
+          expect(harness.rangeRequests[2]).toMatchObject({
+            fromOrdinal: 0,
+            toOrdinal: 1,
+          });
+          const replacement = rangeFrame({
+            requestId: harness.lastRangeRequestId(),
+            epoch: 1,
+            fromOrdinal: 0,
+            rowIds,
+            messages: [
+              turnBodyAt("before latest", 2),
+              userMessage("later", 11),
+            ],
+          });
+          harness.callbacks().onRange({
+            ...replacement,
+            range: { ...replacement.range, reachedEnd: true },
+          });
+          expect(publishedTurnText(harness)).toBe("before latest");
+          expect(harness.rangeRequests).toHaveLength(3);
+          return;
+        }
+        harness
+          .callbacks()
+          .onRange({ ...last, range: { ...last.range, reachedEnd: true } });
+        harness.handle.store
+          .getState()
+          .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 2 });
+        expect(harness.rangeRequests).toHaveLength(3);
+        expect(harness.rangeRequests[2]).toMatchObject({
+          fromOrdinal: 0,
+          toOrdinal: 0,
+        });
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId: harness.lastRangeRequestId(),
+            epoch: 1,
+            fromOrdinal: 0,
+            rowIds: [rowIds[0]],
+            messages: [turnBodyAt("before latest", 2)],
+          }),
+        );
+        expect(publishedTurnText(harness)).toBe("before latest");
+        expect(harness.rangeRequests).toHaveLength(3);
+      } finally {
+        harness.handle.dispose();
       }
     },
   );

@@ -181,6 +181,7 @@ import {
   recordSharingOrdinals,
   partialRewriteMatcher,
   refreshSeatedRows,
+  refreshDeferredTurn,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
@@ -6626,20 +6627,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       return state.activeTurn?.turnId ?? null;
     };
 
-    // A turn can start and finish inside a single read. Record the first
-    // write per turn since the latest request, leaving subsequent deltas O(1).
-    let markedWriter: string | null = null;
-    const recordTurnWrite = (turnId: string | null): void => {
-      if (turnId === null) return;
-      activeTurnWriteMark += 1;
-      if (turnId === markedWriter) return;
-      markedWriter = turnId;
-      for (const mark of hydrationRequestMarks.values()) {
-        mark.writtenTurns ??= new Set();
-        mark.writtenTurns.add(turnId);
-      }
-    };
-
     /** The mark a request was sent under, retired from the map. */
     const takeHydrationRequestMark = (
       requestId: string,
@@ -6710,6 +6697,43 @@ export function createChatSessionStoreWithNotificationDependencies(
       catchUpBudget?.turnId === turnId
         ? catchUpBudget
         : { unsound: false, rounds: 0 };
+
+    // A turn can start and finish inside a single read. Record the first
+    // write per turn since the latest request, leaving subsequent deltas O(1).
+    let markedWriter: string | null = null;
+    const recordTurnWrite = (
+      turnId: string | null,
+      echoWhileUnheld: boolean,
+      window: TranscriptWindow,
+    ): TranscriptWindow => {
+      if (turnId === null) return window;
+      activeTurnWriteMark += 1;
+      // A deferred snapshot buffers deltas until its tail arrives. Even a
+      // held sibling cannot absorb this write yet. Use the same bounded
+      // catch-up as an index echo that arrived with no local copy.
+      if (
+        echoWhileUnheld ||
+        (deferredWindowedSnapshot !== null && turnId !== markedWriter)
+      ) {
+        catchUpBudget = {
+          turnId,
+          unsound: true,
+          rounds: budgetForTurn(turnId).rounds,
+        };
+      }
+      if (turnId === markedWriter) return window;
+      markedWriter = turnId;
+      for (const mark of hydrationRequestMarks.values()) {
+        mark.writtenTurns ??= new Set();
+        mark.writtenTurns.add(turnId);
+      }
+      // The next answer can belong to a different turn, and a reconnect
+      // or a second writer can replace the budget before that answer.
+      // Retire this turn's prefix at the write, keeping its text visible.
+      return deferredWindowedSnapshot === null
+        ? window
+        : refreshDeferredTurn(window, turnId);
+    };
 
     let resnapshotRequestTimer: number | null = null;
 
@@ -7508,16 +7532,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (budget === null || !budget.unsound) return false;
       // Nothing of the turn's OWN rows to retire means no repair can follow, so
       // a forfeit here is just a worse body installed with no gap left to
-      // re-request it. A STEER row is the case that matters: it carries the
-      // whole turn's records, so the answer passes the records test, but it is
-      // not one of the turn's assistant rows - it yields no ordinal,
-      // `refreshSeatedRows` moves nothing, and the demotion never happens.
+      // re-request it. In a published turn, a steer alone carries the whole
+      // body but cannot retire the assistant row that would own the repair.
       if (input.turnOrdinals.length === 0) return false;
-      // While a windowed snapshot waits for its tail the coalescing buffer
-      // cannot be drained, so seating a served body over the held one would
-      // install it against a window that has not absorbed the writes the client
-      // already holds - the double-apply, by another route.
-      if (input.deferred) return false;
+      // During deferral writes are buffered. A repair requested after the
+      // last write already includes it. A turn-state frame can publish the
+      // turn ID in the meantime without making the held copy current.
+      if (input.deferred) return input.markIsCurrent;
       // Either this answer is itself the whole truth, or another repair can
       // still follow it.
       return (
@@ -7574,6 +7595,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       const turnOrdinals = activeTurnOrdinalsOf(
         response,
         activeTurnIdBeforeFlush,
+        deferredWindowedSnapshot !== null,
       );
       const repairsUnsoundBody = mayRepairUnsoundBody({
         budget:
@@ -7596,9 +7618,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       // one is behind it and kept out by the held-copy rules. The mark cannot
       // see the gap either, since it counts a write when the frame arrives.
       //
-      // `applyBufferedDeltas` holds the buffer while a snapshot is deferred,
-      // so the repair arm is gated off that state above: seating a served body
-      // with the buffer still full is the same double-apply by another route.
+      // A deferred snapshot drains the buffer against the previous state
+      // before publishing its own records. Only a current repair may replace
+      // the held copy while the buffer is still waiting.
       applyBufferedDeltas();
       const before = get().transcriptWindow;
       const activeTurnId = get().activeTurn?.turnId ?? null;
@@ -8256,6 +8278,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the accepted transcript's identity and connection still prove the
         // baseline once its tail is hydrated.
         if (frame !== deferredWindowedSnapshot) {
+          markedWriter = null;
           deferredWindowedSnapshot = frame;
           deferredWindowedSnapshotProof =
             proof ?? deferredWindowedSnapshotProof;
@@ -10180,7 +10203,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the epoch, revision and rebuild-suspension checks are intricate
         // enough that a mirror of them here would drift.
         const beforeFold = get().transcriptWindow;
-        const window = applyIndexChange(beforeFold, {
+        let window = applyIndexChange(beforeFold, {
           epoch: frame.epoch,
           rowCount: frame.rowCount,
           indexRevision: frame.indexRevision,
@@ -10199,19 +10222,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // and every write moves the mark whether or not this client had a
           // body to put it in - that is what lets a request's own mark decide
           // whether its answer could have contained it.
-          recordTurnWrite(activeTurnId);
-          if (echoWhileUnheld) {
-            // And this write had nowhere to land, so the copy the client ends
-            // up with is torn around it. What the echo NAMED is deliberately
-            // not recorded - the write staled the turn's records, which every
-            // row of that turn shares, so an obligation keyed on the echoed
-            // ordinal misses the sibling rows carrying the same stale copy.
-            catchUpBudget = {
-              turnId: activeTurnId,
-              unsound: true,
-              rounds: budgetForTurn(activeTurnId).rounds,
-            };
-          }
+          window = recordTurnWrite(activeTurnId, echoWhileUnheld, window);
         }
         publishWindowedTranscript(window, null);
         // Covers the `reindexed` case too: `requestPlannedHydration` sends a
@@ -11335,7 +11346,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the host to re-send a body that had not changed.
         const writingTurn = writingTurnId();
         if (countsAsActiveTurnWrite(frame.event, writingTurn)) {
-          recordTurnWrite(writingTurn);
+          const before = get().transcriptWindow;
+          const window = recordTurnWrite(writingTurn, false, before);
+          if (window !== before) publishWindowedTranscript(window, null);
         }
         bufferedDeltas.push(frame.event);
         lease.requestFlush();

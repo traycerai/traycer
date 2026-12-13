@@ -4625,6 +4625,29 @@ function reconcileUpdatedBodies(
 }
 
 /**
+ * A deferred turn can be held entirely in a prefix. The next response
+ * may carry only an unrelated message, so retire stale prefix spans by
+ * their actual records before merging that response.
+ */
+export function refreshDeferredTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): TranscriptWindow {
+  const belongs = assistantMessageOfTurn(turnId);
+  const held: number[] = [];
+  for (const span of window.spans) {
+    if (
+      span.messageIds.some((id) => {
+        const entry = window.records.messages.get(id);
+        return entry !== undefined && belongs(entry.record);
+      })
+    )
+      held.push(span.fromOrdinal);
+  }
+  return dropSpansForUpdatedOrdinals(window, held);
+}
+
+/**
  * Retire the fresh spans holding `ordinals` into the stale tier so the planner
  * asks for those rows once more - the catch-up behind the streaming-echo
  * exemption.
@@ -4846,6 +4869,11 @@ export function rangeSeatsActiveTurn(
 }
 
 /**
+ * A deferred tail can end with just a steer. Its shared assistant
+ * records cannot absorb live writes yet, so that served row can itself
+ * need repair. Once the snapshot is live, only assistant rows may
+ * displace the drawn copy and take on the repair obligation.
+ *
  * The ordinals this answer served for the ACTIVE turn's own rows.
  *
  * A range can serve a settled row and the streaming row in one answer. Only the
@@ -4867,6 +4895,7 @@ export function rangeSeatsActiveTurn(
 export function activeTurnOrdinalsOf(
   response: OpenChatRangeResponse,
   activeTurnId: string | null,
+  deferred: boolean,
 ): readonly number[] {
   if (activeTurnId === null) return [];
   const ordinals: number[] = [];
@@ -4874,6 +4903,23 @@ export function activeTurnOrdinalsOf(
     if (assistantRowTurnKey(rowId) === activeTurnId) {
       ordinals.push(response.fromOrdinal + offset);
     }
+  });
+  if (!deferred || ordinals.length > 0) return ordinals;
+  const steers = new Set<string>();
+  for (const message of response.messages) {
+    if (
+      message.role !== "assistant" ||
+      assistantTurnKey(message) !== activeTurnId
+    )
+      continue;
+    for (const block of message.blocks) {
+      if (block.type !== "steer") continue;
+      steers.add(queueSteerRowId(block.queueItemId));
+      steers.add(block.messageId);
+    }
+  }
+  response.rowIds.forEach((rowId, offset) => {
+    if (steers.has(rowId)) ordinals.push(response.fromOrdinal + offset);
   });
   return ordinals;
 }
