@@ -382,20 +382,20 @@ describe("staged sandbox store", () => {
           throw new Error("stage observer failed");
       });
       try {
-        const handoff = handOverStagedSandbox(
-          SURFACE,
-          key,
-          null,
-          source,
-          () => readStagedSandbox(SURFACE) === source,
-          {
+        const handoff = handOverStagedSandbox({
+          fromSurfaceKey: SURFACE,
+          toSurfaceKey: key,
+          userId: null,
+          stage: source,
+          current: () => readStagedSandbox(SURFACE) === source,
+          patch: {
             clientRequestId,
             ownerId: null,
             sendTaken: true,
             openTerminal: false,
           },
-          () => !owner.signal.aborted,
-        );
+          restoreCurrent: () => !owner.signal.aborted,
+        });
         if (handoff === null) throw new Error("stage was not handed off");
         expect(handoff.uncertain).toBe(condition === "publication threw");
         expect(readStagedSandbox(SURFACE)).toBeNull();
