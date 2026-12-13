@@ -6,8 +6,8 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
+import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
-  courierGreetingEndRowId,
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
