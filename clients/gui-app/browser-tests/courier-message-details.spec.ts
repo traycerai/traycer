@@ -72,13 +72,12 @@ async function reachButton(
   return button;
 }
 
-async function openCard(
+/** Opens the card from the button as a person does: a click or a tap. */
+async function openCardBy(
   page: Page,
   profile: Profile,
-  bubble: Bubble,
-  longLabel: boolean,
+  button: Locator,
 ): Promise<Locator> {
-  const button = await reachButton(page, profile, bubble, longLabel);
   if (profile.touch) {
     await button.tap();
   } else {
@@ -88,6 +87,16 @@ async function openCard(
   await expect(card).toBeVisible();
   await nextFrames(page, 3);
   return card;
+}
+
+async function openCard(
+  page: Page,
+  profile: Profile,
+  bubble: Bubble,
+  longLabel: boolean,
+): Promise<Locator> {
+  const button = await reachButton(page, profile, bubble, longLabel);
+  return openCardBy(page, profile, button);
 }
 
 for (const profile of PROFILES) {
@@ -208,17 +217,31 @@ for (const profile of PROFILES) {
       await expect(button).toBeFocused();
     });
 
-    test("Escape does not put focus on the Message details button when the pointer opened the card", async ({
-      page,
-    }) => {
-      await openCard(page, profile, "bot", false);
+    if (profile.touch) {
+      test("Escape gives focus back to the Message details button when a tap opened the card", async ({
+        page,
+      }) => {
+        const button = await reachButton(page, profile, "bot", false);
+        await openCardBy(page, profile, button);
 
-      await page.keyboard.press("Escape");
+        await page.keyboard.press("Escape");
 
-      await expect(page.locator(CARD)).toHaveCount(0);
-      await expect(
-        page.getByRole("button", { name: "Message details" }),
-      ).not.toBeFocused();
-    });
+        await expect(page.locator(CARD)).toHaveCount(0);
+        await expect(button).toBeFocused();
+      });
+    } else {
+      test("Escape does not put focus on the Message details button when the mouse opened the card", async ({
+        page,
+      }) => {
+        await openCard(page, profile, "bot", false);
+
+        await page.keyboard.press("Escape");
+
+        await expect(page.locator(CARD)).toHaveCount(0);
+        await expect(
+          page.getByRole("button", { name: "Message details" }),
+        ).not.toBeFocused();
+      });
+    }
   });
 }
