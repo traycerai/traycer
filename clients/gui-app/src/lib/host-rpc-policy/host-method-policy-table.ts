@@ -115,6 +115,17 @@ export function environmentStatusMoveRunning(
   return moveIsRunning(data) || data.move?.state === "running";
 }
 
+/**
+ * A sandbox's switch to Local that has not finished. Its status is the only
+ * place the switch shows done, so it is read at the move's pace until then.
+ */
+function environmentStatusLocalSwitchUnderWay(
+  data: ResponseOfMethod<HostRpcRegistry, "environment.status">,
+): boolean {
+  const state = data.localSwitch?.state;
+  return state === "fencing" || state === "cleanup_pending";
+}
+
 export const ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE: ConditionPollLane = {
   id: "epic.readArtifactObject.downloading",
   initialDelayMs: 500,
@@ -2477,7 +2488,8 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: defineConditionPolicy("environment.status", {
       classify: (data) => {
         if (data === undefined) return ENVIRONMENT_STATUS_STEADY_POLL_LANE;
-        return environmentStatusMoveRunning(data)
+        return environmentStatusMoveRunning(data) ||
+          environmentStatusLocalSwitchUnderWay(data)
           ? ENVIRONMENT_MOVE_RUNNING_POLL_LANE
           : ENVIRONMENT_STATUS_STEADY_POLL_LANE;
       },

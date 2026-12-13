@@ -207,6 +207,7 @@ function mountOverview(
           usable
           owner={null}
           isLocalMachine={isLocalMachine}
+          isSandbox={false}
           receipt={NO_RECEIPT}
           onReturn={() => undefined}
           shownFromRow={false}

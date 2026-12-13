@@ -2,6 +2,7 @@ import {
   QueryClient,
   QueryClientProvider,
   hashKey,
+  notifyManager,
 } from "@tanstack/react-query";
 import {
   act,
@@ -12,6 +13,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { z } from "zod";
+import type { EnvironmentLocalSwitchResponse } from "@traycer/protocol/host/environment/move-contracts";
 import { useState, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -21,6 +24,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -42,6 +46,11 @@ import type {
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  EnvironmentCloudSource,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import { createEnvironmentCloud } from "@traycer-clients/shared/environment/__tests__/environment-cloud-test-support";
 import {
   fakeEnvironmentCloud,
   type FakeEnvironmentCloud,
@@ -58,6 +67,13 @@ import {
 } from "@/components/settings/panels/host-overview-settings-card";
 import { WithReceipt } from "@/components/settings/panels/__tests__/ownership-receipt-test-support";
 import { moveDiagnosticsExport } from "@/components/settings/move/move-diagnostics-export";
+import {
+  LOCAL_CLEANUP_PENDING_LINE,
+  LOCAL_SANDBOX_LINE,
+  SWITCH_TO_LOCAL_EFFECT,
+  SWITCH_TO_LOCAL_OPTION_DETAIL,
+  SWITCHING_TO_LOCAL_LINE,
+} from "@/components/settings/move/switch-to-local-copy";
 import {
   moveHasStopped,
   moveIsRunning,
@@ -86,6 +102,24 @@ import {
   giveMoveStatus as sharedGiveMoveStatus,
   giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
+
+const cloudHarness = vi.hoisted(() => ({
+  source: null as EnvironmentCloudSource | null,
+}));
+
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >();
+  return {
+    ...actual,
+    useEnvironmentCloud: () => {
+      const own = actual.useEnvironmentCloud();
+      return cloudHarness.source ?? own;
+    },
+  };
+});
 
 const hostBindingMock = vi.hoisted(
   (): {
@@ -378,11 +412,15 @@ interface CardRenderOptions {
   readonly isLocalMachine: boolean;
   readonly hostId?: string;
   readonly previewLocalFactsSupported?: boolean;
+  /** The host answers `environment.host.read@1.2`, the Local switch offer. */
+  readonly hostReadSupported?: boolean;
   readonly statusController?: CardStatusController;
+  /** The host is a sandbox, not a computer; defaults to a computer. */
+  readonly isSandbox?: boolean;
 }
 
 interface CardStatusController {
-  update: (status: EnvironmentStatusResponseV13) => void;
+  update: (status: EnvironmentStatusResponseV14) => void;
 }
 
 function setEnvironmentDirectory(
@@ -407,14 +445,14 @@ function setEnvironmentDirectory(
  * dated lines, Stop using Personal and the retrospective run their real reads.
  */
 function renderCard(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
   return renderCardWithRetry(status, handlers, true);
 }
 
 function renderCardWithRetry(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   retrySupported: boolean,
 ): QueryClient {
@@ -428,7 +466,7 @@ function renderCardWithRetry(
 }
 
 function renderCardWithBinding(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   options: CardRenderOptions,
 ): QueryClient {
@@ -452,6 +490,9 @@ function renderCardWithBinding(
     ...(options.previewLocalFactsSupported === true
       ? { "environment.previewLocalFacts": { major: 1, minor: 0 } }
       : {}),
+    ...(options.hostReadSupported === true
+      ? { "environment.host.read": { major: 1, minor: 2 } }
+      : {}),
     ...(options.retrySupported
       ? { "environment.setup.retry": { major: 1, minor: 0 } }
       : {}),
@@ -460,7 +501,7 @@ function renderCardWithBinding(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
-  const cardTree = (cardStatus: EnvironmentStatusResponseV13) => (
+  const cardTree = (cardStatus: EnvironmentStatusResponseV14) => (
     <QueryClientProvider client={queryClient}>
       <WithReceipt>
         {(receipt) => (
@@ -476,6 +517,7 @@ function renderCardWithBinding(
             }
             owner={options.owner}
             isLocalMachine={options.isLocalMachine}
+            isSandbox={options.isSandbox === true}
             receipt={receipt}
             railFollowRef={railFollowRef}
           />
@@ -505,6 +547,7 @@ function renderCardOnThisComputer(
 }
 
 beforeEach(() => {
+  cloudHarness.source = null;
   useHandedGivesStore.setState({ gives: [] });
   giveOwnerRead = (hostId) =>
     Promise.resolve({
@@ -1503,6 +1546,74 @@ describe("<HostOverviewSettingsCard />", () => {
     ).toBe(false);
   });
 
+  it("offers a sandbox's Local where the sandbox answers it can switch, and opens the switch with the owner's terms", async () => {
+    renderCardWithBinding(
+      environmentStatusFixture({}),
+      {
+        "environment.host.read": () => ({
+          ...PERSONAL_BINDING,
+          sharingGeneration: 4,
+          canSwitchToLocal: true,
+          localSwitch: null,
+        }),
+        "environment.move.stopPreview": () => ({
+          managed: [],
+          needsChoice: [],
+        }),
+      },
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: false,
+        hostReadSupported: true,
+      },
+    );
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
+      key: "ArrowDown",
+    });
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: new RegExp(SWITCH_TO_LOCAL_OPTION_DETAIL),
+      }),
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Switch Old laptop to Local",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByText(SWITCH_TO_LOCAL_EFFECT)).toBeTruthy();
+  });
+
+  it.each([
+    ["fencing", SWITCHING_TO_LOCAL_LINE],
+    ["cleanup_pending", LOCAL_CLEANUP_PENDING_LINE],
+  ] as const)(
+    "shows a sandbox's %s switch under way from its status alone, still on Personal",
+    (state, line) => {
+      renderCard(
+        {
+          ...environmentStatusFixture({}),
+          localSwitch: {
+            localOperationId: "00000000-0000-4000-8000-0000000000d1",
+            state,
+            failure: null,
+          },
+        },
+        {},
+      );
+
+      expect(
+        screen.getByTestId("host-settings-local-switch").textContent,
+      ).toContain(line);
+      const source = screen.getByRole("combobox", { name: "Environment" });
+      expect(source).toHaveProperty("disabled", true);
+      expect(source.textContent).toBe("Personal");
+    },
+  );
+
   it("shows the host name and its detail after every plane stopped using Personal", () => {
     renderCard(
       environmentStatusFixture({
@@ -1724,7 +1835,8 @@ describe("hostSettingsRowModel", () => {
     const model = hostSettingsRowModel(
       environmentStatusFixture(overrides),
       PERSONAL_BINDING,
-      "Old laptop",
+      { name: "Old laptop", isSandbox: false },
+      null,
     );
     if (expected === "progress") {
       expect(model.kind).toBe("progress");
@@ -1747,7 +1859,8 @@ describe("hostSettingsRowModel", () => {
         planes: { records: "local", broker: "local", room: "local" },
       }),
       PERSONAL_BINDING,
-      "Old laptop",
+      { name: "Old laptop", isSandbox: false },
+      null,
     );
     expect(model).toMatchObject({
       kind: "select",
@@ -1776,7 +1889,8 @@ describe("hostSettingsRowModel", () => {
           planes: { records: "local", broker: "local", room: "local" },
         }),
         PERSONAL_BINDING,
-        "Old laptop",
+        { name: "Old laptop", isSandbox: false },
+        null,
       ),
     ).toMatchObject({ kind: "select", value: "personal" });
   });
@@ -1786,7 +1900,8 @@ describe("hostSettingsRowModel", () => {
       hostSettingsRowModel(
         environmentStatusFixture({}),
         TEAM_BINDING,
-        "Old laptop",
+        { name: "Old laptop", isSandbox: false },
+        null,
       ),
     ).toEqual({
       kind: "team",
@@ -1806,7 +1921,12 @@ describe("hostSettingsRowModel", () => {
       },
     });
     expect(
-      hostSettingsRowModel(status, PERSONAL_BINDING, "Old laptop"),
+      hostSettingsRowModel(
+        status,
+        PERSONAL_BINDING,
+        { name: "Old laptop", isSandbox: false },
+        null,
+      ),
     ).toMatchObject({
       kind: "select",
       value: "personal",
@@ -1822,7 +1942,8 @@ describe("hostSettingsRowModel", () => {
           setup: { stage: "applying", state: "stalled" },
         }),
         PERSONAL_BINDING,
-        "Old laptop",
+        { name: "Old laptop", isSandbox: false },
+        null,
       ),
     ).toEqual({
       kind: "select",
@@ -1836,16 +1957,26 @@ describe("hostSettingsRowModel", () => {
           action: "none",
         },
       ],
+      notice: null,
     });
   });
 
   it("reserves the row while status or binding is unread", () => {
     expect(
-      hostSettingsRowModel(null, PERSONAL_BINDING, "Old laptop").kind,
+      hostSettingsRowModel(
+        null,
+        PERSONAL_BINDING,
+        { name: "Old laptop", isSandbox: false },
+        null,
+      ).kind,
     ).toBe("loading");
     expect(
-      hostSettingsRowModel(environmentStatusFixture({}), null, "Old laptop")
-        .kind,
+      hostSettingsRowModel(
+        environmentStatusFixture({}),
+        null,
+        { name: "Old laptop", isSandbox: false },
+        null,
+      ).kind,
     ).toBe("loading");
   });
 });
@@ -1950,5 +2081,261 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     });
+  });
+});
+
+describe("<HostOverviewSettingsCard /> a sandbox's Switch to Local sheet", () => {
+  const OLD_ID = "old";
+  const SWITCH_OPERATION = "00000000-0000-4000-8000-0000000000e1";
+  const switchAnswer = (
+    outcome: "local" | "choices_missing",
+  ): EnvironmentLocalSwitchResponse => ({
+    outcome,
+    sharingGeneration: outcome === "local" ? 5 : null,
+    profileResults: null,
+    staleSignIns: null,
+  });
+  const SHEET_HEADING = "Switch Old laptop to Local";
+
+  /** authn takes every intent, recording the operation each names. */
+  function acceptIntents(): string[] {
+    const operationIds: string[] = [];
+    const cloud = {
+      ...createEnvironmentCloud("synthetic-test-bearer"),
+      transport: (request: EnvironmentTransportRequest) => {
+        const body = z
+          .object({ localOperationId: z.string() })
+          .parse(request.body);
+        operationIds.push(body.localOperationId);
+        return Promise.resolve({
+          status: 200,
+          text: JSON.stringify({
+            localOperationId: body.localOperationId,
+            state: "fencing",
+            sharingGeneration: 4,
+          }),
+        });
+      },
+    };
+    cloudHarness.source = () => cloud;
+    return operationIds;
+  }
+
+  function hostRead(
+    canSwitchToLocal: boolean,
+    localSwitch: { localOperationId: string; state: "fencing" } | null,
+  ) {
+    return {
+      ...PERSONAL_BINDING,
+      sharingGeneration: 4,
+      canSwitchToLocal,
+      localSwitch:
+        localSwitch === null ? null : { ...localSwitch, failure: null },
+    };
+  }
+
+  function renderSandbox(
+    handlers: MockHandlerMap<HostRpcRegistry>,
+    statusController: CardStatusController | undefined,
+  ): QueryClient {
+    return renderCardWithBinding(
+      environmentStatusFixture({}),
+      {
+        "environment.move.stopPreview": () => ({
+          managed: [],
+          needsChoice: [],
+        }),
+        ...handlers,
+      },
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: false,
+        hostReadSupported: true,
+        isSandbox: true,
+        statusController,
+      },
+    );
+  }
+
+  async function openSwitch(): Promise<void> {
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
+      key: "ArrowDown",
+    });
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: new RegExp(SWITCH_TO_LOCAL_OPTION_DETAIL),
+      }),
+    );
+    await screen.findByRole("heading", { name: SHEET_HEADING });
+  }
+
+  async function pressSwitch(): Promise<void> {
+    const confirm = await screen.findByRole("button", {
+      name: "Switch to Local",
+    });
+    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    fireEvent.click(confirm);
+  }
+
+  /** Reads the offer again and lets the card render what it answered. */
+  async function rereadOffer(queryClient: QueryClient): Promise<void> {
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(OLD_ID, "environment.host.read"),
+      }),
+    );
+    await act(
+      () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+    );
+  }
+
+  const SWITCH_OPERATION_FENCING = {
+    localOperationId: SWITCH_OPERATION,
+    state: "fencing",
+    failure: null,
+  } as const;
+
+  it.each([
+    [
+      "Local",
+      {
+        ...environmentStatusFixture({
+          principal: null,
+          planes: { records: "local", broker: "local", room: "local" },
+        }),
+        localSwitch: { ...SWITCH_OPERATION_FENCING, state: "local" },
+      },
+      LOCAL_SANDBOX_LINE,
+    ],
+    [
+      "a stopped switch",
+      {
+        ...environmentStatusFixture({}),
+        localSwitch: {
+          ...SWITCH_OPERATION_FENCING,
+          state: "failed",
+          failure: "operation_stale",
+        },
+      },
+      "Switching to Local stopped: this sandbox's sharing changed.",
+    ],
+  ] as const)(
+    "does not bring the sheet back once the status takes the switch through fencing to %s",
+    async (_end, endStatus, endLine) => {
+      acceptIntents();
+      const answer = Promise.withResolvers<EnvironmentLocalSwitchResponse>();
+      const asked = Promise.withResolvers<void>();
+      const statusController: CardStatusController = {
+        update: () => undefined,
+      };
+      renderSandbox(
+        {
+          "environment.host.read": () => hostRead(true, null),
+          "environment.local.switch": () => {
+            asked.resolve();
+            return answer.promise;
+          },
+        },
+        statusController,
+      );
+      await openSwitch();
+      await pressSwitch();
+      await asked.promise;
+
+      statusController.update({
+        ...environmentStatusFixture({}),
+        localSwitch: SWITCH_OPERATION_FENCING,
+      });
+      expect(
+        (await screen.findByTestId("host-settings-local-switch")).textContent,
+      ).toContain(SWITCHING_TO_LOCAL_LINE);
+      statusController.update(endStatus);
+
+      // The status moved on before the switch answered: the sheet stays gone.
+      expect(await screen.findByText(endLine)).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: SHEET_HEADING })).toBeNull();
+      answer.resolve(switchAnswer("local"));
+      await act(() => answer.promise);
+      expect(screen.queryByRole("heading", { name: SHEET_HEADING })).toBeNull();
+    },
+  );
+
+  it("closes the sheet when the sandbox withdraws the offer, and leaves it closed when the offer returns", async () => {
+    let offered = true;
+    let reads = 0;
+    const queryClient = renderSandbox(
+      {
+        "environment.host.read": () => {
+          reads += 1;
+          return hostRead(offered, null);
+        },
+      },
+      undefined,
+    );
+    await openSwitch();
+
+    offered = false;
+    await rereadOffer(queryClient);
+    expect(screen.queryByRole("heading", { name: SHEET_HEADING })).toBeNull();
+    offered = true;
+    const readsBefore = reads;
+    await rereadOffer(queryClient);
+
+    expect(reads).toBeGreaterThan(readsBefore);
+    expect(screen.queryByRole("heading", { name: SHEET_HEADING })).toBeNull();
+  });
+
+  it("keeps the sheet open when the withdrawn offer names the sheet's own operation", async () => {
+    const operationIds = acceptIntents();
+    let reads = 0;
+    const queryClient = renderSandbox(
+      {
+        "environment.host.read": () => {
+          reads += 1;
+          return operationIds.length === 0
+            ? hostRead(true, null)
+            : hostRead(false, {
+                localOperationId: operationIds[0],
+                state: "fencing",
+              });
+        },
+        "environment.local.switch": () => switchAnswer("choices_missing"),
+      },
+      undefined,
+    );
+    await openSwitch();
+    await pressSwitch();
+    await waitFor(() => expect(operationIds).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    const readsBefore = reads;
+    await rereadOffer(queryClient);
+
+    expect(reads).toBeGreaterThan(readsBefore);
+    expect(screen.getByRole("heading", { name: SHEET_HEADING })).toBeTruthy();
+  });
+
+  it("offers a sandbox that cannot switch neither Switch to Local nor the computer's Stop", async () => {
+    let reads = 0;
+    const queryClient = renderSandbox(
+      {
+        "environment.host.read": () => {
+          reads += 1;
+          return hostRead(false, null);
+        },
+      },
+      undefined,
+    );
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
+      key: "ArrowDown",
+    });
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringMatching(/^Personal/),
+    ]);
   });
 });

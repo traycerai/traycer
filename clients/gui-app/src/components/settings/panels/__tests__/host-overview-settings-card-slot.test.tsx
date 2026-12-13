@@ -80,6 +80,7 @@ function mountWatching(
         usable={isUsable}
         owner={null}
         isLocalMachine={false}
+        isSandbox={false}
         receipt={NO_RECEIPT}
         onReturn={onReturn}
         shownFromRow={false}
@@ -254,6 +255,7 @@ describe("<HostOverviewSettingsCardSlot />", () => {
           usable={false}
           owner={null}
           isLocalMachine={false}
+          isSandbox={false}
           receipt={NO_RECEIPT}
           onReturn={() => undefined}
           shownFromRow

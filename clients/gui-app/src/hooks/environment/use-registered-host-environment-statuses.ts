@@ -6,7 +6,10 @@ import {
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV12,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -119,13 +122,13 @@ export function environmentStatusQueryOptions(
   // `binding` only resolves the requester, whose host the key already
   // names; adding it would refetch on binding identity drift alone.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return queryOptions<EnvironmentStatusResponseV12, HostRpcError>({
+  return queryOptions<EnvironmentStatusResponseV14, HostRpcError>({
     queryKey: queryKeys.hostMethod<HostRpcRegistry, typeof METHOD>(
       hostId,
       METHOD,
       EMPTY_PARAMS,
     ),
-    queryFn: ({ signal }): Promise<EnvironmentStatusResponseV12> =>
+    queryFn: ({ signal }): Promise<EnvironmentStatusResponseV14> =>
       withHostQueryErrorBoundary(METHOD, async () => {
         const client = resolveNamedHostClient(binding, hostId);
         if (client === null) throw hostClientUnavailableError(METHOD);

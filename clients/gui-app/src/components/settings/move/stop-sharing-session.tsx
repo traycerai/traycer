@@ -66,6 +66,17 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostLocalRefusal } from "@traycer-clients/shared/environment/host-local-intent";
+import type { EnvironmentMoveStopChoice } from "@traycer/protocol/host/environment/move-contracts";
+import {
+  useHostLocalSwitchMutation,
+  type LocalSwitchAnswer,
+} from "@/hooks/environment/use-host-local-switch";
+import {
+  LOCAL_SWITCH_STALE_LINE,
+  localIntentRefusalLine,
+  SWITCH_TO_LOCAL_FAILED,
+} from "@/components/settings/move/switch-to-local-copy";
 
 interface StopSharingSessionProps {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -75,11 +86,51 @@ interface StopSharingSessionProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
+/**
+ * A sandbox's switch to Local as the sheet holding it knows it. The holder
+ * keeps the operation, so it can tell whether the sandbox names it.
+ */
+export interface LocalSwitchHold {
+  /** The sharing arrangement the switch ends. */
+  readonly sharingGeneration: number;
+  /**
+   * The operation this sheet's presses record, kept so a resend resumes it;
+   * null before the first press and after an answer that ends it.
+   */
+  readonly localOperationId: string | null;
+  readonly onOperation: (localOperationId: string | null) => void;
+}
+
+interface SessionModeProps extends StopSharingSessionProps {
+  /**
+   * Non-null on a sandbox its owner may switch to Local: the sheet switches
+   * it instead of stopping a computer's sharing.
+   */
+  readonly localSwitch: LocalSwitchHold | null;
+}
+
+/** Refusals that end the operation: the next press records a new one. */
+const ENDED_INTENT_REFUSALS: ReadonlySet<HostLocalRefusal> = new Set([
+  "sharing_generation_stale",
+  "operation_not_found",
+  "operation_stale",
+]);
+
 export function StopSharingSession(props: StopSharingSessionProps): ReactNode {
+  return <StopSharingOwner key={props.hostId} {...props} localSwitch={null} />;
+}
+
+/**
+ * A sandbox's Switch to Local: the Stop sheet's preview and choices, sent as
+ * the owner's switch, with the owner's terms said first.
+ */
+export function LocalSwitchSession(
+  props: StopSharingSessionProps & { readonly localSwitch: LocalSwitchHold },
+): ReactNode {
   return <StopSharingOwner key={props.hostId} {...props} />;
 }
 
-function StopSharingOwner(props: StopSharingSessionProps): ReactNode {
+function StopSharingOwner(props: SessionModeProps): ReactNode {
   const [pending, setPending] = useState<
     readonly EnvironmentMovePersonalProfile[]
   >([]);
@@ -186,13 +237,15 @@ function PendingLeaveSignIn(props: {
 }
 
 function OpenStopSharingSession(
-  props: StopSharingSessionProps & {
+  props: SessionModeProps & {
     readonly onPending: (
       rows: readonly EnvironmentMovePersonalProfile[],
     ) => void;
   },
 ): ReactNode {
-  const offersLeave = usePersonalLeaveSupport(props.client);
+  // A sandbox switching to Local keeps no Personal sign-in.
+  const offersLeave =
+    usePersonalLeaveSupport(props.client) && props.localSwitch === null;
   const accounts = usePersonalLeaveAccounts(props.client);
   const [signingIn, setSigningIn] =
     useState<EnvironmentMovePersonalProfile | null>(null);
@@ -222,6 +275,9 @@ function OpenStopSharingSession(
     },
   );
   const stop = useEnvironmentMoveStopMutation(props.client);
+  const local = useHostLocalSwitchMutation(props.client, props.hostId);
+  const [localRefusal, setLocalRefusal] = useState<string | null>(null);
+  const sending = stop.isPending || local.isPending;
   const queryClient = useQueryClient();
   const personalProfiles = offersLeave
     ? (preview.data?.personalProfiles ?? null)
@@ -257,11 +313,100 @@ function OpenStopSharingSession(
     if (!open) {
       setAnsweredBeforeChange(null);
       setRefusalRefreshPending(false);
+      setLocalRefusal(null);
     }
     props.onOpenChange(open);
   };
 
+  const endLocalOperation = (hold: LocalSwitchHold, line: string): void => {
+    hold.onOperation(null);
+    setLocalRefusal(line);
+    void preview.refetch();
+  };
+
+  /**
+   * A sandbox's sign-ins end with the switch, so it keeps no Personal
+   * sign-in: the switch sends no profile mode and no sign-ins. The answer is
+   * taken from the switch's own promise, which outlives the sheet: the card
+   * may follow the switch from the status before it answers.
+   */
+  const onSwitch = (
+    hold: LocalSwitchHold,
+    choices: readonly EnvironmentMoveStopChoice[],
+  ): void => {
+    const answered = new Set(needsChoice.map(stopRowAddress));
+    const operationId = hold.localOperationId ?? crypto.randomUUID();
+    hold.onOperation(operationId);
+    setLocalRefusal(null);
+    const switched = local.mutateAsync({
+      localOperationId: operationId,
+      sharingGeneration: hold.sharingGeneration,
+      profileMode: null,
+      profileSignIns: [],
+      choices: [...choices],
+    });
+    const onAnswer = (answer: LocalSwitchAnswer): void => {
+      if (answer.kind === "refused") {
+        // Another switch is open and current: the card follows it.
+        if (answer.code === "operation_open") {
+          onOpenChange(false);
+          return;
+        }
+        const line = localIntentRefusalLine(answer.code);
+        if (ENDED_INTENT_REFUSALS.has(answer.code))
+          endLocalOperation(hold, line);
+        else setLocalRefusal(line);
+        return;
+      }
+      if (answer.kind === "abandoned") {
+        endLocalOperation(hold, LOCAL_SWITCH_STALE_LINE);
+        return;
+      }
+      switch (answer.response.outcome) {
+        case "choices_missing":
+          setAnsweredBeforeChange(answered);
+          void preview.refetch();
+          return;
+        case "operation_stale":
+        case "sign-ins-stale":
+          endLocalOperation(hold, LOCAL_SWITCH_STALE_LINE);
+          return;
+        case "local":
+        case "pending_cleanup":
+        case "not_shared":
+          // The card follows the sandbox's status from here; nothing says
+          // Local before that status does.
+          onOpenChange(false);
+      }
+    };
+    const { client, hostId } = props;
+    void switched.then(onAnswer, (error: unknown) => {
+      if (
+        !(error instanceof HostRpcError) ||
+        !isUnknownOutcomeTransportFailure(error)
+      )
+        return;
+      void showsLocalSwitch(queryClient, client, hostId, operationId).then(
+        (underWay) => {
+          if (underWay) onOpenChange(false);
+          else toastFromHostError(error, SWITCH_TO_LOCAL_FAILED);
+        },
+      );
+    });
+  };
+
   const onStop = (choices: readonly StopChoiceEntry[]): void => {
+    if (props.localSwitch !== null) {
+      onSwitch(
+        props.localSwitch,
+        choices.map((entry) => ({
+          kind: entry.kind,
+          key: entry.key,
+          choice: entry.choice,
+        })),
+      );
+      return;
+    }
     const answered = new Set(needsChoice.map(stopRowAddress));
     const rows = personalProfiles ?? [];
     const states = accounts.states;
@@ -350,16 +495,18 @@ function OpenStopSharingSession(
       <StopSharingSheet
         open={props.open}
         hostName={props.hostName}
+        switchesToLocal={props.localSwitch !== null}
+        refusal={localRefusal}
         managed={managed}
         needsChoice={needsChoice}
         changedRows={changedRows}
         previewStatus={previewStatus}
-        confirmPending={stop.isPending}
+        confirmPending={sending}
         personalAccounts={personalAccountsSection({
           rows: personalProfiles,
           providers: metadata.list?.providers ?? [],
           states: accounts.states,
-          pending: stop.isPending,
+          pending: sending,
           onSignIn: setSigningIn,
           onChange: accounts.change,
         })}
@@ -434,6 +581,33 @@ async function showsStopped(
     await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
     const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
     return status.stoppedAt !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * After a switch whose answer was lost, whether the sandbox's status, read
+ * now, shows this operation: the switch is offered only while none is under
+ * way, so its id there is this press's. A status that does not answer shows
+ * nothing, and the lost answer is said as it is.
+ */
+async function showsLocalSwitch(
+  queryClient: QueryClient,
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
+  localOperationId: string,
+): Promise<boolean> {
+  if (client === null || hostId === null) return false;
+  const read = environmentStatusQueryOptions(
+    { hostClient: client },
+    hostId,
+    true,
+  );
+  try {
+    await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
+    const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
+    return status.localSwitch?.localOperationId === localOperationId;
   } catch {
     return false;
   }

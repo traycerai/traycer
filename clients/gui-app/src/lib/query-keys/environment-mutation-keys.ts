@@ -9,6 +9,7 @@ export const environmentMutationKeys = {
   undo: () => ["environment.undo"] as const,
   moveStart: () => ["environment.move.start"] as const,
   moveStop: () => ["environment.move.stop"] as const,
+  localSwitch: () => ["environment.local.switch"] as const,
   configurationItemsPut: () => ["environment.configuration.items.put"] as const,
   configurationItemsDelete: () =>
     ["environment.configuration.items.delete"] as const,
