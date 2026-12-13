@@ -105,6 +105,24 @@ describe("ManagedCommandChatBacklink names its chat", () => {
     expect(screen.getByTestId("backlink").textContent).toBe("Deploy");
   });
 
+  it("draws a bot owner's mascot, not a thread mark", () => {
+    renderBacklink(untitledTask, "bot-chat");
+    expect(screen.queryByTestId("bot-mascot-bot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
+  it("draws a thread owner's mark", () => {
+    renderBacklink(untitledTask, "thread-chat");
+    expect(screen.queryByTestId("thread-mark")).not.toBeNull();
+    expect(screen.queryByTestId("bot-mascot-thread-chat")).toBeNull();
+  });
+
+  it("draws a worker owner's mark, not a thread mark", () => {
+    renderBacklink(untitledTask, "agent-chat");
+    expect(screen.queryByTestId("worker-mark")).not.toBeNull();
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
   it("renders nothing for a chat the task does not hold", () => {
     renderBacklink([], "gone");
     expect(screen.queryByTestId("backlink")).toBeNull();

@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
+import {
+  OpenTaskChatMark,
+  TaskChatTabIcon,
+} from "@/components/task-bots/task-chat-mark-icon";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
   chatProjection,
@@ -225,5 +228,98 @@ describe("TaskChatTabIcon", () => {
       live("orphan"),
     );
     expect(screen.queryByTestId("thread-mark")).not.toBeNull();
+  });
+});
+
+describe("OpenTaskChatMark", () => {
+  const OTHER_EPIC_ID = "epic-other-task";
+
+  function renderMark(epicId: string | null, chatId: string): void {
+    const surrounding = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    function Session(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <EpicSessionContext.Provider value={surrounding}>
+          {props.children}
+        </EpicSessionContext.Provider>
+      );
+    }
+    render(
+      <OpenTaskChatMark
+        epicId={epicId}
+        chat={live(chatId)}
+        className="size-3.5"
+        fallback={<span data-testid="existing-icon" />}
+      />,
+      { wrapper: Session },
+    );
+  }
+
+  const KINDS: ReadonlyArray<ChatProjection> = [
+    BOT,
+    chat("thread", { chatKind: "thread", threadOf: "bot" }),
+    chat("worker", { chatKind: "agent", parentId: "bot" }),
+  ];
+
+  function warmOther(): void {
+    warmEpic(OTHER_EPIC_ID, KINDS);
+  }
+
+  function expectMarks(): void {
+    expect(screen.queryByTestId("existing-icon")).toBeNull();
+  }
+
+  it.each([
+    ["bot", "bot-mascot-bot"],
+    ["thread", "thread-mark"],
+    ["worker", "worker-mark"],
+  ])("draws a %s's mark for the surrounding task", (chatId, testId) => {
+    warmEpic(EPIC_ID, KINDS);
+    renderMark(EPIC_ID, chatId);
+    expect(screen.queryByTestId(testId)).not.toBeNull();
+    expectMarks();
+  });
+
+  it.each([
+    ["bot", "bot-mascot-bot"],
+    ["thread", "thread-mark"],
+    ["worker", "worker-mark"],
+  ])(
+    "draws a %s's mark for another task open in this window",
+    (chatId, testId) => {
+      warmEpic(EPIC_ID, []);
+      warmOther();
+      renderMark(OTHER_EPIC_ID, chatId);
+      expect(screen.queryByTestId(testId)).not.toBeNull();
+      expectMarks();
+    },
+  );
+
+  it("follows another task as it opens and closes", () => {
+    warmEpic(EPIC_ID, []);
+    renderMark(OTHER_EPIC_ID, "bot");
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+    act(() => {
+      warmOther();
+    });
+    expect(screen.queryByTestId("bot-mascot-bot")).not.toBeNull();
+    act(() => {
+      __getOpenEpicRegistryForTests().disposeAll();
+    });
+    expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+  });
+
+  it("keeps the fallback for no task, never borrowing the surrounding task's chat of that id", () => {
+    warmEpic(EPIC_ID, KINDS);
+    renderMark(null, "bot");
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+    expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
+  });
+
+  it("keeps the fallback for a closed task, never borrowing the surrounding task's chat of that id", () => {
+    warmEpic(EPIC_ID, KINDS);
+    renderMark("epic-closed-task", "bot");
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+    expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
   });
 });
