@@ -5,13 +5,34 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
 
 export type Block = Record<string, unknown>;
 
+export const PERMISSION_REQUEST_STAMP = {
+  requestId: "req-perm-1",
+  input: null,
+  secret: null,
+  settlement: null,
+};
+
+export const RECEIPT_PROVIDER_NOTICE = {
+  harnessId: "claude",
+  noticeKind: "fallback_settled",
+  tone: "warning",
+  title: "Switched provider",
+  message: null,
+  details: [],
+  metadata: null,
+  receipt: {
+    causeLabel: "Rate limited",
+    steps: [],
+  },
+};
+
 let blockSeq = 0;
 
 export function resetBlockSeq(): void {
   blockSeq = 0;
 }
 
-function blockBase(type: string, extra: Block): Block {
+export function blockBase(type: string, extra: Block): Block {
   blockSeq += 1;
   return {
     blockId: `b-${blockSeq}`,
@@ -28,6 +49,9 @@ export function parseBlock(raw: Block): OpenContentBlock {
 
 export const text = (extra: Block): Block =>
   blockBase("text", { text: "words", providerNotice: null, ...extra });
+
+export const reasoning = (extra: Block): Block =>
+  blockBase("reasoning", { content: "thinking", ...extra });
 
 export const toolCall = (extra: Block): Block =>
   blockBase("tool_call", { toolName: "Read", error: null, ...extra });
@@ -48,5 +72,53 @@ export const steer = (extra: Block): Block =>
     content: { type: "doc" },
     mode: "safe_point",
     sender: null,
+    ...extra,
+  });
+
+export const errorBlock = (extra: Block): Block =>
+  blockBase("error", {
+    message: "boom",
+    recoverable: true,
+    code: null,
+    ...extra,
+  });
+
+export const approval = (extra: Block): Block =>
+  blockBase("approval", {
+    toolName: "Bash",
+    description: null,
+    decision: null,
+    ...extra,
+  });
+
+export const fileChange = (extra: Block): Block =>
+  blockBase("file_change", {
+    filePath: "a.ts",
+    operation: "edit",
+    diffSource: "none",
+    reason: "snapshot",
+    ...extra,
+  });
+
+export const planBlock = (extra: Block): Block =>
+  blockBase("plan", {
+    planStatus: "ready",
+    planId: "plan-1",
+    harnessId: "claude",
+    source: {
+      harnessId: "claude",
+      sessionId: null,
+      turnId: null,
+      kind: "agent",
+    },
+    title: null,
+    summary: null,
+    markdownPreview: "",
+    fullContentRef: null,
+    steps: [],
+    actions: [],
+    approvalId: null,
+    supersededByPlanId: null,
+    metadata: null,
     ...extra,
   });
