@@ -34,7 +34,11 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
+import {
+  blobClientOnPress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   EPIC_CREATE_TEAM_OWNER_MINOR,
   epicCreateFloor,
@@ -98,7 +102,9 @@ type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
   readonly deadlineOwnsOutcome?: true;
   readonly repairSignal?: AbortSignal;
   /** The action can outlive a render that changed the mutation's requester. */
-  readonly issueCurrent?: ((client: HostClient<HostRpcRegistry> | null) => boolean) | undefined;
+  readonly issueCurrent?:
+    | ((client: HostClient<HostRpcRegistry> | null) => boolean)
+    | undefined;
 };
 
 function createAborted(): HostRequestAbortedError {
@@ -114,6 +120,42 @@ function checkCreateDeadline(deadline: LandingSendDeadline | undefined): void {
   if (deadline === undefined) return;
   if (deadline.pastDeadline()) deadline.expire();
   if (deadline.signal.aborted) throw createAborted();
+}
+
+/**
+ * Re-upload the images a `missing-attachment-bytes` refusal named. A create
+ * with a deadline writes only while its repair write is still current.
+ */
+async function reuploadRefusedImages(input: {
+  readonly variables: CreateEpicVariables;
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly press: WritePress;
+  readonly hashes: readonly string[];
+}): Promise<void> {
+  const { variables, hostId, client, press, hashes } = input;
+  checkCreateDeadline(variables.deadline);
+  if (variables.deadline === undefined) {
+    await putDraftBlobs(
+      hostId,
+      blobClientOnPress(press, client),
+      hashes,
+      currentDraftBlobOwnerId(),
+    );
+    return;
+  }
+  const writeSignal = variables.repairSignal;
+  if (writeSignal === undefined || !draftMirrorWriteIsCurrent(writeSignal))
+    throw createAborted();
+  await putDraftBlobsWithProgress({
+    hostId,
+    client: blobClientOnPress(press, client),
+    hashes,
+    ownerUserId: currentDraftBlobOwnerId(),
+    writeSignal,
+    onProgress: null,
+  });
+  if (!draftMirrorWriteIsCurrent(writeSignal)) throw createAborted();
 }
 
 /**
@@ -248,28 +290,13 @@ export function useEpicCreateForClient(
       // carries it, which then skips the upload on a disproved ack.
       invalidateDraftBlobConfirmations(hostId, hashes);
       try {
-        checkCreateDeadline(variables.deadline);
-        if (variables.deadline === undefined) {
-          await putDraftBlobs(
-            hostId,
-            blobClientOnPress(press, client),
-            hashes,
-            currentDraftBlobOwnerId(),
-          );
-        } else {
-          const writeSignal = variables.repairSignal;
-          if (writeSignal === undefined || !draftMirrorWriteIsCurrent(writeSignal))
-            throw createAborted();
-          await putDraftBlobsWithProgress({
-            hostId,
-            client: blobClientOnPress(press, client),
-            hashes,
-            ownerUserId: currentDraftBlobOwnerId(),
-            writeSignal,
-            onProgress: null,
-          });
-          if (!draftMirrorWriteIsCurrent(writeSignal)) throw createAborted();
-        }
+        await reuploadRefusedImages({
+          variables,
+          hostId,
+          client,
+          press,
+          hashes,
+        });
       } catch (error: unknown) {
         checkCreateDeadline(variables.deadline);
         if (writePressEnded(press)) return finish(response);
@@ -299,8 +326,10 @@ export function useEpicCreateForClient(
         ? undefined
         : guardHostDispatch(
             AbortSignal.any([]),
-            () => (issueCurrent?.(client) ?? true) &&
-              (deadline === undefined || (!deadline.signal.aborted && !deadline.pastDeadline())),
+            () =>
+              (issueCurrent?.(client) ?? true) &&
+              (deadline === undefined ||
+                (!deadline.signal.aborted && !deadline.pastDeadline())),
           );
     },
     options: {
