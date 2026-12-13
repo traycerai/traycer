@@ -191,7 +191,7 @@ interface OtherRowProps {
   value: string;
   disabled: boolean;
   inputRef: (node: HTMLTextAreaElement | null) => void;
-  /** Marks the row as the agent's pick; `null` for a row that is not. */
+  /** Marks the row as the agent's recommendation; `null` for a row that is not. */
   pickTag: ReactNode;
   onSelect: () => void;
   onValueChange: (text: string) => void;

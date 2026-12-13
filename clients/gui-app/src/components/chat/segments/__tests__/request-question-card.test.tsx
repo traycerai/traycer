@@ -122,7 +122,7 @@ function press(name: string): HTMLElement {
 }
 
 describe("RequestQuestionCard open", () => {
-  it("preselects and tags the agent's pick, and keeps the label while its answer is sent", () => {
+  it("tags the recommended option without choosing it, and keeps the label while its answer is sent", () => {
     const request = inputRequest("open-pick", CURRENCY, {});
     seatRequests(session, OWNER_ACCESS, [request]);
     render(
@@ -135,9 +135,10 @@ describe("RequestQuestionCard open", () => {
     );
 
     expect(press("Original currency").getAttribute("aria-pressed")).toBe(
-      "true",
+      "false",
     );
-    expect(screen.getAllByText("Agent's pick")).toHaveLength(1);
+    expect(screen.getAllByText("Recommended")).toHaveLength(1);
+    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
 
     fireEvent.click(press("US dollars"));
     fireEvent.click(press("Send answer"));
@@ -158,7 +159,7 @@ describe("RequestQuestionCard open", () => {
     ).toBe(true);
   });
 
-  it("draws the agent's pick for a text field on its own line under the input", () => {
+  it("draws the recommended answer for a text field on its own line under the input", () => {
     const typed = questionInput("Name", [
       choiceField("name", {
         label: "Project name",
@@ -179,40 +180,14 @@ describe("RequestQuestionCard open", () => {
     );
 
     const input = screen.getByRole("textbox", { name: "Project name" });
-    const pick = screen.getByText("Agent's pick: Apollo");
+    const recommended = screen.getByText("Recommended: Apollo");
 
-    expect(pick.parentElement?.contains(input)).toBe(true);
-    expect(input.contains(pick)).toBe(false);
+    expect(recommended.parentElement?.contains(input)).toBe(true);
+    expect(input.contains(recommended)).toBe(false);
     expect(
-      input.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING,
+      input.compareDocumentPosition(recommended) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-  });
-
-  it("offers no Skip, and sends once something is chosen", () => {
-    const stopped = questionInput("Account", [
-      choiceField("account", { label: "Account", pick: null }),
-    ]);
-    const request = inputRequest("open-stopped", stopped, {});
-    seatRequests(session, OWNER_ACCESS, [request]);
-    render(
-      withScope(
-        <RequestQuestionCard
-          askedAt={null}
-          stamp={stampOf(request.id, stopped, null)}
-        />,
-      ),
-    );
-
-    const shell = screen.getByRole("region", {
-      name: "Question from the agent",
-    });
-    expect(within(shell).getByText("Needs you")).toBeDefined();
-    expect(within(shell).getByText("Question")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
-    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
-
-    fireEvent.click(press("Option B"));
-    expect(press("Send answer").hasAttribute("disabled")).toBe(false);
   });
 
   it("answers short fields on one page and pages the rest", () => {
@@ -356,6 +331,7 @@ describe("RequestQuestionCard option details", () => {
     fireEvent.click(press("Top bar details"));
     expect(screen.getByText(/\[Home\] \[Docs\] \[Pricing\]/)).toBeDefined();
 
+    fireEvent.click(press("Top bar"));
     fireEvent.click(press("Dark"));
     fireEvent.click(press("Send answers"));
     expect(session.sent).toContainEqual(
@@ -381,12 +357,7 @@ describe("RequestQuestionCard settled", () => {
 
   it.each([
     ["answered", answeredUsd, "You answered", "Currency US dollars"],
-    [
-      "skipped",
-      settlement({ outcome: "skipped" }),
-      "Skipped",
-      "Currency Original currency",
-    ],
+    ["skipped", settlement({ outcome: "skipped" }), "Skipped", "Currency"],
     [
       "answeredInChat",
       settlement({ outcome: "answeredInChat" }),
@@ -434,7 +405,7 @@ describe("RequestQuestionCard settled", () => {
     fireEvent.click(toggle);
 
     expect(frozenOptions()).toEqual([
-      { name: "Original currencyAgent's pick", pressed: "false" },
+      { name: "Original currencyRecommended", pressed: "false" },
       { name: "US dollars", pressed: "true" },
     ]);
     const sent = screen.getByRole("button", { name: "Answer sent" });
@@ -453,11 +424,10 @@ describe("RequestQuestionCard settled", () => {
   });
 
   it.each([
-    ["owner", "You skipped it. The agent kept its pick."],
-    ["member", "A teammate skipped it. The agent kept its pick."],
-    ["host", "Nobody answered, so the agent kept its pick."],
+    ["owner", "You skipped it."],
+    ["member", "A teammate skipped it."],
   ] as const)(
-    "says who skipped a question settled by %s, shows the pick the agent kept and marks Skipped",
+    "says who skipped a question settled by %s, shows nothing chosen and marks Skipped",
     (by, sentence) => {
       seatRequests(session, OWNER_ACCESS, []);
       render(
@@ -476,7 +446,7 @@ describe("RequestQuestionCard settled", () => {
 
       expect(screen.getByText(sentence)).toBeDefined();
       expect(frozenOptions()).toEqual([
-        { name: "Original currencyAgent's pick", pressed: "true" },
+        { name: "Original currencyRecommended", pressed: "false" },
         { name: "US dollars", pressed: "false" },
       ]);
       expect(
@@ -632,13 +602,6 @@ const TYPED_NAME = questionInput("Name", [
   }),
 ]);
 
-const OTHER_PICKED = questionInput("Currency", [
-  choiceField("currency", {
-    label: "Currency",
-    pick: { optionIds: [], text: "Swiss francs" },
-  }),
-]);
-
 const liveEditor = (): HTMLElement | null =>
   document.querySelector<HTMLElement>("[data-composer-editor]");
 
@@ -677,19 +640,12 @@ const answersSent = () =>
     .map((frame) => frame.answers);
 
 describe("RequestQuestionCard typed answers", () => {
-  it("mounts no editor for a text field or a picked Other until it is activated, and still shows the agent's typed pick", () => {
-    const { unmount } = renderCard("static-text", TYPED_NAME, "open");
+  it("mounts no editor for a text field until it is activated, and leaves the recommended answer out of it", () => {
+    renderCard("static-text", TYPED_NAME, "open");
     expect(liveEditor()).toBeNull();
     expect(
       screen.getByRole("textbox", { name: "Project name" }).textContent,
-    ).toBe("Apollo");
-    unmount();
-
-    renderCard("static-other", OTHER_PICKED, "open");
-    expect(liveEditor()).toBeNull();
-    expect(
-      screen.getByRole("textbox", { name: "Other answer" }).textContent,
-    ).toBe("Swiss francs");
+    ).toBe("");
   });
 
   it("goes live and focused on focus, takes typing, sends on Enter, and ignores Enter while Send is off", () => {
@@ -713,10 +669,10 @@ describe("RequestQuestionCard typed answers", () => {
   });
 
   it("mounts the Other editor live and focused the moment Other is picked", () => {
-    const stopped = questionInput("Account", [
-      choiceField("account", { label: "Account", pick: null }),
+    const account = questionInput("Account", [
+      choiceField("account", { label: "Account" }),
     ]);
-    renderCard("pick-other", stopped, "open");
+    renderCard("pick-other", account, "open");
     expect(liveEditor()).toBeNull();
 
     fireEvent.click(press("Other"));
