@@ -6611,10 +6611,24 @@ export function createChatSessionStoreWithNotificationDependencies(
     interface HydrationRequestMark {
       readonly write: number;
       readonly completeIndex: boolean;
-      readonly activeTurnId: string | null;
+      writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
+
+    // A turn can start and finish inside a single read. Record the first
+    // write per turn since the latest request, leaving subsequent deltas O(1).
+    let markedWriter: string | null = null;
+    const recordTurnWrite = (turnId: string | null): void => {
+      if (turnId === null) return;
+      activeTurnWriteMark += 1;
+      if (turnId === markedWriter) return;
+      markedWriter = turnId;
+      for (const mark of hydrationRequestMarks.values()) {
+        mark.writtenTurns ??= new Set();
+        mark.writtenTurns.add(turnId);
+      }
+    };
 
     /** The mark a request was sent under, retired from the map. */
     const takeHydrationRequestMark = (
@@ -7192,10 +7206,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       // Dated on the way out: what this answer can be missing is decided by the
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
+      markedWriter = null;
       const requestMark = {
         write: activeTurnWriteMark,
         completeIndex: transcriptWindow.skeletonComplete,
-        activeTurnId: get().activeTurn?.turnId ?? null,
+        writtenTurns: null,
         partialRewrites: null,
       };
       hydrationRequestMarks.set(requestId, requestMark);
@@ -7370,13 +7385,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (mark === undefined) return true;
       // Once this turn settles, the streaming catch-up path no longer
       // repairs a body that missed writes while its range was in flight.
-      if (
-        mark.write !== activeTurnWriteMark &&
-        mark.activeTurnId !== null &&
-        mark.activeTurnId !== get().activeTurn?.turnId &&
-        rangeSeatsActiveTurn(response, mark.activeTurnId)
-      )
-        return true;
+      if (mark.writtenTurns !== null) {
+        const active = get().activeTurn?.turnId;
+        for (const turn of mark.writtenTurns) {
+          if (turn !== active && rangeSeatsActiveTurn(response, turn))
+            return true;
+        }
+      }
       return (
         mark.partialRewrites !== null &&
         partialRewriteMatcher(
@@ -10118,7 +10133,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // and every write moves the mark whether or not this client had a
           // body to put it in - that is what lets a request's own mark decide
           // whether its answer could have contained it.
-          activeTurnWriteMark += 1;
+          recordTurnWrite(activeTurnId);
           if (echoWhileUnheld) {
             // And this write had nowhere to land, so the copy the client ends
             // up with is torn around it. What the echo NAMED is deliberately
@@ -11252,10 +11267,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // is not a write to the streaming turn's body at all, and counting it
         // retired a perfectly current catch-up answer and spent a round asking
         // the host to re-send a body that had not changed.
-        if (
-          countsAsActiveTurnWrite(frame.event, get().activeTurn?.turnId ?? null)
-        ) {
-          activeTurnWriteMark += 1;
+        const writingTurn = get().activeTurn?.turnId ?? null;
+        if (countsAsActiveTurnWrite(frame.event, writingTurn)) {
+          recordTurnWrite(writingTurn);
         }
         bufferedDeltas.push(frame.event);
         lease.requestFlush();

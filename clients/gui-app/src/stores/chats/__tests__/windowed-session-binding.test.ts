@@ -2456,9 +2456,13 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
-  it.each([false, true])(
-    "repairs an answer predating a sibling write (turn completed before delivery %s)",
-    (completed) => {
+  it.each([
+    { completed: false, startedAfter: false },
+    { completed: true, startedAfter: false },
+    { completed: true, startedAfter: true },
+  ])(
+    "repairs an answer predating a sibling write (completed $completed, started after request $startedAfter)",
+    ({ completed, startedAfter }) => {
       // A turn's records are shared by every row it produces, so an answer for
       // slice 0 carries exactly the record slice 1 renders from. An echo naming
       // only slice 1 therefore stales a body being served under an ordinal it
@@ -2468,7 +2472,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       try {
         seatedTail(harness);
         harness.callbacks().onSkeletonChunk(splitTurnSkeleton());
-        raiseActiveTurn(harness.callbacks(), "t-9");
+        if (!startedAfter) raiseActiveTurn(harness.callbacks(), "t-9");
 
         harness.handle.store
           .getState()
@@ -2476,6 +2480,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         const sliceRequestId = harness.lastRangeRequestId();
         expect(harness.rangeRequests).toHaveLength(1);
 
+        if (startedAfter) raiseActiveTurn(harness.callbacks(), "t-9");
         // Echoes the OTHER slice of the same turn.
         harness.callbacks().onIndexChanged(
           indexChangedFrame({

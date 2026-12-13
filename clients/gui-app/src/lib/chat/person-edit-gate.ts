@@ -20,22 +20,43 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
-// Continuations share one slice sequence. Planning each record separately
-// would number a later reply as part zero again after a steer.
-function splitBlockRows(
-  messages: readonly OpenMessage[],
-): ReadonlyMap<OpenContentBlock, string> {
-  const rows = new Map<OpenContentBlock, string>();
+interface SplitPosition {
+  readonly turnKey: string;
+  readonly rowId: string;
+  readonly time: number;
+  readonly index: number;
+}
+
+// A steer and every continuation share one ordered sequence, even before
+// the index arrives. The records themselves can arrive in any span order.
+function splitPositions(messages: readonly OpenMessage[]) {
+  const blocks = new Map<OpenContentBlock, SplitPosition>();
+  const steers = new Map<string, SplitPosition>();
   for (const turn of accumulateDurableTurns(messages).values()) {
     const plan = planAssistantTurnRows(turn.blocks);
     if (!plan.split) continue;
-    for (const entry of plan.entries) {
-      if (entry.kind !== "slice") continue;
-      const id = assistantSliceRowId(turn.turnKey, entry.chunkIndex, true);
-      for (const index of entry.blockIndices) rows.set(turn.blocks[index], id);
+    const turnKey = turn.turnKey;
+    const time = turn.startedAt ?? turn.blocks[0].timestamp;
+    for (const [index, entry] of plan.entries.entries()) {
+      if (entry.kind === "steer") {
+        const block = turn.blocks[entry.blockIndex];
+        if (block.type === "steer") {
+          steers.set(block.messageId, {
+            turnKey,
+            time,
+            index,
+            rowId: block.messageId,
+          });
+        }
+        continue;
+      }
+      const rowId = assistantSliceRowId(turnKey, entry.chunkIndex, true);
+      const position = { turnKey, time, index, rowId };
+      for (const key of entry.blockIndices)
+        blocks.set(turn.blocks[key], position);
     }
   }
-  return rows;
+  return { blocks, steers };
 }
 
 /**
@@ -49,13 +70,15 @@ export function messagesInEditOrder(
   skeleton: TranscriptWindow["skeleton"],
 ): readonly OpenMessage[] {
   const positions = skeletonOrdinalByRowId(skeleton);
-  const slices = splitBlockRows(messages);
+  const { blocks, steers } = splitPositions(messages);
   const ordered = messages.map((message) => {
     if (message.role === "user") {
+      const position = steers.get(message.messageId);
       return {
         message,
         ordinal: positions.get(message.messageId),
-        time: message.timestamp,
+        time: position?.time ?? message.timestamp,
+        index: position?.index ?? 0,
       };
     }
     // A record spanning an edit point clears later text if its LAST
@@ -63,18 +86,20 @@ export function messagesInEditOrder(
     const lastBlock = message.blocks.findLast(
       (block) => block.type !== "steer",
     );
-    const rowId = lastBlock === undefined ? undefined : slices.get(lastBlock);
+    const position =
+      lastBlock === undefined ? undefined : blocks.get(lastBlock);
     return {
       message,
       ordinal: positions.get(
-        rowId ?? assistantRowId(assistantTurnKey(message)),
+        position?.rowId ?? assistantRowId(assistantTurnKey(message)),
       ),
-      time: message.startedAt ?? message.timestamp,
+      time: position?.time ?? message.startedAt ?? message.timestamp,
+      index: position?.index ?? 0,
     };
   });
   // Give unknown positions their chronological slots first. Using time
   // for just one side of a mixed comparison can reverse two known rows.
-  ordered.sort((a, b) => a.time - b.time);
+  ordered.sort((a, b) => a.time - b.time || a.index - b.index);
   const placed = ordered
     .flatMap(({ ordinal, message }) =>
       ordinal === undefined ? [] : [{ ordinal, message }],
@@ -183,17 +208,29 @@ export function editClearsQuotedMessage(input: {
   readonly editedMessageId: string;
   readonly quoted: CourierQuotedMessage;
 }): boolean {
-  const { messages, quoted, transcriptWindow } = input;
+  const { messages: records, quoted, transcriptWindow } = input;
   if (transcriptWindow !== null) {
     const positions = skeletonOrdinalByRowId(transcriptWindow.skeleton);
     const from = positions.get(input.editedMessageId);
-    const targetId =
-      quoted.kind === "message"
-        ? quoted.messageId
-        : quotedBlockRowId(messages, quoted.blockId);
-    const target = targetId === null ? undefined : positions.get(targetId);
-    if (from !== undefined && target !== undefined) return target >= from;
+    if (quoted.kind === "message") {
+      const target = positions.get(quoted.messageId);
+      if (from !== undefined && target !== undefined) return target >= from;
+    } else {
+      const clears = clearsIndexedBlock(
+        records,
+        positions,
+        quoted.blockId,
+        input.editedMessageId,
+      );
+      if (clears !== undefined) return clears;
+    }
   }
+  // Fold quoted blocks in stored order above. Sorting a steer-only
+  // continuation before its siblings changes which slice owns the quote.
+  const messages =
+    transcriptWindow === null
+      ? records
+      : messagesInEditOrder(records, transcriptWindow.skeleton);
   const edited = messages.findIndex(
     (message) =>
       message.role === "user" && message.messageId === input.editedMessageId,
@@ -213,18 +250,26 @@ export function editClearsQuotedMessage(input: {
 
 // An assistant record can straddle the edited steer. Use the slice
 // containing the quoted block rather than the turn's first row.
-function quotedBlockRowId(
+function clearsIndexedBlock(
   messages: readonly OpenMessage[],
+  positions: ReadonlyMap<string, number>,
   blockId: string,
-): string | null {
+  editedId: string,
+): boolean | undefined {
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     const target = message.blocks.find((block) => block.blockId === blockId);
     if (target === undefined) continue;
-    return (
-      splitBlockRows(messages).get(target) ??
-      assistantRowId(assistantTurnKey(message))
+    const { blocks, steers } = splitPositions(messages);
+    const row = blocks.get(target);
+    const edited = steers.get(editedId);
+    if (row !== undefined && edited?.turnKey === row.turnKey)
+      return row.index >= edited.index;
+    const from = positions.get(editedId);
+    const at = positions.get(
+      row?.rowId ?? assistantRowId(assistantTurnKey(message)),
     );
+    return from === undefined || at === undefined ? undefined : at >= from;
   }
-  return null;
+  return undefined;
 }

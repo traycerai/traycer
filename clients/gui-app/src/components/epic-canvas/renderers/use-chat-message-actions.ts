@@ -527,9 +527,7 @@ export function useChatMessageActions(
   const inlineEditTargetMessageId = activeInlineEdit?.targetMessageId ?? null;
   const editIndex =
     (canModifyMessages || inlineEditTargetMessageId !== null) &&
-    transcriptWindow !== null &&
-    (transcriptWindow.staleSpans.length > 0 ||
-      transcriptWindow.liveMessages.length > 0)
+    transcriptWindow !== null
       ? transcriptWindow.skeleton
       : null;
   const messages = useMemo(
@@ -767,7 +765,7 @@ export function useChatMessageActions(
       if (
         reply !== null &&
         editClearsQuotedMessage({
-          messages,
+          messages: storedMessages,
           transcriptWindow,
           editedMessageId: edit.targetMessageId,
           quoted: reply.quoted,
@@ -787,7 +785,7 @@ export function useChatMessageActions(
       chatId,
       dispatchUi,
       editSettings,
-      messages,
+      storedMessages,
       profile,
       slashCatalog,
       tabHostId,

@@ -145,6 +145,11 @@ interface LedgerRecordEntry<T> {
   readonly touchedAt: number;
 }
 
+interface InterruptedSeat {
+  readonly ordinal: number;
+  readonly createdAt: number | null;
+}
+
 /**
  * The window's single-ownership record store - class E's spine.
  *
@@ -340,7 +345,7 @@ export interface TranscriptWindow {
    */
   readonly carriedSkeleton: readonly (RowSkeletonEntry | undefined)[];
   /** Display seats of held sends absent from an interrupted replacement prefix. */
-  readonly interruptedSendOrdinals: ReadonlyMap<string, number> | null;
+  readonly interruptedSendOrdinals: ReadonlyMap<string, InterruptedSeat> | null;
   /**
    * Records the client holds that the INDEX has not placed yet.
    *
@@ -4238,29 +4243,41 @@ function displayCarryAcrossVoid(
     return { carriedSkeleton, interruptedSendOrdinals: null };
 
   // A replacement may be interrupted before its prefix reaches a send.
-  // Keep only held users' display seats. A named range or inline tail
-  // supplies a more recent seat even when it beats the entire index.
-  let interruptedSendOrdinals: Map<string, number> | null = null;
+  // Keep only seats belonging to records we still hold. A later inline
+  // tail can place a user even before the first skeleton chunk arrives.
+  let interruptedSendOrdinals: Map<string, InterruptedSeat> | null = null;
   const current = skeletonOrdinalByRowId(window.skeleton);
-  const remember = (id: string, ordinal: number): void => {
-    if (current.has(id) || records.messages.get(id)?.record.role !== "user")
+  const turns = new Set<string>();
+  for (const { record } of records.messages.values()) {
+    if (record.role === "assistant") turns.add(assistantTurnKey(record));
+  }
+  const remember = (id: string, seat: InterruptedSeat): void => {
+    if (current.has(id)) return;
+    const key = assistantRowTurnKey(id);
+    if (
+      records.messages.get(id)?.record.role !== "user" &&
+      (key === null || !turns.has(key) || seat.createdAt === null)
+    )
       return;
     interruptedSendOrdinals ??= new Map();
-    interruptedSendOrdinals.set(id, ordinal);
+    interruptedSendOrdinals.set(id, seat);
   };
-  if (carriedSkeleton !== window.carriedSkeleton) {
-    const old = skeletonOrdinalByRowId(window.carriedSkeleton);
-    for (const id of records.messages.keys()) {
-      const seat = old.get(id);
-      if (seat !== undefined) remember(id, seat);
-    }
-  }
   if (window.interruptedSendOrdinals !== null) {
     for (const [id, seat] of window.interruptedSendOrdinals) remember(id, seat);
   }
+  if (carriedSkeleton !== window.carriedSkeleton) {
+    for (const [id, ordinal] of skeletonOrdinalByRowId(
+      window.carriedSkeleton,
+    )) {
+      remember(id, {
+        ordinal,
+        createdAt: window.carriedSkeleton[ordinal]?.createdAt ?? null,
+      });
+    }
+  }
   for (const span of window.spans) {
     span.rowIds.forEach((id, offset) =>
-      remember(id, span.fromOrdinal + offset),
+      remember(id, { ordinal: span.fromOrdinal + offset, createdAt: null }),
     );
   }
   return { carriedSkeleton, interruptedSendOrdinals };

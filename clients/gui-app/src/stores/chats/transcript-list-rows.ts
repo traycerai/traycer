@@ -974,27 +974,31 @@ function carriedSendOrdinal(
   window: TranscriptWindow,
   model: ChatMessageModel,
 ): number | undefined {
-  if (model.role !== "user" || window.skeletonComplete || window.rowCount === 0)
-    return undefined;
+  if (window.skeletonComplete || window.rowCount === 0) return undefined;
   return (
-    window.interruptedSendOrdinals?.get(model.id) ??
+    window.interruptedSendOrdinals?.get(model.id)?.ordinal ??
     skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id)
   );
 }
 
-function isDisplacedSend(
-  window: TranscriptWindow,
-  model: ChatMessageModel,
-): boolean {
-  if (model.role !== "user" || window.rowCount === 0) return false;
-  if (window.snapshotProvisionalMessageIds.includes(model.id)) return true;
-  return (
-    carriedSendOrdinal(window, model) !== undefined &&
-    holdsPersonRecord(window, model)
-  );
+function displacedSendLookup(window: TranscriptWindow) {
+  const holdsSlice = heldSliceLookup(window);
+  return (model: ChatMessageModel): boolean => {
+    if (window.rowCount === 0) return false;
+    if (
+      model.role === "user" &&
+      window.snapshotProvisionalMessageIds.includes(model.id)
+    )
+      return true;
+    const ordinal = carriedSendOrdinal(window, model);
+    if (ordinal === undefined) return false;
+    return model.role === "assistant"
+      ? holdsSlice(model, ordinal)
+      : holdsPersonRecord(window, model);
+  };
 }
 
-function seatStaleRows(input: {
+interface StaleRowSeats {
   readonly isLiveBacked: (model: ChatMessageModel) => boolean;
   readonly window: TranscriptWindow;
   readonly rendered: readonly ChatMessageModel[];
@@ -1004,7 +1008,8 @@ function seatStaleRows(input: {
   readonly placedRowIds: Set<string>;
   readonly suppressedOrdinals: Set<number>;
   readonly excludedRowIds: ReadonlyMap<string, number> | ReadonlySet<string>;
-}): void {
+}
+function seatStaleRows(input: StaleRowSeats): void {
   const { window } = input;
   // A sorted COPY (the STORED order is ordinal, which `hydratedRecords` relies
   // on for its linear merge), on the derived record-grain serve stamp - the
@@ -1080,15 +1085,21 @@ function seatStaleRows(input: {
     });
   }
 
-  // The index may have placed a send whose own row has never been served.
-  // Its whole record is live or rode in with a sibling slice. Keep it in
-  // its old seat during a void, yielding to the replacement index as soon
-  // as it names the message or takes that ordinal for another row.
+  seatCarriedRows(input);
+}
+
+function seatCarriedRows(input: StaleRowSeats): void {
+  const { window } = input;
+  // A user or assistant row may have drawn from a sibling before its
+  // own range was served. Keep the old seat until the replacement index
+  // names the message or takes that ordinal for another row.
   if (
     window.carriedSkeleton.length === 0 &&
     window.interruptedSendOrdinals === null
   )
     return;
+  const holdsSlice = heldSliceLookup(window);
+
   for (const model of input.rendered) {
     if (input.placedRowIds.has(model.id)) continue;
     const ordinal = carriedSendOrdinal(window, model);
@@ -1102,7 +1113,11 @@ function seatStaleRows(input: {
       input.suppressedOrdinals.has(ordinal)
     )
       continue;
-    if (!holdsPersonRecord(window, model) && !input.isLiveBacked(model))
+    if (
+      model.role === "assistant"
+        ? !holdsSlice(model, ordinal)
+        : !holdsPersonRecord(window, model) && !input.isLiveBacked(model)
+    )
       continue;
     input.modelByOrdinal.set(ordinal, model);
     input.placedRowIds.add(model.id);
@@ -1203,6 +1218,29 @@ function holdsPersonRecord(
   );
 }
 
+function matchesAvailableSlice(
+  window: TranscriptWindow,
+  model: ChatMessageModel,
+  ordinal: number,
+): boolean {
+  if (
+    window.unavailableRowOrdinals.includes(ordinal) ||
+    window.unavailableRowIds.includes(model.id)
+  )
+    return false;
+  const entry =
+    window.skeleton[ordinal]?.rowId === model.id
+      ? window.skeleton[ordinal]
+      : window.carriedSkeleton[ordinal];
+  if (entry?.rowId === model.id)
+    return entry.role === "assistant" && entry.createdAt === model.createdAt;
+  const interrupted = window.interruptedSendOrdinals?.get(model.id);
+  return (
+    interrupted?.ordinal === ordinal &&
+    interrupted.createdAt === model.createdAt
+  );
+}
+
 // A range serving one assistant slice carries the durable records for the
 // entire turn. A running turn still needs its own range for each visible
 // slice. Draw the held copy during that wait, including while an update has
@@ -1210,15 +1248,11 @@ function holdsPersonRecord(
 function heldSliceLookup(window: TranscriptWindow) {
   const held = new Map<string, boolean>();
   return (model: ChatMessageModel, ordinal: number): boolean => {
-    const entry = window.skeleton[ordinal];
     if (
       model.role !== "assistant" ||
-      entry?.role !== "assistant" ||
-      entry.createdAt !== model.createdAt ||
       model.segments.length === 0 ||
       model.persistentMessageId === null ||
-      window.unavailableRowOrdinals.includes(ordinal) ||
-      window.unavailableRowIds.includes(model.id)
+      !matchesAvailableSlice(window, model, ordinal)
     )
       return false;
     const key = assistantRowTurnKey(model.id);
@@ -1362,13 +1396,14 @@ function invalidatedTranscriptListRows(
     suppressedOrdinals: new Set<number>(),
     excludedRowIds: EMPTY_ROW_IDS,
   });
+  const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const live: ChatMessageModel[] = [];
   const tailRowIds = new Set<string>();
   for (const model of rendered) {
     if (staleSeatedRowIds.has(model.id) || retainedSpanRowIds.has(model.id))
       continue;
-    if (isDisplacedSend(window, model)) displaced.push(model);
+    if (isDisplacedSend(model)) displaced.push(model);
     else if (isLiveBacked(model)) live.push(model);
     else continue;
     tailRowIds.add(model.id);
@@ -1806,6 +1841,7 @@ function unplacedRenderedRows(input: {
   const { window } = input;
   const isStaleBacked = staleBackingLookup(window);
   const heldByOrdinal = new Map<number, ChatMessageModel[]>();
+  const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const unplaced: ChatMessageModel[] = [];
   const rowIds = new Set<string>();
@@ -1819,7 +1855,7 @@ function unplacedRenderedRows(input: {
       continue;
     }
     const heldOrdinal = input.heldPreSplitRows.get(model.id);
-    if (heldOrdinal === undefined && isDisplacedSend(window, model)) {
+    if (heldOrdinal === undefined && isDisplacedSend(model)) {
       displaced.push(model);
       rowIds.add(model.id);
       continue;

@@ -424,7 +424,7 @@ for (const view of ["bots", "detailed"] as const) {
 test("a running bot keeps its earlier send visible while only the later slice is loaded", async ({
   page,
 }) => {
-  await openBots(page, "bots", QUERY);
+  await openBots(page, "bots", QUERY + "&skeletonChunkMs=100");
   const id = "assistant:turn-burst-1:part:0";
   await startSampling(page, id, false);
   // Hold every request after the first so the gap stays observable across paints.
@@ -443,24 +443,44 @@ test("a running bot keeps its earlier send visible while only the later slice is
     page.evaluate((key) => {
       const probe = window.__chatScrollProbe;
       const at = probe.ordinalOf(key);
-      if (at === null) throw new Error("missing earlier send in the index");
+      if (at === null) return null;
       return probe
         .hydratedRange()
         ?.spans.some((span) => span.fromOrdinal <= at && span.toOrdinal > at);
     }, id);
   expect(await isServed()).toBe(false);
-  const held = await stopSampling(page);
-  const during = held.filter((frame) => frame.steerSiblingOnly);
-  expect(during.length).toBeGreaterThan(1);
-  expect(
-    during.filter(
-      (frame) =>
-        !frame.watchedVisible ||
-        !frame.watchedText?.includes("Earlier bot reply"),
-    ),
-  ).toEqual([]);
-  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdResnapshots();
+    window.__chatScrollProbe.reindex();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__tailFrames?.frames.some((frame) => frame.invalidated),
+      ),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  await page.evaluate(() => {
+    window.__chatScrollProbe.releaseResnapshots();
+    window.__chatScrollProbe.releaseRanges();
+  });
   await expect.poll(isServed).toBe(true);
+  const held = await stopSampling(page);
+  const start = held.findIndex((frame) => frame.steerSiblingOnly);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(
+    held.slice(start).filter((frame) => frame.invalidated).length,
+  ).toBeGreaterThan(1);
+  expect(
+    held
+      .slice(start)
+      .filter(
+        (frame) =>
+          !frame.watchedVisible ||
+          !frame.watchedText?.includes("Earlier bot reply"),
+      ),
+  ).toEqual([]);
   await expectSuffixDrawn(page, ["Earlier bot reply", STEER_TEXT]);
 });
 

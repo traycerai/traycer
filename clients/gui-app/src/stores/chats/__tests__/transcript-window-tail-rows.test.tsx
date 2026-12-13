@@ -634,37 +634,39 @@ describe("the bots view during a void", () => {
     ).toBe(true);
   });
 
-  function splitReply() {
+  function sendBlocks(blockId: string, timestamp: number, message: string) {
     const agentMessageSend = {
       receiverAgentId: COURIER_PERSON_RECIPIENT,
-      message: "Before the steer",
+      message,
       responseId: null,
       expectReply: false,
     };
     const send = {
-      blockId: "a-send",
-      timestamp: 1000,
+      blockId,
+      timestamp,
       toolName: "mcp__traycer_a2a__traycer_send_message",
       agentMessageSend,
     };
+    return accumulateEvent(
+      accumulateEvent([], {
+        ...send,
+        type: "tool_call.started",
+        input: { receiverAgentId: COURIER_PERSON_RECIPIENT, message },
+      }),
+      { ...send, type: "tool_call.completed", imageResults: [] },
+    );
+  }
+
+  function splitRecords() {
     const first = {
       ...hiddenAssistantMsg("a", "t", "Before the steer", 1000),
-      blocks: accumulateEvent(
-        accumulateEvent([], {
-          ...send,
-          type: "tool_call.started",
-          input: {
-            receiverAgentId: COURIER_PERSON_RECIPIENT,
-            message: agentMessageSend.message,
-          },
-        }),
-        { ...send, type: "tool_call.completed", imageResults: [] },
-      ),
+      blocks: sendBlocks("a-send", 1000, "Before the steer"),
     };
     const steer = personMsg("s", "Steer", 2000);
     const next = hiddenAssistantMsg("b", "t", "After the steer", 3000);
     const continuation: typeof next = {
       ...next,
+      startedAt: 1000,
       blocks: [
         {
           type: "steer",
@@ -677,9 +679,13 @@ describe("the bots view during a void", () => {
           mode: "safe_point",
           sender: null,
         },
-        ...next.blocks,
+        ...sendBlocks("b-send", 3000, "After the steer"),
       ],
     };
+    return { first, steer, continuation };
+  }
+  function splitReply() {
+    const { first, steer, continuation } = splitRecords();
     return windowOf({
       rowCount: 3,
       skeletonComplete: true,
@@ -712,10 +718,13 @@ describe("the bots view during a void", () => {
     expect(plan(botsRows(win, true))).toEqual([
       "hydrated:" + key,
       "hydrated:s",
+      "hydrated:assistant:t:part:1",
     ]);
     expect(
       planTranscriptHydration(win, { fromOrdinal: 0, toOrdinal: 1 }, []),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+    const voided = reindexedAt(win, 2, 3);
+    expect(plan(botsRows(voided, true))).toContain("hydrated:" + key);
     const stale = { ...win, staleSpans: win.spans, spans: [] };
     expect(plan(botsRows(stale, true))).toContain("hydrated:" + key);
     const refused = {
@@ -731,29 +740,135 @@ describe("the bots view during a void", () => {
     expect(plan(botsRows(otherAnchor, true))).toContain("placeholder:" + key);
   });
 
-  it("orders a continuation and its quoted block after the persisted steer", () => {
+  it("keeps both served replies in order during a shrink and an interrupted replacement", () => {
     const win = splitReply();
-    const messages = messagesInEditOrder(
-      hydratedRecords(win).messages,
-      win.skeleton,
+    const prefix = Array.from({ length: 4 }, (_, i) =>
+      skelUser("old-" + String(i), i, "Old", 128),
     );
-    expect(
-      editClearsLaterMessages({
-        messages,
-        transcriptWindow: win,
-        messageId: "s",
-      }),
-    ).toBe(true);
-    const clears = (blockId: string) =>
-      editClearsQuotedMessage({
-        messages,
-        transcriptWindow: win,
-        editedMessageId: "s",
-        quoted: { kind: "block", blockId },
-      });
-    expect(clears("a-send")).toBe(false);
-    expect(clears("b-text")).toBe(true);
+    const extended = {
+      ...win,
+      rowCount: 7,
+      skeleton: [...prefix, ...win.skeleton],
+      staleSpans: [],
+      spans: [{ ...win.spans[0], fromOrdinal: 6 }],
+    };
+    const voided = reindexedAt(extended, 2, 3);
+    const held = (w: TranscriptWindow) =>
+      botsRows(w, true)
+        .filter((row) => row.kind === "hydrated")
+        .map((row) => [row.key, row.ordinal]);
+    const expected = [
+      ["assistant:t:part:0", null],
+      ["s", null],
+      ["assistant:t:part:1", null],
+    ];
+    expect(held(voided)).toEqual(expected);
+    const replacing = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 3,
+        indexRevision: null,
+        tail: { fromOrdinal: 3, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    const partial = applySkeletonChunk(replacing, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: [prefix[0]],
+      isFinal: false,
+    });
+    expect(held(reindexedAt(partial, 3, 3))).toEqual(expected);
   });
+
+  it("keeps a quote of the earlier bot reply when a continuation contains only a later steer", () => {
+    const { first, steer, continuation } = splitRecords();
+    const marker = continuation.blocks.find((block) => block.type === "steer");
+    if (marker === undefined) throw new Error("missing first steer");
+    const last = {
+      ...hiddenAssistantMsg("c", "t", "", 1000),
+      blocks: [
+        {
+          ...marker,
+          blockId: "s2-block",
+          messageId: "s2",
+          queueItemId: "q2",
+          timestamp: 4000,
+        },
+      ],
+    };
+    const win = windowOf({
+      rowCount: 4,
+      skeletonComplete: true,
+      invalidated: false,
+      skeleton: [...splitReply().skeleton, skelUser("s2", 1000, "later", 128)],
+      spans: [
+        {
+          fromOrdinal: 0,
+          rowIds: ["assistant:t:part:0", "s", "assistant:t:part:1", "s2"],
+          messages: [
+            first,
+            continuation,
+            last,
+            steer,
+            personMsg("s2", "later", 4000),
+          ],
+        },
+      ],
+    });
+    expect(
+      editClearsQuotedMessage({
+        messages: hydratedRecords(win).messages,
+        transcriptWindow: win,
+        editedMessageId: "s2",
+        quoted: { kind: "block", blockId: "b-send" },
+      }),
+    ).toBe(false);
+  });
+
+  it.each(["before the index", "with fresh records", "with a carried span"])(
+    "orders a continuation and its quoted block after the persisted steer %s",
+    (phase) => {
+      const base = splitReply();
+      let win = base;
+      if (phase === "before the index")
+        win = { ...base, skeleton: [], skeletonComplete: false };
+      if (phase === "with fresh records")
+        win = {
+          ...base,
+          staleSpans: [],
+          spans: [
+            {
+              ...base.spans[0],
+              fromOrdinal: 0,
+              rowIds: ["assistant:t:part:0", "s", "assistant:t:part:1"],
+            },
+          ],
+        };
+      const messages = messagesInEditOrder(
+        hydratedRecords(win).messages,
+        win.skeleton,
+      );
+      expect(
+        editClearsLaterMessages({
+          messages,
+          transcriptWindow: win,
+          messageId: "s",
+        }),
+      ).toBe(true);
+      const clears = (blockId: string) =>
+        editClearsQuotedMessage({
+          messages: hydratedRecords(win).messages,
+          transcriptWindow: win,
+          editedMessageId: "s",
+          quoted: { kind: "block", blockId },
+        });
+      expect(clears("a-send")).toBe(false);
+      expect(clears("b-send")).toBe(true);
+    },
+  );
 
   it("keeps the preview of the person's message when a range answers it as incomplete", () => {
     let win = applyWindowedSnapshot(
