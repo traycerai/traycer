@@ -40,4 +40,3 @@ export function unknownPayerFrozenRefusalCopy(
     description: FROZEN_ENDED_TURN,
   };
 }
-
