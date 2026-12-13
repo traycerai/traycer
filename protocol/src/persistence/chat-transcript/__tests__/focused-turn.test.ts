@@ -589,6 +589,43 @@ describe("focusedTurnSlices", () => {
       expect(plainText.drawnIds).toEqual([]);
       expect(plainText.decorationIds).toEqual([]);
     });
+
+    it("classes a shell-wrapped gh pr create command and a github/create_pull_request tool as decoration", () => {
+      const wrappedCmd = singleSlice(
+        [
+          commandBlock({
+            blockId: "pr-wrapped",
+            command: "/bin/zsh -lc 'gh pr create --repo Acme/A'",
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(wrappedCmd.focusedClass).toBe("decoration");
+      expect(wrappedCmd.drawnIds).toEqual([]);
+      expect(wrappedCmd.decorationIds).toEqual(["pr-wrapped"]);
+
+      const prefixedTool = singleSlice(
+        [
+          toolCall({
+            blockId: "pr-github-tool",
+            toolName: "github/create_pull_request",
+            inputDetail: {
+              kind: "fields",
+              entries: [
+                { key: "owner", label: "Owner", value: "Acme" },
+                { key: "repo", label: "Repo", value: "A" },
+              ],
+            },
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(prefixedTool.focusedClass).toBe("decoration");
+      expect(prefixedTool.drawnIds).toEqual([]);
+      expect(prefixedTool.decorationIds).toEqual(["pr-github-tool"]);
+    });
   });
 
   describe("unknown turn fallback", () => {

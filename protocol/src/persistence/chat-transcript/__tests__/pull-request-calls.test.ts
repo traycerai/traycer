@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   pullRequestCallOf,
-  repositoryOf,
+  pullRequestCallOfCommand,
+  pullRequestCallOfTool,
 } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import {
   commandBlock,
@@ -22,100 +23,146 @@ beforeEach(() => {
   resetBlockSeq();
 });
 
-describe("repositoryOf", () => {
+describe("repository normalization through pullRequestCallOfCommand", () => {
   it("normalizes Owner/Repo, github.com paths, https .git URLs, and trailing slashes to lower-case owner/repo", () => {
-    expect(repositoryOf("Owner/Repo")).toBe("owner/repo");
-    expect(repositoryOf("github.com/Owner/Repo")).toBe("owner/repo");
-    expect(repositoryOf("https://github.com/Owner/Repo.git")).toBe(
-      "owner/repo",
-    );
-    expect(repositoryOf("https://github.com/Owner/Repo/")).toBe("owner/repo");
-    expect(repositoryOf("Owner/Repo/")).toBe("owner/repo");
+    for (const form of [
+      "Owner/Repo",
+      "github.com/Owner/Repo",
+      "https://github.com/Owner/Repo.git",
+      "https://github.com/Owner/Repo/",
+      "Owner/Repo/",
+    ]) {
+      expect(pullRequestCallOfCommand(`gh pr create --repo ${form}`)).toEqual({
+        repository: "owner/repo",
+      });
+    }
   });
 
-  it("returns null for malformed, multi-segment, overlong, or empty repository strings", () => {
-    expect(repositoryOf("Acme/Widgets?tag=X")).toBeNull();
-    expect(repositoryOf("/tmp/x/local.txt")).toBeNull();
-    expect(repositoryOf("a/b c")).toBeNull();
-    expect(repositoryOf("a/b/c")).toBeNull();
-    expect(repositoryOf("-bad/repo")).toBeNull();
-    expect(repositoryOf(`${"a".repeat(40)}/repo`)).toBeNull();
-    expect(repositoryOf("")).toBeNull();
-    expect(repositoryOf("/repo")).toBeNull();
-    expect(repositoryOf("owner/")).toBeNull();
-    expect(repositoryOf("/")).toBeNull();
+  it("returns repository null for malformed, multi-segment, overlong, or empty repository strings", () => {
+    for (const form of [
+      "Acme/Widgets?tag=X",
+      "/tmp/x/local.txt",
+      "'a/b c'",
+      "a/b/c",
+      "-bad/repo",
+      `${"a".repeat(40)}/repo`,
+      '""',
+      "/repo",
+      "owner/",
+      "/",
+    ]) {
+      expect(pullRequestCallOfCommand(`gh pr create --repo ${form}`)).toEqual({
+        repository: null,
+      });
+    }
   });
 });
 
 describe("pullRequestCallOf", () => {
-  describe("command blocks", () => {
-    it("extracts owner/repo from gh pr create across --repo, -R, --repo=, and quoted forms", () => {
+  describe("command blocks and pullRequestCallOfCommand", () => {
+    it("extracts owner/repo from gh pr create across --repo, -R, --repo=, -R=, and quoted forms", () => {
+      for (const command of [
+        "gh pr create --repo Owner/Repo --title t",
+        "gh pr create -R owner/repo --title t",
+        "gh pr create --repo=owner/repo",
+        "gh pr create -R=Acme/A --fill",
+        'gh pr create -R "owner/repo"',
+      ]) {
+        const expected = command.includes("Acme/A") ? "acme/a" : "owner/repo";
+        expect(
+          pullRequestCallOf(parseBlock(commandBlock({ command }))),
+        ).toEqual({ repository: expected });
+      }
+    });
+
+    it("unwraps shell -lc scripts, skips env assignments, and accepts gh by path", () => {
+      const wrapped = "/bin/zsh -lc 'gh pr create --repo Acme/A --fill'";
+      expect(pullRequestCallOfCommand(wrapped)).toEqual({
+        repository: "acme/a",
+      });
+      expect(
+        pullRequestCallOf(parseBlock(commandBlock({ command: wrapped }))),
+      ).toEqual({ repository: "acme/a" });
       expect(
         pullRequestCallOf(
           parseBlock(
-            commandBlock({
-              command: "cd repo && gh pr create --repo Owner/Repo --title t",
+            toolCall({
+              toolName: "Bash",
+              inputDetail: { kind: "command", command: wrapped },
             }),
           ),
         ),
-      ).toEqual({ repository: "owner/repo" });
+      ).toEqual({ repository: "acme/a" });
 
       expect(
-        pullRequestCallOf(
-          parseBlock(
-            commandBlock({ command: "gh pr create -R owner/repo --title t" }),
-          ),
-        ),
-      ).toEqual({ repository: "owner/repo" });
-
+        pullRequestCallOfCommand("/usr/bin/gh pr create --repo Acme/A"),
+      ).toEqual({ repository: "acme/a" });
       expect(
-        pullRequestCallOf(
-          parseBlock(
-            commandBlock({ command: "gh pr create --repo=owner/repo" }),
-          ),
-        ),
-      ).toEqual({ repository: "owner/repo" });
-
-      expect(
-        pullRequestCallOf(
-          parseBlock(commandBlock({ command: 'gh pr create -R "owner/repo"' })),
-        ),
-      ).toEqual({ repository: "owner/repo" });
+        pullRequestCallOfCommand("GH_PAGER=cat gh pr create --repo Acme/A"),
+      ).toEqual({ repository: "acme/a" });
     });
 
-    it("ignores --repo inside a quoted body argument and returns repository null", () => {
-      const call = pullRequestCallOf(
-        parseBlock(
-          commandBlock({
-            command: "gh pr create --body 'a --repo /tmp/PRIVATE/local.txt'",
-          }),
-        ),
+    it("fails closed on compound lines, here-docs, printf tricks, echo, other binaries/subcommands, and unbalanced quotes", () => {
+      expect(
+        pullRequestCallOfCommand("cd x && gh pr create --repo Acme/A"),
+      ).toBeNull();
+
+      const heredoc =
+        "cat <<'DOC'\ngh pr create --repo PRIVATE-X/local.txt\nDOC";
+      const heredocResult = pullRequestCallOfCommand(heredoc);
+      expect(heredocResult).toBeNull();
+      expect(JSON.stringify(heredocResult)).not.toContain("PRIVATE-X");
+
+      const printfResult = pullRequestCallOfCommand(
+        'printf "%s\\n" ";" gh pr create --repo PRIVATE-X/local.txt',
       );
-      expect(call).toEqual({ repository: null });
-    });
+      expect(printfResult).toBeNull();
+      expect(JSON.stringify(printfResult)).not.toContain("PRIVATE-X");
 
-    it("returns null for mentions in echo, other binaries, other gh subcommands, and unbalanced quotes", () => {
       expect(
         pullRequestCallOf(
-          parseBlock(commandBlock({ command: 'echo "run gh pr create later"' })),
+          parseBlock(
+            commandBlock({ command: 'echo "run gh pr create later"' }),
+          ),
         ),
       ).toBeNull();
       expect(
-        pullRequestCallOf(parseBlock(commandBlock({ command: "ghx pr create" }))),
+        pullRequestCallOf(
+          parseBlock(commandBlock({ command: "ghx pr create" })),
+        ),
       ).toBeNull();
       expect(
         pullRequestCallOf(parseBlock(commandBlock({ command: "gh pr list" }))),
       ).toBeNull();
       expect(
         pullRequestCallOf(
-          parseBlock(commandBlock({ command: 'gh pr create --title "unclosed' })),
+          parseBlock(
+            commandBlock({ command: 'gh pr create --title "unclosed' }),
+          ),
         ),
       ).toBeNull();
     });
+
+    it("stops reading flags at a shell comment and ignores --repo inside quoted body arguments", () => {
+      const commented = pullRequestCallOfCommand(
+        "gh pr create --fill # example --repo PRIVATE-X/local.txt",
+      );
+      expect(commented).toEqual({ repository: null });
+      expect(JSON.stringify(commented)).not.toContain("PRIVATE-X");
+
+      const quotedBody = pullRequestCallOf(
+        parseBlock(
+          commandBlock({
+            command: "gh pr create --body 'a --repo /tmp/PRIVATE/local.txt'",
+          }),
+        ),
+      );
+      expect(quotedBody).toEqual({ repository: null });
+    });
   });
 
-  describe("tool_call blocks", () => {
-    it("reads command inputDetail the same as a command block and ignores inputSummary-only mentions", () => {
+  describe("tool_call blocks and pullRequestCallOfTool", () => {
+    it("reads command inputDetail and does not read inputSummary", () => {
       expect(
         pullRequestCallOf(
           parseBlock(
@@ -123,7 +170,7 @@ describe("pullRequestCallOf", () => {
               toolName: "Bash",
               inputDetail: {
                 kind: "command",
-                command: "cd repo && gh pr create --repo Owner/Repo --title t",
+                command: "gh pr create --repo Owner/Repo --title t",
               },
             }),
           ),
@@ -149,7 +196,7 @@ describe("pullRequestCallOf", () => {
           parseBlock(
             toolCall({
               toolName: "Bash",
-              inputSummary: "gh pr create --repo owner/repo",
+              inputSummary: "gh pr create --repo Acme/A",
               inputDetail: null,
             }),
           ),
@@ -157,34 +204,21 @@ describe("pullRequestCallOf", () => {
       ).toBeNull();
     });
 
-    it("recognizes create_pull_request and prefixed MCP tools with owner/repo or repository fields", () => {
+    it("recognizes create_pull_request, github/create_pull_request, and mcp__github__create_pull_request", () => {
+      const entries = [field("owner", "Acme"), field("repo", "A")];
       expect(
-        pullRequestCallOf(
-          parseBlock(
-            toolCall({
-              toolName: "create_pull_request",
-              inputDetail: {
-                kind: "fields",
-                entries: [field("owner", "Owner"), field("repo", "Repo")],
-              },
-            }),
-          ),
-        ),
-      ).toEqual({ repository: "owner/repo" });
+        pullRequestCallOfTool("github/create_pull_request", {
+          kind: "fields",
+          entries,
+        }),
+      ).toEqual({ repository: "acme/a" });
 
       expect(
-        pullRequestCallOf(
-          parseBlock(
-            toolCall({
-              toolName: "mcp__github__create_pull_request",
-              inputDetail: {
-                kind: "fields",
-                entries: [field("owner", "Owner"), field("repo", "Repo")],
-              },
-            }),
-          ),
-        ),
-      ).toEqual({ repository: "owner/repo" });
+        pullRequestCallOfTool("mcp__github__create_pull_request", {
+          kind: "fields",
+          entries,
+        }),
+      ).toEqual({ repository: "acme/a" });
 
       expect(
         pullRequestCallOf(
