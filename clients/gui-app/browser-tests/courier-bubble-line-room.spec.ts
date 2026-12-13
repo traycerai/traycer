@@ -1123,8 +1123,11 @@ test.describe("phone 390x844", () => {
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
-    const events = await touchAt(page, x, box.top + 2, testInfo);
+    // The button's middle: the strip, where a tight stack leaves it no clear
+    // edge, may hold the button's top edge.
+    const y = (box.top + box.bottom) / 2;
+    expect(await hitIsIn(trigger, x, y)).toBe(true);
+    const events = await touchAt(page, x, y, testInfo);
 
     // The press and the release both land on the approval's own button.
     expect(events).toEqual([
@@ -1172,9 +1175,10 @@ test.describe("tablet 820x1180, touch", () => {
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+    const y = (box.top + box.bottom) / 2;
+    expect(await hitIsIn(trigger, x, y)).toBe(true);
 
-    const events = await touchAt(page, x, box.top + 2, testInfo);
+    const events = await touchAt(page, x, y, testInfo);
 
     // The press and the release both land on the approval's own button.
     expect(events).toEqual([

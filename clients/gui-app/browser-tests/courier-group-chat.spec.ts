@@ -59,7 +59,8 @@ const TOUCH_LAYER = '[data-testid="courier-touch-layer"]';
 /** Opens a bubble's action line: by pointing at it, or by a tap where there is no hover. */
 async function openActions(row: Locator, touch: boolean): Promise<void> {
   const bubble = row.locator(PERSON_BUBBLE);
-  if (touch) await bubble.tap({ position: { x: 24, y: 12 } });
+  // The middle of the bubble, clear of a reply's quote strip at its top.
+  if (touch) await bubble.tap();
   else await bubble.hover();
 }
 
