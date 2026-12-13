@@ -117,6 +117,12 @@ export type ScreencastInputFrame =
   | ScreencastKeyboardInput
   | ScreencastCompositionInput
   | ScreencastInsertTextInput
+  | StripInputEnvelope<
+      Extract<
+        BrowserScreencastClientFrame,
+        { readonly kind: "textEdit" | "textSelect" | "textRead" }
+      >
+    >
   | ScreencastNavInput;
 
 export interface ScreencastFrameSize {

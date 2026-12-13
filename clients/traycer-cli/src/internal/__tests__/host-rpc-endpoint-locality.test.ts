@@ -6,7 +6,13 @@ import { startLocalUnaryPeer } from "../../../../shared/host-transport/__tests__
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import { CLI_ERROR_CODES } from "../../runner/errors";
-import { callHostRpcAtEndpoint, toAgentCliError } from "../host-rpc";
+import {
+  callHostRpcAtEndpoint,
+  callHostRpcAtExplicitEndpoint,
+  PLAIN_DISPATCH,
+  toAgentCliError,
+} from "../host-rpc";
+import { readManagedHostCredential } from "../managed-host-auth";
 import { nextCasePerson } from "./case-person-test-support";
 
 // The call to an explicit endpoint, over the real client, against a socket
@@ -58,10 +64,15 @@ const harness = vi.hoisted(() => {
   }
   return {
     RecordingSocket,
+    dialed: Promise.withResolvers<RecordingSocket>(),
     sockets: [] as InstanceType<typeof RecordingSocket>[],
     dialedUrls: [] as string[],
     mintsAsked: [] as string[],
-    state: { table: new Map() as HostTokenTable, realSockets: false },
+    state: {
+      table: new Map() as HostTokenTable,
+      realSockets: false,
+      managed: false,
+    },
   };
 });
 
@@ -71,6 +82,13 @@ vi.mock("../host-auth", () => ({
     authnBaseUrl: "https://authn.test",
     userId: USER_ID,
   }),
+}));
+
+vi.mock("../managed-host-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../managed-host-auth")>()),
+  isManagedSignIn: () => harness.state.managed,
+  isManagedCliAuth: () => harness.state.managed,
+  readManagedHostCredential: vi.fn(),
 }));
 
 vi.mock("../../logger", () => {
@@ -129,6 +147,7 @@ vi.mock(
         harness.dialedUrls.push(url);
         const socket = new harness.RecordingSocket();
         harness.sockets.push(socket);
+        harness.dialed.resolve(socket);
         return socket;
       },
     });
@@ -157,6 +176,9 @@ beforeEach(() => {
   USER_ID = nextCasePerson().userId;
   vi.useFakeTimers();
   harness.state.realSockets = false;
+  harness.state.managed = false;
+  harness.dialed =
+    Promise.withResolvers<InstanceType<typeof harness.RecordingSocket>>();
   harness.sockets.splice(0);
   harness.dialedUrls.splice(0);
   harness.mintsAsked.splice(0);
@@ -256,6 +278,52 @@ describe("a call to an explicit endpoint that is this machine's host", () => {
     expect(harness.dialedUrls).toEqual([url]);
     expect(openFrameOf(socket)?.token).toBe(HELD_TOKEN);
   });
+});
+
+function personalProfileWrite(): Promise<unknown> {
+  return toAgentCliError(
+    callHostRpcAtExplicitEndpoint(
+      "providers.setProfileEnabled",
+      { providerId: "claude-code", profileId: "work", enabled: false },
+      { hostId: HOST_ID, websocketUrl: "ws://127.0.0.1:9/rpc" },
+      { ...PLAIN_DISPATCH, requirePersonalSignIn: true },
+    ),
+  );
+}
+
+it("refuses a personal profile write before reading a managed credential", async () => {
+  harness.state.managed = true;
+  await expect(personalProfileWrite()).rejects.toMatchObject({
+    code: CLI_ERROR_CODES.AUTH_REJECTED,
+  });
+  expect(readManagedHostCredential).not.toHaveBeenCalled();
+  expect(harness.sockets).toHaveLength(0);
+});
+
+it("refuses a personal profile write when the slot turns managed between the open and its ack", async () => {
+  const refused = expect(personalProfileWrite()).rejects.toMatchObject({
+    code: CLI_ERROR_CODES.AUTH_REJECTED,
+  });
+  const socket = await harness.dialed.promise;
+  socket.fireOpen();
+  await socket.openWritten;
+  const open = openFrameOf(socket);
+  if (open === null || socket.onmessage === null)
+    throw new Error("Expected a personal open");
+
+  harness.state.managed = true;
+  socket.onmessage({
+    data: JSON.stringify({
+      kind: "openAck",
+      manifest: open.manifest,
+      optionalManifest: open.optionalManifest,
+      capabilities: [],
+    }),
+  });
+
+  await refused;
+  expect(harness.sockets).toHaveLength(1);
+  expect(socket.sent).toHaveLength(1);
 });
 
 it("keeps the ordinary CLI one-shot reply after a negotiated shutdown notice", async () => {

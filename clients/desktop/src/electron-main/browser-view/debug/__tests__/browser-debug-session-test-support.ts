@@ -50,6 +50,15 @@ export class FakeDebugger implements BrowserViewDebugger {
     {
       consumed: boolean;
       readonly resolve: (response: unknown) => void;
+      readonly reject: (error: Error) => void;
+      readonly promise: Promise<unknown>;
+    }
+  >();
+  private readonly deferredExpressionResponses = new Map<
+    string,
+    {
+      consumed: boolean;
+      readonly resolve: (response: unknown) => void;
       readonly promise: Promise<unknown>;
     }
   >();
@@ -77,14 +86,49 @@ export class FakeDebugger implements BrowserViewDebugger {
 
   deferResponse(method: string, sessionId: string | undefined): void {
     let resolve!: (response: unknown) => void;
-    const promise = new Promise<unknown>((resolveResponse) => {
+    let reject!: (error: Error) => void;
+    const promise = new Promise<unknown>((resolveResponse, rejectResponse) => {
       resolve = resolveResponse;
+      reject = rejectResponse;
     });
     this.deferredResponses.set(commandKey(method, sessionId), {
       consumed: false,
       promise,
       resolve,
+      reject,
     });
+    this.changed();
+  }
+
+  deferResponseForExpression(
+    method: string,
+    expression: string,
+    sessionId: string | undefined,
+  ): void {
+    let resolve!: (response: unknown) => void;
+    const promise = new Promise<unknown>((resolveResponse) => {
+      resolve = resolveResponse;
+    });
+    this.deferredExpressionResponses.set(
+      `${commandKey(method, sessionId)}:${expression}`,
+      { consumed: false, promise, resolve },
+    );
+    this.changed();
+  }
+
+  resolveResponseForExpression(
+    method: string,
+    expression: string,
+    sessionId: string | undefined,
+    response: unknown,
+  ): void {
+    const key = `${commandKey(method, sessionId)}:${expression}`;
+    const deferred = this.deferredExpressionResponses.get(key);
+    if (deferred === undefined) {
+      throw new Error(`No response pending for ${key}`);
+    }
+    this.deferredExpressionResponses.delete(key);
+    deferred.resolve(response);
     this.changed();
   }
 
@@ -103,6 +147,21 @@ export class FakeDebugger implements BrowserViewDebugger {
     this.changed();
   }
 
+  rejectResponse(
+    method: string,
+    sessionId: string | undefined,
+    error: Error,
+  ): void {
+    const key = commandKey(method, sessionId);
+    const deferred = this.deferredResponses.get(key);
+    if (deferred === undefined) {
+      throw new Error(`No response pending for ${key}`);
+    }
+    this.deferredResponses.delete(key);
+    deferred.reject(error);
+    this.changed();
+  }
+
   sendCommand(
     method: string,
     commandParams: Record<string, unknown>,
@@ -113,6 +172,19 @@ export class FakeDebugger implements BrowserViewDebugger {
     this.onSendCommand?.(command);
     this.changed();
     const key = commandKey(method, sessionId);
+    const expression = String(commandParams.expression ?? "");
+    const deferredExpression = [
+      ...this.deferredExpressionResponses.entries(),
+    ].find(
+      ([responseKey, pending]) =>
+        !pending.consumed &&
+        responseKey.startsWith(`${key}:`) &&
+        expression.includes(responseKey.slice(key.length + 1)),
+    )?.[1];
+    if (deferredExpression !== undefined) {
+      deferredExpression.consumed = true;
+      return deferredExpression.promise;
+    }
     const failure = this.failures.get(key) ?? this.failures.get(method);
     if (failure !== undefined) {
       if (this.detachBeforeFailure) this.attached = false;
@@ -123,8 +195,16 @@ export class FakeDebugger implements BrowserViewDebugger {
       deferred.consumed = true;
       return deferred.promise;
     }
+    const expressionResponse = [...this.responses.entries()].find(
+      ([responseKey]) =>
+        responseKey.startsWith(`${method}:`) &&
+        expression.includes(responseKey.slice(method.length + 1)),
+    )?.[1];
     return Promise.resolve(
-      this.responses.get(key) ?? this.responses.get(method) ?? {},
+      this.responses.get(key) ??
+        expressionResponse ??
+        this.responses.get(method) ??
+        {},
     );
   }
 

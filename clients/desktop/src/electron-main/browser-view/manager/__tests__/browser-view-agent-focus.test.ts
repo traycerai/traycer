@@ -9,10 +9,16 @@ import type {
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import type { BrowserViewAgentFocusSignal } from "@traycer-clients/shared/platform/browser-view";
-import type { BrowserDebugLease } from "../../debug/browser-debug-session";
+import type {
+  BrowserDebugLease,
+  BrowserFieldEditResult,
+} from "../../debug/browser-debug-session";
 import { BrowserDebugSession } from "../../debug/browser-debug-session";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import { BrowserInputTurn } from "../browser-input-turn";
 import {
   BrowserViewAgentFocus,
   READY_TO_COMMIT_EVENT,
@@ -61,6 +67,14 @@ const POINTER_BUTTONLESS_PRESS = {
   button: "none",
   buttons: 0,
 } as const satisfies BrowserCdpInputCommand;
+const TOUCH_START = {
+  kind: "cdpDispatchTouchEvent",
+  type: "touchStart",
+  touchPoints: [{ x: 4, y: 5, id: 1 }],
+  modifiers: null,
+  timestamp: null,
+  frameDocument: null,
+} as const satisfies BrowserCdpInputCommand;
 const KEY = {
   kind: "cdpDispatchKeyEvent",
   type: "keyDown",
@@ -75,12 +89,56 @@ const KEY = {
   autoRepeat: null,
   commands: null,
 } as const satisfies BrowserCdpInputCommand;
+const KEY_UP = {
+  ...KEY,
+  type: "keyUp",
+} as const satisfies BrowserCdpInputCommand;
+const NATIVE_KEY = {
+  ...KEY,
+  kind: "cdpDispatchNativeKeyEvent",
+  frameDocument: null,
+} as const satisfies BrowserCdpInputCommand;
+const INSERT_TEXT = {
+  kind: "cdpInsertText",
+  text: "insert text",
+} as const satisfies BrowserCdpInputCommand;
+const NATIVE_TEXT = {
+  kind: "cdpInsertNativeText",
+  text: "native text",
+  frameDocument: null,
+} as const satisfies BrowserCdpInputCommand;
+const FIELD_EDIT = {
+  kind: "cdpApplyTextEdit",
+  operation: {
+    kind: "edit",
+    documentToken: "document-1",
+    targetToken: "target-1",
+    deleteBefore: 0,
+    deleteAfter: 0,
+    replaceComposing: false,
+    text: "field text",
+    composing: false,
+  },
+} as const satisfies BrowserCdpInputCommand;
+const TOUCH_END = {
+  ...TOUCH_START,
+  type: "touchEnd",
+  touchPoints: [],
+} as const satisfies BrowserCdpInputCommand;
+const TOUCH_MOVE = {
+  ...TOUCH_START,
+  type: "touchMove",
+} as const satisfies BrowserCdpInputCommand;
 const MOUSE_OK: BrowserCdpResult = { kind: "cdpDispatchMouseEvent", ok: true };
 const POINTER_OK: BrowserCdpResult = {
   kind: "cdpDispatchPointerEvent",
   ok: true,
 };
 const KEY_OK: BrowserCdpResult = { kind: "cdpDispatchKeyEvent", ok: true };
+const TOUCH_OK: BrowserCdpResult = {
+  kind: "cdpDispatchTouchEvent",
+  ok: true,
+};
 const NOT_SENT_KEY: BrowserCdpResult = {
   kind: "cdpDispatchKeyEvent",
   ok: false,
@@ -579,6 +637,7 @@ class FocusHarness {
   /** For each such press, whether it read exactly as the person's. */
   readonly people: boolean[] = [];
   attachment = 1;
+  windowAvailable = true;
   holdDeliveries = false;
   holdMouseAnswers = false;
   refuseMouse = false;
@@ -586,6 +645,7 @@ class FocusHarness {
   failEvaluates = 0;
   /** While set, the tab's focus emulation answers only once it resolves. */
   focusEmulationGate: Promise<void> | null = null;
+  holdBeginAcks = false;
   tileFrame: FocusedFrame = TILE_FRAME;
   beforeRealPress: (() => void) | null = null;
   isRemoteDebuggingOn = false;
@@ -602,6 +662,18 @@ class FocusHarness {
     readonly reject: (reason: Error) => void;
   }> = [];
   private readonly deliveryQueue: Array<() => void> = [];
+  private readonly frameTreeGates = new Map<
+    PageName,
+    { readonly gate: Promise<void>; readonly started: () => void }
+  >();
+  private readonly commandGates = new Map<
+    string,
+    {
+      readonly gate: Promise<void>;
+      readonly started: () => void;
+      readonly response: unknown;
+    }
+  >();
   private clock = 0;
   private nextContextId = 10;
 
@@ -634,16 +706,21 @@ class FocusHarness {
         onDetached: () => undefined,
         isOnScreen: () => false,
       }),
-      getWindow: () => this.window,
+      getWindow: () => (this.windowAvailable ? this.window : null),
       isRemoteDebuggingOn: () => this.isRemoteDebuggingOn,
       send: (_windowId, _channel, payload) => {
         if (!isFocusSignal(payload)) return false;
         this.signals.push(payload);
         if (payload.kind === "begin") {
           const bracketId = payload.bracketId;
-          queueMicrotask(() => {
-            this.focus.report(WINDOW_ID, { kind: "bracketOpened", bracketId });
-          });
+          if (!this.holdBeginAcks) {
+            queueMicrotask(() => {
+              this.focus.report(WINDOW_ID, {
+                kind: "bracketOpened",
+                bracketId,
+              });
+            });
+          }
         }
         return true;
       },
@@ -692,10 +769,53 @@ class FocusHarness {
     );
   }
 
+  deferNextFrameTree(page: PageName): {
+    readonly started: Promise<void>;
+    readonly release: () => void;
+  } {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.frameTreeGates.set(page, { gate, started: markStarted });
+    return { started, release };
+  }
+
+  deferNextCommand(
+    page: PageName,
+    method: string,
+    response: unknown,
+  ): { readonly started: Promise<void>; readonly release: () => void } {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.commandGates.set(`${page}:${method}`, {
+      gate,
+      started: markStarted,
+      response,
+    });
+    return { started, release };
+  }
+
   flush(): void {
     this.holdDeliveries = false;
     const queued = this.deliveryQueue.splice(0);
     for (const play of queued) play();
+  }
+
+  deliverNext(): void {
+    const play = this.deliveryQueue.shift();
+    if (play === undefined) throw new Error("no queued mouse delivery");
+    play();
   }
 
   releaseMouseAnswers(): void {
@@ -720,6 +840,21 @@ class FocusHarness {
   clearTiles(): void {
     this.setTileFrame(this.entryContents, false);
     this.setTileFrame(this.ownerContents, false);
+  }
+
+  closeWindow(): void {
+    this.window.emit("closed");
+    this.windowAvailable = false;
+  }
+
+  stopGuard(): void {
+    this.focus.report(WINDOW_ID, { kind: "guardStopped" });
+  }
+
+  refuseHostAttachment(): void {
+    vi.spyOn(this.window.debugger, "attach").mockImplementation(() => {
+      throw new Error("host debugger attach refused");
+    });
   }
 
   /** Whether a press of the person's on the agent tile reads as injected. */
@@ -897,7 +1032,22 @@ class FocusHarness {
     method: string,
     params: Record<string, unknown>,
   ): Promise<unknown> {
+    const commandKey = `${page}:${method}`;
+    const commandGate = this.commandGates.get(commandKey);
+    if (commandGate !== undefined) {
+      this.commandGates.delete(commandKey);
+      commandGate.started();
+      return commandGate.gate.then(() => commandGate.response);
+    }
     if (method === "Page.getFrameTree") {
+      const gate = this.frameTreeGates.get(page);
+      if (gate !== undefined) {
+        this.frameTreeGates.delete(page);
+        gate.started();
+        return gate.gate.then(() => ({
+          frameTree: { frame: { id: "main-frame" } },
+        }));
+      }
       return Promise.resolve({ frameTree: { frame: { id: "main-frame" } } });
     }
     if (
@@ -1181,19 +1331,12 @@ describe("BrowserViewAgentFocus", () => {
     const h = new FocusHarness();
     const lease = h.session.acquire();
     await lease.ready();
-    h.entryContents.debugger.deferResponse("Page.getFrameTree", undefined);
+    const frameTree = h.deferNextFrameTree("agent");
     const oldInput = h.dispatch({
       kind: "cdpInsertText",
       text: "old-input",
     });
-    await vi.waitFor(() => {
-      expect(
-        h.commands.some(
-          (command) =>
-            command.page === "agent" && command.method === "Page.getFrameTree",
-        ),
-      ).toBe(true);
-    });
+    await frameTree.started;
     expect(
       h.commands.some(
         (command) =>
@@ -1207,9 +1350,7 @@ describe("BrowserViewAgentFocus", () => {
     await expect(
       h.dispatch({ kind: "cdpInsertText", text: "new-input" }),
     ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
-    h.entryContents.debugger.resolveResponse("Page.getFrameTree", undefined, {
-      frameTree: { frame: { id: "main-frame" } },
-    });
+    frameTree.release();
 
     await expect(oldInput).resolves.toMatchObject({
       kind: "cdpInsertText",
@@ -1228,6 +1369,142 @@ describe("BrowserViewAgentFocus", () => {
     ).toEqual([{ text: "new-input" }]);
     lease.release();
   });
+
+  const unavailableNativeInputs = [
+    { name: "keyDown", command: KEY, method: "Input.dispatchKeyEvent" },
+    { name: "keyUp", command: KEY_UP, method: "Input.dispatchKeyEvent" },
+    {
+      name: "native key",
+      command: NATIVE_KEY,
+      method: "Input.dispatchKeyEvent",
+    },
+    { name: "insert text", command: INSERT_TEXT, method: "Input.insertText" },
+    {
+      name: "native text",
+      command: NATIVE_TEXT,
+      method: "Input.insertText",
+    },
+    { name: "field edit", command: FIELD_EDIT, method: "Input.insertText" },
+  ] as const;
+
+  it.each(unavailableNativeInputs)(
+    "refuses $name when no app window is available",
+    async ({ command, method }) => {
+      const h = new FocusHarness();
+      h.closeWindow();
+
+      await expect(h.dispatch(command)).resolves.toMatchObject({
+        kind: command.kind,
+        ok: false,
+        error: { kind: "cdp_error", message: NOT_SENT, code: null },
+      });
+      expect(h.matching("agent", method)).toEqual([]);
+    },
+  );
+
+  it.each(unavailableNativeInputs)(
+    "refuses $name when the app debugger cannot provide a host",
+    async ({ command, method }) => {
+      const h = new FocusHarness();
+      h.stopGuard();
+      h.refuseHostAttachment();
+
+      await expect(h.dispatch(command)).resolves.toMatchObject({
+        kind: command.kind,
+        ok: false,
+        error: { kind: "cdp_error", message: NOT_SENT, code: null },
+      });
+      expect(h.window.debugger.attach).toHaveBeenCalledTimes(1);
+      expect(h.window.debugger.isAttached()).toBe(false);
+      expect(h.matching("agent", method)).toEqual([]);
+    },
+  );
+
+  it("continues to send a touch move when no app host is available", async () => {
+    const h = new FocusHarness();
+    h.stopGuard();
+    h.refuseHostAttachment();
+
+    await expect(h.dispatch(TOUCH_MOVE)).resolves.toEqual(TOUCH_OK);
+    expect(h.matching("agent", "Input.dispatchTouchEvent")).toEqual([
+      expect.objectContaining({ type: "touchMove" }),
+    ]);
+  });
+
+  it("still delivers a key to the focused agent page", async () => {
+    const h = new FocusHarness();
+    h.focusTile("agent");
+
+    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    expect(h.keyCommands("agent")).toEqual([
+      expect.objectContaining({ type: "keyDown", key: "a" }),
+    ]);
+  });
+
+  it.each([
+    { name: "CDP key", command: KEY, method: "Input.dispatchKeyEvent" },
+    {
+      name: "native key",
+      command: NATIVE_KEY,
+      method: "Input.dispatchKeyEvent",
+    },
+    { name: "CDP text", command: INSERT_TEXT, method: "Input.insertText" },
+    {
+      name: "native text",
+      command: NATIVE_TEXT,
+      method: "Input.insertText",
+    },
+  ] as const)(
+    "does not send $name after the person takes focus while target routing waits",
+    async ({ command, method }) => {
+      const h = new FocusHarness();
+      h.clearTiles();
+      const route = h.deferNextFrameTree("agent");
+      const pending = h.dispatch(command);
+      await route.started;
+
+      expect(h.matching("agent", method)).toEqual([]);
+      expect(h.mousePresses("agent")).toBe(0);
+      expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+      h.focusTile("owner");
+      route.release();
+
+      await expect(pending).resolves.toMatchObject({
+        kind: command.kind,
+        ok: false,
+        error: { kind: "cdp_error", message: NOT_SENT, code: null },
+      });
+      expect(h.matching("agent", method)).toEqual([]);
+      expect(h.mousePresses("agent")).toBe(0);
+    },
+  );
+
+  it.each([
+    { name: "CDP key", command: KEY, method: "Input.dispatchKeyEvent" },
+    { name: "CDP text", command: INSERT_TEXT, method: "Input.insertText" },
+  ] as const)(
+    "preserves $name callback refusal while target routing waits",
+    async ({ command, method }) => {
+      const h = new FocusHarness();
+      let refusal: string | null = null;
+      const route = h.deferNextFrameTree("agent");
+      const pending = h.dispatchChecked(command, () => refusal);
+      await route.started;
+      refusal = "the caller refused this input";
+      route.release();
+
+      await expect(pending).resolves.toMatchObject({
+        kind: command.kind,
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "the caller refused this input",
+          code: null,
+        },
+      });
+      expect(h.matching("agent", method)).toEqual([]);
+    },
+  );
 
   it("refuses a pointer event whose page changed while focus was being prepared, and sends the guest nothing", async () => {
     const h = new FocusHarness();
@@ -1256,6 +1533,1047 @@ describe("BrowserViewAgentFocus", () => {
       error: { kind: "cdp_error", message: "the page changed", code: null },
     });
     expect(h.agentPress()).toBeNull();
+  });
+
+  it("treats touchStart as a document-gated press", async () => {
+    const h = new FocusHarness();
+    await expect(
+      h.dispatchChecked(TOUCH_START, () => "the page changed"),
+    ).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(h.matching("agent", "Input.dispatchTouchEvent")).toEqual([]);
+  });
+
+  it.each(["applied", "failed"] as const)(
+    "keeps guest focus until a field edit %s and hands it back after it settles",
+    async (outcome) => {
+      const h = new FocusHarness();
+      h.focusTile("owner");
+      const operation: BrowserCdpTextEditOperation = {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "private field text",
+        composing: false,
+      };
+      let resolveEdit!: (result: {
+        outcome: "applied" | "target-changed";
+        sample: BrowserFieldReaderSample | null;
+      }) => void;
+      let rejectEdit!: (error: Error) => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const edit = new Promise<{
+        outcome: "applied" | "target-changed";
+        sample: BrowserFieldReaderSample | null;
+      }>((resolve, reject) => {
+        resolveEdit = resolve;
+        rejectEdit = reject;
+      });
+      h.session.setFieldEditHandler(() => {
+        markStarted();
+        return edit;
+      });
+
+      const ownerHandBacksBefore = h.buttonless("owner").length;
+      const pending = h.dispatch({ kind: "cdpApplyTextEdit", operation });
+      await started;
+      expect(h.buttonless("owner")).toHaveLength(ownerHandBacksBefore);
+
+      if (outcome === "applied") resolveEdit({ outcome, sample: null });
+      else rejectEdit(new Error("private field text"));
+      const result = await pending;
+      if (outcome === "applied") {
+        expect(result).toEqual({
+          kind: "cdpApplyTextEdit",
+          ok: true,
+          outcome,
+          sample: null,
+        });
+      } else {
+        expect(result).toMatchObject({
+          kind: "cdpApplyTextEdit",
+          ok: false,
+          error: {
+            kind: "cdp_error",
+            message: "The field edit could not be applied.",
+          },
+        });
+        expect(JSON.stringify(result)).not.toContain("private field text");
+      }
+      await h.window.debugger.until(
+        () => h.buttonless("owner").length > ownerHandBacksBefore,
+      );
+      expect(h.buttonless("owner").length).toBeGreaterThan(
+        ownerHandBacksBefore,
+      );
+    },
+  );
+
+  it("holds a cross-tile press behind an active field send", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    let resolveField!: (result: BrowserFieldEditResult) => void;
+    let markFieldStarted!: () => void;
+    let fieldSettledAt = -1;
+    const fieldStarted = new Promise<void>((resolve) => {
+      markFieldStarted = resolve;
+    });
+    h.session.setFieldEditHandler(() =>
+      new Promise<BrowserFieldEditResult>((resolve) => {
+        resolveField = (result) => resolve(result);
+        markFieldStarted();
+      }).then((result) => {
+        fieldSettledAt = h.commands.length;
+        return result;
+      }),
+    );
+    const field = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 2,
+        deleteAfter: 1,
+        replaceComposing: false,
+        text: "field replacement",
+        composing: false,
+      },
+    });
+    await fieldStarted;
+    const crossTilePress = h.dispatchOn(h.owner, h.ownerContents, PRESS);
+
+    resolveField({ outcome: "applied", sample: null });
+    await expect(field).resolves.toMatchObject({
+      kind: "cdpApplyTextEdit",
+      ok: true,
+    });
+    await expect(crossTilePress).resolves.toEqual(MOUSE_OK);
+
+    const ownerPress = h.commands.findIndex(
+      (command) =>
+        command.page === "owner" &&
+        command.method === "Input.dispatchMouseEvent" &&
+        command.params.type === "mousePressed" &&
+        command.params.button === "left",
+    );
+    expect(fieldSettledAt).toBeGreaterThanOrEqual(0);
+    expect(ownerPress).toBeGreaterThan(fieldSettledAt);
+  });
+
+  it("waits same-entry field work for an ordinary input while another entry proceeds", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    h.holdMouseAnswers = true;
+    const ordinary = h.dispatch(PRESS);
+    await vi.waitFor(() => expect(h.agentPress()).not.toBeNull());
+
+    let markFieldStarted!: () => void;
+    let resolveField!: (result: BrowserFieldEditResult) => void;
+    let fieldCalls = 0;
+    const fieldStarted = new Promise<void>((resolve) => {
+      markFieldStarted = resolve;
+    });
+    h.session.setFieldEditHandler(
+      () =>
+        new Promise<BrowserFieldEditResult>((resolve) => {
+          fieldCalls += 1;
+          resolveField = resolve;
+          markFieldStarted();
+        }),
+    );
+    const field = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 0,
+        deleteAfter: 1,
+        replaceComposing: false,
+        text: "following field",
+        composing: false,
+      },
+    });
+    const unrelated = h.dispatchOn(h.owner, h.ownerContents, KEY);
+    await expect(unrelated).resolves.toEqual(KEY_OK);
+    expect(h.keyCommands("owner")).toHaveLength(1);
+    expect(fieldCalls).toBe(0);
+
+    h.releaseMouseAnswers();
+    await ordinary;
+    await fieldStarted;
+    expect(fieldCalls).toBe(1);
+    resolveField({ outcome: "applied", sample: null });
+    await field;
+  });
+
+  it.each([
+    ["keyUp", KEY_UP, "Input.dispatchKeyEvent"],
+    ["touchEnd", TOUCH_END, "Input.dispatchTouchEvent"],
+  ] as const)(
+    "expires queued %s with an explicit failure and never sends it later",
+    async (_label, command, method) => {
+      vi.useFakeTimers();
+      const h = new FocusHarness();
+      h.focusTile("owner");
+      let resolveField!: (result: BrowserFieldEditResult) => void;
+      let markFieldStarted!: () => void;
+      const fieldStarted = new Promise<void>((resolve) => {
+        markFieldStarted = resolve;
+      });
+      h.session.setFieldEditHandler(
+        () =>
+          new Promise<BrowserFieldEditResult>((resolve) => {
+            resolveField = resolve;
+            markFieldStarted();
+          }),
+      );
+      const field = h.dispatch({
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: "document-1",
+          targetToken: "target-1",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "active field",
+          composing: false,
+        },
+      });
+      try {
+        await fieldStarted;
+        const waiting = h.dispatchOn(h.owner, h.ownerContents, command);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(waiting).resolves.toMatchObject({
+          kind: command.kind,
+          ok: false,
+          error: { kind: "cdp_error", message: NOT_SENT, code: null },
+        });
+        expect(h.matching("owner", method)).toEqual([]);
+
+        resolveField({ outcome: "applied", sample: null });
+        await field;
+        expect(h.matching("owner", method)).toEqual([]);
+      } finally {
+        resolveField?.({ outcome: "target-changed", sample: null });
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    {
+      method: "Page.getFrameTree",
+      response: { frameTree: { frame: { id: "late-main-frame" } } },
+      expectedWorldCount: 1,
+    },
+    {
+      method: "Page.createIsolatedWorld",
+      response: { executionContextId: 91 },
+      expectedWorldCount: 2,
+    },
+  ] as const)(
+    "expires a field stalled on $method, releases the window turn, and ignores its late response",
+    async ({ method, response, expectedWorldCount }) => {
+      vi.useFakeTimers();
+      const h = new FocusHarness();
+      h.focusTile("owner");
+      const stalledRead = h.deferNextCommand("agent", method, response);
+      let fieldHandlerCalls = 0;
+      h.session.setFieldEditHandler(async () => {
+        fieldHandlerCalls += 1;
+        return { outcome: "applied", sample: null };
+      });
+      const field = h.dispatch(FIELD_EDIT);
+      let sibling: Promise<BrowserCdpResult> | null = null;
+      try {
+        await stalledRead.started;
+        expect(
+          h.matching("agent", "Emulation.setFocusEmulationEnabled"),
+        ).toEqual([{ enabled: true }]);
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        sibling = h.dispatchOn(h.owner, h.ownerContents, KEY);
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        await expect(field).resolves.toMatchObject({
+          kind: "cdpApplyTextEdit",
+          ok: false,
+          error: { kind: "cdp_error", message: NOT_SENT, code: null },
+        });
+        await expect(sibling).resolves.toEqual(KEY_OK);
+        expect(fieldHandlerCalls).toBe(0);
+        expect(h.matching("agent", "Input.insertText")).toEqual([]);
+        expect(h.mousePresses("agent")).toBe(0);
+        expect(h.keyCommands("owner")).toHaveLength(1);
+
+        stalledRead.release();
+        await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+
+        expect(h.matching("agent", "Page.getFrameTree")).toHaveLength(2);
+        expect(h.matching("agent", "Page.createIsolatedWorld")).toHaveLength(
+          expectedWorldCount,
+        );
+        expect(h.matching("agent", "Page.createIsolatedWorld")).toEqual(
+          Array.from({ length: expectedWorldCount }, () =>
+            expect.objectContaining({ frameId: "main-frame" }),
+          ),
+        );
+        const focusEvaluations = h.matching("agent", "Runtime.evaluate");
+        expect(focusEvaluations).toHaveLength(1);
+        expect(focusEvaluations[0]).toMatchObject({
+          expression: ENSURE_FOCUSED_FRAME,
+        });
+        if (method === "Page.createIsolatedWorld") {
+          expect(focusEvaluations[0]?.contextId).not.toBe(91);
+        }
+        expect(h.matching("agent", "Input.insertText")).toEqual([]);
+        expect(h.keyCommands("agent")).toHaveLength(1);
+      } finally {
+        h.window.emit("render-process-gone");
+        stalledRead.release();
+        await field;
+        if (sibling !== null) await sibling;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps sibling input behind a pending focus mutation when renewal detach fails", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    vi.spyOn(h.session, "isReady").mockRestore();
+    h.entryContents.debugger.detach();
+    const lease = h.session.acquire();
+    await lease.ready();
+    const pendingFocus = h.deferNextCommand("agent", "Runtime.evaluate", {
+      result: { type: "undefined" },
+    });
+    const acquire = vi.spyOn(BrowserInputTurn.prototype, "acquire");
+    let fieldHandlerCalls = 0;
+    h.session.setFieldEditHandler(async () => {
+      fieldHandlerCalls += 1;
+      return { outcome: "applied", sample: null };
+    });
+    const input = h.dispatch(FIELD_EDIT);
+    let sibling: Promise<BrowserCdpResult> | null = null;
+    let detach: MockInstance<() => void> | null = null;
+    try {
+      await pendingFocus.started;
+      const traceBeforeSibling = h.inputTrace();
+      const acquireCount = acquire.mock.calls.length;
+      detach = vi
+        .spyOn(h.entryContents.debugger, "detach")
+        .mockImplementation(() => {
+          throw new Error("detach refused");
+        });
+      detach.mockClear();
+
+      h.attachment += 1;
+      h.session.renewAttachment();
+      await lease.ready();
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(h.entryContents.debugger.isAttached()).toBe(true);
+
+      h.ownerContents.debugger.attach("1.3");
+      let siblingSettled = false;
+      sibling = h.dispatchOn(h.owner, h.ownerContents, KEY).then((result) => {
+        siblingSettled = true;
+        return result;
+      });
+      await vi.waitFor(() => {
+        expect(acquire.mock.calls.length).toBe(acquireCount + 2);
+      });
+
+      expect(siblingSettled).toBe(false);
+      expect(h.inputTrace()).toEqual(traceBeforeSibling);
+      expect(h.matching("agent", "Input.insertText")).toEqual([]);
+
+      pendingFocus.release();
+      await expect(input).resolves.toMatchObject({
+        kind: "cdpApplyTextEdit",
+        ok: false,
+      });
+      await expect(sibling).resolves.toMatchObject({
+        kind: "cdpDispatchKeyEvent",
+        ok: true,
+      });
+      expect(h.matching("agent", "Input.insertText")).toEqual([]);
+      expect(fieldHandlerCalls).toBe(0);
+      expect(h.keyCommands("owner")).toHaveLength(1);
+    } finally {
+      acquire.mockRestore();
+      pendingFocus.release();
+      detach?.mockRestore();
+      lease.release();
+      await input;
+      if (sibling !== null) await sibling;
+    }
+  });
+
+  it("keeps a pending mutator fenced by a stale detach event but retires on physical detach", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    const lease = h.session.acquire();
+    await lease.ready();
+    const pendingFocus = h.deferNextCommand("agent", "Runtime.evaluate", {
+      result: { type: "undefined" },
+    });
+    const acquire = vi.spyOn(BrowserInputTurn.prototype, "acquire");
+    let fieldHandlerCalls = 0;
+    h.session.setFieldEditHandler(async () => {
+      fieldHandlerCalls += 1;
+      return { outcome: "applied", sample: null };
+    });
+    const input = h.dispatch(FIELD_EDIT);
+    let sibling: Promise<BrowserCdpResult> | null = null;
+    try {
+      await pendingFocus.started;
+      const traceBeforeSibling = h.inputTrace();
+      const acquireCount = acquire.mock.calls.length;
+      h.ownerContents.debugger.attach("1.3");
+      let siblingSettled = false;
+      sibling = h.dispatchOn(h.owner, h.ownerContents, KEY).then((result) => {
+        siblingSettled = true;
+        return result;
+      });
+      await vi.waitFor(() => {
+        expect(acquire.mock.calls.length).toBe(acquireCount + 2);
+      });
+
+      const isAttached = vi
+        .spyOn(h.entryContents.debugger, "isAttached")
+        .mockReturnValue(true);
+      try {
+        h.entryContents.debugger.emitDetach("stale detach event");
+      } finally {
+        isAttached.mockRestore();
+        h.entryContents.debugger.attached = true;
+      }
+      expect(h.entryContents.debugger.isAttached()).toBe(true);
+
+      expect(siblingSettled).toBe(false);
+      expect(h.inputTrace()).toEqual(traceBeforeSibling);
+      expect(h.matching("agent", "Input.insertText")).toEqual([]);
+
+      h.entryContents.debugger.emitDetach("target closed");
+      expect(h.entryContents.debugger.isAttached()).toBe(false);
+      await expect(input).resolves.toMatchObject({
+        kind: "cdpApplyTextEdit",
+        ok: false,
+      });
+      await expect(sibling).resolves.toMatchObject({
+        kind: "cdpDispatchKeyEvent",
+        ok: true,
+      });
+      expect(h.matching("agent", "Input.insertText")).toEqual([]);
+
+      expect(fieldHandlerCalls).toBe(0);
+      pendingFocus.release();
+      await expect(
+        h.dispatchOn(h.owner, h.ownerContents, KEY_UP),
+      ).resolves.toMatchObject({ kind: "cdpDispatchKeyEvent", ok: true });
+      expect(h.matching("agent", "Input.insertText")).toEqual([]);
+    } finally {
+      acquire.mockRestore();
+      pendingFocus.release();
+      lease.release();
+      await input;
+      if (sibling !== null) await sibling;
+    }
+  });
+
+  it("keeps a live native field send protected until its response settles", async () => {
+    vi.useFakeTimers();
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    const nativeSend = h.deferNextCommand("agent", "Input.insertText", {});
+    let nativeSendSettled = false;
+    h.session.setFieldEditHandler(async (_operation, ensureAllowed) => {
+      ensureAllowed();
+      await h.entryContents.debugger.sendCommand(
+        "Input.insertText",
+        { text: "field text" },
+        undefined,
+      );
+      nativeSendSettled = true;
+      return { outcome: "applied", sample: null };
+    });
+    const field = h.dispatch(FIELD_EDIT);
+    let sibling: Promise<BrowserCdpResult> | null = null;
+    try {
+      await nativeSend.started;
+      expect(h.matching("agent", "Input.insertText")).toEqual([
+        { text: "field text" },
+      ]);
+      sibling = h.dispatchOn(h.owner, h.ownerContents, KEY);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await expect(sibling).resolves.toMatchObject({
+        kind: "cdpDispatchKeyEvent",
+        ok: false,
+        error: { kind: "cdp_error", message: NOT_SENT, code: null },
+      });
+      expect(nativeSendSettled).toBe(false);
+      expect(h.keyCommands("owner")).toEqual([]);
+
+      nativeSend.release();
+      await expect(field).resolves.toMatchObject({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+      });
+      expect(nativeSendSettled).toBe(true);
+      expect(h.keyCommands("owner")).toEqual([]);
+    } finally {
+      h.window.emit("render-process-gone");
+      nativeSend.release();
+      await field;
+      if (sibling !== null) await sibling;
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a cross-tile waiter when the guarded page is retired", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    const acquire = vi.spyOn(BrowserInputTurn.prototype, "acquire");
+    let resolveField!: (result: BrowserFieldEditResult) => void;
+    let markFieldStarted!: () => void;
+    let fieldSettled = false;
+    const fieldStarted = new Promise<void>((resolve) => {
+      markFieldStarted = resolve;
+    });
+    h.session.setFieldEditHandler(
+      () =>
+        new Promise<BrowserFieldEditResult>((resolve) => {
+          resolveField = resolve;
+          markFieldStarted();
+        }),
+    );
+    const field = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "active field",
+        composing: false,
+      },
+    });
+    void field.then(() => {
+      fieldSettled = true;
+    });
+    let waiting: Promise<BrowserCdpResult> | null = null;
+    try {
+      await fieldStarted;
+      expect(acquire).toHaveBeenCalledTimes(2);
+      waiting = h.dispatchOn(h.owner, h.ownerContents, PRESS);
+      await vi.waitFor(() => {
+        expect(acquire).toHaveBeenCalledTimes(4);
+      });
+      expect(acquire.mock.calls.map(([owner]) => owner)).toEqual([
+        h.entry,
+        h.entry,
+        null,
+        null,
+      ]);
+      expect(h.matching("owner", "Input.dispatchMouseEvent")).toEqual([]);
+
+      h.window.emit("render-process-gone");
+
+      await expect(waiting).resolves.toEqual({
+        kind: "cdpDispatchMouseEvent",
+        ok: false,
+        error: { kind: "cdp_error", message: NOT_SENT, code: null },
+      });
+      expect(h.matching("owner", "Input.dispatchMouseEvent")).toEqual([]);
+      expect(fieldSettled).toBe(false);
+    } finally {
+      h.window.emit("render-process-gone");
+      resolveField?.({ outcome: "applied", sample: null });
+      await field;
+      if (waiting !== null) await waiting;
+      acquire.mockRestore();
+    }
+  });
+
+  it("refuses a field send when the person takes focus during deferred matching", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    let releaseMatch!: () => void;
+    let markMatchStarted!: () => void;
+    let nativeInputSent = false;
+    const matchGate = new Promise<void>((resolve) => {
+      releaseMatch = resolve;
+    });
+    const matchStarted = new Promise<void>((resolve) => {
+      markMatchStarted = resolve;
+    });
+    h.session.setFieldEditHandler(async (_operation, ensureAllowed) => {
+      markMatchStarted();
+      await matchGate;
+      ensureAllowed();
+      nativeInputSent = true;
+      return { outcome: "applied", sample: null };
+    });
+    const pending = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 1,
+        deleteAfter: 1,
+        replaceComposing: true,
+        text: "replacement",
+        composing: true,
+      },
+    });
+    await matchStarted;
+
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    h.focusTile("owner");
+    releaseMatch();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpApplyTextEdit",
+      ok: false,
+      error: { kind: "cdp_error" },
+    });
+    expect(nativeInputSent).toBe(false);
+  });
+
+  it("refuses a field before its move when focusedFrame changes during prepare", async () => {
+    const h = new FocusHarness();
+    h.clearTiles();
+    let releasePreparation!: () => void;
+    let nativeInputSent = false;
+    h.focusEmulationGate = new Promise<void>((resolve) => {
+      releasePreparation = resolve;
+    });
+    h.session.setFieldEditHandler(async () => {
+      nativeInputSent = true;
+      return { outcome: "applied", sample: null };
+    });
+    const pending = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "prepare target",
+        composing: false,
+      },
+    });
+    await vi.waitFor(() => {
+      expect(
+        h.matching("agent", "Emulation.setFocusEmulationEnabled"),
+      ).toHaveLength(1);
+    });
+
+    h.focusTile("owner");
+    releasePreparation();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpApplyTextEdit",
+      ok: false,
+      error: { kind: "cdp_error", message: NOT_SENT, code: null },
+    });
+    expect(nativeInputSent).toBe(false);
+    expect(h.mousePresses("agent")).toBe(0);
+  });
+
+  it("refuses a field before its move when focusedFrame changes during begin", async () => {
+    const h = new FocusHarness();
+    h.clearTiles();
+    h.holdBeginAcks = true;
+    let nativeInputSent = false;
+    h.session.setFieldEditHandler(async () => {
+      nativeInputSent = true;
+      return { outcome: "applied", sample: null };
+    });
+    const pending = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "begin target",
+        composing: false,
+      },
+    });
+    await vi.waitFor(() => {
+      expect(h.signals.some((signal) => signal.kind === "begin")).toBe(true);
+    });
+    const begin = h.signals.findLast((signal) => signal.kind === "begin");
+    if (begin === undefined || begin.kind !== "begin") {
+      throw new Error("field begin was not observed");
+    }
+
+    h.focusTile("owner");
+    h.focus.report(WINDOW_ID, {
+      kind: "bracketOpened",
+      bracketId: begin.bracketId,
+    });
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpApplyTextEdit",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "The field edit could not be applied.",
+        code: null,
+      },
+    });
+    expect(nativeInputSent).toBe(false);
+    expect(h.mousePresses("agent")).toBe(0);
+  });
+
+  it("does not retry a held move-in press after the person takes focus", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    h.moveOnDelivery = false;
+    let nativeInputSent = false;
+    h.session.setFieldEditHandler(async () => {
+      nativeInputSent = true;
+      return { outcome: "applied", sample: null };
+    });
+    const pending = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "move-in target",
+        composing: false,
+      },
+    });
+    await untilQueued(h, "agent");
+
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    h.focusTile("owner");
+    h.flush();
+    h.releaseMouseAnswers();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpApplyTextEdit",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "The field edit could not be applied.",
+        code: null,
+      },
+    });
+    expect(h.mousePresses("agent")).toBe(1);
+    expect(nativeInputSent).toBe(false);
+  });
+
+  it("defers tile focus while two field sends are pending and hands back once", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    const results: Array<(result: BrowserFieldEditResult) => void> = [];
+    let resolveStarted!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    h.session.setFieldEditHandler(
+      () =>
+        new Promise<BrowserFieldEditResult>((resolve) => {
+          results.push(resolve);
+          if (results.length === 2) resolveStarted();
+        }),
+    );
+    const operation: BrowserCdpTextEditOperation = {
+      kind: "edit",
+      documentToken: "document-1",
+      targetToken: "target-1",
+      deleteBefore: 0,
+      deleteAfter: 0,
+      replaceComposing: false,
+      text: "private field text",
+      composing: false,
+    };
+    const ownerHandBacksBefore = h.mousePresses("owner");
+    const first = h.dispatch({ kind: "cdpApplyTextEdit", operation });
+    const second = h.dispatch({ kind: "cdpApplyTextEdit", operation });
+
+    await bothStarted;
+    h.focusTile("agent");
+    h.focus.report(WINDOW_ID, {
+      kind: "tileTookFocus",
+      registrationId: "agent",
+    });
+    expect(h.mousePresses("owner")).toBe(ownerHandBacksBefore);
+
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    results[0]?.({ outcome: "applied", sample: null });
+    results[1]?.({ outcome: "applied", sample: null });
+    await vi.waitFor(() => {
+      expect(h.mousePresses("owner")).toBe(ownerHandBacksBefore + 1);
+      expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(
+        1,
+      );
+    });
+    h.flush();
+    h.releaseMouseAnswers();
+    await Promise.all([first, second]);
+    expect(h.mousePresses("owner")).toBe(ownerHandBacksBefore + 1);
+    expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(2);
+  });
+
+  it("defers a queued hand-back delivered during a later field edit", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    const resolvers = new Map<
+      string,
+      (result: BrowserFieldEditResult) => void
+    >();
+    let resolveFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      resolveFirstStarted = resolve;
+    });
+    let resolveBothStarted!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      resolveBothStarted = resolve;
+    });
+    h.session.setFieldEditHandler((operation) => {
+      if (operation.kind !== "edit") throw new Error("expected an edit");
+      return new Promise<BrowserFieldEditResult>((resolve) => {
+        resolvers.set(operation.text, resolve);
+        if (resolvers.size === 1) resolveFirstStarted();
+        if (resolvers.size === 2) resolveBothStarted();
+      });
+    });
+    const firstOperation: BrowserCdpTextEditOperation = {
+      kind: "edit",
+      documentToken: "document-1",
+      targetToken: "target-1",
+      deleteBefore: 0,
+      deleteAfter: 0,
+      replaceComposing: false,
+      text: "first edit",
+      composing: false,
+    };
+    const secondOperation: BrowserCdpTextEditOperation = {
+      ...firstOperation,
+      text: "later edit",
+    };
+    const ownerPressesBefore = h.mousePresses("owner");
+    const ownerButtonlessBefore = h.buttonless("owner").length;
+    const first = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: firstOperation,
+    });
+    await firstStarted;
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    resolvers.get(firstOperation.text)?.({ outcome: "applied", sample: null });
+    await untilButtonless(h, "owner", ownerButtonlessBefore);
+
+    const second = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: secondOperation,
+    });
+    await bothStarted;
+    h.deliverNext();
+    expect(h.played.at(-1)).toMatchObject({ page: "owner", moved: false });
+    expect(h.pendingMouseCount()).toBe(2);
+
+    resolvers.get(secondOperation.text)?.({ outcome: "applied", sample: null });
+    await untilButtonless(h, "owner", ownerButtonlessBefore + 2);
+    h.flush();
+    h.releaseMouseAnswers();
+    await Promise.all([first, second]);
+    expect(h.mousePresses("owner")).toBe(ownerPressesBefore + 2);
+    expect(
+      h.played.filter((entry) => entry.page === "owner" && entry.moved),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    { takeover: "app", first: "first" },
+    { takeover: "app", first: "second" },
+    { takeover: "person", first: "first" },
+    { takeover: "person", first: "second" },
+  ] as const)(
+    "leaves focus with the target after an app or person takeover and settles overlapping fields",
+    async ({ takeover, first: firstToSettle }) => {
+      const h = new FocusHarness();
+      h.focusTile("owner");
+      const resolvers = new Map<
+        string,
+        (result: BrowserFieldEditResult) => void
+      >();
+      let startedCount = 0;
+      let resolveStarted!: () => void;
+      const bothStarted = new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+      });
+      h.session.setFieldEditHandler((operation) => {
+        if (operation.kind !== "edit")
+          throw new Error("expected a field edit operation");
+        return new Promise<BrowserFieldEditResult>((resolve) => {
+          resolvers.set(operation.text, resolve);
+          startedCount += 1;
+          if (startedCount === 2) resolveStarted();
+        });
+      });
+      const firstOperation: BrowserCdpTextEditOperation = {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "first field text",
+        composing: false,
+      };
+      const secondOperation: BrowserCdpTextEditOperation = {
+        ...firstOperation,
+        text: "second field text",
+      };
+      const dispatches = {
+        first: h.dispatch({
+          kind: "cdpApplyTextEdit",
+          operation: firstOperation,
+        }),
+        second: h.dispatch({
+          kind: "cdpApplyTextEdit",
+          operation: secondOperation,
+        }),
+      };
+      await bothStarted;
+      const secondToSettle = firstToSettle === "first" ? "second" : "first";
+      const resolverFor = (which: "first" | "second") => {
+        const operationText =
+          which === "first" ? firstOperation.text : secondOperation.text;
+        const resolver = resolvers.get(operationText);
+        if (resolver === undefined)
+          throw new Error(`${which} field send was not observed`);
+        return resolver;
+      };
+      const handBacksBefore = h.buttonlessCount();
+
+      if (takeover === "app") {
+        h.focus.report(WINDOW_ID, {
+          kind: "appFocusesTile",
+          registrationId: "agent",
+        });
+      } else {
+        h.focus.handleGuestMouse(h.entry, mouseDown("left"));
+      }
+      h.focusTile("agent");
+      h.focus.report(WINDOW_ID, {
+        kind: "tileTookFocus",
+        registrationId: "agent",
+      });
+      expect(h.buttonlessCount()).toBe(handBacksBefore);
+      expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(
+        0,
+      );
+
+      resolverFor(firstToSettle)({ outcome: "applied", sample: null });
+      await dispatches[firstToSettle];
+      expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(
+        1,
+      );
+      expect(h.buttonlessCount()).toBe(handBacksBefore);
+
+      resolverFor(secondToSettle)({ outcome: "applied", sample: null });
+      await dispatches[secondToSettle];
+      expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(
+        2,
+      );
+      expect(h.buttonlessCount()).toBe(handBacksBefore);
+    },
+  );
+
+  it("keeps the last field bracket open through a deferred hand-back after move-in fails", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    let resolveFirst!: (result: BrowserFieldEditResult) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let fieldCalls = 0;
+    h.session.setFieldEditHandler(() => {
+      fieldCalls += 1;
+      return new Promise<BrowserFieldEditResult>((resolve) => {
+        resolveFirst = resolve;
+        markFirstStarted();
+      });
+    });
+    const operation: BrowserCdpTextEditOperation = {
+      kind: "edit",
+      documentToken: "document-1",
+      targetToken: "target-1",
+      deleteBefore: 0,
+      deleteAfter: 0,
+      replaceComposing: false,
+      text: "private field text",
+      composing: false,
+    };
+    const ownerHandBacksBefore = h.mousePresses("owner");
+    const first = h.dispatch({ kind: "cdpApplyTextEdit", operation });
+    await firstStarted;
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const agentPressesBefore = h.mousePresses("agent");
+    const agentButtonlessBefore = h.buttonless("agent").length;
+    h.focusTile("owner");
+    const finalField = h.dispatch({ kind: "cdpApplyTextEdit", operation });
+    await untilButtonless(h, "agent", agentButtonlessBefore);
+    resolveFirst({ outcome: "applied", sample: null });
+    const firstResult = await first;
+    expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(1);
+    expect(h.mousePresses("agent")).toBeGreaterThan(agentPressesBefore);
+
+    h.entry.closePromise = Promise.resolve();
+    h.deliverNext();
+    h.releaseMouseAnswers();
+    h.holdMouseAnswers = true;
+
+    await vi.waitFor(() => {
+      expect(h.mousePresses("owner")).toBe(ownerHandBacksBefore + 1);
+    });
+    expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(1);
+    h.flush();
+    h.releaseMouseAnswers();
+
+    const finalResult = await finalField;
+    expect(firstResult).toMatchObject({ kind: "cdpApplyTextEdit", ok: true });
+    expect(finalResult).toMatchObject({ kind: "cdpApplyTextEdit", ok: false });
+    expect(fieldCalls).toBe(1);
+    expect(h.mousePresses("owner")).toBe(ownerHandBacksBefore + 1);
+    expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(2);
   });
 
   it("hands desktop focus back after a remote pointer press", async () => {
@@ -1358,7 +2676,7 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.personPressesAgentTile()).toBe(false);
   });
 
-  it("refuses a press into a window that runs no guard, and leaves the person's press there theirs", async () => {
+  it("refuses press and key input when no focus guard is available, leaving the person's press untouched", async () => {
     const h = new FocusHarness();
     h.focus.report(WINDOW_ID, { kind: "guardStopped" });
     h.window.destroyed = true;
@@ -1369,8 +2687,8 @@ describe("BrowserViewAgentFocus", () => {
     });
     expect(h.personPressesAgentTile()).toBe(false);
     expect(h.matching("agent", "Input.dispatchMouseEvent")).toEqual([]);
-    // A key carries Chromium's debugger mark, so it is still sent.
-    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    await expect(h.dispatch(KEY)).resolves.toEqual(NOT_SENT_KEY);
+    expect(h.keyCommands("agent")).toEqual([]);
   });
 
   it("reads every press on a tile as injected while the run has a DevTools port open", () => {
@@ -2662,13 +3980,14 @@ describe("BrowserViewAgentFocus", () => {
     });
   });
 
-  it("forgets a guard that never saw input when its window closes", async () => {
+  it("forgets a never-used guard and refuses native key input after its window closes", async () => {
     const h = new FocusHarness();
     expect(appNavigationListeners(h)).toBe(1);
     h.window.emit("closed");
     expect(appNavigationListeners(h)).toBe(0);
     h.window.destroyed = true;
-    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    await expect(h.dispatch(KEY)).resolves.toEqual(NOT_SENT_KEY);
+    expect(h.keyCommands("agent")).toEqual([]);
     expect(h.signals.some((signal) => signal.kind === "begin")).toBe(false);
   });
 

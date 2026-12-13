@@ -264,6 +264,25 @@ describe("browser-contracts-v1-bridge", () => {
     ).toBe(false);
   });
 
+  it("classifies retryCrashedTab as unsupported for the frozen v1 request line", () => {
+    const retry = browserSessionsClientFrameSchema.parse({
+      kind: "retryCrashedTab",
+      hasBinaryPayload: false,
+      requestId: "retry-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      viewerId: "viewer-1",
+    });
+
+    expect(projectBrowserSessionsClientFrameToV10(retry)).toEqual({
+      kind: "unsupported",
+      requestId: "retry-1",
+    });
+    expect(browserSessionsClientFrameSchemaV10.safeParse(retry).success).toBe(
+      false,
+    );
+  });
+
   it("ignores remoteDesktopLifecycleReady and refuses openTabOnWindow against a @1 host", () => {
     expect(
       projectBrowserSessionsClientFrameToV10(

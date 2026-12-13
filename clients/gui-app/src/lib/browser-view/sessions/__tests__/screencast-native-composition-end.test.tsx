@@ -23,7 +23,10 @@ function press(overlay: HTMLElement, pointerType: PressType): void {
   fireEvent.pointerUp(overlay, { ...pointer, buttons: 0, detail: 1 });
 }
 
-function compose(field: HTMLInputElement, text: string): void {
+function compose(
+  field: HTMLInputElement | HTMLTextAreaElement,
+  text: string,
+): void {
   fireEvent.compositionStart(field);
   field.value = text;
   fireEvent(
@@ -44,7 +47,7 @@ function compose(field: HTMLInputElement, text: string): void {
  * (`insertFromComposition`) and only then dispatches `compositionend`.
  */
 function confirmCompositionNatively(
-  field: HTMLInputElement,
+  field: HTMLInputElement | HTMLTextAreaElement,
   text: string,
 ): void {
   field.focus();
@@ -93,23 +96,8 @@ describe("a press while the keyboard composes, in a shell that ends it natively"
   );
 
   it("does not ask when the engine ended the composition during the move", () => {
-    const { overlay, imeInput, imeSpareInput, sent } = mountComposing("abc");
+    const { overlay, imeInput, sent } = mountComposing("abc");
     imeInput.addEventListener(
-      "blur",
-      () => fireEvent.compositionEnd(imeInput, { data: "abc" }),
-      { once: true },
-    );
-
-    press(overlay, "touch");
-
-    expect(nativeEndFocus).toEqual([]);
-    expect(document.activeElement).toBe(imeSpareInput);
-    expect(pageInput(sent)).toEqual(["insertText abc", "down", "up"]);
-  });
-
-  it("does not ask when returning focus ends the composition", () => {
-    const { overlay, imeInput, imeSpareInput, sent } = mountComposing("abc");
-    imeSpareInput.addEventListener(
       "blur",
       () => fireEvent.compositionEnd(imeInput, { data: "abc" }),
       { once: true },

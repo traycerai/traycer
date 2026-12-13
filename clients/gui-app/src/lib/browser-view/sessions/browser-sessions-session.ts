@@ -28,6 +28,7 @@ export interface BrowserSessionsStatus {
   readonly remoteDesktopPlacementPending: boolean;
   /** Whether the connection negotiated `reopenTabHere` (`browser.sessions@2.5`). */
   readonly supportsReopenTabHere: boolean;
+  readonly supportsNativeBrowserShape?: boolean;
 }
 
 export interface BrowserSessionsSessionCallbacks {
@@ -173,6 +174,8 @@ function openDirectSession(
             remoteDesktopPlacementPending: false,
             // `null` only inside the constructor, before any handshake.
             supportsReopenTabHere: stream?.supportsReopenTabHere() ?? false,
+            supportsNativeBrowserShape:
+              stream?.supportsNativeBrowserShape() ?? false,
           });
         },
       },

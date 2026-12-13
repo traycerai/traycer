@@ -7,6 +7,7 @@ import type {
   BrowserSessionsClientFrameV25,
   BrowserSessionsClientFrameV26,
   BrowserSessionsClientFrameV27,
+  BrowserSessionsClientFrameV28,
   BrowserSessionsServerFrame,
   BrowserSessionsServerFrameV21,
   BrowserSessionsServerFrameV23,
@@ -14,6 +15,7 @@ import type {
   BrowserSessionsServerFrameV25,
   BrowserSessionsServerFrameV26,
   BrowserSessionsServerFrameV27,
+  BrowserSessionsServerFrameV28,
 } from "@traycer/protocol/host/browser/contracts";
 import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/frozen-line-keys";
 
@@ -28,9 +30,20 @@ import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/fr
 type KeysPassedToAFrozenLineThatItLacks =
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsClientFrame,
+      BrowserSessionsClientFrameV28,
+      Exclude<
+        Extract<
+          BrowserSessionsClientFrame["kind"],
+          BrowserSessionsClientFrameV28["kind"]
+        >,
+        "cdpResult" | "reportViewport"
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV28,
       BrowserSessionsClientFrameV27,
       Extract<
-        BrowserSessionsClientFrame["kind"],
+        BrowserSessionsClientFrameV28["kind"],
         BrowserSessionsClientFrameV27["kind"]
       >
     >
@@ -84,9 +97,25 @@ type KeysPassedToAFrozenLineThatItLacks =
     >
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsServerFrame,
+      BrowserSessionsServerFrameV28,
+      Exclude<
+        Extract<
+          BrowserSessionsServerFrame["kind"],
+          BrowserSessionsServerFrameV28["kind"]
+        >,
+        | "snapshot"
+        | "sessionCreated"
+        | "sessionUpdated"
+        | "cdpRequest"
+        | "viewportState"
+        | "electronViewportRequest"
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsServerFrameV28,
       BrowserSessionsServerFrameV27,
       Extract<
-        BrowserSessionsServerFrame["kind"],
+        BrowserSessionsServerFrameV28["kind"],
         BrowserSessionsServerFrameV27["kind"]
       >
     >

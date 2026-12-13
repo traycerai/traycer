@@ -69,11 +69,10 @@ export interface HostOverviewTabSelection {
  * which is what lets a switch of host in the sidebar picker keep the tab while
  * the remount still closes whatever was open for the previous host - a
  * confirmation, the rename field, the Doctor panel. The page opens on
- * Installation. Secrets and Costs stay selected only on a sandbox host; any
- * other host opens on Installation instead. An explicit selection carries
- * across hosts when that host offers it; otherwise only the reader, an open
- * intent naming a tab (a retired name selects its replacement), and a
- * settings-search landing on a tab's anchor move it.
+ * Installation. HostOverviewTabs falls back to Installation while a host
+ * cannot show the chosen tab. An explicit selection carries across hosts
+ * until the reader selects another tab, an open intent names one, or a
+ * settings search lands on a tab's anchor.
  *
  * The intent and the landing are applied during render, the Permissions
  * panel's shape, so the tab they name is the first one drawn and a search
@@ -86,8 +85,7 @@ export function useHostOverviewTabSelection(
 ): HostOverviewTabSelection {
   const intent = useSettingsOpenIntent("host");
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
-  const [selectedTab, setTab] = useState<HostOverviewTab | null>(null);
-  const tab = resolvedOverviewTab(scope, selectedTab);
+  const [tab, setTab] = useState<HostOverviewTab>(DEFAULT_HOST_OVERVIEW_TAB);
   const [appliedIntentId, setAppliedIntentId] = useState<number | null>(null);
   const [appliedRevealAt, setAppliedRevealAt] = useState<number | null>(null);
 
@@ -122,18 +120,4 @@ export function useHostOverviewTabSelection(
   const scopePending =
     intent !== null && intent.hostId !== null && intent.hostId !== scope.hostId;
   return { tab, selectTab: setTab, scopePending };
-}
-
-function resolvedOverviewTab(
-  scope: HostScope,
-  selectedTab: HostOverviewTab | null,
-): HostOverviewTab {
-  const sandbox = scope.host !== null && scope.host.sandbox !== null;
-  if (
-    selectedTab !== null &&
-    ((selectedTab !== "secrets" && selectedTab !== "costs") || sandbox)
-  ) {
-    return selectedTab;
-  }
-  return DEFAULT_HOST_OVERVIEW_TAB;
 }
