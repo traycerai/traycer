@@ -1,75 +1,114 @@
+import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
+import {
+  tokenizeShellCommand,
+  typedCommand,
+} from "@traycer/protocol/host/agent/gui/shell-invocation";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 
 /**
  * # Calls that opened a pull request
  *
- * The bots view draws a pull request's card where the call that opened it
- * sits in the turn (`courier-thread-provider.tsx`). The call itself is the
- * agent's private work, so the focused view is sent a stand-in in its place
- * that names only the repository, and this decides which calls those are and
- * which repository they name.
+ * The bots view places a pull request's card where the call that opened it
+ * sits in the turn (`courier-thread-provider.tsx`), and the focused view is
+ * sent a stand-in for that call naming only the repository. Both decide which
+ * calls those are, and which repository they name, here, by one rule.
  *
- * It decides from the call's structure, never from a substring of its text:
- * `gh pr create` must be the command words of one invocation in the command
- * line, and the repository must be that invocation's `--repo` / `-R` value or
- * a create tool's `owner` / `repo` fields, in a complete GitHub form. A value
- * that is not one is no repository: the card still has its place, and the
- * stand-in carries nothing else. Prose that merely mentions the command is
- * not a call.
+ * It decides from the call's structure, fail-closed, never from a substring
+ * of its text, so no text the bots view does not show becomes a repository:
+ *
+ * - a command line is read only when it is one plain invocation (the shell
+ *   tokenizer refuses separators, redirections, here-documents and
+ *   substitutions), after unwrapping a `<shell> -lc '<script>'` the way calls
+ *   are shown (`typedCommand`); it opens a pull request when it runs
+ *   `gh pr create` (after any `NAME=value` assignments, `gh` by any path),
+ *   and a shell comment ends its arguments;
+ * - a tool opens one when its name, without its server prefix
+ *   (`bareToolName`), is `create_pull_request` or `pull_request_create`;
+ * - the repository is the invocation's `--repo` / `-R` value, or the tool's
+ *   `owner` / `repo` fields, in a complete GitHub form. Anything else is no
+ *   repository: the call keeps its card's place and names nothing.
+ *
+ * A tool's summary is not read: it is prose, not a command.
  */
 
-const PULL_REQUEST_CREATE_TOOLS =
-  /^(?:.*__)?(?:create_pull_request|pull_request_create)$/i;
+const PULL_REQUEST_CREATE_TOOLS = new Set([
+  "create_pull_request",
+  "pull_request_create",
+]);
 
 /** A GitHub owner (user or organization) name. */
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 /** A GitHub repository name. */
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;
+/** A shell variable assignment before a command's name. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-/** A pull request call and its repository as `owner/repo` in lower case, or `null`. */
+/** A call that opened a pull request, and its repository as `owner/repo` in lower case. */
 export interface PullRequestCall {
   readonly repository: string | null;
 }
 
+type ToolInputDetail = Extract<
+  OpenContentBlock,
+  { readonly type: "tool_call" }
+>["inputDetail"];
+
 /**
- * A call that opened a pull request, or `null` for any other block: a
- * `command` block, or a tool call's command line, that runs `gh pr create`;
- * or a pull request create tool.
+ * A block that opened a pull request, or `null`: a `command` block, or a tool
+ * call (see {@link pullRequestCallOfTool}).
  */
 export function pullRequestCallOf(
   block: OpenContentBlock,
 ): PullRequestCall | null {
-  if (block.type === "command") return commandCall(block.command);
+  if (block.type === "command") return pullRequestCallOfCommand(block.command);
   if (block.type !== "tool_call") return null;
-  if (PULL_REQUEST_CREATE_TOOLS.test(block.toolName)) {
-    const detail = block.inputDetail ?? null;
-    return {
-      repository:
-        detail?.kind === "fields" ? fieldsRepository(detail.entries) : null,
-    };
-  }
-  const detail = block.inputDetail ?? null;
-  return detail?.kind === "command" ? commandCall(detail.command) : null;
+  return pullRequestCallOfTool(block.toolName, block.inputDetail ?? null);
 }
 
 /**
- * `gh pr create` as one invocation of `command`, with the repository its
- * `--repo` / `-R` names; `null` when no invocation is one.
+ * A tool call that opened a pull request, or `null`: a create tool, or a
+ * call whose command line runs `gh pr create`.
  */
-function commandCall(command: string): PullRequestCall | null {
-  const words = shellWords(command);
-  if (words === null) return null;
-  for (const invocation of invocations(words)) {
-    if (
-      invocation[0] !== "gh" ||
-      invocation[1] !== "pr" ||
-      invocation[2] !== "create"
-    ) {
-      continue;
-    }
-    return { repository: flagRepository(invocation.slice(3)) };
+export function pullRequestCallOfTool(
+  toolName: string,
+  inputDetail: ToolInputDetail,
+): PullRequestCall | null {
+  if (PULL_REQUEST_CREATE_TOOLS.has(bareToolName(toolName).toLowerCase())) {
+    return {
+      repository:
+        inputDetail?.kind === "fields"
+          ? fieldsRepository(inputDetail.entries)
+          : null,
+    };
   }
-  return null;
+  return inputDetail?.kind === "command"
+    ? pullRequestCallOfCommand(inputDetail.command)
+    : null;
+}
+
+/** A command line that runs `gh pr create`, or `null`. */
+export function pullRequestCallOfCommand(
+  command: string,
+): PullRequestCall | null {
+  const script = typedCommand("command", { command }) ?? command;
+  const words = tokenizeShellCommand(script);
+  if (words === null) return null;
+  const start = words.findIndex((word) => !ASSIGNMENT.test(word));
+  if (start === -1) return null;
+  const [executable, subcommand, action] = words.slice(start);
+  if (
+    executable === undefined ||
+    executable.slice(executable.lastIndexOf("/") + 1) !== "gh" ||
+    subcommand !== "pr" ||
+    action !== "create"
+  ) {
+    return null;
+  }
+  const args = words.slice(start + 3);
+  const comment = args.findIndex((word) => word.startsWith("#"));
+  return {
+    repository: flagRepository(comment === -1 ? args : args.slice(0, comment)),
+  };
 }
 
 /** The value of `--repo` / `-R` among an invocation's arguments, validated. */
@@ -80,7 +119,10 @@ function flagRepository(args: readonly string[]): string | null {
       const value = args[index + 1];
       return value === undefined ? null : repositoryOf(value);
     }
-    if (arg.startsWith("--repo=")) return repositoryOf(arg.slice(7));
+    if (arg.startsWith("--repo=")) {
+      return repositoryOf(arg.slice("--repo=".length));
+    }
+    if (arg.startsWith("-R=")) return repositoryOf(arg.slice("-R=".length));
   }
   return null;
 }
@@ -102,81 +144,17 @@ function fieldsRepository(
  * `https://github.com/OWNER/REPO` URL (an optional `.git`), or `null` for
  * anything else.
  */
-export function repositoryOf(value: string): string | null {
+function repositoryOf(value: string): string | null {
   let rest = value;
   const url = /^https?:\/\/(?:www\.)?github\.com\//i.exec(rest);
   if (url !== null) rest = rest.slice(url[0].length);
-  else if (/^github\.com\//i.test(rest))
+  else if (/^github\.com\//i.test(rest)) {
     rest = rest.slice("github.com/".length);
+  }
   rest = rest.replace(/\/$/, "").replace(/\.git$/, "");
   const parts = rest.split("/");
   if (parts.length !== 2) return null;
   const [owner, repo] = parts;
   if (!OWNER.test(owner) || !REPO.test(repo)) return null;
   return `${owner}/${repo}`.toLowerCase();
-}
-
-/**
- * A command line's words, shell-quoted strings joined, or `null` when the
- * line's quoting is unbalanced (nothing in it is read as a call).
- * Separators (`;`, `&&`, `||`, `|`, newline) are their own words.
- */
-function shellWords(command: string): string[] | null {
-  const words: string[] = [];
-  let word = "";
-  let inWord = false;
-  let quote: "'" | '"' | null = null;
-  const flush = (): void => {
-    if (inWord) words.push(word);
-    word = "";
-    inWord = false;
-  };
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index];
-    if (quote !== null) {
-      if (char === quote) quote = null;
-      else if (char === "\\" && quote === '"' && index + 1 < command.length) {
-        index += 1;
-        word += command[index];
-      } else word += char;
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      inWord = true;
-      continue;
-    }
-    if (char === "\\" && index + 1 < command.length) {
-      index += 1;
-      word += command[index];
-      inWord = true;
-      continue;
-    }
-    if (char === ";" || char === "|" || char === "&" || char === "\n") {
-      flush();
-      const next = command[index + 1];
-      if ((char === "|" || char === "&") && next === char) index += 1;
-      words.push(";");
-      continue;
-    }
-    if (/\s/.test(char)) {
-      flush();
-      continue;
-    }
-    word += char;
-    inWord = true;
-  }
-  if (quote !== null) return null;
-  flush();
-  return words;
-}
-
-/** The invocations of a command line: its words between separators. */
-function invocations(words: readonly string[]): readonly (readonly string[])[] {
-  const out: string[][] = [[]];
-  for (const word of words) {
-    if (word === ";") out.push([]);
-    else out[out.length - 1].push(word);
-  }
-  return out.filter((invocation) => invocation.length > 0);
 }
