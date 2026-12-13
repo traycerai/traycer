@@ -285,29 +285,19 @@ const TOUCH_LINE: CourierActionLine = {
   tooltipBoundary: null,
 };
 
-/** Where the strip stands: beside the bubble, on its bottom or top edge, or held in view. */
-type TouchPlacement = "beside" | "below" | "above" | "held";
-
-interface TouchPlace {
-  readonly kind: TouchPlacement;
-  readonly left: number;
-  readonly top: number;
-}
-
 /**
- * A message's actions on a touch screen: nothing until the message is tapped,
- * then one strip of 44px targets over the conversation, beside the bubble
- * where its column leaves room for it, otherwise on the bubble's bottom edge,
- * or its top edge where the bottom would cross the message box, the keyboard
- * or another control. A tap on the message again, a tap anywhere else, a
- * scroll or Escape takes it away; a tap on another message moves it there.
- * Nothing in the list moves for it.
+ * A message's actions on a touch screen: nothing until the message is tapped
+ * or a key opens them, then one strip of 44px targets docked at the foot of
+ * the conversation in view, just above the message box, on the sender's side,
+ * while the message shows its selection ring. "Jump to latest" stands above
+ * it while it shows. A tap on the message again, a tap anywhere else, a
+ * scroll or Escape takes it away; selecting another message moves the ring.
+ * Nothing in the list moves for it, and it covers no control.
  */
 export function CourierBubbleTouchLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
   readonly bubble: HTMLElement | null;
-  readonly column: HTMLElement | null;
 }): ReactNode {
   const context = use(CourierTouchLayerContext);
   if (context === null || context.layer === null) return null;
@@ -316,7 +306,6 @@ export function CourierBubbleTouchLine(props: {
       align={props.align}
       actions={props.actions}
       bubble={props.bubble}
-      column={props.column}
       selection={context.selection}
       layer={context.layer}
     />
@@ -327,12 +316,10 @@ function TouchLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
   readonly bubble: HTMLElement | null;
-  readonly column: HTMLElement | null;
   readonly selection: CourierTouchSelection;
   readonly layer: HTMLElement;
 }): ReactNode {
-  const { bubble, column, selection, layer } = props;
-  const end = props.align === "end";
+  const { bubble, selection, layer } = props;
   const key = useId();
   const selected = useSyncExternalStore(
     (listener) => selection.subscribe(key, listener),
@@ -342,7 +329,8 @@ function TouchLine(props: {
   const [fading, setFading] = useState(false);
   const stripRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef<CourierTouchEntry | null>(null);
-  const [place, setPlace] = useState<TouchPlace | null>(null);
+  // How far above the layer's foot the strip stands, `null` until measured.
+  const [bottom, setBottom] = useState<number | null>(null);
 
   // Known to the conversation's one set of listeners by its bubble.
   useLayoutEffect(() => {
@@ -416,7 +404,7 @@ function TouchLine(props: {
     setFading(
       !selected && selection.leftBy() === "fade" && !prefersReducedMotion(),
     );
-    if (selected) setPlace(null);
+    if (selected) setBottom(null);
   }
   useLayoutEffect(() => {
     if (!fading) return;
@@ -425,13 +413,13 @@ function TouchLine(props: {
     });
   }, [fading, selection]);
 
-  // Placed before it paints from the strip's own size, and again whenever
-  // that, the bubble, its actions, the list, the message box over the list's
-  // foot or the keyboard change while it shows. Where nowhere in view is
-  // clear for it, the message lets go rather than cover a control.
+  // Docked before it paints, just above the message box over the list's foot
+  // (or the keyboard), and again when that changes while it shows. "Jump to
+  // latest" stands above it meanwhile (`--courier-touch-dock`).
   useLayoutEffect(() => {
     const strip = stripRef.current;
-    if (!selected || strip === null || bubble === null || column === null) {
+    const root = layer.parentElement;
+    if (!selected || strip === null || bubble === null || root === null) {
       return;
     }
     const entry = entryRef.current;
@@ -443,22 +431,15 @@ function TouchLine(props: {
       for (const button of strip.querySelectorAll("button")) {
         button.tabIndex = -1;
       }
-      const next = placeTouchStrip({
-        bubble,
-        column,
-        layer,
-        scroller,
-        strip,
-        end,
-      });
-      if (next === null) {
-        selection.release(key, "now");
-        return;
-      }
-      if (inCommit) setPlace(next);
+      const next = dockOffset(layer, scroller);
+      root.style.setProperty(
+        DOCK_PROPERTY,
+        `${String(strip.offsetHeight + DOCK_GAP_PX)}px`,
+      );
+      if (inCommit) setBottom(next);
       else
         flushSync(() => {
-          setPlace(next);
+          setBottom(next);
         });
     };
     const measureNow = (): void => {
@@ -466,11 +447,8 @@ function TouchLine(props: {
     };
     measure(true);
     const sizes = new ResizeObserver(measureNow);
-    sizes.observe(bubble);
     sizes.observe(layer);
     if (scroller !== null) sizes.observe(scroller);
-    const actions = new MutationObserver(measureNow);
-    actions.observe(strip, { childList: true, subtree: true });
     const inset = new MutationObserver(measureNow);
     if (scroller !== null) {
       inset.observe(scroller, { attributes: true, attributeFilter: ["style"] });
@@ -478,17 +456,15 @@ function TouchLine(props: {
     const viewport = window.visualViewport;
     viewport?.addEventListener("resize", measureNow);
     viewport?.addEventListener("scroll", measureNow);
-    window.addEventListener("resize", measureNow);
     return () => {
       if (entry !== null) entry.strip = null;
+      root.style.removeProperty(DOCK_PROPERTY);
       sizes.disconnect();
-      actions.disconnect();
       inset.disconnect();
       viewport?.removeEventListener("resize", measureNow);
       viewport?.removeEventListener("scroll", measureNow);
-      window.removeEventListener("resize", measureNow);
     };
-  }, [bubble, column, end, key, layer, selected, selection]);
+  }, [bubble, layer, selected]);
 
   if (!selected && !fading) return null;
   return createPortal(
@@ -500,25 +476,24 @@ function TouchLine(props: {
           data-courier-touch-key={key}
           role="toolbar"
           aria-label="Message actions"
-          data-placement={place?.kind}
+          data-placement="docked"
           onAnimationEnd={() => {
             if (!selected) setFading(false);
           }}
-          style={
-            place === null ? undefined : { left: place.left, top: place.top }
-          }
+          style={bottom === null ? undefined : { bottom }}
           className={cn(
             // Only its opacity moves: the duration below times the fade, and
             // with no transition of its own the strip would also glide from
             // where it was measured to where it stands. Its 44px buttons
             // give it its height.
-            "absolute flex items-center px-0.75 transition-none [&_svg]:size-4",
-            // Measured before it paints, then placed.
-            place === null && "invisible top-0 left-0",
+            "absolute flex items-center rounded-lg bg-background px-0.75 text-muted-foreground ring-1 ring-input transition-none ring-inset [&_svg]:size-4",
+            // On the sender's side, in from the edge as the rows' own text.
+            props.align === "end" ? "right-4" : "left-4",
+            // Measured before it paints, then docked.
+            bottom === null && "invisible bottom-0",
             selected
               ? "pointer-events-auto ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150"
               : "pointer-events-none ease-in [animation-fill-mode:forwards] motion-safe:animate-out motion-safe:fade-out-0 motion-safe:duration-100",
-            place?.kind === "beside" ? BESIDE_SURFACE : EDGE_SURFACE,
           )}
         >
           <div
@@ -534,31 +509,11 @@ function TouchLine(props: {
   );
 }
 
-/** Beside the bubble the whole strip is painted, as a card. */
-const BESIDE_SURFACE =
-  "rounded-lg bg-background text-muted-foreground ring-1 ring-input ring-inset";
+/** The space the docked strip and its gap take, which "Jump to latest" stands above. */
+const DOCK_PROPERTY = "--courier-touch-dock";
 
-/**
- * On the bubble's edge only the middle 22px of the 44px targets is painted,
- * the float a mouse sees there, so the strip reads as small while its targets
- * stay a finger's size.
- */
-const EDGE_SURFACE = cn(
-  "text-foreground/78",
-  "before:absolute before:inset-x-0 before:inset-y-2.75 before:-z-10 before:rounded-[0.375rem] before:bg-background before:shadow-[0_1px_3px_rgb(0_0_0/0.16),0_0_2px_rgb(0_0_0/0.10)] dark:before:bg-[color-mix(in_oklab,var(--foreground)_8%,var(--background))]",
-  "isolate",
-);
-
-/**
- * How far the strip stands off the bubble: 8px beside it, or on its edge 16px
- * in from the sender's side and 21px past the edge.
- */
-const GAP_PX = 8;
-const EDGE_INSET_PX = 16;
-const EDGE_HANG_PX = 21;
-
-/** The step the strip is moved by when looking for clear room in view. */
-const HOLD_STEP_PX = 4;
+/** The strip's gap above the message box, and below "Jump to latest". */
+const DOCK_GAP_PX = 8;
 
 function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -572,181 +527,22 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-interface Band {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-}
-
-function overlaps(a: Band, b: Band): boolean {
-  return (
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-  );
-}
-
 /**
- * The part of the conversation in view: the list's box, under the header and
- * above the message box over the list's foot, inside the window the keyboard
- * leaves, and across the layer's width.
+ * How far above the layer's foot the docked strip stands: over the message
+ * box at the list's foot (`--transcript-end-inset`), or over the keyboard
+ * where it reaches higher, with the gap.
  */
-function visiblePane(scroller: HTMLElement | null, layer: HTMLElement): Band {
+function dockOffset(layer: HTMLElement, scroller: HTMLElement | null): number {
   const l = layer.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const viewTop = viewport === null ? 0 : viewport.offsetTop;
-  const viewBottom =
-    viewport === null
-      ? window.innerHeight
-      : viewport.offsetTop + viewport.height;
-  const list = scroller?.getBoundingClientRect() ?? l;
   const inset =
     scroller === null
       ? Number.NaN
       : Number.parseFloat(
           getComputedStyle(scroller).getPropertyValue("--transcript-end-inset"),
         );
-  const foot = Number.isFinite(inset) ? inset : 0;
-  return {
-    left: l.left,
-    right: l.right,
-    top: Math.max(list.top, l.top, viewTop),
-    bottom: Math.min(list.bottom - foot, l.bottom, viewBottom),
-  };
-}
-
-/**
- * Where the strip stands, in the layer's coordinates, from its measured size:
- * wholly in view and over no control (a link, the thread's chip, a card's
- * button, the list's own controls). Beside the bubble when its column leaves
- * the strip and the 8px gap free, centred on the part of the bubble in view;
- * otherwise 16px in from the sender's edge, 21px past the bubble's bottom
- * edge, or its top edge; where neither is clear, held in view at the
- * bubble's nearest visible edge, moved off any control and any message's
- * words. `null` where nowhere in view is clear.
- */
-function placeTouchStrip(input: {
-  readonly bubble: HTMLElement;
-  readonly column: HTMLElement;
-  readonly layer: HTMLElement;
-  readonly scroller: HTMLElement | null;
-  readonly strip: HTMLElement;
-  readonly end: boolean;
-}): TouchPlace | null {
-  const { end, layer } = input;
-  const width = input.strip.offsetWidth;
-  const height = input.strip.offsetHeight;
-  const b = input.bubble.getBoundingClientRect();
-  const c = input.column.getBoundingClientRect();
-  const l = layer.getBoundingClientRect();
-  const view = visiblePane(input.scroller, layer);
-  const controls = controlsIn(layer, input.strip);
-  const at = (kind: TouchPlacement, left: number, top: number): TouchPlace => ({
-    kind,
-    left: left - l.left,
-    top: top - l.top,
-  });
-  const clear = (left: number, top: number): boolean => {
-    const box = { left, right: left + width, top, bottom: top + height };
-    return (
-      box.left >= view.left &&
-      box.right <= view.right &&
-      box.top >= view.top &&
-      box.bottom <= view.bottom &&
-      !controls.some((control) => overlaps(box, control))
-    );
-  };
-  const shownTop = Math.max(b.top, view.top);
-  const shownBottom = Math.min(b.bottom, view.bottom);
-  const room = end ? b.left - c.left : c.right - b.right;
-  if (room >= width + GAP_PX) {
-    const left = end ? b.left - GAP_PX - width : b.right + GAP_PX;
-    const centre = Math.min(
-      Math.max((b.top + b.bottom) / 2, shownTop + height / 2),
-      shownBottom - height / 2,
-    );
-    const top = Math.min(
-      Math.max(centre - height / 2, view.top),
-      view.bottom - height,
-    );
-    if (clear(left, top)) return at("beside", left, top);
-  }
-  const anchored = end
-    ? b.right - EDGE_INSET_PX - width
-    : b.left + EDGE_INSET_PX;
-  const left = Math.min(Math.max(anchored, view.left), view.right - width);
-  const below = b.bottom + EDGE_HANG_PX - height;
-  if (clear(left, below)) return at("below", left, below);
-  const above = b.top - EDGE_HANG_PX;
-  if (clear(left, above)) return at("above", left, above);
-  // Held: over no control and no message's words either.
-  const words = wordsIn(layer, view);
-  const clearOfWords = (left: number, top: number): boolean => {
-    const box = { left, right: left + width, top, bottom: top + height };
-    return !words.some((line) => overlaps(box, line));
-  };
-  // Held in view from the bubble's nearest visible edge inwards (its bottom,
-  // else its top, else the foot of the view), the first spot clear of every
-  // control.
-  const fromBottom = b.bottom <= view.bottom || b.top < view.top;
-  // The band it may stand in touches the part of the bubble in view, even a
-  // sliver shorter than the strip, and lies wholly in view.
-  const lowest = Math.max(shownTop - height, view.top);
-  const highest = Math.min(shownBottom, view.bottom - height);
-  if (lowest > highest) return null;
-  const first = fromBottom
-    ? Math.min(below, view.bottom - height)
-    : Math.max(above, view.top);
-  const start = Math.min(Math.max(first, lowest), highest);
-  // Nearest that edge first, then further out on either side.
-  for (let step = 0; start - step >= lowest || start + step <= highest;) {
-    const tops = fromBottom
-      ? [start - step, start + step]
-      : [start + step, start - step];
-    for (const top of tops) {
-      if (
-        top >= lowest &&
-        top <= highest &&
-        clear(left, top) &&
-        clearOfWords(left, top)
-      ) {
-        return at("held", left, top);
-      }
-    }
-    step += HOLD_STEP_PX;
-  }
-  return null;
-}
-
-/** The lines of every message's words in view, which a held strip must not cover. */
-function wordsIn(layer: HTMLElement, view: Band): ReadonlyArray<Band> {
-  const root = layer.parentElement ?? layer;
-  const range = document.createRange();
-  const lines: Band[] = [];
-  for (const bubble of root.querySelectorAll(
-    "[data-courier-bubble], [data-courier-bubble-box]",
-  )) {
-    const box = bubble.getBoundingClientRect();
-    if (box.bottom < view.top || box.top > view.bottom) continue;
-    range.selectNodeContents(bubble);
-    for (const line of range.getClientRects()) {
-      if (line.width > 0 && line.height > 0) lines.push(line);
-    }
-  }
-  return lines;
-}
-
-/** The controls in the conversation the strip's targets must not cover. */
-function controlsIn(
-  layer: HTMLElement,
-  strip: HTMLElement,
-): ReadonlyArray<Band> {
-  const root = layer.parentElement ?? layer;
-  const bands: Band[] = [];
-  for (const control of root.querySelectorAll(INTERACTIVE)) {
-    if (strip.contains(control)) continue;
-    const rect = control.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) continue;
-    bands.push(rect);
-  }
-  return bands;
+  const foot = l.bottom - (Number.isFinite(inset) ? inset : 0);
+  const viewport = window.visualViewport;
+  const keyboardTop =
+    viewport === null ? foot : viewport.offsetTop + viewport.height;
+  return l.bottom - Math.min(foot, keyboardTop) + DOCK_GAP_PX;
 }

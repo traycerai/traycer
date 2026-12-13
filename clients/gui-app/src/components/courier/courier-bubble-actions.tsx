@@ -146,9 +146,17 @@ export function CourierBubbleLine(props: {
 }): ReactNode {
   const touch = useCourierTouchLine();
   if (props.actions === null) return null;
-  const Line = touch ? CourierBubbleTouchLine : CourierBubbleEdgeLine;
+  if (touch) {
+    return (
+      <CourierBubbleTouchLine
+        align={props.align}
+        actions={props.actions}
+        bubble={props.bubble}
+      />
+    );
+  }
   return (
-    <Line
+    <CourierBubbleEdgeLine
       align={props.align}
       actions={props.actions}
       bubble={props.bubble}
