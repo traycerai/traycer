@@ -36,7 +36,9 @@ export type FocusedTurnModels =
  * `messages` and `events` are the records the rows render from: a fold unit's
  * or a whole chat's. A turn is read from its own records only
  * (`source.messageIds`): a record a row names that is not among them makes
- * the turn's rows `full`, as does a block id used twice in it.
+ * the turn's rows `full`, as does a block id used twice in it, or slices that
+ * are not the turn's whole run (a chunk index repeated or skipped): a partial
+ * turn can move a send's home or the turn's anchor.
  */
 export function focusedRowClasses(
   rows: readonly TranscriptRowDescriptor[],
@@ -81,6 +83,7 @@ function turnModels(
   slices: readonly FocusedTurnSlice[],
   lookup: Lookup,
 ): FocusedTurnModels {
+  if (!isWholeRun(slices)) return "unknown";
   const blocks = turnBlocks(source.messageIds, lookup);
   if (blocks === "unknown") return "unknown";
   if (source.steeredMessageIds.some((id) => !lookup.messagesById.has(id))) {
@@ -98,6 +101,12 @@ function turnModels(
     harnessId: blocks.harnessId,
     events,
   });
+}
+
+/** Whether the slices' chunk indices are exactly 0, 1, 2, ... once each. */
+function isWholeRun(slices: readonly FocusedTurnSlice[]): boolean {
+  const indices = slices.map((slice) => slice.chunkIndex).sort((a, b) => a - b);
+  return indices.every((chunkIndex, position) => chunkIndex === position);
 }
 
 /**
