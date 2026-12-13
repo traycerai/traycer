@@ -39,7 +39,7 @@ describe("switcherCategories", () => {
     const result = ids(switcherCategories(DEFAULT_RAIL, {}, listedInSheet));
     expect(result.bar).toEqual(
       visibleRailPanelIds(DEFAULT_RAIL, () => true).filter(
-        (id) => !["bots", "threads", "skills"].includes(id),
+        (id) => !["bots", "threads"].includes(id),
       ),
     );
     expect(result.bar).toContain("pull-requests");
@@ -54,7 +54,7 @@ describe("switcherCategories", () => {
       switcherCategories(railFromPanelIdOrder(reversed), {}, listedInSheet),
     );
     expect(result.bar).toEqual(
-      reversed.filter((id) => !["bots", "threads", "skills"].includes(id)),
+      reversed.filter((id) => !["bots", "threads"].includes(id)),
     );
   });
 
@@ -111,7 +111,7 @@ describe("switcherCategories", () => {
     ]);
     expect(result.more).toEqual(["pull-requests"]);
     expect([...result.bar, ...result.more]).toHaveLength(
-      RAIL_PANEL_IDS.length - 3,
+      RAIL_PANEL_IDS.length - 2,
     );
   });
 
@@ -125,19 +125,17 @@ describe("switcherCategories", () => {
       );
       expect([...result.bar, ...result.more].sort()).toEqual(
         RAIL_PANEL_IDS.filter(
-          (panelId) => !["bots", "threads", "skills"].includes(panelId),
+          (panelId) => !["bots", "threads"].includes(panelId),
         ).sort(),
       );
     }
   });
 
-  it("lists Bots, Threads and Skills too when the caller keeps every panel, as the phone's drawer does", () => {
+  it("lists Bots and Threads too when the caller keeps every panel, as the phone's drawer does", () => {
     const result = ids(switcherCategories(DEFAULT_RAIL, {}, () => true));
 
     expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
-    expect(result.bar).toEqual(
-      expect.arrayContaining(["bots", "threads", "skills"]),
-    );
+    expect(result.bar).toEqual(expect.arrayContaining(["bots", "threads"]));
   });
 
   it("reuses the registry's identity rather than forking the copy", () => {
@@ -157,14 +155,14 @@ describe("switcherCategories", () => {
 
     it("shows the chosen panel while the list has it", () => {
       expect(shownCategory(sheet, "comments")).toBe("comments");
-      expect(shownCategory(drawer, "skills")).toBe("skills");
+      expect(shownCategory(drawer, "bots")).toBe("bots");
     });
 
     it("shows a chosen panel that sits under More", () => {
       expect(shownCategory(drawer, "sharing")).toBe("sharing");
     });
 
-    it.each(["bots", "threads", "skills"] as const)(
+    it.each(["bots", "threads"] as const)(
       "falls back to the sheet's first panel for %s, which the sheet has no tab for",
       (chosen) => {
         expect(shownCategory(sheet, chosen)).toBe(ids(sheet).bar[0]);

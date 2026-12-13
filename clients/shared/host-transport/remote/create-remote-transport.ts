@@ -396,6 +396,9 @@ export function createRemoteHostTransport<
     // live read of the row, so a row that changes after the build changes the
     // next open, never which session serves it.
     openAuth: "session-grant-or-sign-in",
+    // This identity is already pinned to the host's public key above; it has
+    // no separate process-instance concept to bind to.
+    localGeneration: "",
   };
   let session: IRemoteSession<RpcRegistry, StreamRegistry>;
   try {
@@ -976,6 +979,8 @@ function poolSessionIdentity(input: {
     authRecovery: input.authRecovery,
     authEpoch: input.authEpoch,
     openAuth: "pool-bearer",
+    // The pool is one shared endpoint, not a per-machine process instance.
+    localGeneration: "",
   };
 }
 

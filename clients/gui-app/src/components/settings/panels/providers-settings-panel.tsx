@@ -256,7 +256,7 @@ const VIEW_COPY: Readonly<
   skills: {
     title: "Skills",
     description:
-      "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
+      "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here.",
     empty: "No provider on this host supports skills.",
   },
 };

@@ -436,10 +436,10 @@ describe("showTaskPanel", () => {
     const tabId = openTaskTab();
     useLeftPanelStore.getState().setMainCollapsed(tabId, true);
 
-    showTaskPanel(TASK_ID, "skills", null);
+    showTaskPanel(TASK_ID, "artifacts", null);
 
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
-      "skills",
+      "artifacts",
     );
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);

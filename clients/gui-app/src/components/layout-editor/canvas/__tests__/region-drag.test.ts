@@ -364,7 +364,7 @@ describe("dragging a region on the canvas", () => {
 });
 
 /**
- * The twelve panels with no link and no divider.
+ * The eleven panels with no link and no divider.
  *
  * What most of these cases are about is the drag ENGINE's geometry, so they
  * use this flat list rather than the shipped rail's own stack - the "carries
@@ -388,7 +388,7 @@ describe("dragging in the sidebar rail", () => {
     // The engine's grab point is the move that crosses the 6px activation
     // distance, which this helper sends at clientY:8, so a final clientY:40
     // travels 32 past that grab point - carrying Artifacts' bottom edge to
-    // 40 + 32 + 36 = 108, past Threads' centre at 98 and short of Skills'
+    // 40 + 32 + 36 = 108, past Threads' centre at 98 and short of Terminals'
     // at 138.
     setRail(FLAT_RAIL);
     const nodes = mountRail(FLAT_RAIL);
@@ -399,7 +399,6 @@ describe("dragging in the sidebar rail", () => {
       "bots",
       "threads",
       "artifacts",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -455,7 +454,6 @@ describe("dragging in the sidebar rail", () => {
       "stack:railBots+railArtifacts",
       "railArtifacts",
       "railThreads",
-      "railSkills",
       "railSimulators",
       "railGitDiff",
       "railPullRequests",
@@ -487,7 +485,6 @@ describe("dragging in the sidebar rail", () => {
       "artifacts",
       railDividerId(1),
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",

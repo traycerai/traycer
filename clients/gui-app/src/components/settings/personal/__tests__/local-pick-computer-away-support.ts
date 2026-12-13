@@ -88,8 +88,6 @@ const REGION_MANIFEST = {
     [
       "config.browser.get",
       "config.browser.set",
-      "config.agentMemories.get",
-      "config.agentMemories.set",
       "environment.setup.get",
       "environment.setup.put",
       "environment.setup.attempts",

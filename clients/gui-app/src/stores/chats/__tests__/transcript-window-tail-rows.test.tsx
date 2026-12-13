@@ -1,4 +1,12 @@
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { describe, expect, it } from "vitest";
+import {
+  editClearsQuotedMessage,
+  messagesInEditOrder,
+  editClearsLaterMessages,
+} from "@/lib/chat/person-edit-gate";
+import { model, windowOf } from "./transcript-list-rows-fixtures";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -14,6 +22,8 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  planTranscriptHydration,
+  holdsEveryRecordFrom,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -301,7 +311,7 @@ function reindexedAt(
 }
 
 describe("the bots view during a void", () => {
-  it("draws no placeholder for a row it hides, and keeps the person's newest message as its preview", () => {
+  it("draws no placeholder for a row it hides, and keeps the person's newest message in its seat", () => {
     // A real void at the next epoch, as a finished turn's renumbering sends.
     const voided = reindexedAt(chatWithLiveTail(), 2, 5);
     expect(voided.invalidated).toBe(true);
@@ -310,7 +320,7 @@ describe("the bots view during a void", () => {
     expect(plan(botsRows(voided, false))).toEqual([
       "hydrated:u-prev",
       "placeholder:a-old",
-      "placeholder:u-new",
+      "hydrated:u-new",
       "placeholder:assistant:turn-2",
       "placeholder:a-new",
     ]);
@@ -320,14 +330,701 @@ describe("the bots view during a void", () => {
     // is not loaded keeps its placeholder.
     expect(plan(shown)).toEqual([
       "hydrated:u-prev",
-      "placeholder:u-new",
+      "hydrated:u-new",
       "placeholder:assistant:turn-2",
     ]);
-    const newest = shown[1];
-    expect(newest.kind === "placeholder" ? newest.entry?.preview : null).toBe(
-      "Owner newest message first line...",
-    );
+    expect(shown[1].ordinal).toBe(2);
   });
+
+  it("keeps a send accepted before its append through a nonempty reindex only", () => {
+    const accepted = appendLiveRecords(chatWithLiveTail(), {
+      messages: [personMsg("accepted", "Awaiting the index", 3000)],
+      events: [],
+    });
+    const voided = reindexedAt(accepted, 2, 6);
+    expect(plan(botsRows(voided, true)).at(-1)).toBe("hydrated:accepted");
+    expect(botsRows(reindexedAt(voided, 3, 0), true)).toEqual([]);
+    const later = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 6,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 5,
+          rowIds: ["later"],
+          messages: [personMsg("later", "Sent afterwards", 4000)],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    expect(plan(botsRows(later, true)).slice(-2)).toEqual([
+      "hydrated:accepted",
+      "hydrated:later",
+    ]);
+    expect(holdsEveryRecordFrom(later, "accepted")).toBe(false);
+    expect(
+      editClearsQuotedMessage({
+        transcriptWindow: later,
+        messages: messagesInEditOrder(
+          hydratedRecords(later).messages,
+          later.skeleton,
+        ),
+        editedMessageId: "accepted",
+        quoted: { kind: "message", messageId: "later" },
+      }),
+    ).toBe(true);
+    expect(plan(botsRows(reindexedAt(later, 3, 6), true)).slice(-2)).toEqual([
+      "hydrated:accepted",
+      "hydrated:later",
+    ]);
+  });
+
+  it("retains a named inline send on shrink before any index chunk", () => {
+    const message = personMsg("accepted", "Awaiting the index", 3000);
+    const accepted = appendLiveRecords(emptyTranscriptWindow(), {
+      messages: [message],
+      events: [],
+    });
+    const served = applyWindowedSnapshot(
+      accepted,
+      {
+        epoch: 2,
+        rowCount: 6,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 5,
+          rowIds: ["accepted"],
+          messages: [message],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    const display = (win: TranscriptWindow) =>
+      botsRows(win, true)
+        .filter((row) => row.key === "accepted")
+        .map((row) => [row.kind, row.ordinal]);
+    expect(display(served)).toEqual([["hydrated", 5]]);
+    const shorter = reindexedAt(served, 3, 5);
+    expect(display(shorter)).toEqual([["hydrated", null]]);
+    expect(holdsEveryRecordFrom(shorter, "accepted")).toBe(false);
+  });
+
+  it.each([
+    { time: 1500, before: false },
+    { time: 2000, before: true },
+    { time: 3000, before: true },
+  ])(
+    "keeps a displaced send in order as its old seat loads at $time",
+    ({ time, before }) => {
+      const replacing = applyWindowedSnapshot(
+        reindexedAt(chatWithLiveTail(), 2, 4),
+        {
+          epoch: 2,
+          rowCount: 4,
+          indexRevision: null,
+          tail: { fromOrdinal: 4, rowIds: [], messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const cold = applySkeletonChunk(replacing, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries: [
+          skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
+          skelAgent("a-old", 1100, 400),
+          skelUser("replacement", time, "Another message", 128),
+        ],
+        isFinal: false,
+      });
+      const positions = (win: TranscriptWindow) =>
+        botsRows(win, true)
+          .filter((row) => row.key === "u-new" || row.key === "replacement")
+          .map((row) => [row.key, row.kind, row.ordinal]);
+      const expected = (kind: "placeholder" | "hydrated") => {
+        const send = ["u-new", "hydrated", null];
+        const replacement = ["replacement", kind, 2];
+        return before ? [send, replacement] : [replacement, send];
+      };
+      expect(positions(cold)).toEqual(expected("placeholder"));
+      const warm = applyRangeResponse(
+        cold,
+        {
+          requestId: "replacement",
+          incompleteRowIds: [],
+          epoch: 2,
+          fromOrdinal: 2,
+          rowIds: ["replacement"],
+          messages: [personMsg("replacement", "Another message", time)],
+          events: [],
+          rowContext: {},
+          reachedStart: false,
+          reachedEnd: false,
+        },
+        null,
+        null,
+      );
+      expect(positions(warm)).toEqual(expected("hydrated"));
+    },
+  );
+
+  it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
+    const voided = reindexedAt(chatWithLiveTail(), 2, 2);
+    const oldSend = (win: TranscriptWindow) =>
+      botsRows(win, true)
+        .filter((row) => row.key === "u-new")
+        .map((row) => [row.kind, row.ordinal]);
+    expect(oldSend(voided)).toEqual([["hydrated", null]]);
+    const replacing = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 2,
+        indexRevision: null,
+        tail: { fromOrdinal: 2, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(oldSend(replacing)).toEqual([["hydrated", null]]);
+    const first = skelUser("u-prev", 1000, "Owner previous sent bubble", 128);
+    const partial = applySkeletonChunk(replacing, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: [first],
+      isFinal: false,
+    });
+    const interrupted = reindexedAt(partial, 3, 2);
+    expect(oldSend(interrupted)).toEqual([["hydrated", null]]);
+    const resumed = applyWindowedSnapshot(
+      interrupted,
+      {
+        epoch: 3,
+        rowCount: 2,
+        indexRevision: null,
+        tail: { fromOrdinal: 2, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(oldSend(resumed)).toEqual([["hydrated", null]]);
+    const placed = applySkeletonChunk(resumed, {
+      epoch: 3,
+      fromOrdinal: 0,
+      entries: [first, skelUser("u-new", 2000, "Newest message", 128)],
+      isFinal: true,
+    });
+    expect(oldSend(placed)).toEqual([["hydrated", 1]]);
+    expect(holdsEveryRecordFrom(placed, "u-new")).toBe(false);
+  });
+
+  it("keeps an unseated steer between its equal-time siblings", () => {
+    const steer = (id: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      steerBadge: { status: "steered", mode: "safe_point" },
+    });
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: 2,
+        spans: [
+          {
+            fromOrdinal: 0,
+            rowIds: ["first", "last"],
+            messages: [personMsg("middle", "Steered", 1000)],
+          },
+        ],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+        carriedSkeleton: ["removed", "first", "middle", "last"].map((id) =>
+          skelUser(id, 1000, id, 128),
+        ),
+      }),
+      rendered: ["first", "middle", "last"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows)).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
+      "hydrated:last",
+    ]);
+  });
+
+  it("keeps an unseated steer before an equal-time sibling that is still loading", () => {
+    const steer = (id: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      steerBadge: { status: "steered", mode: "safe_point" },
+    });
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: 2,
+        spans: [
+          {
+            fromOrdinal: 0,
+            rowIds: ["first"],
+            messages: [personMsg("middle", "Steered", 1000)],
+          },
+        ],
+        skeleton: ["first", "last"].map((id) => skelUser(id, 1000, id, 128)),
+        skeletonComplete: false,
+        invalidated: false,
+        carriedSkeleton: ["removed", "first", "middle", "last"].map((id) =>
+          skelUser(id, 1000, id, 128),
+        ),
+      }),
+      rendered: ["first", "middle"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows)).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
+      "placeholder:last",
+    ]);
+  });
+
+  it("does not order an unseated steer by a seat from an older index", () => {
+    const steer = (id: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      steerBadge: { status: "steered", mode: "safe_point" },
+    });
+    // The carry is a newer partial index that shifted `first` to seat 2;
+    // the steer's seat 1 survives from the index before it.
+    const rows = transcriptListRows({
+      window: {
+        ...windowOf({
+          rowCount: 1,
+          spans: [
+            {
+              fromOrdinal: 0,
+              rowIds: ["first"],
+              messages: [personMsg("middle", "Steered", 1000)],
+            },
+          ],
+          skeleton: [],
+          skeletonComplete: false,
+          invalidated: false,
+          carriedSkeleton: ["h0", "h1", "first"].map((id) =>
+            skelUser(id, 1000, id, 128),
+          ),
+        }),
+        interruptedSendOrdinals: new Map([
+          ["middle", { ordinal: 1, createdAt: 1000 }],
+        ]),
+      },
+      rendered: ["first", "middle"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows).filter((key) => key.startsWith("hydrated:"))).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
+    ]);
+  });
+
+  it.each([
+    { voidFirst: true, retained: true, rowCount: 3, multi: false },
+    { voidFirst: true, retained: false, rowCount: 3, multi: false },
+    { voidFirst: false, retained: true, rowCount: 3, multi: false },
+    { voidFirst: false, retained: false, rowCount: 3, multi: false },
+    { voidFirst: true, retained: true, rowCount: 2, multi: false },
+    { voidFirst: false, retained: true, rowCount: 3, multi: true },
+  ])(
+    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained, rows $rowCount, multi-row tail $multi)",
+    ({ voidFirst, retained, rowCount, multi }) => {
+      const initial = chatWithLiveTail();
+      const later = personMsg("v", "Later message", 4000);
+      let win = applyWindowedSnapshot(
+        voidFirst ? reindexedAt(initial, 2, rowCount) : initial,
+        {
+          epoch: 2,
+          rowCount,
+          indexRevision: null,
+          tail: {
+            fromOrdinal: rowCount - (multi ? 2 : 1),
+            rowIds: multi ? ["cold", "v"] : ["v"],
+            messages: multi
+              ? [personMsg("cold", "Middle message", 3000), later]
+              : [later],
+            events: [],
+          },
+        },
+        null,
+        null,
+      );
+      // The new tail has taken the old seat, but the replacement index
+      // has not yet told us where the send moved or whether it was deleted.
+      expect(plan(botsRows(win, true)).slice(multi ? -3 : -2)).toEqual([
+        "hydrated:u-new",
+        ...(multi ? ["hydrated:cold"] : []),
+        "hydrated:v",
+      ]);
+      win = applySkeletonChunk(win, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries: [
+          skelUser(
+            retained ? "u-new" : "replacement",
+            2000,
+            "Newest message",
+            128,
+          ),
+          ...(rowCount === 3
+            ? [skelUser("cold", 3000, "Unloaded message", 128)]
+            : []),
+          skelUser("v", 4000, "Later message", 128),
+        ],
+        isFinal: true,
+      });
+
+      const records = hydratedRecords(win);
+      const rows = botsRows(win, true);
+      if (retained) {
+        expect(holdsEveryRecordFrom(win, "u-new")).toBe(false);
+        expect(
+          records.messages.some((message) => message.messageId === "u-new"),
+        ).toBe(true);
+        expect(plan(rows)).toEqual([
+          "hydrated:u-new",
+          ...(rowCount === 3
+            ? [multi ? "hydrated:cold" : "placeholder:cold"]
+            : []),
+          "hydrated:v",
+        ]);
+        expect(rows[0].ordinal).toBe(0);
+        const messages = messagesInEditOrder(records.messages, win.skeleton);
+        expect(
+          editClearsLaterMessages({
+            messages,
+            transcriptWindow: win,
+            messageId: "v",
+          }),
+        ).toBe(false);
+        const clears = (editedMessageId: string, messageId: string) =>
+          editClearsQuotedMessage({
+            messages,
+            transcriptWindow: win,
+            editedMessageId,
+            quoted: { kind: "message", messageId },
+          });
+        expect(clears("u-new", "v")).toBe(true);
+        expect(clears("v", "u-new")).toBe(false);
+      } else {
+        expect(
+          records.messages.some((message) => message.messageId === "u-new"),
+        ).toBe(false);
+        expect(plan(rows)).toEqual([
+          "placeholder:replacement",
+          "placeholder:cold",
+          "hydrated:v",
+        ]);
+      }
+    },
+  );
+
+  it("clears a pending quote of a bot block after a displaced send", () => {
+    const thread = applyWindowedSnapshot(
+      chatWithLiveTail(),
+      {
+        epoch: 2,
+        rowCount: 2,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 1,
+          rowIds: ["assistant:reply"],
+          messages: [hiddenAssistantMsg("bot", "reply", "A later reply", 3000)],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    const win = applySkeletonChunk(thread, {
+      epoch: 2,
+      fromOrdinal: 0,
+      isFinal: true,
+      entries: [
+        skelUser("u-new", 2000, "Newest message", 128),
+        skelAssistant("reply", 3000, 128),
+      ],
+    });
+    const messages = messagesInEditOrder(
+      hydratedRecords(win).messages,
+      win.skeleton,
+    );
+    expect(
+      editClearsQuotedMessage({
+        transcriptWindow: win,
+        messages,
+        editedMessageId: "u-new",
+        quoted: { kind: "block", blockId: "bot-text" },
+      }),
+    ).toBe(true);
+  });
+
+  function sendBlocks(blockId: string, timestamp: number, message: string) {
+    const agentMessageSend = {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message,
+      responseId: null,
+      expectReply: false,
+    };
+    const send = {
+      blockId,
+      timestamp,
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      agentMessageSend,
+    };
+    return accumulateEvent(
+      accumulateEvent([], {
+        ...send,
+        type: "tool_call.started",
+        input: { receiverAgentId: COURIER_PERSON_RECIPIENT, message },
+      }),
+      { ...send, type: "tool_call.completed", imageResults: [] },
+    );
+  }
+
+  function splitRecords() {
+    const first = {
+      ...hiddenAssistantMsg("a", "t", "Before the steer", 1000),
+      blocks: sendBlocks("a-send", 1000, "Before the steer"),
+    };
+    const steer = personMsg("s", "Steer", 2000);
+    const next = hiddenAssistantMsg("b", "t", "After the steer", 3000);
+    const continuation: typeof next = {
+      ...next,
+      startedAt: 1000,
+      blocks: [
+        {
+          type: "steer",
+          blockId: "steer-s",
+          status: "completed",
+          timestamp: 2000,
+          queueItemId: "q",
+          messageId: "s",
+          content: doc("Steer"),
+          mode: "safe_point",
+          sender: null,
+        },
+        ...sendBlocks("b-send", 3000, "After the steer"),
+      ],
+    };
+    return { first, steer, continuation };
+  }
+  function splitReply() {
+    const { first, steer, continuation } = splitRecords();
+    return windowOf({
+      rowCount: 3,
+      skeletonComplete: true,
+      invalidated: false,
+      skeleton: [
+        skelAssistant("t:part:0", 1000, 128),
+        skelUser("s", 1000, "Steer", 128),
+        skelAssistant("t:part:1", 1000, 128),
+      ],
+      staleSpans: [
+        {
+          fromOrdinal: 0,
+          rowIds: ["assistant:t", "s"],
+          messages: [first, steer],
+        },
+      ],
+      spans: [
+        {
+          fromOrdinal: 2,
+          rowIds: ["assistant:t:part:1"],
+          messages: [first, continuation, steer],
+        },
+      ],
+    });
+  }
+
+  it("keeps a bot send visible from the served continuation while its own row is loading", () => {
+    const win = { ...splitReply(), staleSpans: [] };
+    const key = "assistant:t:part:0";
+    expect(plan(botsRows(win, true))).toEqual([
+      "hydrated:" + key,
+      "hydrated:s",
+      "hydrated:assistant:t:part:1",
+    ]);
+    expect(
+      planTranscriptHydration(win, { fromOrdinal: 0, toOrdinal: 1 }, []),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+    const voided = reindexedAt(win, 2, 3);
+    expect(plan(botsRows(voided, true))).toContain("hydrated:" + key);
+    const stale = { ...win, staleSpans: win.spans, spans: [] };
+    expect(plan(botsRows(stale, true))).toContain("hydrated:" + key);
+    const refused = {
+      ...win,
+      unavailableRowIds: [key],
+      unavailableRowOrdinals: [0],
+    };
+    expect(plan(botsRows(refused, true))).toContain("placeholder:" + key);
+    const otherAnchor = {
+      ...win,
+      skeleton: [skelAssistant("t:part:0", 999, 128), ...win.skeleton.slice(1)],
+    };
+    expect(plan(botsRows(otherAnchor, true))).toContain("placeholder:" + key);
+  });
+
+  it.each(["sibling", "inline"])(
+    "keeps both replies in order during a shrink and interrupted replacement (%s)",
+    (source) => {
+      const win = splitReply();
+      const prefix = Array.from({ length: 4 }, (_, i) =>
+        skelUser("old-" + String(i), i, "Old", 128),
+      );
+      const extended = {
+        ...win,
+        rowCount: 7,
+        skeleton: [...prefix, ...win.skeleton],
+        staleSpans: [],
+        spans: [{ ...win.spans[0], fromOrdinal: 6 }],
+      };
+      const original =
+        source === "sibling"
+          ? extended
+          : {
+              ...extended,
+              skeleton: [],
+              skeletonComplete: false,
+              spans: [
+                {
+                  ...win.spans[0],
+                  fromOrdinal: 4,
+                  rowIds: ["assistant:t:part:0", "s", "assistant:t:part:1"],
+                },
+              ],
+            };
+      const voided = reindexedAt(original, 2, 3);
+
+      const held = (w: TranscriptWindow) =>
+        botsRows(w, true)
+          .filter((row) => row.kind === "hydrated")
+          .map((row) => [row.key, row.ordinal]);
+      const expected = [
+        ["assistant:t:part:0", null],
+        ["s", null],
+        ["assistant:t:part:1", null],
+      ];
+      expect(held(voided)).toEqual(expected);
+      const replacing = applyWindowedSnapshot(
+        voided,
+        {
+          epoch: 2,
+          rowCount: 3,
+          indexRevision: null,
+          tail: { fromOrdinal: 3, rowIds: [], messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const partial = applySkeletonChunk(replacing, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries: [prefix[0]],
+        isFinal: false,
+      });
+      expect(held(reindexedAt(partial, 3, 3))).toEqual(expected);
+    },
+  );
+
+  it("keeps a quote of the earlier bot reply when a continuation contains only a later steer", () => {
+    const { first, steer, continuation } = splitRecords();
+    const marker = continuation.blocks.find((block) => block.type === "steer");
+    if (marker === undefined) throw new Error("missing first steer");
+    const last = {
+      ...hiddenAssistantMsg("c", "t", "", 1000),
+      blocks: [
+        {
+          ...marker,
+          blockId: "s2-block",
+          messageId: "s2",
+          queueItemId: "q2",
+          timestamp: 4000,
+        },
+      ],
+    };
+    const win = windowOf({
+      rowCount: 4,
+      skeletonComplete: true,
+      invalidated: false,
+      skeleton: [...splitReply().skeleton, skelUser("s2", 1000, "later", 128)],
+      spans: [
+        {
+          fromOrdinal: 0,
+          rowIds: ["assistant:t:part:0", "s", "assistant:t:part:1", "s2"],
+          messages: [
+            first,
+            continuation,
+            last,
+            steer,
+            personMsg("s2", "later", 4000),
+          ],
+        },
+      ],
+    });
+    expect(
+      editClearsQuotedMessage({
+        messages: hydratedRecords(win).messages,
+        transcriptWindow: win,
+        editedMessageId: "s2",
+        quoted: { kind: "block", blockId: "b-send" },
+      }),
+    ).toBe(false);
+  });
+
+  it.each(["before the index", "with fresh records", "with a carried span"])(
+    "orders a continuation and its quoted block after the persisted steer %s",
+    (phase) => {
+      const base = splitReply();
+      let win = base;
+      if (phase === "before the index")
+        win = { ...base, skeleton: [], skeletonComplete: false };
+      if (phase === "with fresh records")
+        win = {
+          ...base,
+          staleSpans: [],
+          spans: [
+            {
+              ...base.spans[0],
+              fromOrdinal: 0,
+              rowIds: ["assistant:t:part:0", "s", "assistant:t:part:1"],
+            },
+          ],
+        };
+      const messages = messagesInEditOrder(
+        hydratedRecords(win).messages,
+        win.skeleton,
+      );
+      expect(
+        editClearsLaterMessages({
+          messages,
+          transcriptWindow: win,
+          messageId: "s",
+        }),
+      ).toBe(true);
+      const clears = (blockId: string) =>
+        editClearsQuotedMessage({
+          messages: hydratedRecords(win).messages,
+          transcriptWindow: win,
+          editedMessageId: "s",
+          quoted: { kind: "block", blockId },
+        });
+      expect(clears("a-send")).toBe(false);
+      expect(clears("b-send")).toBe(true);
+    },
+  );
 
   it("keeps the preview of the person's message when a range answers it as incomplete", () => {
     let win = applyWindowedSnapshot(

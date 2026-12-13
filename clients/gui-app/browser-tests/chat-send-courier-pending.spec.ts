@@ -8,7 +8,9 @@ interface SentBubbleFrame {
   readonly present: boolean;
   readonly width: number;
   readonly height: number;
-  readonly mark: string;
+  readonly time: number;
+  readonly bar: number;
+  readonly clock: string;
   readonly room: string;
   readonly fonts: string;
   readonly faded: boolean;
@@ -20,6 +22,12 @@ declare global {
     __stopSentBubbleFrames?: boolean;
   }
 }
+
+// A message the person sends into a bot's chat, drawn under the Courier skin
+// (the bubble view), shows at once as on its way: the bubble with its time in
+// the corner and a thin bar on its bottom edge, before the host has accepted
+// it. No status is written on the bubble in any state; the row's hidden live
+// region is the one place the words are read, which `statusText` leaves out.
 
 async function openCourier(page: Page): Promise<void> {
   await page.goto(`${fixture("chat-send-follow")}?courier`);
@@ -37,7 +45,8 @@ test("a message sent into a bot's chat is drawn as sending before the host accep
   await page.keyboard.type("a message on its way");
   await page.keyboard.press("Enter");
   await expect(page.getByText("a message on its way")).toBeVisible();
-  await expect(page.getByText("Sending…", { exact: true })).toBeVisible();
+  await expect(sendingBar(page)).toHaveCount(1);
+  await expect(statusText(page)).toHaveCount(0);
   await expect(liveRegionOf(page, "a message on its way")).toHaveText(
     "Sending",
   );
@@ -54,24 +63,31 @@ test("a message parked for a chat whose host dropped its records is drawn as sen
     window.__followDriver?.park("a message parked for its host");
   });
   await expect(page.getByText("a message parked for its host")).toBeVisible();
-  await expect(page.getByText("Sending…", { exact: true })).toBeVisible();
+  await expect(sendingBar(page)).toHaveCount(1);
+  await expect(statusText(page)).toHaveCount(0);
 });
 
-test("a follow-up switches to Waiting when acknowledged and stays out of the queue panel", async ({
+// A message sent into a bot's chat while a turn runs is steered into it. Until
+// the host lists it as waiting it is announced as "Sending"; then it is the
+// one sent message announced as "Sent · waiting for" the bot, and the queue
+// panel lists no row for it. The bubble draws the same bar throughout.
+test("a message sent while a turn runs reads sent and waiting for the bot once the host has it, and is not listed as a queued row", async ({
   page,
 }) => {
   const messageId = await sendWhileRunning(page, "?courier", "while it works");
 
   await expect(page.getByText("while it works")).toHaveCount(1);
-  await expect(stampOf(page, messageId)).toHaveText("Sending…");
+  await expect(sendingBar(page)).toHaveCount(1);
   await expect(liveRegionOf(page, "while it works")).toHaveText("Sending");
   await queueOnHost(page, messageId);
 
   await expect(page.getByText("while it works")).toHaveCount(1);
   await expect(liveRegionOf(page, "while it works")).toHaveText(
-    "Waiting for the bot to pick up this message",
+    "Sent · waiting for the bot",
   );
-  await expect(stampOf(page, messageId)).toHaveText("Waiting");
+  await expect(sendingBar(page)).toHaveCount(1);
+  await expect(statusText(page)).toHaveCount(0);
+  await expect(stampOf(page, messageId).locator("time")).toHaveCount(1);
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
 
@@ -102,7 +118,10 @@ for (const { name, shot, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);
 
-    test("a follow-up keeps Waiting through the queue handoff, then shows the time", async ({
+    // The corner of the person's bubble shows its time from the first paint
+    // and never a status; the bar is drawn until the turn takes the message,
+    // and the content is at full strength once the host has the message.
+    test("a short bot name: the corner reads the time throughout, the bar goes once the turn takes the message", async ({
       page,
     }, testInfo) => {
       const id = await sendWhileRunning(
@@ -110,12 +129,19 @@ for (const { name, shot, use } of VIEWPORTS) {
         `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
         "take this next",
       );
-      await expect(stampOf(page, id)).toHaveText("Sending…");
+      await expect(stampOf(page, id).locator("time")).toHaveCount(1);
+      await expect(statusText(page)).toHaveCount(0);
+      await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBeLessThan(1);
 
       await queueOnHost(page, id);
-      await expect(stampOf(page, id)).toHaveText("Waiting");
-      await expect(stampOf(page, id).locator("svg")).toBeVisible();
+      await expect(liveRegionOf(page, "take this next")).toHaveText(
+        `Sent · waiting for ${SHORT_BOT}`,
+      );
+      // The host's stored time may replace the device's: a clock either way.
+      await expect(stampOf(page, id)).toHaveText(CLOCK);
+      await expect(statusText(page)).toHaveCount(0);
+      await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBe(1);
       await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
       await nextFrames(page, 3);
@@ -126,11 +152,13 @@ for (const { name, shot, use } of VIEWPORTS) {
       // The host's order: its queue lets go first.
       await dropFromHostQueue(page);
       await expect(rowOf(page, id)).toHaveCount(1);
-      await expect(stampOf(page, id)).toHaveText("Waiting");
+      await expect(sendingBar(page)).toHaveCount(1);
+      await expect(statusText(page)).toHaveCount(0);
 
       await storeOnHost(page, id);
       await expect(rowOf(page, id)).toHaveCount(1);
-      await expect(stampOf(page, id).locator("time")).toHaveText(CLOCK);
+      await expect(stampOf(page, id).locator("time")).toHaveCount(1);
+      await expect(sendingBar(page)).toHaveCount(0);
       await expect(liveRegionOf(page, "take this next")).toHaveText("");
       await expect(page.getByText(/waiting for/u)).toHaveCount(0);
       await nextFrames(page, 3);
@@ -151,8 +179,10 @@ for (const { name, shot, use } of VIEWPORTS) {
         "a message to a bot with a long name",
       );
       await queueOnHost(page, id);
-      await expect(stampOf(page, id)).toHaveText("Waiting");
-      await expect(rowOf(page, id)).not.toContainText("Quarterly");
+      await expect(
+        liveRegionOf(page, "a message to a bot with a long name"),
+      ).toContainText("Sent · waiting for Quarterly");
+      await expect(statusText(page)).toHaveCount(0);
       await nextFrames(page, 3);
       await page.screenshot({
         path: testInfo.outputPath(`v2-${shot}-waiting-long.png`),
@@ -202,7 +232,9 @@ for (const { name, shot, use } of VIEWPORTS) {
       expect(shape.pageOverflow).toBe(false);
     });
 
-    test("hiding timestamps keeps Sending and Waiting until the bot takes the message", async ({
+    // With message times hidden the corner draws nothing in any state, and
+    // the bar still shows while the message is on its way.
+    test("with times hidden no corner shows in any state, and the bar shows until the turn takes it", async ({
       page,
     }) => {
       const id = await sendWhileRunning(
@@ -210,13 +242,20 @@ for (const { name, shot, use } of VIEWPORTS) {
         `?courier&timestamps=hidden&bot=${encodeURIComponent(SHORT_BOT)}`,
         "times are hidden",
       );
-      await expect(stampOf(page, id)).toHaveText("Sending…");
+      await expect(sendingBar(page)).toHaveCount(1);
+      await expect(stampOf(page, id)).toHaveCount(0);
       await queueOnHost(page, id);
-      await expect(stampOf(page, id)).toHaveText("Waiting");
+      await expect(liveRegionOf(page, "times are hidden")).toHaveText(
+        `Sent · waiting for ${SHORT_BOT}`,
+      );
+      await expect(sendingBar(page)).toHaveCount(1);
+      await expect(stampOf(page, id)).toHaveCount(0);
+      await expect(statusText(page)).toHaveCount(0);
 
       await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(rowOf(page, id)).toHaveCount(1);
+      await expect(sendingBar(page)).toHaveCount(0);
       await expect(page.getByText(/waiting for/u)).toHaveCount(0);
       await expect(rowOf(page, id).locator("time")).toHaveCount(0);
       await expect(stampOf(page, id)).toHaveCount(0);
@@ -258,7 +297,9 @@ for (const { name, shot, use } of VIEWPORTS) {
                   present: false,
                   width: 0,
                   height: 0,
-                  mark: "",
+                  time: 0,
+                  bar: 0,
+                  clock: "",
                   room: "",
                   fonts: document.fonts.status,
                   faded: false,
@@ -270,9 +311,11 @@ for (const { name, shot, use } of VIEWPORTS) {
                 present: true,
                 width: box.width,
                 height: box.height,
-                mark:
-                  bubble.querySelector("[data-courier-bubble-stamp]")
-                    ?.textContent ?? "",
+                time: bubble.querySelectorAll("time").length,
+                bar: bubble.querySelectorAll(
+                  '[data-testid="courier-sending-bar"]',
+                ).length,
+                clock: bubble.querySelector("time")?.textContent ?? "",
                 room:
                   bubble
                     .querySelector<HTMLElement>("[data-courier-stamp-frame]")
@@ -320,14 +363,16 @@ for (const { name, shot, use } of VIEWPORTS) {
               ),
             });
           };
-          await expect(stampOf(page, id)).toHaveText("Sending…");
+          await expect(stampOf(page, id).locator("time")).toHaveCount(1);
           await seq();
           await nextFrames(page, 4);
           await seq();
           await nextFrames(page, 20);
           await seq();
           await queueOnHost(page, id);
-          await expect(stampOf(page, id)).toHaveText("Waiting");
+          await expect(liveRegionOf(page, text)).toContainText(
+            "Sent · waiting",
+          );
           await seq();
           await nextFrames(page, 10);
           await seq();
@@ -335,7 +380,7 @@ for (const { name, shot, use } of VIEWPORTS) {
           await nextFrames(page, 3);
           await seq();
           await storeOnHost(page, id);
-          await expect(stampOf(page, id).locator("time")).toHaveText(CLOCK);
+          await expect(sendingBar(page)).toHaveCount(0);
           await seq();
           await nextFrames(page, 4);
           await seq();
@@ -370,10 +415,10 @@ for (const { name, shot, use } of VIEWPORTS) {
               : [{ index, before, after: frame }];
           });
           expect(changes).toEqual([]);
-          const transitions = frames
-            .map((frame) => (CLOCK.test(frame.mark) ? "time" : frame.mark))
-            .filter((mark, index, marks) => mark !== marks[index - 1]);
-          expect(transitions).toEqual(["Sending…", "Waiting", "time"]);
+          // The time is there on every frame the bubble is, the bar until taken.
+          expect(frames.every((frame) => frame.time === 1)).toBe(true);
+          expect(frames[0]?.bar).toBe(1);
+          expect(frames[frames.length - 1]?.bar).toBe(0);
         });
       }
     }
@@ -389,7 +434,9 @@ for (const { name, shot, use } of VIEWPORTS) {
         "scroll check",
       );
       await queueOnHost(page, id);
-      await expect(stampOf(page, id)).toHaveText("Waiting");
+      await expect(liveRegionOf(page, "scroll check")).toContainText(
+        "Sent · waiting for",
+      );
       // The reader scrolls up with the wheel, as a person does.
       const scroller = page.getByTestId("chat-messages-scroll");
       await scroller.hover();
@@ -441,7 +488,9 @@ for (const { name, shot, use } of VIEWPORTS) {
         "end check",
       );
       await queueOnHost(page, id);
-      await expect(stampOf(page, id)).toHaveText("Waiting");
+      await expect(liveRegionOf(page, "end check")).toContainText(
+        "Sent · waiting for",
+      );
       await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(stampOf(page, id).locator("time")).toHaveCount(1);
@@ -507,6 +556,21 @@ function rowOf(page: Page, messageId: string): Locator {
   );
 }
 
+/** The thin bar over a person's bubble while its message is on its way. */
+function sendingBar(page: Page): Locator {
+  return page.getByTestId("courier-sending-bar");
+}
+
+/**
+ * A status written as visible text: the hidden live region (`.sr-only`) is
+ * the one place the words are read in a bot's conversation, so it is left out.
+ */
+function statusText(page: Page): Locator {
+  return page
+    .getByText(/^(Sending|Setting up|Sent · waiting for)/u)
+    .and(page.locator(":not(.sr-only)"));
+}
+
 /** The hidden live region of the row holding `text`. */
 function liveRegionOf(page: Page, text: string): Locator {
   return page
@@ -515,6 +579,7 @@ function liveRegionOf(page: Page, text: string): Locator {
     .locator('.group\\/message > [role="status"].sr-only');
 }
 
+/** The corner of the person's bubble: its time. */
 function stampOf(page: Page, messageId: string): Locator {
   return rowOf(page, messageId).getByTestId("courier-bubble-stamp");
 }

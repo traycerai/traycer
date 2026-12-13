@@ -781,6 +781,7 @@ describe("HostRuntime proactively renews live host credentials", () => {
       const send = socket.send.bind(socket);
       socket.send = (raw) => {
         send(raw);
+        if (typeof raw !== "string") return;
         const frame: unknown = JSON.parse(raw);
         if (
           typeof frame === "object" &&

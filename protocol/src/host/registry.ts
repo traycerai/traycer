@@ -624,10 +624,6 @@ import {
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
 import {
-  configAgentMemoriesGetV10,
-  configAgentMemoriesSetV10,
-  configAgentMemoriesSetV11,
-  configAgentMemoriesSetUpgradeV10ToV11,
   configBrowserGetV10,
   configBrowserSetV10,
   configEnvDeleteV10,
@@ -1437,6 +1433,10 @@ import {
   chatAutoArchiveGetV10,
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
+import {
+  permissionAllowsListV10,
+  permissionAllowsRemoveV10,
+} from "@traycer/protocol/host/permission-allows/contracts";
 import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
@@ -7333,6 +7333,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The host's live "Allow in this chat" passes (Permissions > Allowed).
+  // Optional capabilities, never floor methods - see
+  // `permission-allows/contracts.ts`.
+  "permissionAllows.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "permissionAllows.remove": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "sandboxSetup.recordTaskStarted": {
     degrade: { kind: "unsupported" },
     1: {
@@ -7584,37 +7613,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         0: {
           contract: configBrowserSetV10,
           upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.agentMemories.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configAgentMemoriesGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.agentMemories.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: configAgentMemoriesSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: configAgentMemoriesSetV11,
-          upgradeFromPreviousVersion: configAgentMemoriesSetUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},

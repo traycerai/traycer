@@ -443,9 +443,9 @@ different answers:
   stream and a negotiated import capability; host Diagnostics' Log detail and
   both Shell cards, Terminal shell · New terminals and Host environment ·
   After restart, which a host too old for the config RPC replaces with a
-  notice; the bodies of Permissions' Judge, Rules and Activity tabs, which a
-  host that predates `autoJudge.get` / `autoPolicy.get` /
-  `autoJudge.listRecent` has no notion of at all; and
+  notice; the bodies of Permissions' Judge, Rules, Activity and Allowed tabs,
+  which a host that predates `autoJudge.get` / `autoPolicy.get` /
+  `autoJudge.listRecent` / `permissionAllows.list` has no notion of at all; and
   every card inside the Overview's tab bodies - Installation and Danger zone
   among them - which come and go with the host's state and which the page
   drops for an unresolved or vanished host) — not indexed. A
@@ -956,7 +956,7 @@ Account; the rest is the app itself.
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
   the row; **Sign out everywhere** is on the list.
 - **Environment** (group id `personal`) - Providers, MCP servers, Skills,
-  Permissions, Memories (id `agent-memories`), Agents (id `agents`:
+  Permissions, Agents (id `agents`:
   the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   row shows only Providers, Permissions, Agents,
@@ -970,54 +970,6 @@ Account; the rest is the app itself.
   setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
-  - **Memories** is one switch, "Let agents use and update common memory":
-    whether the configuration's agents are shown its common memory and keep it
-    current (`agent_memory`, key `memory`; the route and section id stay
-    `agent-memories`). Its own page rather than a Permissions tab, because
-    Permissions is what an agent may do inside a task and this is what it
-    carries between tasks. Read from the configuration on its own pages and
-    from `config.agentMemories.get` otherwise, the same two sources as
-    Browser agent access; the switch sits behind `useHostMethodSupport` on
-    both `config.agentMemories.get` and `.set`, so a host that cannot honour
-    it shows a disabled row rather than a flip that fails. Editing follows
-    the configuration's own authority (`useCanEditConfiguration()`), which is
-    what the item-write route enforces; a viewer reads On/Off as text.
-    `.set` answers `{enabled, state, revision, environmentId, uploadId}`.
-    `applied` means this host has received that write and the switch shows it;
-    `saved` means the configuration holds it and this host has not read it
-    back yet; `queued` means this computer is still holding the edit to send,
-    so it is saved nowhere, has no revision, and carries the `uploadId` the
-    row recognises it by later. The row says which rather than letting the
-    switch snap back unexplained.
-    Both halves carry the same correspondence, because the setting arrives by
-    projection and a read taken right after a write can be behind it: `.get`
-    answers `{enabled, revision, environmentId}`, where `revision` is how far
-    this host's projection has got, and the row keeps the line up until a
-    read's `revision` reaches the one the write was saved as FOR THE SAME
-    `environmentId`. Both halves matter. A value match is not proof - an
-    earlier revision can carry the asked-for value while a revision this host
-    has not received yet overturns it - and neither is a revision from another
-    configuration, which a rebind can serve without the host's id changing.
-    The host applies the same test before it says `applied`.
-    The host row reads the getter every time it opens, however fresh the
-    cache, showing the cached answer until the read lands: the host may have
-    moved to another configuration, or the setting changed elsewhere, since
-    that answer. A write's read is cached only once the host has reached it,
-    so the read on opening agrees with it or is newer.
-    The host row observes each write for at most 60 seconds from submission.
-    One single-flight loop reads the getter, and while queued reads
-    `environment.status` for an exact upload id, environment and item
-    address. Version 1.2 carries accepted receipts; a 1.1 host can report
-    refusals in `pendingUploads` but supplies no accepted receipt. It rechecks
-    the getter after status to reject a rebind during the read. An accepted
-    receipt latches its revision floor; missing receipts
-    keep waiting and never acknowledge a write. Confirmation requires the same
-    non-null environment, a revision at or above that floor, and the requested
-    value. A later opposite value is unconfirmed. Explicit queue refusals are
-    distinguished from transport failures. Terminal outcomes, supersession,
-    unmount and the independent deadline stop observation. Null environment
-    reads remain unavailable evidence; another environment silently ends it.
-
 - **Host** - headed by THE host picker (`host-scope/host-switcher.tsx`).
   Its popup is headed "Look at another host", with the caption "Changes what this
   window shows. Nothing is created."
@@ -1308,7 +1260,7 @@ every needs-choice row has Keep on this computer or Remove from this computer.
 
 **Personal ▸ Notices** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
-page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
+page edits: each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
 with Undo (`environment.undo`, with the grant) while `undoAvailable`. A variable
 is saved as typed, whatever its name or value, on
@@ -1329,7 +1281,7 @@ holds stays in effect there until the host updates, and the app neither shows
 nor clears it. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
 like a host whose version predates these settings. That covers every page that
-saves an item kind through the computer, Memories included, and on Permissions
+saves an item kind through the computer, and on Permissions
 the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
 item kind. Such a host would save the change to the environment it serves,
 which on a team's computer is the team's.
@@ -3991,17 +3943,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       composer offers "Every provider", and a shared row keeps Edit and Remove. A
       host that answers refuses those writes (`unsupported_scope` for a
       create or import, `unsupported_action` for an edit, update or remove),
-      so the composer offers "<provider> only" and the served environment, and a
+      so the composer offers "<provider> only", and a
       row directly in a `.agents/skills` folder (`isSharedFolderSkill`) keeps its
-      Shared badge with "Add to <name>" (global scope, the one
-      `promoteToPersonal` takes) in place of Edit and Remove. A folder under the
-      served root the room has not captured also lists as `shared` and is not
-      that row: it stays editable. The environment option is the
-      environment this host serves, named by its name ("Personal", or the
-      team's), since its views are what reach this host's harnesses: a written
-      skill goes up as the archive
-      `environment.configuration.skills.upload` takes (`provider-skill-archive.ts`),
-      an import hands its source to `EnvironmentSkillImportDialog`.
+      Shared badge without Edit or Remove. A folder under the served root the
+      room has not captured remains editable.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials
@@ -4515,8 +4460,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   search metadata makes no scope claim. Its own page, not rows on Agent selection: that
   page is about which agent gets CHOSEN for a task, and permissions are a
   different question, asked at a different time (a user decision, 2026-09-12).
-  Five tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
-  **Activity** (`panels/permissions/*-tab.tsx`) and **Browser**
+  Six tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
+  **Activity**, **Allowed** (`panels/permissions/*-tab.tsx`) and **Browser**
   (`panels/browser-agent-access-group.tsx`). The definitions live in
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
@@ -4524,7 +4469,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment. Local retains the computer's account Rules and Activity; a
+  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -4575,8 +4520,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       policy belongs to the account, not the machine.
     - A tab whose host lacks the method says so in one line: "This machine's
       host predates Auto mode. Update it to choose a judge and write a policy."
-      for Judge and Rules, and "This machine's host doesn't record Auto mode
-      decisions yet. Update it to see them." for Activity.
+      for Judge and Rules, "This machine's host doesn't record Auto mode
+      decisions yet. Update it to see them." for Activity, and "This host
+      doesn't list allowed actions yet. Update it to see and remove them." for
+      Allowed.
   - **The open intent** (`stores/tabs/settings-open-intent-store.ts`) carries
     `tab`, `draft` and `hostId`. The panel applies it during render, so the
     first frame shows the requested tab. A `draft` always means Rules. The
@@ -5156,6 +5103,40 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     - A conversation is named by its LIVE title when this window has it open
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
+  - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
+    on the picked host, newest first as the host returns them, from
+    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    `hooks/auto-mode/use-permission-allows.ts`.
+    - **Reads:** on every mount, on window focus, and every few seconds only
+      while the response says `complete: false` (the host is still reading
+      chats nobody opened since it started); then "Still checking this host's
+      conversations…" shows above the rows known so far. A failed first read
+      shows "Couldn't read what's allowed on this host. Reopen Settings to try
+      again."; nothing allowed shows "Nothing is allowed without asking on this
+      host."
+    - **Columns** Action / Conversation / Allowed / Remove; the last two are
+      fixed widths so they line up from row to row. On a phone the header is
+      hidden, the cells stack, and "Allowed {time}" shares the last line with
+      Remove.
+    - **Action** names the kind (Command, Edit, or the tool's name) over the
+      command, the edited paths ("a, b and c", as the card words them), or the
+      tool's input. An `always` row carries the "Always allowed" badge and
+      "Removing it here doesn't change your saved rules."
+    - **Conversation** is the chat's title ("Untitled conversation" when it
+      has none), a link that closes Settings and opens the chat through
+      `openChatSearchResult`, with the task's name under it from
+      `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
+      `taskId` is a bot id) is plain text with no task line. When the allow
+      also covers other chats of its family: "Also covers the agent it
+      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
+      started this agent and its other agents."
+    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      with a spinner until the list has been re-read, then the line above the
+      table (`role="status"`) says "Removed. The agent asks you next time.",
+      or for an `always` row "Removed from this conversation. A rule you saved
+      may still allow it." The line is for the last removal and goes when the
+      tab is left. A failed remove keeps the row and toasts through
+      `toastFromHostError`, as the other Permissions writes do.
   - **What the card says when the judge does not decide** is the other end of
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by

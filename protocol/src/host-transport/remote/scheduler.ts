@@ -27,13 +27,14 @@ import {
  * the other queue — because interleaving a frame into another message's chunk
  * sequence on the same stream is reassembler corruption on the peer.
  *
- * Pacing: EVERY frame — chunked or single — is metered by a `ChunkPacer`
+ * Relay and pool pacing: EVERY frame — chunked or single — is metered by a `ChunkPacer`
  * kept safely under the relay's per-session rate caps, because the relay
  * counts raw frames with no class distinction and kills a session over
  * budget: an ungated single-frame burst would trade a few ms of latency for
  * losing the whole session. The pacer is clock-fed, so a pace-blocked
  * interactive frame waits on the bucket refill (ms-scale), never on the
  * peer. When only paced work remains, the pump re-arms at the next refill.
+ * A local socket has no relay limit and uses no pacer.
  *
  * Writes are serialized (one in flight at a time) so per-stream FIFO survives
  * the async encode+encrypt.
@@ -46,6 +47,8 @@ interface QueuedSource {
 }
 
 export interface PrioritySchedulerOptions {
+  /** The local carrier has no relay pacer and shares bulk fairly by stream. */
+  readonly localCarrier?: true;
   /**
    * Serialized wire write (encode → Noise-encrypt → socket.send). It reports
    * the bytes it sends through `reportSent`: more than the frame was paced for
@@ -85,7 +88,11 @@ export class PriorityScheduler {
   private readonly bulk: QueuedSource[] = [];
   private readonly options: PrioritySchedulerOptions;
   private readonly now: () => number;
-  private readonly pacer: ChunkPacer;
+  private readonly pacer: ChunkPacer | null;
+  private bulkCursor = 0;
+  /** The stream {@link pullLocalBulk} last served, to give another eligible
+   * stream a turn before returning to it. */
+  private lastBulkStreamId: number | null = null;
   private bulkCredits: number;
   private nextSerial = 0;
   private pumping = false;
@@ -112,7 +119,8 @@ export class PriorityScheduler {
   constructor(options: PrioritySchedulerOptions) {
     this.options = options;
     this.now = options.now ?? (() => Date.now());
-    this.pacer = new ChunkPacer(this.now);
+    this.pacer =
+      options.localCarrier === true ? null : new ChunkPacer(this.now);
     this.bulkCredits = options.initialBulkCredits;
   }
 
@@ -334,7 +342,7 @@ export class PriorityScheduler {
         continue;
       }
       const frameBytes = item.source.nextFrameByteSize;
-      if (!this.pacer.tryConsume(frameBytes)) {
+      if (this.pacer !== null && !this.pacer.tryConsume(frameBytes)) {
         this.notePaceWait(this.pacer.msUntilAvailable(frameBytes));
         blockedStreams.add(streamId);
         continue;
@@ -354,11 +362,61 @@ export class PriorityScheduler {
       return interactive;
     }
     if (this.bulk.length > 0 && this.bulkCredits > 0) {
-      const bulk = this.pullFromQueue(this.bulk, this.interactive);
+      const bulk =
+        this.options.localCarrier === true
+          ? this.pullLocalBulk()
+          : this.pullFromQueue(this.bulk, this.interactive);
       if (bulk !== null) {
         this.bulkCredits -= 1;
         return bulk;
       }
+    }
+    return null;
+  }
+
+  /** Serve one chunk per stream while preserving each stream's message order. */
+  private pullLocalBulk(): PacedFrame | null {
+    while (this.bulk.length > 0) {
+      const floor = new Map<number, number>();
+      for (const item of this.bulk) {
+        const streamId = item.source.streamId;
+        if (!floor.has(streamId)) floor.set(streamId, item.serial);
+      }
+      const start = this.bulkCursor % this.bulk.length;
+      let sameStreamIndex = -1;
+      let chosenIndex = -1;
+      for (let scanned = 0; scanned < this.bulk.length; scanned += 1) {
+        const index = (start + scanned) % this.bulk.length;
+        const item = this.bulk[index];
+        if (floor.get(item.source.streamId) !== item.serial) continue;
+        if (this.blockedByOtherQueue(this.interactive, item)) continue;
+        // Prefer a different stream from the one just served; fall back to
+        // this one only if nothing else is eligible this pass.
+        if (item.source.streamId === this.lastBulkStreamId) {
+          if (sameStreamIndex === -1) sameStreamIndex = index;
+          continue;
+        }
+        chosenIndex = index;
+        break;
+      }
+      if (chosenIndex === -1) chosenIndex = sameStreamIndex;
+      if (chosenIndex === -1) return null;
+      const item = this.bulk[chosenIndex];
+      if (!item.source.mayBegin()) {
+        this.bulk.splice(chosenIndex, 1);
+        this.bulkCursor = chosenIndex;
+        continue;
+      }
+      const frameBytes = item.source.nextFrameByteSize;
+      const frame = item.source.nextFrame();
+      this.lastBulkStreamId = item.source.streamId;
+      if (item.source.done) this.bulk.splice(chosenIndex, 1);
+      this.bulkCursor =
+        this.bulk.length === 0
+          ? 0
+          : (item.source.done ? chosenIndex : chosenIndex + 1) %
+            this.bulk.length;
+      return { frame, pacedBytes: frameBytes };
     }
     return null;
   }
@@ -401,7 +459,7 @@ export class PriorityScheduler {
       return true;
     }
     this.paceResumeAtMs = null;
-    if (!this.pacer.tryConsume(frame.byteLength)) {
+    if (this.pacer !== null && !this.pacer.tryConsume(frame.byteLength)) {
       this.notePaceWait(this.pacer.msUntilAvailable(frame.byteLength));
       this.armPaceResume();
       return false;
@@ -426,7 +484,7 @@ export class PriorityScheduler {
 
   /** A write that sent more than it was paced for pays the rest; less earns nothing back. */
   private chargeBeyondPaced(sentBytes: number, pacedBytes: number): void {
-    if (sentBytes > pacedBytes) this.pacer.charge(sentBytes - pacedBytes);
+    if (sentBytes > pacedBytes) this.pacer?.charge(sentBytes - pacedBytes);
   }
 
   private async pump(): Promise<void> {

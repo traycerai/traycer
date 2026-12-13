@@ -299,18 +299,6 @@ const ARTIFACTS = [
     }),
     parentId: "task-drag-plan",
   },
-  // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
-  // Artifacts leaves out.
-  {
-    ...artifact({
-      id: "task-drag-skill",
-      title: "SKILL.md",
-      age: 10_800_000,
-      kind: "spec",
-      status: null,
-    }),
-    relativePath: "skills/greeter/SKILL.md",
-  },
 ];
 
 const BOT_ID = "task-drag-bot";
@@ -368,16 +356,14 @@ interface TreeEntry {
 // projector derives from the task's documents: the plain artifacts and the
 // chats, each under its parent.
 const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
-  ...ARTIFACTS.filter((entry) => entry.relativePath === undefined).map(
-    (entry): TreeEntry => ({
-      id: entry.id,
-      parentId: entry.parentId,
-      title: entry.title,
-      type: entry.kind,
-      createdAt: entry.createdAt,
-      updatedAt: entry.updatedAt,
-    }),
-  ),
+  ...ARTIFACTS.map((entry): TreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: entry.kind,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
   ...CHATS.map((chat): TreeEntry => ({
     id: chat.id,
     parentId: chat.parentId,

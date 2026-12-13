@@ -367,6 +367,26 @@ describe("RequestPermissionCard settled", () => {
     },
   );
 
+  it("says an allow in this chat lets the agent run it again, and names no Settings path that may not reach its host", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({ outcome: "allowedInChat", by: "owner" }),
+        ),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
+        "The agent can run this again in this chat without asking.",
+      ),
+    ).toBeDefined();
+  });
+
   it.each([
     [
       "autoAllowed",

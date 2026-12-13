@@ -433,6 +433,28 @@ describe("useLeftPanelStore", () => {
     },
   );
 
+  it("drops a stored active panel that is not a panel id and keeps a valid one", async () => {
+    // Version 4 is what this build writes, so migrate does not run and the
+    // restore is the store's own merge.
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          activePanelIdByTabId: { "tab-a": "skills", "tab-b": "artifacts" },
+        },
+        version: 4,
+      }),
+    );
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId).toEqual({
+      "tab-b": "artifacts",
+    });
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
+      DEFAULT_LEFT_PANEL_ID,
+    );
+  });
+
   it("rehydrates when another window writes the left-panel key", async () => {
     // A legacy-version blob on purpose: the storage listener goes through the
     // same `rehydrate` a start-up hydration does, so `migrate` still runs.
@@ -625,7 +647,6 @@ describe("useLeftPanelStore", () => {
       "bots",
       "artifacts",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -670,7 +691,6 @@ describe("useLeftPanelStore", () => {
       "bots",
       "artifacts",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",

@@ -389,6 +389,7 @@ function freshIdentity(): RemoteSessionIdentity {
     authRecovery: "revalidate",
     authEpoch: "authz-loss-lease-1",
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 

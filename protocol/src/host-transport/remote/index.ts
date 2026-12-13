@@ -1,6 +1,8 @@
 export {
   RemoteSession,
   type IRemoteSession,
+  type LocalPreparedStreamOpen,
+  type LocalSessionOptions,
   type PoolSessionOptions,
   type RemoteSessionEvidence,
   type RemoteSessionOptions,

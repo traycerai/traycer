@@ -17,7 +17,7 @@
 
 </div>
 
-Traycer is an open-source AI orchestration app for advanced agent orchestration. Bring your existing provider subscriptions and run multiple agents in parallel without losing context, using shared memory across all models and providers.
+Traycer is an open-source AI orchestration app for advanced agent orchestration. Bring your existing provider subscriptions and run multiple agents in parallel without losing context.
 
 Switch models instantly within the same agent, orchestrate agent-to-agent communication, and collaborate in real time.
 

@@ -109,7 +109,7 @@ function useSkillEditor(args: {
   readonly skill: ProviderSkill;
   readonly raw: string | null;
   readonly locked: boolean;
-  readonly onSave: (target: SkillEditTarget) => Promise<boolean>;
+  readonly onSave: ((target: SkillEditTarget) => Promise<boolean>) | null;
 }): SkillEditor {
   // The real values land through the content's reset once the file is read;
   // these are the form's first defaults, before any content mounted.
@@ -121,7 +121,7 @@ function useSkillEditor(args: {
   const form = useForm({
     defaultValues: editValues(initial),
     onSubmit: async ({ value }) => {
-      if (args.locked) return;
+      if (args.locked || args.onSave === null) return;
       const normalized = normalizeEditValues(value);
       const saved = await args.onSave({
         path: args.skill.path,
@@ -149,6 +149,18 @@ function useSkillEditor(args: {
   };
 }
 
+function withOptimisticContent(
+  save: ((target: SkillEditTarget) => Promise<boolean>) | null,
+  setContent: (content: string) => void,
+): ((target: SkillEditTarget) => Promise<boolean>) | null {
+  if (save === null) return null;
+  return async (target) => {
+    const saved = await save(target);
+    if (saved) setContent(previewSkillMd(target));
+    return saved;
+  };
+}
+
 export function ProviderSkillDetailDialog(props: {
   readonly skill: ProviderSkill;
   /** The source badge's words: the caller's, as its list names the source. */
@@ -170,18 +182,13 @@ export function ProviderSkillDetailDialog(props: {
    * became read-only while it was being edited), or `null` for no line.
    */
   readonly editRevokedNote: string | null;
-  /**
-   * Told whether the dialog holds unsaved changes, as that changes, so a
-   * caller can keep it open through what would close it; `null` to not ask.
-   */
-  readonly onDraftHeldChange: ((held: boolean) => void) | null;
   readonly canUpdate: boolean;
   readonly origin: string | null;
   readonly policyControl: ReactNode;
   readonly updatePending: boolean;
   readonly editPending: boolean;
   readonly onStartEdit: () => void;
-  readonly onSave: (target: SkillEditTarget) => Promise<boolean>;
+  readonly onSave: ((target: SkillEditTarget) => Promise<boolean>) | null;
   readonly onRequestUpdate: () => void;
   readonly onRequestRemove: () => void;
   readonly onClose: () => void;
@@ -200,7 +207,6 @@ export function ProviderSkillDetailDialog(props: {
   // mounted on it whatever the skill turns into meanwhile, so the draft is
   // never dropped without its discard confirm.
   const [heldRaw, setHeldRaw] = useState<string | null>(null);
-  useDraftHeldReport(heldRaw !== null, props.onDraftHeldChange);
   const guardedClose = useRef<(() => void) | null>(null);
   function registerGuardedClose(request: (() => void) | null): void {
     guardedClose.current = request;
@@ -230,11 +236,7 @@ export function ProviderSkillDetailDialog(props: {
     skill: props.skill,
     raw: editorRaw,
     locked: !props.canEdit,
-    onSave: async (target) => {
-      const saved = await props.onSave(target);
-      if (saved) setOptimisticContent(previewSkillMd(target));
-      return saved;
-    },
+    onSave: withOptimisticContent(props.onSave, setOptimisticContent),
   });
 
   return (
@@ -301,17 +303,6 @@ export function ProviderSkillDetailDialog(props: {
       </DialogContent>
     </Dialog>
   );
-}
-
-/** Tells `report` whether a draft is held, as that changes, and not held once unmounted. */
-function useDraftHeldReport(
-  held: boolean,
-  report: ((held: boolean) => void) | null,
-): void {
-  useEffect(() => {
-    report?.(held);
-    return () => report?.(false);
-  }, [held, report]);
 }
 
 function EditableSkillDetail(props: {
