@@ -196,7 +196,9 @@ import {
 } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   LIST_CLOUD_CHATS_KIND_MINOR,
+  LIST_CLOUD_CHATS_ANCHOR_REMOVED_MINOR,
   listCloudChatsResponseV13Schema,
+  listCloudChatsResponseV14Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
@@ -216,6 +218,8 @@ import {
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
   listChatRecordsResponseV111Schema,
+  listChatRecordsResponseV112Schema,
+  CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -1912,6 +1916,30 @@ export const epicListCloudChatsUpgradeV12ToV13 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// A thread's row states when its starting message was confirmed removed
+// (`anchorRemovedAt`), so a cloud-only open draws the thread's start the way
+// its owner's devices do.
+export const epicListCloudChatsV14 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: {
+    major: 1,
+    minor: LIST_CLOUD_CHATS_ANCHOR_REMOVED_MINOR,
+  } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV14Schema,
+});
+
+/** A 1.3 row is a 1.4 row that states no removed starting message. */
+export const epicListCloudChatsUpgradeV13ToV14 = defineUpgradePath<
+  typeof epicListCloudChatsV13,
+  typeof epicListCloudChatsV14
+>({
+  from: epicListCloudChatsV13.schemaVersion,
+  to: epicListCloudChatsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicListCloudChatsUpgradeV10ToV11 = defineUpgradePath<
   typeof epicListCloudChatsV10,
   typeof epicListCloudChatsV11
@@ -2163,6 +2191,30 @@ export const epicListChatRecordsUpgradeV110ToV111 = defineUpgradePath<
 >({
   from: epicListChatRecordsV110.schemaVersion,
   to: epicListChatRecordsV111.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.12` adds a thread's `anchorRemovedAt` to the bot facts. Request
+// unchanged from `@1.3`; the added row key is optional, which a `@1.11` peer's
+// schema strips.
+export const epicListChatRecordsV112 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR,
+  } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV112Schema,
+});
+
+/** A `@1.11` host states no removed starting message, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV111ToV112 = defineUpgradePath<
+  typeof epicListChatRecordsV111,
+  typeof epicListChatRecordsV112
+>({
+  from: epicListChatRecordsV111.schemaVersion,
+  to: epicListChatRecordsV112.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

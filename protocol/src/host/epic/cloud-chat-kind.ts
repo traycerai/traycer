@@ -42,3 +42,34 @@ export const listCloudChatsResponseV13Schema = lazySchema(() =>
 export type ListCloudChatsResponseV13 = z.infer<
   typeof listCloudChatsResponseV13Schema
 >;
+
+/**
+ * The first `epic.listCloudChats` minor whose thread rows can state
+ * `anchorRemovedAt`.
+ */
+export const LIST_CLOUD_CHATS_ANCHOR_REMOVED_MINOR = 4;
+
+/**
+ * The `@1.4` row: the `@1.3` row plus, on a thread, `anchorRemovedAt`: when
+ * its starting message was confirmed removed from its bot's chat by an edit
+ * or a delete, as the cloud row stores it. The host's clock when it first
+ * knew, never shown and never an order. Absent on every other row, on a
+ * thread whose removal is not confirmed, and from a server that stores none.
+ *
+ * Below 1.4 the host sends no key.
+ */
+export const cloudChatSummaryV14Schema = lazySchema(() =>
+  cloudChatSummaryV13Schema.extend({
+    anchorRemovedAt: z.number().int().nonnegative().optional(),
+  }),
+);
+export type CloudChatSummaryV14 = z.infer<typeof cloudChatSummaryV14Schema>;
+
+export const listCloudChatsResponseV14Schema = lazySchema(() =>
+  z.object({
+    chats: z.array(cloudChatSummaryV14Schema),
+  }),
+);
+export type ListCloudChatsResponseV14 = z.infer<
+  typeof listCloudChatsResponseV14Schema
+>;
