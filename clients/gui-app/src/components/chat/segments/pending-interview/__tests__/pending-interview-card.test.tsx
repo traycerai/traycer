@@ -1209,6 +1209,25 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).not.toBeNull();
   });
 
+  it("focuses the Other answer field on a press of its frame, and leaves a press inside the field to the browser", () => {
+    renderCard(
+      [singleSelect("only", "Choose", ["Alpha", "Beta"])],
+      () => null,
+      () => null,
+    );
+    fireEvent.keyDown(card(), { key: "3" });
+    const field = screen.getByRole("textbox", { name: "Other answer" });
+    const frame = field.parentElement;
+    if (frame === null) throw new Error("the Other answer field has no frame");
+    field.blur();
+    expect(document.activeElement).not.toBe(field);
+
+    expect(fireEvent.mouseDown(field)).toBe(true);
+    fireEvent.mouseDown(frame);
+
+    expect(document.activeElement).toBe(field);
+  });
+
   it("does not submit a custom answer restored from a draft written before the withdrawal", () => {
     // The draft is per block in localStorage and outlives the
     // `interview.requested` that raised the question, so a re-raise carrying
