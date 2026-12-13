@@ -192,23 +192,36 @@ export const TileChatOwnerContext = createContext<TileChatOwner>({
 });
 
 /**
- * Whether the tile heads its chat with `CourierThreadHeader`: the open task
- * holds the chat with the bot it is a thread of, and that record is the
- * tile's chat. A record of another computer or another person with the same
- * id is another chat; an owner either side does not know does not tell them
- * apart.
+ * Whether the record the open task holds under `chatId` is the tile's chat. A
+ * record of another computer or another person with the same id is another
+ * chat; an owner either side does not know does not tell them apart.
  */
-export function hasThreadHeader(
+export function holdsTileChat(
   s: Pick<OpenEpicState, "chats">,
   chatId: string,
   owner: TileChatOwner,
 ): boolean {
   if (!Object.hasOwn(s.chats.byId, chatId)) return false;
   const chat = s.chats.byId[chatId];
-  if (chat.threadOf === undefined) return false;
   return (
     sameOrUnknown(chat.hostId, owner.hostId) &&
     sameOrUnknown(chat.userId, owner.userId)
+  );
+}
+
+/**
+ * Whether the tile heads its chat with `CourierThreadHeader`: the open task
+ * holds the tile's chat ({@link holdsTileChat}) with the bot it is a thread
+ * of.
+ */
+export function hasThreadHeader(
+  s: Pick<OpenEpicState, "chats">,
+  chatId: string,
+  owner: TileChatOwner,
+): boolean {
+  return (
+    holdsTileChat(s, chatId, owner) &&
+    s.chats.byId[chatId].threadOf !== undefined
   );
 }
 

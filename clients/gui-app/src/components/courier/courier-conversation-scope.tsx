@@ -8,6 +8,7 @@ import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-
 import {
   courierHasMessages,
   hasThreadHeader,
+  holdsTileChat,
   TileChatOwnerContext,
 } from "@/components/courier/use-courier-chat";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -32,18 +33,21 @@ export function CourierConversationScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { taskId, chatId, sessionHostId, transcriptWindow } = props;
-  const scope = useCourierChatScopeValue(
+  const localScope = useCourierChatScopeValue(
     taskId,
     chatId,
     sessionHostId,
     props.messageInput,
   );
-  // The task's thread under this id is the tile's chat only when its owner
-  // matches whose chat the tile shows; another owner's copy reads no local
-  // thread facts and publishes no summary for them.
+  // The task's chat under this id is the tile's chat only when its owner
+  // matches whose chat the tile shows. Another owner's copy reads none of the
+  // task's own bot or thread: no bot name or face, no thread chip, start line
+  // or summary.
   const owner = use(TileChatOwnerContext);
-  const heldHere = useEpicStore((s) => hasThreadHeader(s, chatId, owner));
-  const isThread = heldHere && scope !== null && scope.botChatId !== chatId;
+  const heldHere = useEpicStore((s) => holdsTileChat(s, chatId, owner));
+  const threadHere = useEpicStore((s) => hasThreadHeader(s, chatId, owner));
+  const scope = heldHere ? localScope : null;
+  const isThread = threadHere && scope !== null && scope.botChatId !== chatId;
   const ownerHostId = useEpicStore((s) =>
     Object.hasOwn(s.chats.byId, chatId) ? s.chats.byId[chatId].hostId : null,
   );
