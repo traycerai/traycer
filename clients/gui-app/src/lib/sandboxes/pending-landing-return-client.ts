@@ -137,7 +137,9 @@ export async function finishRecordedPendingLandingReturn(
     });
     if (prepared.kind !== "prepared") return "held";
     token = prepared.token;
-    if (!sourceCurrent() || !priorCurrent()) return "held";
+    if (!sourceCurrent()) return "held";
+    // The finally cancels this token before the caller hands the intent on.
+    if (!priorCurrent()) return "initiator-ended";
     const outcome = port.finish({ kind: "finish", pendingId: id, token });
     if (outcome !== "committed" && outcome !== "committed-notify-failed")
       return "held";
