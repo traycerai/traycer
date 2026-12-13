@@ -753,11 +753,7 @@ function CourierTextItem({
         <div className="relative">
           <ChatBlockNavigationAnchor blockId={id}>
             <CourierBotBubble focusable={actions !== null}>
-              <CourierStampedBubble
-                side="bot"
-                mark={time === null ? null : { kind: "time", time }}
-                faded={false}
-              >
+              <CourierStampedBubble side="bot" time={time} faded={false}>
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
                   findUnitId={chatFindSegmentUnitId(id)}

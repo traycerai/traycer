@@ -95,11 +95,7 @@ import {
   useCourierActionSize,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import {
-  CourierStampedBubble,
-  type CourierBubbleMark,
-} from "@/components/courier/courier-bubble-stamp";
-import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
+import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
@@ -135,12 +131,7 @@ import type {
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
-import {
-  userRowStatus,
-  userRowStatusLabel,
-  useStatusWaitingFor,
-  type UserRowStatus,
-} from "./user-row-status-label";
+import { userRowStatus, userRowStatusLabel } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   createSentImageBytes,
@@ -362,11 +353,7 @@ function RequestAnswerBubble(props: {
     >
       <div className={userBubbleFrameClass(courierSkin)}>
         <UserMessageBubble>
-          <UserMessageStamp
-            messageId={props.messageId}
-            status={null}
-            statusLabel={null}
-          >
+          <UserMessageStamp messageId={props.messageId} faded={false}>
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
                 {group
@@ -779,15 +766,14 @@ function UserMessageDisplayView({
   const courierSkin = useCourierSkin();
   const otherPerson = useCourierOtherPerson();
   const quoteColor = useCourierBubbleQuoteColor();
-  const waitingFor = useStatusWaitingFor();
 
   // The room a bot's conversation keeps for the corner is part of the text's
   // height, and its coming or going changes no box the observer sees once the
-  // text is clamped: measured again whenever it can change, with the setting
-  // or, while times are hidden, as the status goes.
+  // text is clamped: measured again whenever it can change, with the setting.
   const timesShown = useTimestampsShown();
+  // On its way to the model until the bot takes it: drawn with the thin bar
+  // on the bubble's edge, and fainter until the host has it.
   const status = userRowStatus(message, actions);
-  const waiting = status !== null;
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -799,7 +785,7 @@ function UserMessageDisplayView({
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, [timesShown, waiting]);
+  }, [timesShown]);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);
@@ -878,12 +864,8 @@ function UserMessageDisplayView({
         style={{ "--qc": quoteColor } as CSSProperties}
         className={userBubbleFrameClass(courierSkin)}
       >
-        <UserMessageBubble>
-          <UserMessageStamp
-            messageId={message.id}
-            status={status}
-            statusLabel={userRowStatusLabel(message, actions, waitingFor)}
-          >
+        <UserMessageBubble onItsWay={status !== null}>
+          <UserMessageStamp messageId={message.id} faded={status === "sending"}>
             <UserMessageAttachmentGallery
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
@@ -1004,48 +986,23 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
 
 /**
  * In a bot's conversation, the bubble's content with its time in the corner,
- * or, until the model has the message, its one status in the time's place, as
- * the transcript's sender line has it; the content alone anywhere else. Until
- * the host has the message its content is drawn fainter there, and the
- * status, which is what the person reads then, is not.
+ * drawn as a bot's bubble draws its own, from the first paint and whatever
+ * the message's way to the model; the content alone anywhere else. Until the
+ * host has the message its content is drawn fainter there (`faded`).
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
-  /** Its one status until the model has it, or `null` once it is a message. */
-  readonly status: UserRowStatus | null;
-  /** What that status reads, `null` with it. */
-  readonly statusLabel: string | null;
+  readonly faded: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
   if (!courierSkin) return props.children;
   return (
-    <CourierStampedBubble
-      side="person"
-      mark={userMessageMark(props.status, props.statusLabel, time ?? null)}
-      faded={props.status === "sending"}
-    >
+    <CourierStampedBubble side="person" time={time ?? null} faded={props.faded}>
       {props.children}
     </CourierStampedBubble>
   );
-}
-
-/**
- * The corner's mark: a status under way trails off in the clock's room; a
- * message waiting for the bot is sent, and says for whom in room of its own.
- */
-function userMessageMark(
-  status: UserRowStatus | null,
-  label: string | null,
-  time: CourierBubbleTime | null,
-): CourierBubbleMark | null {
-  if (status !== null && label !== null) {
-    return status === "waiting"
-      ? { kind: "waiting", label }
-      : { kind: "status", label: `${label}…` };
-  }
-  return time === null ? null : { kind: "time", time };
 }
 
 /** What the line under the person's bubble in a bot's conversation reads. */

@@ -2,10 +2,9 @@
  * The time in a bubble's bottom-right corner (`CourierStampedBubble`).
  *
  * When the bubble ends on a line of text, that line ends on a hidden copy of
- * the time's label (`--courier-stamp`), at least `--courier-stamp-min` wide,
- * so it wraps exactly as the label would: the time then sits over that copy,
- * on the last line when it has room and on a line of its own inside the
- * bubble when it does not. When the bubble ends on anything else, a code
+ * the time's label (`--courier-stamp`), so it wraps exactly as the label
+ * would: the time then sits over that copy, on the last line when it has room
+ * and on a line of its own inside the bubble when it does not. When the bubble ends on anything else, a code
  * block, a table, images, a control, the time takes a short line of its own
  * under it.
  *
@@ -324,7 +323,6 @@
   content: var(--courier-stamp) / "";
   display: inline-block;
   visibility: hidden;
-  min-width: var(--courier-stamp-min, 0);
   max-width: 100%;
   /* Not `hidden`: an inline-block that is a scroll container sits on its
      bottom edge, which would move every bubble's last line. */
@@ -338,11 +336,7 @@
   user-select: none;
 }
 
-/*
- * A label wider than the bubble (a waiting message naming a long bot) ends in
- * an ellipsis inside it: the copy above is capped at the line, and the label
- * at the bubble.
- */
+/* The time, on a line of its own under the content, at the bubble's end. */
 [data-courier-bubble-stamp] {
   display: flex;
   justify-content: flex-end;

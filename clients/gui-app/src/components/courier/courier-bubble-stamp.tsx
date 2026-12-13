@@ -12,25 +12,6 @@ import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
 /**
- * What a bubble's corner reads: the time it was sent, or, while the person's
- * message is not with the model yet, its status in the time's place. A short
- * status keeps the clock's room; `waiting` - the host has the message and the
- * bot has not taken it - names the bot, and keeps room of its own, as wide as
- * it reads up to the bubble's width, until the bot takes the message.
- */
-export type CourierBubbleMark =
-  | { readonly kind: "time"; readonly time: CourierBubbleTime }
-  | { readonly kind: "status"; readonly label: string }
-  | { readonly kind: "waiting"; readonly label: string };
-
-/**
- * The least room the person's bubble keeps for its corner, as wide as the
- * widest status it shows there ("Setting up…", 5.3em in the app's type) with
- * a margin for a fallback face.
- */
-const PERSON_STAMP_MIN = "5.75em";
-
-/**
  * A bubble's content with its time in the bubble's bottom-right corner, in
  * small type. The time shares the last line of text when the line has room for
  * it and takes a short line of its own inside the bubble when it does not, or
@@ -40,31 +21,28 @@ const PERSON_STAMP_MIN = "5.75em";
  * wraps as the label would, and the time sits over that copy only where the
  * copy is found drawn.
  *
- * The person's bubble keeps the room of any clock this device writes while
- * its corner reads the time or a short status ("Sending…", "Setting up…"), so
- * its row keeps its height when that status gives way to the time. A message
- * waiting for the bot keeps room for its own label instead, up to the
- * bubble's width, so its bubble can change size once when the bot takes it.
- * The Layout setting that hides message times hides the time, not a status:
- * with it, a message keeps room for its status while it waits and none once
- * the bot has it. The content is drawn fainter until the host has the message
- * (`faded`).
+ * The bot's and the person's bubbles draw it the same way, each with its own
+ * time from the first paint. The person's corner never reads a status: a
+ * message on its way shows its time too, so nothing in the corner changes as
+ * the message is sent, stored and taken. Its bubble keeps the room of the
+ * widest clock this device writes, so a time that moves to the host's stored
+ * one keeps the bubble's size. The Layout setting that hides message times
+ * hides the corner, which then keeps no room. The content is drawn fainter
+ * until the host has the message (`faded`).
  * The time is a `<time>` naming the full instant, after the text in reading
  * order.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
-  readonly mark: CourierBubbleMark | null;
+  readonly time: CourierBubbleTime | null;
   readonly faded: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { mark } = props;
+  const { time } = props;
   const timesShown = useTimestampsShown();
   const stamped =
-    mark !== null &&
-    (mark.kind !== "time" ||
-      (timesShown && hasRenderableMessageTime(mark.time.at)));
-  const room = stamped ? roomLabel(props.side, mark, timesShown) : null;
+    time !== null && timesShown && hasRenderableMessageTime(time.at);
+  const room = stamped ? roomLabel(props.side, time) : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -95,11 +73,7 @@ export function CourierStampedBubble(props: {
       style={
         room === null
           ? undefined
-          : ({
-              "--courier-stamp": JSON.stringify(room),
-              "--courier-stamp-min":
-                props.side === "person" ? PERSON_STAMP_MIN : "0",
-            } as CSSProperties)
+          : ({ "--courier-stamp": JSON.stringify(room) } as CSSProperties)
       }
     >
       <div
@@ -109,29 +83,19 @@ export function CourierStampedBubble(props: {
       >
         {props.children}
       </div>
-      {stamped ? <BubbleStamp side={props.side} mark={mark} /> : null}
+      {stamped ? <BubbleStamp side={props.side} time={time} /> : null}
     </div>
   );
 }
 
 /**
  * The label the last line of text keeps room for: on the person's side the
- * widest clock this device writes, whatever the corner reads now, and on the
- * bot's, whose times do not change, its own. With times hidden only a status
- * is drawn, and the room is its own; a waiting status's room is always its
- * own, and goes back to the clock's when the bot takes the message.
+ * widest clock this device writes, so the room holds whichever time the
+ * message reads, the device's at send or the host's once stored; on the
+ * bot's, whose times do not change, its own.
  */
-function roomLabel(
-  side: "bot" | "person",
-  mark: CourierBubbleMark,
-  timesShown: boolean,
-): string {
-  if (mark.kind === "waiting") return mark.label;
-  if (!timesShown && mark.kind === "status") return mark.label;
-  if (side === "person" || mark.kind === "status") {
-    return courierWidestClockLabel();
-  }
-  return mark.time.label;
+function roomLabel(side: "bot" | "person", time: CourierBubbleTime): string {
+  return side === "person" ? courierWidestClockLabel() : time.label;
 }
 
 /**
@@ -164,22 +128,17 @@ const STAMP_TONE = {
 
 function BubbleStamp(props: {
   readonly side: "bot" | "person";
-  readonly mark: CourierBubbleMark;
+  readonly time: CourierBubbleTime;
 }): ReactNode {
-  const { mark } = props;
   return (
     <span
       data-testid="courier-bubble-stamp"
       data-courier-bubble-stamp=""
       className={cn("text-ui-xs tabular-nums", STAMP_TONE[props.side])}
     >
-      {mark.kind === "time" ? (
-        <time dateTime={new Date(mark.time.at).toISOString()}>
-          {mark.time.label}
-        </time>
-      ) : (
-        <span className="min-w-0 truncate">{mark.label}</span>
-      )}
+      <time dateTime={new Date(props.time.at).toISOString()}>
+        {props.time.label}
+      </time>
     </span>
   );
 }
