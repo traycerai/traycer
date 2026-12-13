@@ -30,6 +30,11 @@ import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
  * given a decision here. Passing any object of the stored record by
  * reference is a defect: it would carry a field no one decided on.
  *
+ * A copy is a payload: what one record shows. It does not by itself lay out
+ * a turn. Which records are sent, how they nest and which nested calls are
+ * lifted out of their cards is decided where a turn's body is assembled,
+ * which is tested with these copies as its input.
+ *
  * What each card reads is listed in `notes`: the focused feed's field
  * inventory. A field a person can open on that card is kept, even when it
  * holds the agent's words (a decided approval's input, an error's message, an
@@ -144,7 +149,9 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  *   a create tool naming only the repository.
  *
  * A stamp a call carries but does not draw is not sent, so nothing hides
- * under the card the app draws.
+ * under the card the app draws: a displaced send to the person leaves an
+ * empty send, and a displaced artifact an empty stamp, the markers the app's
+ * nesting reads to lift a nested call out of its card.
  */
 export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const payload = toolCallPayload(block);
@@ -165,13 +172,9 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
     error:
       payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
     agentMessageSend:
-      send === null
+      send === null || send.receiverAgentId !== COURIER_PERSON_RECIPIENT
         ? null
-        : payload === "send"
-          ? personSendCopy(send.message)
-          : payload === "failedSend"
-            ? personSendCopy("")
-            : null,
+        : personSendCopy(payload === "send" ? send.message : ""),
     quotedPersonMessage:
       payload === "send" && quoted !== undefined
         ? quotedMessageCopy(quoted)
@@ -181,12 +184,34 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
         ? requestStampCopy(request)
         : null,
     artifact:
-      payload === "artifact" && artifact !== null
-        ? artifactStampCopy(artifact)
-        : null,
+      artifact === null
+        ? null
+        : payload === "artifact"
+          ? artifactStampCopy(artifact)
+          : artifactMarker(),
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
   };
 }
+
+/**
+ * What a displaced artifact stamp leaves: that the call carried one, and
+ * nothing of it. The app's nesting reads only that a nested call carries an
+ * artifact or a send to lift it out of its card; the card it draws is still
+ * the one the copy carries.
+ */
+function artifactMarker(): ToolCallArtifactStamp {
+  const manifest: Every<ArtifactManifest> = { files: {}, capturedAt: 0 };
+  const copy: Every<ToolCallArtifactStamp> = {
+    artifactId: NEUTRAL_ID,
+    title: "",
+    manifest,
+    originChatId: NEUTRAL_ID,
+  };
+  return copy;
+}
+
+/** A neutral value for an id a copy must carry but the app does not read. */
+const NEUTRAL_ID = "-";
 
 /** The error a failed send to the person carries in its copy. */
 const SEND_FAILED = "The message was not sent.";
@@ -228,9 +253,6 @@ function reactionCopy(
 
 type ArtifactManifest = ToolCallArtifactStamp["manifest"];
 
-/** Where an artifact came from is not drawn; the card reads the artifact live. */
-const NEUTRAL_ORIGIN_CHAT_ID = "-";
-
 function artifactStampCopy(
   stamp: ToolCallArtifactStamp,
 ): ToolCallArtifactStamp {
@@ -246,7 +268,8 @@ function artifactStampCopy(
     artifactId: stamp.artifactId,
     title: stamp.title,
     manifest,
-    originChatId: NEUTRAL_ORIGIN_CHAT_ID,
+    // Where the artifact came from is not drawn; the card reads it live.
+    originChatId: NEUTRAL_ID,
   };
   return copy;
 }
@@ -262,15 +285,24 @@ function objectRefCopy(
   return copy;
 }
 
+/**
+ * A request card's stamp. A request asking for a secret is drawn as the
+ * secret card even when it also carries a form (`use-request-session.ts`), so
+ * then the form and its answers are not sent.
+ */
 function requestStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
+  const secret = stamp.secret;
   const copy: Every<ChatRequestStamp> = {
     requestId: stamp.requestId,
-    input: stamp.input === null ? null : requestInputCopy(stamp.input),
-    secret: stamp.secret === null ? null : secretCopy(stamp.secret),
+    input:
+      secret === null && stamp.input !== null
+        ? requestInputCopy(stamp.input)
+        : null,
+    secret: secret === null ? null : secretCopy(secret),
     settlement:
       stamp.settlement === null
         ? null
-        : requestSettlementCopy(stamp.settlement),
+        : requestSettlementCopy(stamp.settlement, secret === null),
   };
   return copy;
 }
@@ -326,14 +358,17 @@ function fieldValueCopy(value: ChatRequestFieldValue): ChatRequestFieldValue {
 
 type SettlementAnswer = ChatRequestSettlement["answers"][number];
 
+/** How a request settled; its answers only when its form is drawn. */
 function requestSettlementCopy(
   settlement: ChatRequestSettlement,
+  formDrawn: boolean,
 ): ChatRequestSettlement {
+  const answers = formDrawn ? settlement.answers : [];
   const copy: Every<ChatRequestSettlement> = {
     outcome: settlement.outcome,
     at: settlement.at,
     by: settlement.by,
-    answers: settlement.answers.map((answer) => {
+    answers: answers.map((answer) => {
       const answerCopy: Every<SettlementAnswer> = {
         fieldId: answer.fieldId,
         value: fieldValueCopy(answer.value),
