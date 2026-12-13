@@ -33,6 +33,11 @@ import {
 } from "@/stores/notifications/host-notifications-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 
 interface CapturedToast {
@@ -123,6 +128,7 @@ describe("notification display", () => {
       deliveryKey: JSON.stringify([JSON.stringify(["host:n-1", 10, null])]),
       feedSource: "host",
       foregroundAppLocal: null,
+      senderMark: null,
     });
     expect(toastCalls).toHaveLength(1);
     expect(toastCalls[0]?.options.id).toBe('host:chat:["epic-1","chat-1"]');
@@ -169,6 +175,98 @@ describe("notification display", () => {
         }),
       }),
     );
+  });
+
+  describe("an app-local notification's picture", () => {
+    afterEach(() => {
+      coolAllEpics();
+    });
+
+    const appearance = { mark: null, color: "#2563eb" };
+
+    function streamFailure(chatId: string | null): AppLocalNotificationEntry {
+      return {
+        id: `stream.transport.error:host-b:${chatId ?? "none"}:lost`,
+        originHostId: "host-b",
+        updatedAt: 10,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: chatId ?? "none",
+        payload:
+          chatId === null ? null : { kind: "chat", epicId: "epic-1", chatId },
+        message: "Agent stream closed unexpectedly",
+        detail: "Connection lost",
+        displayedUpdatedAt: null,
+      };
+    }
+
+    async function shown(entry: AppLocalNotificationEntry) {
+      const showNotification = vi.fn((_input: NotificationShowRequest) =>
+        Promise.resolve<NotificationShowOutcome>("presented"),
+      );
+      await displayAppLocalNotification(
+        entry,
+        {
+          showNotification,
+          playChime: vi.fn(),
+          onToastClick: vi.fn(),
+          notifies: () => true,
+        },
+        { deliveryKey: "delivery-1", userId: "user-1", inboxOnly: false },
+      );
+      expect(showNotification).toHaveBeenCalledOnce();
+      return showNotification.mock.calls[0][0];
+    }
+
+    it.each([
+      [
+        "bot",
+        { chatKind: "bot" as const, appearance },
+        { kind: "bot", botChatId: "chat-1", appearance },
+      ],
+      [
+        "thread",
+        { chatKind: "thread" as const, parentId: "bot" },
+        { kind: "thread" },
+      ],
+      ["worker", { chatKind: "agent" as const }, { kind: "agent" }],
+    ])(
+      "sends an open task's %s mark with the request",
+      async (_name, overrides, senderMark) => {
+        warmEpic("epic-1", [
+          chatProjection("bot", { chatKind: "bot" }),
+          chatProjection("chat-1", overrides),
+        ]);
+
+        const request = await shown(streamFailure("chat-1"));
+
+        expect(request.senderMark).toEqual(senderMark);
+        expect(request).toMatchObject({
+          title: "Agent stream closed unexpectedly",
+          deliveryKey: "delivery-1",
+          feedSource: "app-local",
+          foregroundAppLocal: {
+            userId: "user-1",
+            entry: { id: streamFailure("chat-1").id, updatedAt: 10 },
+            inboxOnly: false,
+          },
+        });
+      },
+    );
+
+    it("sends no mark for an entry about no chat", async () => {
+      warmEpic("epic-1", [chatProjection("chat-1", { chatKind: "bot" })]);
+
+      const request = await shown(streamFailure(null));
+
+      expect(request.senderMark).toBeNull();
+    });
+
+    it("sends no mark for a chat whose task is not open", async () => {
+      const request = await shown(streamFailure("chat-1"));
+
+      expect(request.senderMark).toBeNull();
+    });
   });
 
   describe("an app-local row the caller marks inbox-only", () => {
@@ -400,6 +498,7 @@ describe("notification display", () => {
       ]),
       feedSource: "host",
       foregroundAppLocal: null,
+      senderMark: null,
     });
 
     renderActionableToast();
@@ -486,6 +585,7 @@ describe("notification display", () => {
       deliveryKey: JSON.stringify([JSON.stringify(["host:n-1", 10, null])]),
       feedSource: "host",
       foregroundAppLocal: null,
+      senderMark: null,
     });
   });
 
