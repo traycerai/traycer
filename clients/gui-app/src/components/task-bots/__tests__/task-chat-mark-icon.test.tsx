@@ -16,6 +16,7 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   ArtifactProjection,
   ChatProjection,
@@ -334,30 +335,51 @@ describe("OpenTaskChatMark registry observation", () => {
 
   function watchRegistry() {
     const registry = getOpenEpicRegistry();
+    const originalSubscribe = registry.subscribe.bind(registry);
+    const originalPeek = registry.peek.bind(registry);
     let listeners = 0;
+    let inNotification = 0;
+    const listenerPeeks: string[] = [];
     const subscribe = vi
       .spyOn(registry, "subscribe")
       .mockImplementation((listener) => {
         listeners += 1;
-        const stop = Object.getPrototypeOf(registry).subscribe.call(
-          registry,
-          listener,
-        );
+        const stop = originalSubscribe(() => {
+          inNotification += 1;
+          try {
+            listener();
+          } finally {
+            inNotification -= 1;
+          }
+        });
         return () => {
           listeners -= 1;
           stop();
         };
       });
-    const peek = vi.spyOn(registry, "peek");
+    const peek = vi.spyOn(registry, "peek").mockImplementation((id) => {
+      if (inNotification > 0) listenerPeeks.push(id);
+      return originalPeek(id);
+    });
     return {
       subscribe,
       peek,
       listeners: () => listeners,
+      listenerPeeks: () => [...listenerPeeks],
+      clearListenerPeeks: () => {
+        listenerPeeks.length = 0;
+      },
     };
   }
 
-  function renderMarks(epicId: string | null): { commits: () => number } {
-    const surrounding = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  function surroundingHandle(): OpenEpicStoreHandle | null {
+    return __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  }
+
+  function renderMarks(
+    epicId: string | null,
+    surrounding: OpenEpicStoreHandle | null,
+  ): { commits: () => number } {
     let commits = 0;
     const marks = Array.from({ length: COUNT }, (_, index) => (
       <OpenTaskChatMark
@@ -392,42 +414,45 @@ describe("OpenTaskChatMark registry observation", () => {
   it("registers no listener and peeks nothing for 100 marks of the surrounding task", () => {
     warmEpic(EPIC_ID, KINDS);
     warmEpic(UNRELATED_ID, []);
+    const surrounding = surroundingHandle();
     const watch = watchRegistry();
-    renderMarks(EPIC_ID);
+    renderMarks(EPIC_ID, surrounding);
     expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(COUNT);
     expect(watch.listeners()).toBe(0);
-    watch.peek.mockClear();
-    emitUnrelated();
     expect(watch.peek).not.toHaveBeenCalled();
+    watch.clearListenerPeeks();
+    emitUnrelated();
+    expect(watch.listenerPeeks()).toEqual([]);
   });
 
   it("registers no listener and peeks nothing for 100 marks of no task", () => {
     warmEpic(EPIC_ID, KINDS);
     warmEpic(UNRELATED_ID, []);
+    const surrounding = surroundingHandle();
     const watch = watchRegistry();
-    renderMarks(null);
+    renderMarks(null, surrounding);
     expect(screen.getAllByTestId("existing-icon")).toHaveLength(COUNT);
     expect(watch.listeners()).toBe(0);
-    watch.peek.mockClear();
-    emitUnrelated();
     expect(watch.peek).not.toHaveBeenCalled();
+    watch.clearListenerPeeks();
+    emitUnrelated();
+    expect(watch.listenerPeeks()).toEqual([]);
   });
 
   it("shares one listener and one peek per emission across 100 marks of one foreign task", () => {
     warmEpic(EPIC_ID, []);
     warmEpic(FOREIGN_ID, KINDS);
+    const surrounding = surroundingHandle();
     const watch = watchRegistry();
-    renderMarks(FOREIGN_ID);
+    renderMarks(FOREIGN_ID, surrounding);
     expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(COUNT);
     expect(watch.listeners()).toBe(1);
 
-    watch.peek.mockClear();
+    watch.clearListenerPeeks();
     act(() => {
       __getOpenEpicRegistryForTests().release(FOREIGN_ID, "discard", null);
     });
-    expect(
-      watch.peek.mock.calls.filter(([id]) => id === FOREIGN_ID),
-    ).toHaveLength(1);
+    expect(watch.listenerPeeks()).toEqual([FOREIGN_ID]);
     expect(screen.getAllByTestId("existing-icon")).toHaveLength(COUNT);
     expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
 
@@ -448,22 +473,24 @@ describe("OpenTaskChatMark registry observation", () => {
   it("does not re-render the marks when an unrelated task opens or closes", () => {
     warmEpic(EPIC_ID, []);
     warmEpic(FOREIGN_ID, KINDS);
+    warmEpic(UNRELATED_ID, []);
+    const surrounding = surroundingHandle();
     const watch = watchRegistry();
-    const marks = renderMarks(FOREIGN_ID);
+    const marks = renderMarks(FOREIGN_ID, surrounding);
     expect(watch.listeners()).toBe(1);
     const before = marks.commits();
+    watch.clearListenerPeeks();
     emitUnrelated();
-    act(() => {
-      __getOpenEpicRegistryForTests().release(UNRELATED_ID, "discard", null);
-    });
+    expect(watch.listenerPeeks()).toEqual([FOREIGN_ID]);
     expect(marks.commits()).toBe(before);
     expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(COUNT);
   });
 
   it("releases its only listener once all 100 marks unmount", () => {
     warmEpic(EPIC_ID, []);
+    const surrounding = surroundingHandle();
     const watch = watchRegistry();
-    renderMarks(FOREIGN_ID);
+    renderMarks(FOREIGN_ID, surrounding);
     expect(watch.listeners()).toBe(1);
     cleanup();
     expect(watch.listeners()).toBe(0);
