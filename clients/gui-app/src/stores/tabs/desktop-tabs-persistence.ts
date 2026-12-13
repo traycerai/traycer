@@ -170,6 +170,11 @@ export function installDesktopTabsPersistence(
   );
 }
 
+/** Whether this window writes its tabs to main (its authority negotiated). */
+export function hasDesktopTabsPersistence(): boolean {
+  return activeController !== null;
+}
+
 export function clearDesktopTabsPersistence(): void {
   activeController?.dispose();
   activeController = null;

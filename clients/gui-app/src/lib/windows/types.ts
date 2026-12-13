@@ -103,6 +103,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
+  /** The person signed in when main first saved the draft; main stamps it. */
+  readonly ownerAccountId?: string;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
   /** Host that owns or is adopting the mirrored row. */
@@ -159,6 +161,8 @@ export interface DesktopPerWindowSnapshot {
   readonly organizationLayoutOnly?: boolean;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
+  /** Which signed-in person's tabs main is serving; changes on a switch. */
+  readonly accountEpoch?: number;
 }
 
 export interface DesktopPerWindowStatePatch {
@@ -172,6 +176,8 @@ export interface DesktopPerWindowStatePatch {
   readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
+  /** The `accountEpoch` this window last applied; main drops tabs from another. */
+  readonly accountEpoch?: number;
 }
 
 export type DesktopAuthSessionStatus =

@@ -98,6 +98,7 @@ import {
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
   landingDraftOpenHere,
+  landingDraftShownNow,
   landingRowIsForeign,
   reopenLandingDraftView,
   replacingLandingDraft,
@@ -3554,6 +3555,7 @@ export function flushAbsentOwnCloudDrafts(
   const flushed: string[] = [];
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (draft.adoption.state !== "adopted" || draft.origin !== "own") continue;
+    if (!landingDraftShownNow(draft)) continue;
     if (alreadyFlushed.has(draft.id)) continue;
     if (
       draft.publication === null ||

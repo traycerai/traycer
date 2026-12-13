@@ -602,3 +602,167 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await store.flush();
   });
 });
+
+describe("PerWindowState account switch", () => {
+  const TABS_A = [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }];
+  const TABS_B = [{ id: "tab-b", epicId: "epic-b", name: "Beta" }];
+  const layoutOf = (name: string) => ({
+    version: 2,
+    items: [name],
+    activeItemId: null,
+    systemTabs: { history: null, settings: null },
+  });
+  const draft = (id: string) => ({
+    id,
+    content: { type: "doc" },
+    selection: null,
+    lastTouchedAt: 0,
+    settings: DRAFT_SETTINGS_PAYLOAD,
+    workspace: null,
+    closed: null,
+  });
+  const writeTabs = (
+    state: PerWindowState,
+    tabs: typeof TABS_A,
+    name: string,
+  ) =>
+    state.update("w", {
+      epicTabs: tabs,
+      activeTabId: tabs[0]?.id ?? null,
+      tabStripLayout: layoutOf(name),
+      activeRoute: `/${name}`,
+      accountEpoch: state.get("w").accountEpoch ?? 0,
+    });
+
+  async function signedInAs(state: PerWindowState, account: string) {
+    state.switchAccount(account);
+    await writeTabs(state, TABS_A, "alpha");
+  }
+
+  it("serves the incoming person none of the outgoing person's tabs and announces the switch", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+    const before = state.get("w").accountEpoch ?? 0;
+    const origins: Array<PerWindowStateChange["origin"]> = [];
+    state.on("change", (change) => origins.push(change.origin));
+
+    state.switchAccount("user-b");
+
+    const served = state.get("w");
+    expect(served.epicTabs).toEqual([]);
+    expect(served.activeTabId).toBeNull();
+    expect(served.tabStripLayout ?? null).toBeNull();
+    expect(served.activeRoute ?? null).toBeNull();
+    expect(JSON.stringify(served)).not.toContain("Alpha");
+    expect(served.accountEpoch).toBeGreaterThan(before);
+    expect(origins).toContain("account-switch");
+  });
+
+  it("returns each person their own tabs when they sign back in", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+    state.switchAccount("user-b");
+    await writeTabs(state, TABS_B, "beta");
+
+    state.switchAccount("user-a");
+    expect(state.get("w")).toMatchObject({
+      epicTabs: TABS_A,
+      activeRoute: "/alpha",
+      tabStripLayout: layoutOf("alpha"),
+    });
+    state.switchAccount("user-b");
+    expect(state.get("w")).toMatchObject({
+      epicTabs: TABS_B,
+      activeRoute: "/beta",
+    });
+  });
+
+  it("drops the tabs of an update quoting an older epoch and keeps its draft under the earlier person", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+    const quoted = state.get("w").accountEpoch;
+    state.switchAccount("user-b");
+
+    await state.update("w", {
+      epicTabs: TABS_A,
+      activeTabId: "tab-a",
+      landingDrafts: [draft("late")],
+      accountEpoch: quoted,
+    });
+
+    const served = state.get("w");
+    expect(served.epicTabs).toEqual([]);
+    expect(served.landingDrafts).toMatchObject([
+      { id: "late", ownerAccountId: "user-a" },
+    ]);
+  });
+
+  it("stamps a draft with its person and still serves it after another signs in", async () => {
+    const state = new PerWindowState(null);
+    state.switchAccount("user-a");
+    await state.update("w", {
+      landingDrafts: [draft("d")],
+      accountEpoch: state.get("w").accountEpoch ?? 0,
+    });
+    expect(state.get("w").landingDrafts[0]?.ownerAccountId).toBe("user-a");
+
+    state.switchAccount("user-b");
+
+    expect(state.get("w").landingDrafts).toMatchObject([
+      { id: "d", ownerAccountId: "user-a" },
+    ]);
+  });
+
+  it("keeps the tabs of a file from before owners for the first person and stamps its drafts", async () => {
+    const state = new PerWindowState(null);
+    await state.update("w", { epicTabs: TABS_A, landingDrafts: [draft("d")] });
+    expect(state.get("w").landingDrafts[0]?.ownerAccountId).toBeUndefined();
+
+    state.switchAccount("user-a");
+
+    expect(state.get("w").epicTabs).toEqual(TABS_A);
+    expect(state.get("w").landingDrafts[0]?.ownerAccountId).toBe("user-a");
+  });
+
+  it("serves no tabs while signed out and gives them back to the person who signs in again", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+
+    state.switchAccount(null);
+    expect(state.get("w").epicTabs).toEqual([]);
+    state.switchAccount("user-a");
+
+    expect(state.get("w").epicTabs).toEqual(TABS_A);
+  });
+
+  it("leaves no parked tabs after a clear of local state", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+    state.switchAccount("user-b");
+
+    await state.clearLandingDrafts(1);
+    state.switchAccount("user-a");
+
+    expect(state.get("w").epicTabs).toEqual([]);
+  });
+
+  it("keeps parked tabs across a reload of the file", async () => {
+    const filePath = join(tempDir, "parked.json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const state = new PerWindowState(store);
+    await signedInAs(state, "user-a");
+    state.switchAccount("user-b");
+    await store.flush();
+
+    const reloaded = new DesktopStateStore({ filePath, logger });
+    await reloaded.load();
+    const next = new PerWindowState(reloaded);
+    next.switchAccount("user-a");
+
+    expect(next.get("w")).toMatchObject({
+      epicTabs: TABS_A,
+      activeRoute: "/alpha",
+    });
+  });
+});

@@ -998,6 +998,58 @@ describe("<WindowsBridgeProvider />", () => {
     flushRecoverySpy.mockRestore();
   });
 
+  it("replaces the canvas with the next person's tabs and quotes their epoch on later writes", async () => {
+    const fake = createDesktopWindowsBridge();
+    render(
+      <RunnerHostProvider runnerHost={createRunnerHostWithWindows(fake.bridge)}>
+        <WindowsBridgeProvider>
+          <HydrationProbe />
+        </WindowsBridgeProvider>
+      </RunnerHostProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("hydration-state").textContent).toBe(
+        "hydrated",
+      );
+    });
+    act(() => {
+      fake.emitPerWindowSnapshot({
+        ...emptyPerWindowSnapshot(),
+        revision: 1,
+        epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "First person" }],
+        activeTabId: "tab-a",
+      });
+    });
+    expect(useEpicCanvasStore.getState().tabsById["tab-a"]).toBeDefined();
+    act(() => {
+      useEpicCanvasStore.getState().renameTab("tab-a", "First person edit");
+    });
+    await act(() => flushActiveDesktopPerWindowProjection());
+    expect(fake.perWindowUpdates.at(-1)?.accountEpoch).toBe(0);
+
+    act(() => {
+      fake.emitPerWindowSnapshot({
+        ...emptyPerWindowSnapshot(),
+        revision: 2,
+        accountEpoch: 1,
+        epicTabs: [{ id: "tab-b", epicId: "epic-b", name: "Second person" }],
+        activeTabId: "tab-b",
+      });
+    });
+    const canvas = useEpicCanvasStore.getState();
+    expect(canvas.tabsById["tab-a"]).toBeUndefined();
+    expect(canvas.tabsById["tab-b"]).toBeDefined();
+    expect(JSON.stringify(canvas.tabsById)).not.toContain("First person");
+    const written = fake.perWindowUpdates.length;
+
+    act(() => {
+      useEpicCanvasStore.getState().renameTab("tab-b", "Second person edit");
+    });
+    await act(() => flushActiveDesktopPerWindowProjection());
+    expect(fake.perWindowUpdates.length).toBeGreaterThan(written);
+    expect(fake.perWindowUpdates.at(-1)?.accountEpoch).toBe(1);
+  });
+
   it("coalesces bursty desktop per-window projections into one bridge write", async () => {
     const fake = createDesktopWindowsBridge();
     render(

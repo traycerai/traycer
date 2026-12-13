@@ -24,6 +24,7 @@ import type {
 import { appLogger } from "@/lib/logger";
 import {
   applyEpicCanvasDesktopProjection,
+  resetEpicCanvasForAccountSwitch,
   setEpicCanvasDesktopProjectionBridge,
 } from "@/stores/epics/canvas/store";
 import {
@@ -48,6 +49,7 @@ import {
   drainDesktopTabsPersistence,
   hydrateDesktopTabs,
   applyDesktopOrganizationLayout,
+  hasDesktopTabsPersistence,
   installDesktopTabsPersistence,
   isDesktopTabsCapabilitySupported,
   shouldApplyDesktopTabsSnapshot,
@@ -263,8 +265,22 @@ function installDesktopWindowsBridge(
 ): () => void {
   const lifecycle = { cancelled: false };
   let tabsCompatible = false;
+  // The person whose tabs this window holds, as main numbers its switches.
+  // Every write quotes it, so tabs written before a switch reach main as the
+  // previous person's and are not taken as the next person's.
+  let accountEpoch: number | null = null;
+  const epochBridge: DesktopWindowsBridge = {
+    ...bridge,
+    perWindowState: {
+      ...bridge.perWindowState,
+      update: (patch) =>
+        bridge.perWindowState.update(
+          accountEpoch === null ? patch : { ...patch, accountEpoch },
+        ),
+    },
+  };
   const projectionBridge = createDesktopPerWindowProjectionBridge(
-    bridge.perWindowState,
+    epochBridge.perWindowState,
   );
   // On document teardown (reload / navigation / a window close that does NOT
   // route through the quit intercept). Every projected change already left
@@ -322,30 +338,43 @@ function installDesktopWindowsBridge(
     ) {
       return;
     }
+    if (switchesAccount(snapshot)) {
+      applyAccountSwitch(snapshot);
+      return;
+    }
     const first = snapshotObservation.latest === null;
     snapshotObservation.latest = snapshot;
-    if (first) {
-      const {
-        landingDraftOwnershipChange: _ownerChange,
-        landingDraftLineageOnly: _lineageOnly,
-        landingDraftsRestored: _restored,
-        landingDraftsRemoved: _removed,
-        ...complete
-      } = snapshot;
-      applyPerWindowSnapshot(complete);
-    } else {
-      applyPerWindowSnapshot(snapshot);
-    }
-    if (
-      tabsCompatible &&
-      snapshot.landingDraftOwnershipChange === undefined &&
-      snapshot.landingDraftsRestored === undefined &&
-      snapshot.landingDraftsRemoved === undefined &&
-      shouldApplyDesktopTabsSnapshot(snapshot)
-    ) {
+    applyPerWindowSnapshot(first ? completeSnapshot(snapshot) : snapshot);
+    if (tabsCompatible && carriesTabs(snapshot)) {
       hydrateDesktopTabs(snapshot, true, null);
       commitAppliedDesktopTabsSnapshot(snapshot);
     }
+  };
+
+  // Main serves this window another person's tabs. What this window holds or
+  // still owes main is the previous person's: drop it unsent, empty the canvas
+  // without writing it, and take the snapshot whole, as a window opening would.
+  // Main omits the epoch until its first switch, and a main from before
+  // switches never sends one: both read as 0.
+  const switchesAccount = (snapshot: DesktopPerWindowSnapshot): boolean => {
+    const epoch = snapshot.accountEpoch ?? 0;
+    if (accountEpoch !== null && epoch !== accountEpoch) return true;
+    accountEpoch = epoch;
+    return false;
+  };
+  const applyAccountSwitch = (snapshot: DesktopPerWindowSnapshot): void => {
+    projectionBridge.discard();
+    const persisting = hasDesktopTabsPersistence();
+    clearDesktopTabsPersistence();
+    accountEpoch = snapshot.accountEpoch ?? 0;
+    snapshotObservation.latest = snapshot;
+    resetEpicCanvasForAccountSwitch();
+    const complete = completeSnapshot(snapshot);
+    applyPerWindowSnapshot(complete);
+    if (!tabsCompatible) return;
+    const hydrated = hydrateDesktopTabs(complete, true, null);
+    if (persisting)
+      installDesktopTabsPersistence(epochBridge, hydrated.revision);
   };
 
   const perWindowSubscription =
@@ -379,7 +408,7 @@ function installDesktopWindowsBridge(
       );
       if (tabsCompatible && verification.acknowledgedRevision !== null) {
         installDesktopTabsPersistence(
-          bridge,
+          epochBridge,
           Math.max(hydratedTabs.revision, verification.acknowledgedRevision),
         );
         applyDesktopOrganizationLayout(hydrationSnapshot);
@@ -489,6 +518,30 @@ function clearDesktopWindowsBridge(): void {
   setLandingDraftDesktopProjectionBridge(null);
   setDesktopEpicOwnershipBridge(null);
   setActiveDesktopPerWindowProjectionBridge(null);
+}
+
+/** A snapshot read whole, as a window opening reads it: no notice fields. */
+function completeSnapshot(
+  snapshot: DesktopPerWindowSnapshot,
+): DesktopPerWindowSnapshot {
+  const {
+    landingDraftOwnershipChange: _ownerChange,
+    landingDraftLineageOnly: _lineageOnly,
+    landingDraftsRestored: _restored,
+    landingDraftsRemoved: _removed,
+    ...complete
+  } = snapshot;
+  return complete;
+}
+
+/** A pushed snapshot whose layout this window takes: not a draft notice. */
+function carriesTabs(snapshot: DesktopPerWindowSnapshot): boolean {
+  return (
+    snapshot.landingDraftOwnershipChange === undefined &&
+    snapshot.landingDraftsRestored === undefined &&
+    snapshot.landingDraftsRemoved === undefined &&
+    shouldApplyDesktopTabsSnapshot(snapshot)
+  );
 }
 
 function applyPerWindowSnapshot(snapshot: DesktopPerWindowSnapshot): void {

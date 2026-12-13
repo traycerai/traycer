@@ -395,6 +395,13 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
         : {}),
     });
   }
+  if (
+    typeof obj.accountEpoch === "number" &&
+    Number.isSafeInteger(obj.accountEpoch) &&
+    obj.accountEpoch >= 0
+  ) {
+    Object.assign(patch, { accountEpoch: obj.accountEpoch });
+  }
   if ("activeRoute" in obj) {
     Object.assign(patch, {
       activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,

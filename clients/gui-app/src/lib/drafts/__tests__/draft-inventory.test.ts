@@ -1,5 +1,6 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 import {
   draftInventoryOwnerHostIds,
@@ -160,6 +161,7 @@ function list(input: {
 
 afterEach(() => {
   setLandingPlacementHostReader(null);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 describe("landing rows", () => {
@@ -174,6 +176,22 @@ describe("landing rows", () => {
       ],
     });
     expect(rows.map((row) => row.id)).toEqual(["landing-kept"]);
+  });
+
+  it("leaves out a draft another signed-in person started", () => {
+    useAuthStore.setState({
+      profile: { userId: "user-b", userName: "b", email: "b@example.test" },
+    });
+    const rows = list({
+      scope: LANDING_SCOPE,
+      filter: "current",
+      landing: [
+        landingTab({ id: "theirs", ownerAccountId: "user-a" }),
+        landingTab({ id: "mine", ownerAccountId: "user-b" }),
+        landingTab({ id: "unowned" }),
+      ],
+    });
+    expect(rows.map((row) => row.id)).toEqual(["mine", "unowned"]);
   });
 
   it("badges a draft still open in the tab strip", () => {

@@ -4,6 +4,8 @@ import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
   collectUnadoptedLandingDrafts,
+  isOpenLandingDraft,
+  landingDraftShownNow,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
   LANDING_DRAFT_PERSIST_KEY,
@@ -17,6 +19,7 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { collectDraftMirrorDirtyWrites } from "@/lib/drafts/draft-mirror-coordinator";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   RAW_TERMINAL_CHOSEN_DRAFT_ID,
@@ -2604,5 +2607,61 @@ describe("useLandingDraftStore", () => {
       expect(restored).toBe("restored-draft");
       expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
     });
+  });
+});
+
+describe("a draft another signed-in person started", () => {
+  const signedInAs = (userId: string): void =>
+    useAuthStore.setState({
+      profile: { userId, userName: userId, email: `${userId}@example.test` },
+    });
+
+  function ownedBy(id: string, owner: string | undefined): LandingDraftTab {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map(({ ownerAccountId: _previous, ...draft }) =>
+        draft.id === id
+          ? {
+              ...draft,
+              ...(owner === undefined ? {} : { ownerAccountId: owner }),
+            }
+          : draft,
+      ),
+    }));
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === id);
+    if (draft === undefined) throw new Error(`no draft ${id}`);
+    return draft;
+  }
+
+  beforeEach(resetStore);
+  afterEach(() => {
+    resetStore();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("is hidden from the strip, the sources and the host mirror, and shown to its person and to an unowned draft", () => {
+    const id = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(id, textContent("hi"), null);
+    signedInAs("user-b");
+
+    const theirs = ownedBy(id, "user-a");
+    expect(landingDraftShownNow(theirs)).toBe(false);
+    expect(isOpenLandingDraft(theirs)).toBe(false);
+    expect(tabSourceRefs()).toEqual([]);
+    expect(collectUnadoptedLandingDrafts().map((d) => d.id)).not.toContain(id);
+
+    for (const owner of ["user-b", undefined]) {
+      const shown = ownedBy(id, owner);
+      expect(landingDraftShownNow(shown)).toBe(true);
+      expect(isOpenLandingDraft(shown)).toBe(true);
+      expect(tabSourceRefs()).toEqual([{ kind: "draft", id }]);
+      expect(collectUnadoptedLandingDrafts().map((d) => d.id)).toContain(id);
+    }
+
+    signedInAs("user-a");
+    expect(landingDraftShownNow(ownedBy(id, "user-a"))).toBe(true);
   });
 });
