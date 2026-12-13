@@ -233,6 +233,9 @@ import {
 
 beforeEach(() => {
   runnerHostRef.host.hostTokens = inertHostTokenSource();
+  // Preserve this suite's local legacy wake and lifecycle controls. Mux
+  // carrier behavior is asserted at the transport consumer seam.
+  localStorage.setItem("traycer:disable-local-stream-mux", "");
 });
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -518,6 +521,7 @@ function remoteIdentity(publicKey: string): RemoteSessionIdentity {
     // the fields under test rather than by an auth-context transition.
     authEpoch: FIXTURE_AUTH_EPOCH,
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 
@@ -545,6 +549,7 @@ function installRemoteTransport(sessionsByKey: {
           authRecovery: "revalidate",
           authEpoch: FIXTURE_AUTH_EPOCH,
           openAuth: "session-grant-or-sign-in",
+          localGeneration: "",
         },
         { proactiveWakeEligible: true },
         () => sessionsByKey[options.hostPublicKey] ?? fakeRemoteSession(),
@@ -608,6 +613,7 @@ function installRemoteTransportSequence(
           authRecovery: "revalidate",
           authEpoch: FIXTURE_AUTH_EPOCH,
           openAuth: "session-grant-or-sign-in",
+          localGeneration: "",
         },
         { proactiveWakeEligible: true },
         () => sessions[next++] ?? fakeRemoteSession(),

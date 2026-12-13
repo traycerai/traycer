@@ -85,6 +85,7 @@ function poolIdentity(userId: string): RemoteSessionIdentity {
     authRecovery: "revalidate",
     authEpoch: `lease-${userId}`,
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 

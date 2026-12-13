@@ -136,7 +136,19 @@ export interface RemoteSessionIdentity {
    * the user bearer on a direct leg with no grant behind it. It never shares a
    * connection with a host's session, whatever else matches.
    */
-  readonly openAuth: "session-grant-or-sign-in" | "pool-bearer";
+  readonly openAuth: "session-grant-or-sign-in" | "pool-bearer" | "local-host";
+  /**
+   * The local host's process instance and dial address, joined into one
+   * opaque string; `""` for every `openAuth` other than `"local-host"`,
+   * which has nothing of the kind to bind to (a remote/pool identity is
+   * already pinned to its public key / relay URL above). A restart or an
+   * address move mints a new process-instance-and-endpoint pair, which must
+   * both re-key the cache entry (so a new owner cannot adopt a carrier whose
+   * closures still answer for the departed one) and supersede the old entry
+   * (so it retires rather than lingering as a dead keep-warm hit) - see
+   * `parallelToAcquirer` and `remoteSessionCacheKey`.
+   */
+  readonly localGeneration: string;
 }
 
 interface CacheEntry {
@@ -223,6 +235,9 @@ interface CacheEntry {
    * forward itself, since nothing sweeps again after it is released.
    */
   superseded: boolean;
+  /** The cache displaced this local entry only for a generation change.
+   * Admission checks that the same host process still owns the socket. */
+  localGenerationOnly: boolean;
   keyRetired: boolean;
   /**
    * Tears down this entry's readiness wiring (its `onClosed` and
@@ -327,15 +342,18 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
     identity.userId,
     identity.openAuth === "pool-bearer"
       ? "pool"
-      : admittedHostKeyIdentity(
-          identity.hostId,
-          identity.hostPublicKey,
-          identity.hostPqPublicKey,
-        ),
+      : identity.openAuth === "local-host"
+        ? "local"
+        : admittedHostKeyIdentity(
+            identity.hostId,
+            identity.hostPublicKey,
+            identity.hostPqPublicKey,
+          ),
     identity.relayAttachUrl,
     identity.authRecovery,
     identity.authEpoch,
     identity.openAuth,
+    identity.localGeneration,
   ].join(KEY_SEPARATOR);
 }
 
@@ -369,7 +387,7 @@ export interface RemoteSessionAcquirePolicy {
 }
 
 function suiteMatchesIdentity(entry: CacheEntry): boolean {
-  if (entry.identity.openAuth === "pool-bearer") return true;
+  if (entry.identity.openAuth !== "session-grant-or-sign-in") return true;
   const suite = entry.session.noiseSuite();
   return (
     suite !== null &&
@@ -394,10 +412,13 @@ export function acquireRemoteSession<
     hasObserver: () => boolean,
     identityCurrent: () => boolean,
     dialDemand: RemoteDialInterest,
+    mayFinishLocalWork: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
-): IRemoteSession<RpcRegistry, StreamRegistry> {
+): IRemoteSession<RpcRegistry, StreamRegistry> & {
+  readonly isIdentityCurrent: () => boolean;
+} {
   if (
-    identity.openAuth !== "pool-bearer" &&
+    identity.openAuth === "session-grant-or-sign-in" &&
     !acceptHostPqKeyForPendingDial(
       identity.hostId,
       identity.hostPublicKey,
@@ -410,7 +431,7 @@ export function acquireRemoteSession<
   let entry = entriesByKey.get(key);
   const wrongSuite =
     entry !== undefined &&
-    entry.identity.openAuth !== "pool-bearer" &&
+    entry.identity.openAuth === "session-grant-or-sign-in" &&
     (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
     (firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null ||
       !suiteMatchesIdentity(entry));
@@ -469,6 +490,13 @@ export function acquireRemoteSession<
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
       () => entry !== undefined && !entry.superseded,
       dialDemand,
+      () =>
+        entry !== undefined &&
+        entry.refCount > 0 &&
+        entry.identity.openAuth === "local-host" &&
+        !entry.proactiveWakeEligible &&
+        !entry.keyRetired &&
+        (!entry.superseded || entry.localGenerationOnly),
     );
     const created: CacheEntry = {
       dialDemand,
@@ -479,6 +507,7 @@ export function acquireRemoteSession<
       borrowCount: 0,
       lingerTimer: null,
       superseded: false,
+      localGenerationOnly: false,
       keyRetired: false,
       disposeReadinessWiring: () => undefined,
     };
@@ -592,9 +621,18 @@ export function acquireRemoteSession<
       notifyReadinessChanged();
       return;
     }
-    if (backgroundOnly || entry.superseded || entry.session.isClosed()) {
+    if (
+      entry.identity.openAuth === "local-host" ||
+      backgroundOnly ||
+      entry.superseded ||
+      entry.session.isClosed()
+    ) {
+      // Local per-subscription sockets used to close with their last owner.
+      // Retain that lifetime for the shared local carrier as well.
+      //
       // A background permit belongs to the live feed. Lingering after its
       // last release would let the reconnect loop dial without that permit.
+      //
       // Superseded: marked while this consumer still held it - the host
       // re-keyed or moved underneath a live reference, so
       // `closeSupersededIdentities` could not take it then and nothing sweeps
@@ -649,6 +687,9 @@ export function acquireRemoteSession<
   };
 
   return {
+    // A cache hit skips createSession, but its holder needs the same
+    // supersession signal as the owner that created the carrier.
+    isIdentityCurrent: () => !released && !entry.superseded,
     start: () => {
       if (!entry.keyRetired) session.start();
     },
@@ -751,6 +792,11 @@ export function acquireRemoteSession<
     notifyBearerRotated: () => {
       if (!entry.keyRetired) session.notifyBearerRotated();
     },
+    pushHostCredentialProvision: (credential, mayWrite) =>
+      entry.keyRetired
+        ? Promise.resolve(false)
+        : (session.pushHostCredentialProvision?.(credential, mayWrite) ??
+          Promise.resolve(false)),
     notifyCloudVerdictChanged: () => {
       if (!entry.keyRetired) session.notifyCloudVerdictChanged();
     },
@@ -852,7 +898,7 @@ function closeSupersededIdentities(
   // has been compared with the store, so none of them retires or supersedes
   // another: the K that settles retires the losers (the key-signal observer).
   const keysAwaitRead =
-    identity.openAuth !== "pool-bearer" &&
+    identity.openAuth === "session-grant-or-sign-in" &&
     firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null;
   const keyChanges = snapshot.filter(([key, entry]) => {
     const suite = entry.session.noiseSuite();
@@ -860,8 +906,8 @@ function closeSupersededIdentities(
       !keysAwaitRead &&
       key !== currentKey &&
       identity.hostPqPublicKey !== null &&
-      identity.openAuth !== "pool-bearer" &&
-      entry.identity.openAuth !== "pool-bearer" &&
+      identity.openAuth === "session-grant-or-sign-in" &&
+      entry.identity.openAuth === "session-grant-or-sign-in" &&
       entry.identity.hostId === identity.hostId &&
       sameHostStaticKey(
         identity.hostId,
@@ -878,11 +924,10 @@ function closeSupersededIdentities(
             )))
     );
   });
-  const parallelToAcquirer = (entry: CacheEntry): boolean =>
-    // Same user, same physical identity AND the same auth context. A key
-    // other than `currentKey` therefore differs ONLY in `authRecovery` - the
-    // deliberate one-shot/durable split, both current, neither superseding
-    // the other.
+  const sameAuthority = (entry: CacheEntry): boolean =>
+    // Same user and auth context. For local hosts the process and
+    // endpoint are checked separately below so an address-only change
+    // can preserve outstanding replies without authorizing a new dial.
     //
     // Every one of those equalities has to hold for that reasoning to apply.
     // Two entries from DIFFERENT auth contexts are not parallel: the older
@@ -905,7 +950,7 @@ function closeSupersededIdentities(
     // While the first stored-K read is pending, it may also differ in K
     // alone; see `keysAwaitRead`.
     entry.identity.userId === identity.userId &&
-    (identity.openAuth === "pool-bearer" ||
+    (identity.openAuth !== "session-grant-or-sign-in" ||
       admittedHostKeyIdentity(
         identity.hostId,
         entry.identity.hostPublicKey,
@@ -917,7 +962,7 @@ function closeSupersededIdentities(
           identity.hostPqPublicKey,
         ) ||
       (keysAwaitRead &&
-        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.openAuth === "session-grant-or-sign-in" &&
         sameHostStaticKey(
           identity.hostId,
           entry.identity.hostPublicKey,
@@ -926,6 +971,9 @@ function closeSupersededIdentities(
     entry.identity.relayAttachUrl === identity.relayAttachUrl &&
     entry.identity.authEpoch === identity.authEpoch &&
     entry.identity.openAuth === identity.openAuth;
+  const parallelToAcquirer = (entry: CacheEntry): boolean =>
+    sameAuthority(entry) &&
+    entry.identity.localGeneration === identity.localGeneration;
   const superseded = snapshot.filter(
     ([key, entry]) =>
       key !== currentKey &&
@@ -934,7 +982,13 @@ function closeSupersededIdentities(
       !keyChanges.some(([changed]) => changed === key) &&
       !parallelToAcquirer(entry),
   );
-  for (const [, entry] of superseded) entry.superseded = true;
+  for (const [, entry] of superseded) {
+    entry.localGenerationOnly =
+      (!entry.superseded || entry.localGenerationOnly) &&
+      identity.openAuth === "local-host" &&
+      sameAuthority(entry);
+    entry.superseded = true;
+  }
   // A held pool session keeps its legs until its release: it parks on no
   // relay and dials no grant.
   withdrawQueuedLegs([
@@ -1033,7 +1087,7 @@ observeHostPqKeySignals((signal) => {
   retireEntries(
     retirableEntries().filter(
       ([, entry]) =>
-        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.openAuth === "session-grant-or-sign-in" &&
         entry.identity.hostId === signal.hostId &&
         sameHostStaticKey(
           signal.hostId,
@@ -1050,10 +1104,30 @@ observeHostPqKeySignals((signal) => {
  * Retires every remote session when the authorization context ends. A held
  * tab can otherwise continue sending on an attached socket indefinitely;
  * marking it superseded or waiting for its credential lease does not close it.
- * The cache contains remote sessions only, so local host access is unaffected.
+ * Local-host entries retire here too: a genuine context change (sign-out,
+ * sign-in, account switch) moves the auth epoch they are keyed on, so they
+ * are exactly as retired as a signed-out user's remote sessions.
  */
 export function retireAllRemoteSessions(): void {
   const retired = retirableEntries();
+  withdrawQueuedLegs(retired);
+  for (const [key, entry] of retired) {
+    retireEntry(key, entry);
+  }
+}
+
+/**
+ * {@link retireAllRemoteSessions} for a cloud-verdict loss that keeps the
+ * current request context in place (the `unverified` demotion): local-host
+ * entries are left running, since the local plane that demotion exists to
+ * protect is exactly what closing them would take down. The request context
+ * - and with it the local-host entries' auth epoch - has not changed, only
+ * the cloud verdict carried alongside it.
+ */
+export function retireRemoteSessionsOnVerdictLoss(): void {
+  const retired = retirableEntries().filter(
+    ([, entry]) => entry.identity.openAuth !== "local-host",
+  );
   withdrawQueuedLegs(retired);
   for (const [key, entry] of retired) {
     retireEntry(key, entry);
@@ -1093,6 +1167,7 @@ function retireEntry(key: string, entry: CacheEntry): void {
   // what refuses an accelerated redial from a holder that has not noticed
   // the close yet.
   entry.superseded = true;
+  entry.localGenerationOnly = false;
   if (entry.lingerTimer !== null) {
     clearTimeout(entry.lingerTimer);
     entry.lingerTimer = null;
@@ -1154,6 +1229,7 @@ export function wakeHeldRemoteSessions(
 ): void {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth === "local-host" ||
       entry.refCount <= 0 ||
       entry.superseded ||
       entry.session.isClosed() ||
@@ -1185,6 +1261,7 @@ export function wakeHeldRemoteSessions(
 export function redialRemoteSessionsFor(hostId: string, reason: string): void {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth === "local-host" ||
       entry.identity.hostId !== hostId ||
       entry.superseded ||
       entry.session.isClosed() ||
@@ -1224,7 +1301,11 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
 export function liveRemoteSessionHostIds(userId: string): readonly string[] {
   const hostIds = new Set<string>();
   for (const entry of entriesByKey.values()) {
-    if (entry.identity.userId === userId && !entry.superseded)
+    if (
+      entry.identity.openAuth !== "local-host" &&
+      entry.identity.userId === userId &&
+      !entry.superseded
+    )
       hostIds.add(entry.identity.hostId);
   }
   return Array.from(hostIds);
@@ -1233,6 +1314,7 @@ export function liveRemoteSessionHostIds(userId: string): readonly string[] {
 export function hasReadyRemoteSession(hostId: string): boolean {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       !entry.superseded &&
       suiteMatchesIdentity(entry) &&
@@ -1258,6 +1340,7 @@ export function readyRemoteSessionServes(
 ): boolean {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       entry.identity.userId === userId &&
       !entry.superseded &&
@@ -1493,6 +1576,8 @@ export function hasBorrowableRemoteSession(hostId: string): boolean {
 function findBorrowableEntry(hostId: string): CacheEntry | null {
   for (const entry of entriesByKey.values()) {
     if (
+      // A local mux carries streams only; a status borrow issues unary RPC.
+      entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       // Only durable, auth-revalidating sessions may serve borrowed reads. A
       // ready `"terminal"` one-shot shares the hostId and can precede the

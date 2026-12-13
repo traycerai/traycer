@@ -162,7 +162,7 @@ import {
   type RequestContextProvider,
 } from "@traycer-clients/shared/auth/request-context-provider";
 import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
-import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { retireRemoteSessionsOnVerdictLoss } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
   createProactiveRefreshScheduler,
   DEFAULT_REFRESH_LEAD_MS,
@@ -7072,17 +7072,17 @@ export class AuthService
     // out of all devices" - would keep being served on the connections it
     // already had. Closing them is the enforcement.
     //
-    // `retireAllRemoteSessions` force-closes entries a consumer still HOLDS,
-    // which is the property this call site needs and the one it did not have
-    // until this change: an open tab is exactly such a holder. Local-host
-    // sessions are untouched by construction - that cache holds remote
-    // sessions only, so the plane `unverified` exists to protect is out of its
-    // reach.
+    // `retireRemoteSessionsOnVerdictLoss` force-closes entries a consumer
+    // still HOLDS, which is the property this call site needs and the one it
+    // did not have until this change: an open tab is exactly such a holder.
+    // It leaves local-host entries running: the plane `unverified` exists to
+    // protect runs on exactly those, and the request context - and with it
+    // their auth epoch - has not changed, only the cloud verdict alongside it.
     appLogger.info(
       "[auth] closing remote sessions on cloud authorization loss",
       { userId: session.user.id },
     );
-    retireAllRemoteSessions();
+    retireRemoteSessionsOnVerdictLoss();
     // The copies of this session held OUTSIDE the renderer - the desktop main
     // process above all, whose jar plane keeps speaking for the account on
     // the bearer it verified until told otherwise. See

@@ -6,6 +6,7 @@ import {
   clientStreamCredentialUpdateFrameSchema,
   clientStreamCloudVerdictUpdateFrameSchema,
   clientStreamHostCredentialProvisionFrameSchema,
+  STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_CREDENTIAL_UPDATE,
   STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
@@ -24,6 +25,24 @@ import {
  */
 describe("stream-ws-protocol cross-version compatibility", () => {
   const manifest = { "epic.subscribe": { major: 1, minor: 0 } };
+
+  it("preserves the mux opt-in in OPEN and OPEN_ACK capabilities", () => {
+    const open = clientStreamOpenFrameSchema.parse({
+      kind: "open",
+      token: "bearer",
+      manifest,
+      capabilities: [STREAM_CAPABILITY_MUX_V1],
+    });
+    const openAck = hostStreamOpenAckFrameSchema.parse({
+      kind: "openAck",
+      manifest,
+      capabilities: [STREAM_CAPABILITY_MUX_V1],
+      hostCredentialState: null,
+    });
+
+    expect(open.capabilities).toEqual(["stream.mux.v1"]);
+    expect(openAck.capabilities).toEqual(["stream.mux.v1"]);
+  });
 
   describe("clientStreamOpenFrame (client -> host)", () => {
     it("strips unknown additive fields instead of rejecting", () => {
