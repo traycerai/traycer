@@ -367,6 +367,26 @@ describe("RequestPermissionCard settled", () => {
     },
   );
 
+  it("says an allow in this chat is taken back from Settings with the chat's host selected", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({ outcome: "allowedInChat", by: "owner" }),
+        ),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
+        "The agent can run this again in this chat without asking. You can take it back in Settings > Permissions while this chat's host is selected.",
+      ),
+    ).toBeDefined();
+  });
+
   it.each([
     [
       "autoAllowed",
