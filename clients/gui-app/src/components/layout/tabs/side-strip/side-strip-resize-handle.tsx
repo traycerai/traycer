@@ -1,4 +1,10 @@
-import { useRef, type ReactNode, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { flushSync } from "react-dom";
 import {
   GROUND_RESIZE_HANDLE_LINE_CLASS,
@@ -67,6 +73,7 @@ export function SideStripResizeHandle(props: {
   const collapsed = useSideStripCollapsed();
   const dragRef = useRef<StripDragState | null>(null);
   const sign = edge === "right" ? -1 : 1;
+  const floorPx = useExpandedFloor(stripRef, collapsed);
 
   const sliderProps = usePointerDragCommit({
     axis: "horizontal",
@@ -128,14 +135,16 @@ export function SideStripResizeHandle(props: {
       state.setCollapsed(false);
     },
     onKeyNudge: (direction) => {
-      nudgeWidth(direction === sign ? 1 : -1);
+      nudgeWidth(direction === sign ? 1 : -1, stripRef.current);
     },
   });
 
   return (
     <div
       {...sliderProps}
-      aria-valuenow={collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx}
+      aria-valuenow={
+        collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : Math.max(widthPx, floorPx)
+      }
       aria-valuemin={SIDE_STRIP_RAIL_WIDTH_PX}
       aria-valuemax={SIDE_STRIP_MAX_WIDTH_PX}
       aria-valuetext={collapsed ? "Collapsed" : undefined}
@@ -202,17 +211,58 @@ function settleStripWidth(strip: HTMLElement): void {
 }
 
 /**
- * One arrow press, `grow` already signed for the edge: from the rail a grow
- * expands; expanded, the width steps and a step below the minimum collapses.
+ * The narrowest the expanded strip draws: the minimum, or the strip's own
+ * floor where its classes set a wider one (the title row's under the traffic
+ * lights, which follows the interface size).
  */
-function nudgeWidth(grow: 1 | -1): void {
+function expandedFloorOf(strip: HTMLElement): number {
+  const floor = Number.parseFloat(getComputedStyle(strip).minWidth);
+  return Number.isNaN(floor)
+    ? SIDE_STRIP_MIN_WIDTH_PX
+    : Math.max(SIDE_STRIP_MIN_WIDTH_PX, Math.ceil(floor));
+}
+
+/**
+ * {@link expandedFloorOf} the strip, kept while it is expanded: the rail sets
+ * a floor of its own. Measured again as the strip resizes, which a change of
+ * interface size or of the traffic-light inset does to a strip at its floor.
+ */
+function useExpandedFloor(
+  stripRef: RefObject<HTMLElement | null>,
+  collapsed: boolean,
+): number {
+  const [floorPx, setFloorPx] = useState(SIDE_STRIP_MIN_WIDTH_PX);
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (strip === null || collapsed) return;
+    const measure = (): void => {
+      setFloorPx(expandedFloorOf(strip));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(strip);
+    return () => {
+      observer.disconnect();
+    };
+  }, [stripRef, collapsed]);
+  return floorPx;
+}
+
+/**
+ * One arrow press, `grow` already signed for the edge: from the rail a grow
+ * expands; expanded, the width steps from the width the strip draws, never
+ * under its floor, and a step below the floor collapses.
+ */
+function nudgeWidth(grow: 1 | -1, strip: HTMLElement | null): void {
   const state = useSideTabStripStore.getState();
   if (state.collapsed) {
     if (grow === 1) state.setCollapsed(false);
     return;
   }
-  const next = state.widthPx + grow * KEYBOARD_RESIZE_STEP_PX;
-  if (next < SIDE_STRIP_MIN_WIDTH_PX) {
+  const floor =
+    strip === null ? SIDE_STRIP_MIN_WIDTH_PX : expandedFloorOf(strip);
+  const next = Math.max(state.widthPx, floor) + grow * KEYBOARD_RESIZE_STEP_PX;
+  if (next < floor) {
     state.setCollapsed(true);
     return;
   }

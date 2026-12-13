@@ -357,16 +357,23 @@ function ListStartControls(props: {
   );
 }
 
-/** Back, forward, the bell, History and the collapse toggle, last, at the row's end. */
+/**
+ * Back, forward, the bell, History and the collapse toggle, last, at the row's
+ * end. Where the row is too narrow for all five (a large interface size in
+ * the narrowest list), the arrows keep a line of their own above the rest, so
+ * nothing passes the list's edge and the toggle stays last.
+ */
 function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
   return (
     <div
       data-testid="side-strip-list-controls-end"
-      className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+      className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 [-webkit-app-region:no-drag]"
     >
       <HistoryNavButtons />
-      <BellAndHistory />
-      {props.toggle}
+      <div className="flex shrink-0 items-center gap-1">
+        <BellAndHistory />
+        {props.toggle}
+      </div>
     </div>
   );
 }
