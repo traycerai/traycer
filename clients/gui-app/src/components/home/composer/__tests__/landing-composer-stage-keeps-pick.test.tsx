@@ -2196,7 +2196,7 @@ describe("a staged Send Again uses the press deadline", () => {
     ).toEqual([]);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(90_001);
+      await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS + 1);
     });
     await Promise.all([notSent.promise, resubmitSettled.promise]);
     expect(readStagedSandbox(SURFACE)).toMatchObject({
