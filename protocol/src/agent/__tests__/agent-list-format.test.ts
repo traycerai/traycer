@@ -2209,7 +2209,7 @@ describe("formatAgentListPage description token", () => {
 
   function render(
     rowDescription: ((row: AgentSummary) => string | null) | undefined,
-    detail: "compact" | "full" = "full",
+    detail: "compact" | "full",
   ): string {
     return formatAgentListPage(listing, {
       detail,
@@ -2232,7 +2232,10 @@ describe("formatAgentListPage description token", () => {
   });
 
   it("collapses whitespace runs and newlines to one space, trims, and escapes a quote", () => {
-    const output = render(describeBot('  Reviews\n\n  "risky"\t PRs  '));
+    const output = render(
+      describeBot('  Reviews\n\n  "risky"\t PRs  '),
+      "full",
+    );
 
     expect(agentLine(output, "bot ")).toMatch(
       / description: "Reviews \\"risky\\" PRs"$/,
@@ -2246,19 +2249,19 @@ describe("formatAgentListPage description token", () => {
       describeBot(null),
       undefined,
     ]) {
-      const output = render(describe);
+      const output = render(describe, "full");
 
       expect(output).not.toContain("description:");
-      expect(output).toBe(render(undefined));
+      expect(output).toBe(render(undefined, "full"));
     }
   });
 
   it("prints nothing for a describer that throws", () => {
     const output = render(() => {
       throw new Error("no description");
-    });
+    }, "full");
 
-    expect(output).toBe(render(undefined));
+    expect(output).toBe(render(undefined, "full"));
   });
 
   it("prints the legend only on a page that prints a described row", () => {
