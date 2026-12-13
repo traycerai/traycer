@@ -1,6 +1,7 @@
 import type { MouseEvent } from "react";
 import { v4 as uuidv4 } from "uuid";
-import { MessagesSquare } from "lucide-react";
+import { StaticEpicNodeIcon } from "@/components/epic-canvas/epic-node-tab-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { displayTitle } from "@/lib/display-title";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -83,7 +84,13 @@ export function ManagedCommandChatBacklink(
           props.className,
         )}
       >
-        <MessagesSquare aria-hidden className="size-3 shrink-0" />
+        <TaskChatMark
+          chat={{ chatId, ownerUserId: null, hostId: chat.hostId }}
+          className="size-3.5"
+          fallback={
+            <StaticEpicNodeIcon type="chat" className="size-3.5 shrink-0" />
+          }
+        />
         <span className="truncate">{label}</span>
       </button>
     </TooltipWrapper>

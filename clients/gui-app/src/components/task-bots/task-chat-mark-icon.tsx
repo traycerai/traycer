@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
@@ -9,6 +9,12 @@ import {
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
  * What a chat of the open task wears, by {@link taskChatMarkKind}. `null`
@@ -65,6 +71,60 @@ export function TaskChatMark(props: {
     case null:
       return props.fallback;
   }
+}
+
+/**
+ * The live session of task `epicId` in this window, or `null`.
+ */
+function useOpenTaskHandle(epicId: string | null): OpenEpicStoreHandle | null {
+  const subscribe = useCallback(
+    (onChange: () => void) => getOpenEpicRegistry().subscribe(onChange),
+    [],
+  );
+  const read = useCallback(
+    () => (epicId === null ? null : getOpenEpicRegistry().peek(epicId)),
+    [epicId],
+  );
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * A chat's mark in task `epicId`, whether `epicId` is the surrounding task
+ * session or another task open in this window. Renders `fallback` when no
+ * open session holds `epicId` or the task does not place the chat.
+ */
+export function OpenTaskChatMark(props: {
+  readonly epicId: string | null;
+  readonly chat: TaskChatTabIdentity;
+  readonly className: string;
+  readonly fallback: ReactNode;
+}): ReactNode {
+  const current = useMaybeOpenEpicHandle();
+  const sameCurrent =
+    props.epicId !== null &&
+    current !== null &&
+    current.epicId === props.epicId;
+  const registered = useOpenTaskHandle(sameCurrent ? null : props.epicId);
+  const handle = sameCurrent ? current : registered;
+  if (handle === null) return props.fallback;
+  if (sameCurrent) {
+    return (
+      <TaskChatMark
+        chat={props.chat}
+        className={props.className}
+        fallback={props.fallback}
+      />
+    );
+  }
+  return (
+    <EpicSessionContext value={handle}>
+      <TaskChatMark
+        chat={props.chat}
+        className={props.className}
+        fallback={props.fallback}
+      />
+    </EpicSessionContext>
+  );
 }
 
 /** A bot's own mascot, in its own look. */
