@@ -984,14 +984,15 @@ describe("released host memory across a desktop sign-out", () => {
 describe("the sign-in main's host token source mints with", () => {
   const SIGN_IN = "desktop-main-verified-sign-in";
   const HOST_ID = "desktop-main-sign-in-host";
+  const profile = {
+    userId: RELEASED_USER_ID,
+    userName: "person",
+    email: "person@example.com",
+  };
   const signedIn: StartupAuthSnapshot = {
     status: "signed-in",
     token: SIGN_IN,
-    profile: {
-      userId: RELEASED_USER_ID,
-      userName: "person",
-      email: "person@example.com",
-    },
+    profile,
   };
 
   afterEach(() => {
@@ -1046,7 +1047,7 @@ describe("the sign-in main's host token source mints with", () => {
       session.setVerified(
         {
           ...signedIn,
-          profile: { ...signedIn.profile, userId: "synthetic-account-b" },
+          profile: { ...profile, userId: "synthetic-account-b" },
         },
         session.beginSet(),
       );
@@ -1166,7 +1167,7 @@ describe("the sign-in main's host token source mints with", () => {
       session.setVerified(
         {
           ...signedIn,
-          profile: { ...signedIn.profile, userId: "synthetic-account-b" },
+          profile: { ...profile, userId: "synthetic-account-b" },
         },
         session.beginSet(),
       );

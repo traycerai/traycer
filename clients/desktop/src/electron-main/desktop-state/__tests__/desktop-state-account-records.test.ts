@@ -2462,7 +2462,15 @@ const routesWithoutStaging = DESKTOP_STATE_ROUTES.filter(
 
 /** A Local Storage staging bucket as the renderer wrote it before the route. */
 function stagingBucket(branch: string, stagingGeneration: number): string {
-  return JSON.stringify({
+  return JSON.stringify(stagingRecord(branch, stagingGeneration));
+}
+
+/** The staging record the renderer saves through the route. */
+function stagingRecord(
+  branch: string,
+  stagingGeneration: number,
+): DesktopStateRecordValue {
+  return {
     version: 2,
     state: {
       intentByKey: {
@@ -2482,7 +2490,7 @@ function stagingBucket(branch: string, stagingGeneration: number): string {
       consumeIdBySlot: {},
       stagingGeneration,
     },
-  });
+  };
 }
 
 function stagedBranch(value: DesktopStateRecordValue | null): string | null {
@@ -2658,7 +2666,7 @@ describe("worktree staging records", () => {
         service.setItem({
           requestId: "save-a-worktree",
           id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-          value: JSON.parse(stagingBucket("feat/a", 0)) as JsonValue,
+          value: stagingRecord("feat/a", 0),
         }),
       ).resolves.toMatchObject({ outcome: "applied" });
       const draftA = {
@@ -2716,7 +2724,7 @@ describe("worktree staging records", () => {
         service.setItem({
           requestId: "save-b-worktree",
           id: { key: STAGING_KEY, accountId: ACCOUNT_B },
-        value: JSON.parse(stagingBucket("feat/b", 0)) as JsonValue,
+          value: stagingRecord("feat/b", 0),
         }),
       ).resolves.toMatchObject({ outcome: "applied" });
       await service.flush();
