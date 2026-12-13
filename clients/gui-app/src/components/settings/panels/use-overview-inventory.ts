@@ -19,7 +19,10 @@ import {
 } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
+import {
+  useEnvironmentHostReadQuery,
+  type EnvironmentHostRead,
+} from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import {
   hostEnvironmentBindingQueryKey,
@@ -40,14 +43,13 @@ export function useInventoryAnswer<Data>(
   key: QueryKey,
   query: UseQueryResult<Data> | null,
   subject: string | null,
-): Data | null {
+): { data: Data; version: number; isCurrent: () => boolean } | null {
   const client = useQueryClient();
   const hash = client.defaultQueryOptions({ queryKey: key }).queryHash;
   const enabled = query?.isEnabled === true && subject !== null;
-  const namesRead = hostQueryKeys.matchesMethodOnAnyHost(
-    key,
-    "environment.secrets.list",
-  );
+  const cloudRead =
+    hostQueryKeys.matchesMethodOnAnyHost(key, "environment.secrets.list") ||
+    hostQueryKeys.matchesMethodOnAnyHost(key, "environment.host.list");
   const request = useMemo(
     () =>
       enabled
@@ -56,14 +58,18 @@ export function useInventoryAnswer<Data>(
             subject,
             // Only work already in the cache before this visit can belong to an
             // earlier subject. The mounted observer starts its own cold fetch.
-            previous: namesRead
+            previous: cloudRead
               ? client.getQueryCache().get(hash)?.promise
               : undefined,
           }
         : null,
-    [client, enabled, hash, namesRead, subject],
+    [client, enabled, hash, cloudRead, subject],
   );
-  const [answer, setAnswer] = useState<typeof request>(null);
+  const [answer, setAnswer] = useState<{
+    request: typeof request;
+    version: number;
+    valid: () => boolean;
+  } | null>(null);
   const [cancelled, setCancelled] = useState<typeof request>(null);
   const bindingRead =
     hostQueryKeys.matchesMethodOnAnyHost(key, "environment.host.read") ||
@@ -72,28 +78,45 @@ export function useInventoryAnswer<Data>(
   useEffect(() => {
     if (request === null || refetch === undefined) return;
     const cache = client.getQueryCache();
-    const entry = cache.get(request.hash);
+    const { hash: requestHash } = request;
+    const entry = cache.get(requestHash);
     if (
-      !namesRead ||
+      !cloudRead ||
       (request.previous !== undefined && request.previous === entry?.promise)
     )
       void entry?.cancel({ revert: true });
     let recovered = false;
+    // The cache can refetch a dependent query in the very same turn as
+    // invalidation, before React has unmounted the previous observer.
+    let active: number | null = null;
+    function revoke(): void {
+      active = null;
+      setAnswer(null);
+    }
+    function accept(count: number): void {
+      recovered = false;
+      setCancelled(null);
+      active ??= count;
+      const version = active;
+      setAnswer({
+        request,
+        version,
+        valid: () => active === version && cache.get(requestHash) === entry,
+      });
+    }
     const unsubscribe = cache.subscribe((event) => {
-      if (event.query.queryHash !== request.hash) return;
-      if (event.type === "removed") setAnswer(null);
+      // A retired entry can be collected after a new visit has reused its key.
+      if (event.query !== entry) return;
+      if (event.type === "removed") revoke();
       if (event.type !== "updated") return;
       const { action } = event;
       if (action.type === "success") {
-        if (!action.manual) {
-          recovered = false;
-          setCancelled(null);
-        }
-        setAnswer(action.manual === true ? null : request);
+        if (action.manual) revoke();
+        else accept(event.query.state.dataUpdateCount);
       } else if (action.type !== "fetch") {
         // Background polls share a current answer. Invalidation, failure
         // and cancellation revoke it until a real read succeeds again.
-        setAnswer(null);
+        revoke();
         // A cancelled fetch reverts the entry to idle, possibly with the
         // previous data. Binding reads have no poll to replace that answer.
         if (
@@ -107,20 +130,30 @@ export function useInventoryAnswer<Data>(
         }
       }
     });
-    void refetch({ cancelRefetch: !namesRead });
-    return unsubscribe;
-  }, [bindingRead, client, namesRead, refetch, request]);
+    void refetch({ cancelRefetch: !cloudRead });
+    return () => {
+      active = null;
+      unsubscribe();
+    };
+  }, [bindingRead, client, cloudRead, refetch, request]);
   useEffect(() => {
     if (cancelled === null || cancelled !== request || !refetch) return;
     void refetch({ cancelRefetch: false });
   }, [cancelled, request, refetch]);
-  if (request === null || answer !== request || !query?.isSuccess) return null;
-  const state = client.getQueryCache().get(hash)?.state;
-  return state !== undefined &&
-    !state.isInvalidated &&
-    state.status === "success" &&
-    state.data === query.data
-    ? query.data
+  if (request === null || answer?.request !== request || !query?.isSuccess)
+    return null;
+  const isCurrent = () => {
+    const state = client.getQueryCache().get(hash)?.state;
+    return (
+      answer.valid() &&
+      state !== undefined &&
+      !state.isInvalidated &&
+      state.status === "success" &&
+      state.data === query.data
+    );
+  };
+  return isCurrent()
+    ? { data: query.data, version: answer.version, isCurrent }
     : null;
 }
 
@@ -164,13 +197,27 @@ function useInventoryAuthority(
   return { viewer, pick, local: ownership.data };
 }
 
-function inventorySubject(
+function useInventorySubject(
   scope: HostScope,
-  requester: string | null,
   authority: InventoryAuthority | null,
 ): string | null {
-  const { hostId, host } = scope;
-  if (!hostId || requester !== hostId || host?.hostId !== hostId || !authority)
+  const { hostId, host, client } = scope;
+  const requester = useRequesterHostId(client);
+  const statusSupported = useHostMethodSupport(hostId, "environment.status");
+  const bindingSupported = useHostMethodSupport(
+    hostId,
+    readsHostBindingsFromPool()
+      ? "environment.binding.read"
+      : "environment.host.read",
+  );
+  if (
+    statusSupported !== true ||
+    bindingSupported !== true ||
+    !hostId ||
+    requester !== hostId ||
+    host?.hostId !== hostId ||
+    !authority
+  )
     return null;
   return JSON.stringify([
     authority,
@@ -262,49 +309,55 @@ function registryAgrees(
   return true;
 }
 
+function bindingRetry(
+  placement: EnvironmentHostRead,
+  subject: string | null,
+): (() => void) | null {
+  if (subject === null || placement.kind !== "binding") return null;
+  const { query } = placement;
+  if (!query.isEnabled || !query.isError || query.fetchStatus !== "idle")
+    return null;
+  return () => {
+    void query.refetch({ cancelRefetch: false });
+  };
+}
+
 /** Personal and unbound both answer explicit=false. The viewer's host list
  * must still confirm this placement before the inventory can be read. */
 export function useOverviewInventoryBinding(
   scope: HostScope,
   usable: boolean,
-): EnvironmentHostBinding | null {
+): { binding: EnvironmentHostBinding | null; retry: (() => void) | null } {
   const { hostId, client, host } = scope;
   const authority = useInventoryAuthority(
     scope,
     usable && isInventoryComputer(host),
   );
-  const requester = useRequesterHostId(client);
-  const statusSupported = useHostMethodSupport(hostId, "environment.status");
-  const bindingSupported = useHostMethodSupport(
-    hostId,
-    readsHostBindingsFromPool()
-      ? "environment.binding.read"
-      : "environment.host.read",
-  );
-  const identity =
-    statusSupported === true && bindingSupported === true
-      ? inventorySubject(scope, requester, authority)
-      : null;
+  const identity = useInventorySubject(scope, authority);
   const enabled = identity !== null;
+  const hostKey = hostId ?? "";
   const placement = useEnvironmentHostReadQuery(client, hostId, enabled);
   const statusQuery = useEnvironmentStatusQuery(hostId, {
     client,
     options: { enabled },
   });
-  const status = useInventoryAnswer(
-    hostQueryKeys.method<HostRpcRegistry, "environment.status">(
-      hostId ?? "",
-      "environment.status",
-      {},
-    ),
-    statusQuery,
-    identity,
-  );
-  const binding = useInventoryAnswer(
-    hostEnvironmentBindingQueryKey(hostId ?? "", authority?.viewer ?? ""),
-    placement.kind === "binding" ? placement.query : null,
-    bindingSubject(identity, status),
-  );
+  const status =
+    useInventoryAnswer(
+      hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+        hostKey,
+        "environment.status",
+        {},
+      ),
+      statusQuery,
+      identity,
+    )?.data ?? null;
+  const subject = bindingSubject(identity, status);
+  const binding =
+    useInventoryAnswer(
+      hostEnvironmentBindingQueryKey(hostKey, authority?.viewer ?? ""),
+      placement.kind === "binding" ? placement.query : null,
+      subject,
+    )?.data ?? null;
   if (
     !host ||
     !binding ||
@@ -313,6 +366,6 @@ export function useOverviewInventoryBinding(
     !authority ||
     !matchesPlacement(host, status, binding, authority)
   )
-    return null;
-  return binding;
+    return { binding: null, retry: bindingRetry(placement, subject) };
+  return { binding, retry: null };
 }

@@ -3,7 +3,12 @@
  * Update that file whenever this settings surface changes.
  */
 import type { ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { SandboxSecretsPanel } from "@/components/hosts/sandbox-card";
@@ -14,10 +19,13 @@ import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { Button } from "@/components/ui/button";
 import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  environmentCloudQuery,
+  useEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
-import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
+import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
 export function HostOverviewSecretsTab(
   props:
@@ -77,44 +85,61 @@ function EnvironmentInventory({
     hosts,
     binding.hostId,
   );
-  const host = membership?.hosts.find((row) => row.hostId === binding.hostId);
+  const host = membership?.data.hosts.find(
+    (row) => row.hostId === binding.hostId,
+  );
   const listed =
     host?.kind === "personal" &&
     !(ownerKind === "user" && host.hasLocalRow === true);
-  if (!listed)
+  if (!listed || membership === null)
     return <InventoryWait query={hosts} unavailable={membership !== null} />;
   return (
-    <InventoryNames environmentId={environmentId} viewer={viewer} host={host} />
+    <InventoryNames
+      key={membership.version}
+      current={membership.isCurrent}
+      environmentId={environmentId}
+      viewer={viewer}
+      host={host}
+    />
   );
 }
 
 // Losing membership must remove the observer so a queued retry cannot run
 // against an unconfirmed computer.
 function InventoryNames({
+  current,
   environmentId,
   viewer,
   host,
 }: {
   readonly environmentId: string;
+  readonly current: () => boolean;
   readonly viewer: string;
   readonly host: EnvironmentHostRecordV12;
 }): ReactNode {
-  const secrets = useSecretsRead({
-    method: "environment.secrets.list",
-    params: { environmentId },
-    enabled: true,
-    poll: true,
-  });
-  const names = useInventoryAnswer(
-    environmentCloudQuery(
-      "environment.secrets.list",
-      { environmentId },
-      viewer,
-      [],
-    ).queryKey,
-    secrets,
+  const client = useQueryClient();
+  const begin = useEnvironmentCloudOperation();
+  const method = "environment.secrets.list";
+  // A shared revision change invalidates both lists before the next render.
+  // Keep this gate local to Overview, including refetches and queued retries.
+  const scope = environmentCloudQuery(method, { environmentId }, viewer, [
+    "overview",
     host.hostId,
+  ]);
+  const secrets = useQuery(
+    queryOptions({
+      ...getConditionPollEpisodeCoordinator(client).pollOptionsFor(
+        method,
+        true,
+      ),
+      ...scope,
+      enabled: current,
+      queryFn: () =>
+        current() ? begin()(method, { environmentId }) : Promise.resolve(null),
+    }),
   );
+  const names =
+    useInventoryAnswer(scope.queryKey, secrets, host.hostId)?.data ?? null;
   if (names === null)
     return <InventoryWait query={secrets} unavailable={false} />;
 

@@ -94,42 +94,27 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => cloudReads.viewerId,
 }));
 vi.mock(
-  "@/hooks/environment/use-environment-secrets-calls",
-  async (importOriginal) => {
-    const { useQuery } = await import("@tanstack/react-query");
-    const { environmentCloudQuery } =
-      await import("@/hooks/environment/use-environment-cloud");
-    return {
-      ...(await importOriginal<
-        typeof import("@/hooks/environment/use-environment-secrets-calls")
-      >()),
-      useSecretsRead: (call: {
-        readonly method: "environment.secrets.list";
-        readonly params: { readonly environmentId: string };
-        readonly enabled: boolean;
-      }) =>
-        useQuery({
-          queryKey: environmentCloudQuery(
-            call.method,
-            call.params,
-            cloudReads.viewerId,
-            [],
-          ).queryKey,
-          queryFn: () => {
-            cloudReads.requests.push(call.params.environmentId);
-            if (cloudReads.namesFailures > 0) {
-              cloudReads.namesFailures -= 1;
-              throw new Error("503 Service Unavailable");
-            }
-            const { secrets, removed } =
-              cloudReads.environments[call.params.environmentId];
-            return { secrets, removed };
-          },
-          enabled: call.enabled,
-          gcTime: Infinity,
-        }),
-    };
-  },
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloudOperation:
+      () =>
+      () =>
+      (
+        _method: "environment.secrets.list",
+        { environmentId }: { readonly environmentId: string },
+      ) => {
+        cloudReads.requests.push(environmentId);
+        if (cloudReads.namesFailures > 0) {
+          cloudReads.namesFailures -= 1;
+          return Promise.reject(new Error("503 Service Unavailable"));
+        }
+        const { secrets, removed } = cloudReads.environments[environmentId];
+        return Promise.resolve({ secrets, removed });
+      },
+  }),
 );
 vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
@@ -192,6 +177,7 @@ import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environmen
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { ArtifactVersionSettingsGetResponse } from "@traycer/protocol/host/epic/artifact-versions";
@@ -375,15 +361,15 @@ function renderPanel(): RenderResult {
   );
 }
 
-/**
- * Mounts the page and returns a `rerender` that re-reads the mocked scope. A
- * fresh element per call: React skips a subtree handed the SAME element twice,
- * so a reused one would never call `useHostScope()` again.
- */
-function renderPanelPersistent(): {
+interface PersistentPanel {
   rerender: () => void;
   queryClient: QueryClient;
-} {
+  bindingSuccesses: () => number;
+  afterBindingSuccess: (after: number) => Promise<void>;
+}
+
+/** A fresh element per render ensures the panel re-reads the mocked host scope. */
+function renderPanelPersistent(): PersistentPanel {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -395,8 +381,32 @@ function renderPanelPersistent(): {
       </RunnerHostProvider>
     </QueryClientProvider>
   );
+  const bindingHash = queryClient.defaultQueryOptions({
+    queryKey: hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId),
+  }).queryHash;
+  let successes = 0;
+  let nextSuccess = Promise.withResolvers<void>();
+  // A network answer only: a cache write or a reverted cancellation is not one.
+  queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      event.action.manual !== true &&
+      event.query.queryHash === bindingHash
+    ) {
+      successes += 1;
+      nextSuccess.resolve();
+      nextSuccess = Promise.withResolvers<void>();
+    }
+  });
   const { rerender } = render(buildTree());
-  return { rerender: () => rerender(buildTree()), queryClient };
+  return {
+    rerender: () => rerender(buildTree()),
+    queryClient,
+    bindingSuccesses: () => successes,
+    afterBindingSuccess: (after) =>
+      successes > after ? Promise.resolve() : nextSuccess.promise,
+  };
 }
 
 function membershipKey(environmentId: string): readonly unknown[] {
@@ -1187,13 +1197,17 @@ async function setOwnership(
   });
 }
 
-async function waitForBinding(client: QueryClient): Promise<void> {
-  const key = hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId);
-  await waitFor(() => {
-    const state = client.getQueryState(key);
-    expect(state?.status).toBe("success");
-    expect(state?.fetchStatus).toBe("idle");
-  });
+/** Waits for a binding answer newer than `after`, then confirms it is current. */
+async function waitForBinding(
+  view: PersistentPanel,
+  after: number,
+): Promise<void> {
+  await view.afterBindingSuccess(after);
+  const state = view.queryClient.getQueryState(
+    hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId),
+  );
+  expect(state?.status).toBe("success");
+  expect(state?.fetchStatus).toBe("idle");
 }
 
 function mountBound(hostId: string, binding: Binding) {
@@ -1375,6 +1389,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(pane.textContent).not.toContain(hidden);
     }
     expect(cloudReads.requests).toEqual(["env-personal"]);
+    expect(cloudReads.listRequests).toEqual(["env-personal"]);
 
     const body = screen.getByTestId("host-overview-tab-body");
     const sandbox: EnvironmentHostRecordV12 = {
@@ -1485,11 +1500,12 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
 
     it("rejects a fresh binding that still names the previous owner", async () => {
       const { view, body, seen, bound } = await visitTeam();
+      const after = view.bindingSuccesses();
       const entered = bound.change(TEAM, Promise.resolve());
       viewOwnedBy(teamOwner(TRANSFERRED));
       view.rerender();
       await entered;
-      await waitForBinding(view.queryClient);
+      await waitForBinding(view, after);
       expectOldNamesWithheld(body, seen);
     });
 
@@ -1522,6 +1538,68 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(body.textContent).not.toContain("TEAM_KEY");
     });
 
+    it("keeps Secrets hidden after a binding failure until a manual retry succeeds", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const failed = Promise.withResolvers<void>();
+      const entered = bound.change({ ...TEAM, generation: 2 }, failed.promise);
+      act(() => {
+        void view.queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+            "host-a",
+            "environment.status",
+            {},
+          ),
+        });
+      });
+      await entered;
+      failed.reject(new Error("binding read failed"));
+      const retry = await screen.findByRole("button", {
+        name: "Retry environment read",
+      });
+      expectOldNamesWithheld(body, seen);
+      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+
+      const reread = bound.change(
+        { ...TEAM, generation: 2 },
+        Promise.resolve(),
+      );
+      fireEvent.click(retry);
+      await reread;
+      await screen.findByTestId("host-overview-tab-secrets");
+      await selectHostOverviewTab("secrets");
+      await within(body).findByText("TEAM_KEY");
+    });
+
+    it("refreshes names exactly once after a combined invalidation reconfirms membership", async () => {
+      const { view, body } = await visitTeam();
+      const gate = Promise.withResolvers<void>();
+      const listStarted = Promise.withResolvers<void>();
+      cloudReads.park = {
+        environmentId: TEAM.environmentId,
+        gate: gate.promise,
+        entered: listStarted,
+      };
+      const namesMark = cloudReads.requests.length;
+      const listMark = cloudReads.listRequests.length;
+      act(() => {
+        invalidateConfigurationReads(view.queryClient, TEAM.environmentId, [
+          "environment.secrets.list",
+        ]);
+      });
+      await listStarted.promise;
+      expect(cloudReads.requests.slice(namesMark)).toEqual([]);
+      expect(body.textContent).not.toContain("TEAM_KEY");
+
+      gate.resolve();
+      await within(body).findByText("TEAM_KEY");
+      expect(cloudReads.requests.slice(namesMark)).toEqual([
+        TEAM.environmentId,
+      ]);
+      expect(cloudReads.listRequests.slice(listMark)).toEqual([
+        TEAM.environmentId,
+      ]);
+    });
+
     it("withholds the names at once when another team is picked while its membership is pending", async () => {
       const { bound, view, body, seen } = await visitTeam();
       const key = membershipKey(TRANSFERRED.environmentId);
@@ -1537,6 +1615,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         queryFn: () => destination.promise,
       });
       const bindingRead = bound.nextRead();
+      const after = view.bindingSuccesses();
       act(() => {
         useSettingsEnvironmentPickStore
           .getState()
@@ -1544,7 +1623,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       });
       expectOldNamesWithheld(body, seen);
       await bindingRead;
-      await waitForBinding(view.queryClient);
+      await waitForBinding(view, after);
       const original = membershipKey(TEAM.environmentId);
       const before =
         view.queryClient.getQueryState(original)?.dataUpdateCount ?? 0;
@@ -1602,8 +1681,9 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
             entered: listStarted,
           };
         }
+        const after = view.bindingSuccesses();
         arrival.resolve();
-        await waitForBinding(view.queryClient);
+        await waitForBinding(view, after);
         view.rerender();
         if (!recovers) {
           expectOldNamesWithheld(body, seen);
@@ -1648,7 +1728,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       "environment.secrets.list",
       { environmentId },
       cloudReads.viewerId,
-      [],
+      ["overview", "host-a"],
     ).queryKey;
     view.queryClient.setQueryDefaults(namesKey, {
       retry: 1,
@@ -1737,7 +1817,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       view.queryClient.setQueryData(key, { hosts: [row] });
     };
     report("OLD_VAR", 1);
-    await waitForBinding(view.queryClient);
+    await waitForBinding(view, 0);
     view.rerender();
     expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
 
@@ -1800,7 +1880,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     async (_name, binding) => {
       mountBound("host-a", binding);
       const view = renderPanelPersistent();
-      await waitForBinding(view.queryClient);
+      await waitForBinding(view, 0);
       view.rerender();
       expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
       expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();

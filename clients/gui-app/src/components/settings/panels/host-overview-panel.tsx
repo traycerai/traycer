@@ -305,10 +305,8 @@ export function HostOverviewPanel(props: {
   // fires against the ambient host and caches the answer under this page's key,
   // however well a gate hides the result.
   const usable = isHostScopeUsable(scope.status) && client !== null;
-  const inventoryBinding = useOverviewInventoryBinding(
-    scope,
-    usable && !props.shownFromRow,
-  );
+  const { binding: inventoryBinding, retry: retryInventory } =
+    useOverviewInventoryBinding(scope, usable && !props.shownFromRow);
   // THIS machine's host, affirmatively down, with the bridge right here.
   // `unreachable` only — while `connecting` the route may still resolve. What
   // this state gets is NOT a Start verb: this machine's host is brought back
@@ -2175,6 +2173,22 @@ export function HostOverviewPanel(props: {
           hostName={displayName}
           shownFromRow={props.shownFromRow}
         />
+        {retryInventory === null ? null : (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-2 text-ui-sm"
+          >
+            Couldn’t confirm this computer’s environment.
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={retryInventory}
+            >
+              Retry environment read
+            </Button>
+          </div>
+        )}
         {/* The tab bar and the one body showing, pinned under the header.
             The Ports count and the Installation dot hang on `badges`. */}
         <HostOverviewTabs
