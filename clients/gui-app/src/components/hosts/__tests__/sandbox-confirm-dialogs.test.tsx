@@ -674,6 +674,35 @@ describe("sandbox confirm dialogs", () => {
       expect(screen.queryByTestId("sandbox-confirm-sessions-line")).toBeNull();
     });
 
+    it("warns that Destroy ends running shells on an awake team pod with nothing else live", () => {
+      mocks.configuration = {
+        kind: "team",
+        teamId: "team-1",
+        teamName: "Acme",
+        environmentId: TEAM_ENVIRONMENT_ID,
+      };
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, true);
+      render(
+        <SandboxDestroyDialog
+          sandbox={sandboxSummaryFixture({
+            displayName: "Automations",
+            kind: "automation",
+            state: "awake",
+            environmentId: TEAM_ENVIRONMENT_ID,
+          })}
+          open
+          onOpenChange={vi.fn()}
+          onDestroyed={null}
+        />,
+      );
+
+      const dialog = screen.getByTestId("confirm-destructive-dialog");
+      expect(dialog.textContent).toContain(
+        "Destroying this pod ends any running shells.",
+      );
+      expect(dialog.textContent).not.toContain("Nothing is running on it.");
+    });
+
     it.each(["stopped", "released"] as const)(
       "says nothing runs on a %s sandbox, with no sessions block",
       (state) => {

@@ -1041,7 +1041,12 @@ see read-only defaults. Viewers see the named editors and admins, with loading,
 failure and retry states, plus **Members**. The list heading is **Your
 sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
 today's cost (UTC day), or the filter summary while a filter applies. Each row
-gives the full name its own wrapping line, then starter and keeper. The
+gives the full name its own wrapping line, then starter and keeper.
+Team Automations rows show the pod number from the environment's pod list.
+If the list cannot distinguish same-named pods, their sandbox ID endings
+distinguish them. The row, More menu, Stop and Destroy use the same name,
+including the typed confirmation. Destroy warns that running shells end
+on awake pods even when no terminals are listed. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
 **created by {agent} for {task}** on an agent sandbox. A resting clock appends

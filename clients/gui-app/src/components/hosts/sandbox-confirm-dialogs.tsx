@@ -94,6 +94,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface SandboxDialogProps {
   readonly sandbox: SandboxSummary;
+  /** The Settings row's disambiguated pod name for lifecycle confirmations. */
+  readonly targetName?: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -252,7 +254,7 @@ function VerbConfirmDialog(
                   toastSandboxVerbOutcome(
                     props.verb,
                     outcome,
-                    props.sandbox.displayName,
+                    props.targetName ?? props.sandbox.displayName,
                   );
                 },
               });
@@ -301,7 +303,7 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
       <VerbConfirmDialog
         {...props}
         verb="stop"
-        title={`Stop ${props.sandbox.displayName}?`}
+        title={`Stop ${props.targetName ?? props.sandbox.displayName}?`}
         outcome="Running shells stop. Files are kept. The next shell starts it again."
         actionLabel="Stop"
       />
@@ -342,6 +344,20 @@ function SandboxVmStopDialog(props: SandboxDialogProps): ReactNode {
 
 // ── Destroy ─────────────────────────────────────────────────────────────────
 
+function destroyWarning(
+  sandbox: SandboxSummary,
+  report: SandboxSessionReport,
+  runsNothing: boolean,
+): string {
+  const sessions = sandboxDestroySessionsSentence(report, runsNothing);
+  if (sandbox.kind !== "automation" || runsNothing) return sessions;
+  // The live session list counts terminals but omits managed shells.
+  const shells = "Destroying this pod ends any running shells.";
+  return report.kind === "live" && report.count > 0
+    ? `${sessions} ${shells}`
+    : shells;
+}
+
 export function SandboxDestroyDialog(
   props: SandboxDialogProps & {
     /** Called once the sandbox is gone, for a surface the row leaves. */
@@ -359,7 +375,7 @@ export function SandboxDestroyDialog(
   const destroy = useSandboxDestroy(props.sandbox);
   const operation = useSandboxOperation(props.sandbox.id);
   const report = useDialogSessions(props.sandbox, props.open);
-  const name = props.sandbox.displayName;
+  const name = props.targetName ?? props.sandbox.displayName;
   const reason = sandboxTypedNameReason(typed, name);
   // A row mid-destroy keeps the sentence it opened with.
   const runsNothing =
@@ -372,7 +388,7 @@ export function SandboxDestroyDialog(
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Destroy ${name}?`}
-      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
+      description={`${destroyWarning(props.sandbox, report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
       actionLabel="Destroy"
       isPending={operation?.kind === "pending" && operation.verb === "destroy"}

@@ -52,6 +52,7 @@ import {
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
+  SandboxPod,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -3523,6 +3524,98 @@ describe("<SandboxesSettingsPanel />", () => {
         }
       },
     );
+
+    describe("two pods that share the default name", () => {
+      const podRow = (id: string): SandboxSummary =>
+        row(id, {
+          kind: "automation",
+          state: "released",
+          environmentId: "env-acme",
+          displayName: "Automations",
+        });
+      const podAt = (sandbox: SandboxSummary, ordinal: number): SandboxPod => ({
+        sandbox,
+        ordinal,
+        liveShells: 0,
+        headroom: 0,
+      });
+      const rowName = (id: string): string | null =>
+        within(rowOf(id)).getByTestId("sandboxes-row-name").textContent;
+
+      function mountPods(
+        rows: readonly SandboxSummary[],
+        pods: readonly SandboxPod[],
+      ): void {
+        mocks.realActions = true;
+        mocks.configurations = [{ kind: "personal" }, ACME];
+        mocks.memberUserId = "u1";
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: "u1", username: "ada" },
+        });
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "team", environmentId: "env-acme" });
+        mocks.sandboxes = rows;
+        mocks.automation = { available: true, sandbox: null, pods };
+        renderUi(<SandboxesSettingsPanel />);
+      }
+
+      it("numbers each from the pod list by sandbox id, and confirms Destroy only by that name", async () => {
+        const first = podRow("pod-a");
+        const third = podRow("pod-c");
+        mountPods([first, third], [podAt(third, 2), podAt(first, 0)]);
+        expect(rowName("pod-a")).toBe("Automations (Pod 1)");
+        expect(rowName("pod-c")).toBe("Automations (Pod 3)");
+
+        await userEvent.click(
+          within(rowOf("pod-c")).getByRole("button", {
+            name: "More actions for Automations (Pod 3)",
+          }),
+        );
+        const menu = within(
+          await screen.findByTestId("sandbox-row-menu-content"),
+        );
+        expect(menu.getByText("Automations (Pod 3)")).toBeTruthy();
+        await userEvent.click(menu.getByRole("menuitem", { name: "Destroy" }));
+        const dialog = await screen.findByRole("dialog");
+        expect(
+          within(dialog).getByText("Destroy Automations (Pod 3)?"),
+        ).toBeTruthy();
+        const typed = within(dialog).getByTestId(
+          "sandbox-confirm-destroy-typed",
+        );
+        const confirm = within(dialog).getByTestId("confirm-action");
+        for (const wrong of ["Automations", "Automations (Pod 1)"]) {
+          fireEvent.change(typed, { target: { value: wrong } });
+          expect(confirm.hasAttribute("disabled")).toBe(true);
+        }
+        fireEvent.change(typed, { target: { value: "Automations (Pod 3)" } });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+        await userEvent.click(confirm);
+
+        await waitFor(() => {
+          expect(
+            mocks.fallbackBinding?.auth.destroySandbox.mock.calls.map(
+              (call) => call[0],
+            ),
+          ).toEqual(["pod-c"]);
+        });
+      });
+
+      it("extends matching sandbox suffixes when the pod list has no numbers", () => {
+        const first = podRow("a123456");
+        const other = podRow("b123456");
+        mountPods([first, other], []);
+        expect(rowName(first.id)).toBe("Automations (Pod ending in a123456)");
+        expect(rowName(other.id)).toBe("Automations (Pod ending in b123456)");
+      });
+
+      it("leaves a lone pod's name bare", () => {
+        mountPods([podRow("pod-x")], []);
+        expect(rowName("pod-x")).toBe("Automations");
+      });
+    });
   });
 
   describe("an Automations host that is not created yet", () => {

@@ -461,6 +461,40 @@ function useTeamPodAccess(
   );
 }
 
+/** Slots are zero-based and can have gaps. Neither filtering nor row order
+ * should change which disk a confirmation names. */
+function sandboxTargetName(
+  row: SandboxSummary,
+  rows: readonly SandboxSummary[],
+  configuration: SandboxPageConfiguration,
+  automation: UseQueryResult<SandboxAutomationResponse | null>,
+): string {
+  const { displayName, id } = row;
+  if (configuration.kind !== "team" || row.kind !== "automation")
+    return displayName;
+  const pods = automation.isError ? [] : automation.data?.pods;
+  const pod = pods?.find(
+    ({ sandbox }) =>
+      sandbox.id === id && sandbox.environmentId === row.environmentId,
+  );
+  if (pod) return `${displayName} (Pod ${pod.ordinal + 1})`;
+
+  // Older servers omit the pod list. Use the sandbox's own suffix, extended
+  // until unique, only when another row has the same name.
+  const peers = rows.filter(
+    (other) => other.id !== id && other.displayName === displayName,
+  );
+  if (peers.length === 0) return displayName;
+  let length = 6;
+  while (
+    length < id.length &&
+    peers.some((other) => other.id.endsWith(id.slice(-length)))
+  ) {
+    length += 1;
+  }
+  return `${displayName} (Pod ending in ${id.slice(-length)})`;
+}
+
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configuration } = props;
   useRefreshSandboxCosts();
@@ -481,7 +515,8 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   // listed all the same, released, so it can be opened from here.
   const automationEnvironmentId =
     configuration.kind === "team" ? configuration.environmentId : null;
-  const automation = useSandboxAutomation(automationEnvironmentId).data ?? null;
+  const automationQuery = useSandboxAutomation(automationEnvironmentId);
+  const automation = automationQuery.data ?? null;
   const configurationRows = useMemo(() => {
     if (allRows === null) return null;
     // Personal's rows are told apart from a team's only once every team's
@@ -617,6 +652,12 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           <SandboxListRow
             key={row.id}
             summary={row}
+            targetName={sandboxTargetName(
+              row,
+              orderedRows,
+              configuration,
+              automationQuery,
+            )}
             list={list}
             teamPodAuthorized={teamPodAuthorized}
             configuration={configuration}
@@ -1056,6 +1097,7 @@ function useFrozenRowFacts(
 }
 
 function SandboxListRow(props: {
+  readonly targetName: string;
   readonly teamPodAuthorized: boolean;
   readonly summary: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
@@ -1125,7 +1167,7 @@ function SandboxListRow(props: {
             className="text-ui-sm font-medium text-foreground wrap-anywhere"
             data-testid="sandboxes-row-name"
           >
-            {summary.displayName}
+            {props.targetName}
           </div>
           <SandboxRowIdentityBadges
             summary={summary}
@@ -1171,6 +1213,7 @@ function SandboxListRow(props: {
         </div>
       </div>
       <SandboxRowActions
+        targetName={props.targetName}
         teamPodAuthorized={props.teamPodAuthorized}
         summary={summary}
         configuration={configuration}

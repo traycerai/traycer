@@ -14,6 +14,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -82,6 +83,7 @@ const DIALOG_OF: Partial<Record<SandboxRowAction, RowDialog>> = {
 
 interface SandboxRowActionsProps {
   readonly teamPodAuthorized?: boolean;
+  readonly targetName?: string;
   readonly summary: SandboxSummary;
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
@@ -136,6 +138,7 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   return (
     <SandboxLifecycleRowActions
       {...props}
+      targetName={props.targetName ?? props.summary.displayName}
       settingsFailure={
         props.settingsFailed || props.summary.guestConfigured === false
       }
@@ -190,9 +193,12 @@ function settingsRowOperation(
 }
 
 function SandboxLifecycleRowActions(
-  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+  props: SandboxRowActionsProps & {
+    readonly settingsFailure: boolean;
+    readonly targetName: string;
+  },
 ): ReactNode {
-  const { summary, configuration } = props;
+  const { summary, configuration, targetName } = props;
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
@@ -245,7 +251,7 @@ function SandboxLifecycleRowActions(
   const wake = (pressed: SandboxLifecycleVerb): void => {
     verb.mutate(pressed, {
       onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+        toastSandboxVerbOutcome(pressed, outcome, targetName),
     });
   };
   // The actions that act at once; the rest open their dialog.
@@ -363,13 +369,14 @@ function SandboxLifecycleRowActions(
       </Button>
       <SandboxRowMenu
         actions={menuActions}
-        name={summary.displayName}
+        name={targetName}
+        showName={targetName !== summary.displayName}
         busy={busy}
         run={run}
       />
       <SandboxOperationFailure
         sandboxId={summary.id}
-        name={summary.displayName}
+        name={targetName}
         configuration={props.credits ?? undefined}
         operation={shownOperation}
         busy={busy}
@@ -390,11 +397,13 @@ function SandboxLifecycleRowActions(
       />
       <SandboxStopDialog
         sandbox={summary}
+        targetName={targetName}
         open={dialog === "stop"}
         onOpenChange={(open) => setDialog(open ? "stop" : null)}
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        targetName={targetName}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}
@@ -434,6 +443,7 @@ function settingsFailureInlineActions(
 function SandboxRowMenu(props: {
   readonly actions: readonly SandboxRowAction[];
   readonly name: string;
+  readonly showName: boolean;
   readonly busy: boolean;
   readonly run: (action: SandboxRowAction) => void;
 }): ReactNode {
@@ -468,6 +478,11 @@ function SandboxRowMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" data-testid="sandbox-row-menu-content">
+        {props.showName ? (
+          <DropdownMenuLabel className="max-w-[70vw] wrap-anywhere">
+            {props.name}
+          </DropdownMenuLabel>
+        ) : null}
         {props.actions
           .filter((action) => action !== "destroy")
           .map((action) => (
