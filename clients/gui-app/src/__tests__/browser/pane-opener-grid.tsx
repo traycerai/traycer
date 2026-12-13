@@ -1,6 +1,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import * as Y from "yjs";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { LazyMotion, domMax } from "motion/react";
 import { DndContext } from "@dnd-kit/core";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -9,6 +10,8 @@ import {
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -16,7 +19,13 @@ import { CommandPaletteRouterContext } from "@/components/command-palette/comman
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
-import { useHostBinding } from "@/lib/host";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  hostRpcRegistry,
+  HostRuntimeProvider,
+  useHostBinding,
+} from "@/lib/host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import {
   EpicSessionContext,
@@ -29,7 +38,6 @@ import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
   mountFixturePage,
@@ -419,22 +427,25 @@ const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.traycer.invalid/sign-in",
   authnBaseUrl: "http://127.0.0.1:1",
   localHost: LOCAL_HOST,
-  hosts: LONG_HOST
-    ? [
-        {
-          hostId: OTHER_HOST_ID,
-          label: LONG_HOST_LABEL,
-          kind: "remote",
-          websocketUrl: "ws://127.0.0.1:9/other",
-          version: "2.0.0",
-          transportDialability: "dialable",
-        },
-      ]
-    : [],
+  hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+const LONG_HOST_ENTRY: HostDirectoryEntry = {
+  hostId: OTHER_HOST_ID,
+  label: LONG_HOST_LABEL,
+  kind: "remote",
+  websocketUrl: "ws://127.0.0.1:9/other",
+  version: "2.0.0",
+  transportDialability: "dialable",
+};
+// Must keep one identity across renders: a new fetcher rebuilds the host runtime.
+const fixtureRemoteFetcher: RemoteHostFetcher = () =>
+  Promise.resolve({
+    kind: "hosts",
+    entries: LONG_HOST ? [LONG_HOST_ENTRY] : [],
+  });
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "pane-opener-grid",
   extra: {
@@ -570,20 +581,31 @@ function Pane() {
 }
 
 mountFixturePage(() => (
-  <FixtureProviders
-    queryClient={queryClient}
-    runnerHost={runnerHost}
-    messengerFactory={messengerFactory}
-  >
-    <NotificationConsumptionContext.Provider value={() => undefined}>
-      <EpicSessionContext.Provider value={SESSION}>
-        <CommandPaletteRouterContext.Provider value={router}>
-          <DndContext>
-            <RequestContext />
-            <Pane />
-          </DndContext>
-        </CommandPaletteRouterContext.Provider>
-      </EpicSessionContext.Provider>
-    </NotificationConsumptionContext.Provider>
-  </FixtureProviders>
+  <QueryClientProvider client={queryClient}>
+    <RunnerHostProvider runnerHost={runnerHost}>
+      <HostRuntimeProvider
+        registry={hostRpcRegistry}
+        messengerFactory={messengerFactory}
+        invalidator={null}
+        requestId={null}
+        remoteFetcher={fixtureRemoteFetcher}
+        fallback={<div data-fixture-runtime-fallback />}
+      >
+        <LazyMotion features={domMax}>
+          <TooltipProvider>
+            <NotificationConsumptionContext.Provider value={() => undefined}>
+              <EpicSessionContext.Provider value={SESSION}>
+                <CommandPaletteRouterContext.Provider value={router}>
+                  <DndContext>
+                    <RequestContext />
+                    <Pane />
+                  </DndContext>
+                </CommandPaletteRouterContext.Provider>
+              </EpicSessionContext.Provider>
+            </NotificationConsumptionContext.Provider>
+          </TooltipProvider>
+        </LazyMotion>
+      </HostRuntimeProvider>
+    </RunnerHostProvider>
+  </QueryClientProvider>
 ));
