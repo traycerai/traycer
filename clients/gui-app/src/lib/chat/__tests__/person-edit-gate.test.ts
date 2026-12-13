@@ -190,6 +190,17 @@ describe("which of a person's messages they may edit", () => {
     );
   });
 
+  it("offers both of the viewer's messages around their own reaction", () => {
+    const messages = [
+      sentBy("me", "first", 1),
+      reactionBy("me", "reaction", 2, "👍"),
+      sentBy("me", "second", 3),
+    ];
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(
+      new Set(["first", "second"]),
+    );
+  });
+
   it("does not offer a message above a teammate's typed words", () => {
     const messages = [
       sentBy("me", "mine", 1),
@@ -283,6 +294,71 @@ describe("whether an edit clears later messages", () => {
         messageId: "c",
       }),
     ).toBe(false);
+  });
+
+  it.each([
+    ["a reaction", "👍"],
+    ["a clear", null],
+  ] as const)(
+    "does not when only %s follows the last typed message",
+    (_name, emoji) => {
+      const followed = [
+        ...messages,
+        reactionBy("me", "reaction", 4, emoji),
+        reactionBy("teammate", "other-reaction", 5, emoji),
+      ];
+      expect(
+        editClearsLaterMessages({
+          messages: followed,
+          transcriptWindow: null,
+          messageId: "c",
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("does when a typed message or a bot row follows, reaction or not", () => {
+    for (const later of [sentBy("me", "d", 5), reply("d", 5)]) {
+      expect(
+        editClearsLaterMessages({
+          messages: [...messages, reactionBy("me", "reaction", 4, "👍"), later],
+          transcriptWindow: null,
+          messageId: "c",
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("does when its target is not among the messages", () => {
+    expect(
+      editClearsLaterMessages({
+        messages: [...messages, reactionBy("me", "reaction", 4, "👍")],
+        transcriptWindow: null,
+        messageId: "missing",
+      }),
+    ).toBe(true);
+  });
+
+  it("does not when a complete window holds only a reaction after the last message", () => {
+    const { window, messages: loaded } = fullyLoadedWindow();
+    expect(
+      editClearsLaterMessages({
+        messages: [...loaded, reactionBy("me", "reaction", 9, "👍")],
+        transcriptWindow: window,
+        messageId: "m-1",
+      }),
+    ).toBe(false);
+  });
+
+  it("still does when a window gap lies below the message, a reaction after it or not", () => {
+    const { window, messages: loaded } = windowWithAGap();
+    expect(
+      editClearsLaterMessages({
+        messages: [...loaded, reactionBy("me", "reaction", 99, "👍")],
+        transcriptWindow: window,
+        messageId: "m-1",
+      }),
+    ).toBe(true);
   });
 
   it("does when the rows below are not all loaded, even for the last loaded message", () => {

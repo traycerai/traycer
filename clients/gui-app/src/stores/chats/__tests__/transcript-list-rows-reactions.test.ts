@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  chatTurnMinimapItems,
+  createChatTurnMinimapItemsCache,
+} from "@/components/chat/chat-turn-minimap-logic";
+import {
   transcriptListRows,
+  transcriptRowsForView,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   model,
   skeletonEntry,
@@ -98,5 +104,101 @@ describe("transcriptListRows with a person's reaction in the skeleton", () => {
     });
 
     expect(rows).toEqual(["P:0", "H:r-1", "P:2", "P:3", "P:4", "P:5"]);
+  });
+});
+
+describe("transcriptListRows while the index is void (a refresh)", () => {
+  function userEntry(rowId: string): RowSkeletonEntry {
+    return { ...skeletonEntry(rowId), role: "user" };
+  }
+
+  /** What the list, the view's filter and the minimap make of a refresh. */
+  function refreshOf(window: TranscriptWindow): {
+    readonly list: string[];
+    readonly viewed: string[];
+    readonly minimapKeys: string[];
+  } {
+    const rows = transcriptListRows({
+      splitLongTurns: true,
+      window,
+      rendered: [{ ...model("u-0"), role: "user" }],
+      oldHistory: null,
+    });
+    return {
+      list: shape(rows),
+      viewed: shape(transcriptRowsForView(rows, null)),
+      minimapKeys: chatTurnMinimapItems({
+        rows,
+        window,
+        senderFirst: false,
+        cache: createChatTurnMinimapItemsCache(),
+      }).map((item) => item.key),
+    };
+  }
+
+  it("draws no spacer, no view row and no minimap target for a reaction the current skeleton names", () => {
+    const refresh = refreshOf(
+      windowOf({
+        rowCount: 4,
+        spans: [],
+        staleSpans: [span(0, ["u-0"])],
+        skeleton: [
+          userEntry("u-0"),
+          reactionEntry("u-1"),
+          userEntry("u-2"),
+          undefined,
+        ],
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+    );
+
+    expect(refresh.list).toEqual(["H:u-0", "P:2", "P:3"]);
+    expect(refresh.viewed).toEqual(refresh.list);
+    expect(refresh.minimapKeys).toEqual(["u-0", "u-2"]);
+  });
+
+  it("draws none for a reaction only the carried skeleton names", () => {
+    const refresh = refreshOf(
+      windowOf({
+        rowCount: 4,
+        spans: [],
+        staleSpans: [span(0, ["u-0"])],
+        skeleton: [userEntry("u-0"), undefined, undefined, undefined],
+        carriedSkeleton: [
+          undefined,
+          reactionEntry("u-1"),
+          userEntry("u-2"),
+          undefined,
+        ],
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+    );
+
+    expect(refresh.list).toEqual(["H:u-0", "P:2", "P:3"]);
+    expect(refresh.viewed).toEqual(refresh.list);
+    expect(refresh.minimapKeys).toEqual(["u-0", "u-2"]);
+  });
+
+  it("keeps a spacer for every ordinal when none is a reaction", () => {
+    const refresh = refreshOf(
+      windowOf({
+        rowCount: 4,
+        spans: [],
+        staleSpans: [span(0, ["u-0"])],
+        skeleton: [
+          userEntry("u-0"),
+          userEntry("u-1"),
+          userEntry("u-2"),
+          undefined,
+        ],
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+    );
+
+    expect(refresh.list).toEqual(["H:u-0", "P:1", "P:2", "P:3"]);
+    expect(refresh.minimapKeys).toEqual(["u-0", "u-1", "u-2"]);
   });
 });
