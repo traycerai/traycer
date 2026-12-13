@@ -80,8 +80,7 @@ function mascotRaster(
       for (let y = 0; y < cell; y++) {
         for (let x = 0; x < cell; x++) {
           const at =
-            ((offset + row * cell + y) * size + offset + column * cell + x) *
-            4;
+            ((offset + row * cell + y) * size + offset + column * cell + x) * 4;
           raster.data.set([r, g, b, 255], at);
         }
       }
@@ -154,9 +153,7 @@ function glyphRaster(paths: readonly string[]): RgbaRaster {
         }
       }
       if (covered === 0) continue;
-      const alpha = Math.round(
-        (covered / (SUPERSAMPLE * SUPERSAMPLE)) * 255,
-      );
+      const alpha = Math.round((covered / (SUPERSAMPLE * SUPERSAMPLE)) * 255);
       raster.data.set([r, g, b, alpha], (y * size + x) * 4);
     }
   }
@@ -318,7 +315,8 @@ function arcPoints(
     rx *= Math.sqrt(grow);
     ry *= Math.sqrt(grow);
   }
-  const numerator = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+  const numerator =
+    rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
   const denominator = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
   const factor =
     (largeArc === sweep ? -1 : 1) *

@@ -86,7 +86,7 @@ export function decodePng(png: Uint8Array): RgbaRaster {
   let height = 0;
   let colorType = -1;
   const compressed: Buffer[] = [];
-  for (let at = 8; at + 8 <= bytes.length; ) {
+  for (let at = 8; at + 8 <= bytes.length;) {
     const length = bytes.readUInt32BE(at);
     const type = bytes.toString("ascii", at + 4, at + 8);
     const data = bytes.subarray(at + 8, at + 8 + length);

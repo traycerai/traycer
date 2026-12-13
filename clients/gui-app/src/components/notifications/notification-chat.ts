@@ -142,7 +142,8 @@ export function notificationSenderMark(
         return {
           kind: "bot",
           botChatId: chat.chatId,
-          appearance: chatRow(state.chats.byId, chat.chatId)?.appearance ?? null,
+          appearance:
+            chatRow(state.chats.byId, chat.chatId)?.appearance ?? null,
         };
       case "thread":
         return { kind: "thread" };
