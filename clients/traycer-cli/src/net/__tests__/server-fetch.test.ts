@@ -9,10 +9,12 @@ import {
   type Server as HttpServer,
 } from "node:http";
 import {
+  type AgentOptions,
   createServer as createOrigin,
   type Server as HttpsServer,
 } from "node:https";
 import { connect } from "node:net";
+import { gzipSync } from "node:zlib";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
   Agent,
@@ -115,6 +117,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.doUnmock("node:process");
+  vi.doUnmock("node:https");
   vi.unstubAllEnvs();
   const dispatcher = getGlobalDispatcher();
   setGlobalDispatcher(savedDispatcher);
@@ -306,6 +310,82 @@ it("reports a network error at the deadline for an origin that never answers", a
   vi.advanceTimersByTime(SANDBOX_CONTROL_FETCH_TIMEOUT_MS);
 
   await expect(pending).resolves.toMatchObject({ kind: "network-error" });
+  expect(tunnelsClosed).toHaveLength(1);
+  await Promise.all(tunnelsClosed);
+});
+
+it("still tunnels on an old Node whose HTTPS agent ignores proxyEnv", async () => {
+  vi.doMock("node:process", () => ({ versions: { node: "22.13.0" } }));
+  vi.doMock("node:https", async (importOriginal) => {
+    const https = await importOriginal<typeof import("node:https")>();
+    return {
+      ...https,
+      Agent: class extends https.Agent {
+        constructor(options: AgentOptions | undefined) {
+          super({ ...options, proxyEnv: undefined });
+        }
+      },
+    };
+  });
+  const {
+    installEnvProxyDispatcher,
+    listEnvironmentsViaHttp,
+    fetchEnvironmentTransport,
+  } = await load(null);
+  const proxy = new URL(proxyUrl);
+  proxy.username = "local";
+  proxy.password = "fixture";
+  installEnvProxyDispatcher({ HTTPS_PROXY: proxy.href });
+
+  const result = await listEnvironmentsViaHttp(
+    originUrl,
+    "application",
+    "iap",
+    fetchEnvironmentTransport,
+  );
+
+  expect(result.kind).toBe("ok");
+  expect(connectRequests).toHaveLength(1);
+  expect(connectRequests[0]).not.toHaveProperty("authorization");
+  expect(connectRequests[0]).toMatchObject({
+    "proxy-authorization": `Basic ${Buffer.from("local:fixture").toString("base64")}`,
+  });
+  expect(originRequests).toMatchObject([expectedHeaders]);
+});
+
+it("asks the origin for an identity body so a gzip-by-default origin still parses", async () => {
+  handle = (req, res) => {
+    const body = JSON.stringify({ sandboxes: [] });
+    if (req.headers["accept-encoding"] === "identity") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(body);
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-encoding": "gzip",
+    });
+    res.end(gzipSync(body));
+  };
+  const { listSandboxesViaHttp } = await load({ noProxy: "" });
+
+  const result = await listSandboxesViaHttp(originUrl, "application", "iap");
+
+  expect(result.kind).toBe("ok");
+  expect(originRequests[0]).toHaveProperty("accept-encoding", "identity");
+});
+
+it("does not follow a stalled redirect and closes the tunnel", async () => {
+  handle = (_req, res) => {
+    res.writeHead(302, { location: `${originUrl}/elsewhere` });
+    res.write("moved");
+  };
+  const { listSandboxesViaHttp } = await load({ noProxy: "" });
+
+  const result = await listSandboxesViaHttp(originUrl, "application", "iap");
+
+  expect(result.kind).toBe("network-error");
+  expect(originRequests).toHaveLength(1);
   expect(tunnelsClosed).toHaveLength(1);
   await Promise.all(tunnelsClosed);
 });

@@ -320,6 +320,7 @@ async function callWithSignal(
     return neverCompleted(error);
   }
   if (isRedirectAnswer(response.status)) {
+    await response.body?.cancel().catch(() => undefined);
     return { kind: "response", status: response.status, body: null };
   }
   let body: unknown = null;
