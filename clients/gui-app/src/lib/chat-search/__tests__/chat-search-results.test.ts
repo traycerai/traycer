@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/host/chat-search/schemas";
 import {
   chatSearchDateRange,
+  chatSearchHitJumpTarget,
   chatSearchGroupKey,
   chatSearchTaskTitleIndex,
   type ChatSearchTitledTask,
@@ -342,5 +343,44 @@ describe("chatSearchTaskTitleIndex", () => {
     expect(index.get("e1")).toBe("First task");
     expect(index.get("e2")).toBe("Untitled task");
     expect(index.size).toBe(2);
+  });
+});
+
+describe("chatSearchHitJumpTarget", () => {
+  function replyHit(text: string, start: number): ChatSearchMessageHit {
+    return {
+      ...messageHit({ messageId: "record-1", tier: "reply" }),
+      snippet: { text, highlights: [{ start, end: start + 7 }] },
+    };
+  }
+
+  it("jumps to the message for a hit that is not a reply", () => {
+    expect(
+      chatSearchHitJumpTarget(
+        messageHit({ messageId: "record-1", tier: "user" }),
+      ),
+    ).toEqual({ kind: "message", messageId: "record-1" });
+  });
+
+  it("names a reply by its snippet without the host's ellipses", () => {
+    const text = "…the release shipped to every region…";
+    expect(
+      chatSearchHitJumpTarget(replyHit(text, text.indexOf("shipped"))),
+    ).toEqual({
+      kind: "person-reply",
+      messageId: "record-1",
+      text: "the release shipped to every region",
+    });
+  });
+
+  it("names only the line of the snippet that holds the match when two sends are joined", () => {
+    const text = "Rollout started\nthe release shipped there";
+    expect(
+      chatSearchHitJumpTarget(replyHit(text, text.indexOf("shipped"))),
+    ).toEqual({
+      kind: "person-reply",
+      messageId: "record-1",
+      text: "the release shipped there",
+    });
   });
 });

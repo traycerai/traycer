@@ -6,6 +6,7 @@ import {
   isComposerPendingApproval,
   isStreamingInterviewBlock,
   landingBlockIdForJumpTarget,
+  messageIdForBlock,
   planSegmentIdForApproval,
   receiptAnchorBlockId,
   resolveApprovalJumpLanding,
@@ -17,6 +18,7 @@ import type {
   SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import {
   emptyTranscriptWindow,
   type TranscriptWindow,
@@ -816,5 +818,74 @@ describe("sentMessageAnchorId", () => {
         timestamp: 105,
       }),
     ).toBeNull();
+  });
+});
+
+describe("a `person-reply` jump target", () => {
+  const RECORD = "record-1";
+
+  /** One assistant record drawn as two rows around a steer. */
+  function slicedRecord(
+    firstRowSegments: ReadonlyArray<MessageSegment>,
+  ): ReadonlyArray<ChatMessage> {
+    return [
+      {
+        ...messageWithSegments("row-a", firstRowSegments),
+        persistentMessageId: RECORD,
+      },
+      {
+        ...messageWithSegments("row-b", []),
+        persistentMessageId: RECORD,
+      },
+    ];
+  }
+
+  const FIRST = "The release shipped to every region";
+  const SECOND = "The rollback plan is ready";
+
+  it("lands on the send's block in the row holding it, not the record's trailing row", () => {
+    const messages = slicedRecord([personSend("send-1", FIRST, 1)]);
+    const blockId = landingBlockIdForJumpTarget(messages, {
+      kind: "person-reply",
+      messageId: RECORD,
+      text: "shipped to every",
+    });
+
+    expect(blockId).toBe("send-1");
+    expect(messageIdForBlock(messages, "send-1")).toBe("row-a");
+  });
+
+  it("picks the send whose text holds the hit's text, and falls back to the first send", () => {
+    const messages = slicedRecord([
+      personSend("send-1", FIRST, 1),
+      personSend("send-2", SECOND, 2),
+    ]);
+    const landOn = (text: string) =>
+      landingBlockIdForJumpTarget(messages, {
+        kind: "person-reply",
+        messageId: RECORD,
+        text,
+      });
+
+    expect(landOn("rollback plan")).toBe("send-2");
+    expect(landOn("no such words")).toBe("send-1");
+  });
+
+  it("asks the host to locate the record until a row of it is rendered", () => {
+    const target = {
+      kind: "person-reply",
+      messageId: RECORD,
+      text: "shipped",
+    } as const;
+    const ask = (messages: ReadonlyArray<ChatMessage>) =>
+      hostLocatorForJumpTarget({
+        target,
+        transcriptWindow: windowNaming(["row-a", "row-b"]),
+        messages,
+        pendingInterviewBlockId: null,
+      });
+
+    expect(ask([])).toEqual({ kind: "message", messageId: RECORD });
+    expect(ask(slicedRecord([personSend("send-1", FIRST, 1)]))).toBeNull();
   });
 });

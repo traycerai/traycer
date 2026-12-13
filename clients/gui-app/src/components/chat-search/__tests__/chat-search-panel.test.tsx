@@ -543,6 +543,22 @@ describe("ChatSearchPanel: an expanded message hit", () => {
     ).toBeNull();
   });
 
+  it("leads each expanded line with its chat's title, not who wrote it", async () => {
+    const hits = [hit("m0", "first snippet"), hit("m1", "second snippet")];
+    showMessageMatches([match("c1", 2, hits[0])]);
+    servePages([hits]);
+    const user = userEvent.setup();
+    renderSearching(vi.fn());
+
+    await user.click(screen.getByRole("button", { name: "2 matches" }));
+
+    const row = screen.getByRole("button", {
+      name: "Agent reply, Sep 8: second snippet",
+    });
+    expect(row.textContent).toContain("title-c1");
+    expect(row.textContent).not.toMatch(/^Agent/);
+  });
+
   it("collapses 13 identical snippets to one row marked x13, opening the best message", async () => {
     const same = "the webview keeps a destroyed entry";
     const hits = Array.from({ length: 13 }, (_, index) =>

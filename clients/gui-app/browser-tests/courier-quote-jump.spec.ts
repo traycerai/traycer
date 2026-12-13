@@ -23,6 +23,11 @@ declare global {
         readonly blockId?: string;
       }>;
       readonly landings: () => ReadonlyArray<string>;
+      readonly requestJump: (target: {
+        readonly kind: string;
+        readonly messageId?: string;
+        readonly text?: string;
+      }) => void;
     };
   }
 }
@@ -327,3 +332,69 @@ for (const layout of LAYOUTS) {
     });
   });
 }
+
+// A bot's record drawn as two rows around work the bots view does not draw
+// (`?split=1`): the first holds the send to the person, the trailing one only
+// private prose. Opening a search hit on the send must land on the send.
+test.describe("a jump to a bot's message in a record drawn as two rows", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  const SPLIT_SEND_ROW = "message-11";
+  const SPLIT_TRAILING_ROW = "message-900";
+  const SPLIT_SEND_ID = "send-split";
+  const SPLIT_RECORD = "record-split";
+
+  async function openSplit(page: Page): Promise<void> {
+    await page.goto(`${fixture("courier-quote-jump")}?split=1`);
+    await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
+    await expect(page.locator(SCROLLER)).toBeVisible();
+    await nextFrames(page, 4);
+  }
+
+  test("a person-reply jump lands on the send, with the prose not drawn", async ({
+    page,
+  }) => {
+    await openSplit(page);
+    await page.evaluate(
+      ([messageId, text]) => {
+        window.__quoteJumpProbe?.requestJump({
+          kind: "person-reply",
+          messageId,
+          text,
+        });
+      },
+      [SPLIT_RECORD, "shipped to every"],
+    );
+    await page.waitForFunction(
+      () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
+    );
+    await nextFrames(page, SETTLE_FRAMES);
+
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([SPLIT_SEND_ROW]);
+    await expect(blockOf(page, SPLIT_SEND_ID)).toBeInViewport();
+    await expect(
+      blockOf(page, SPLIT_SEND_ID).getByText(
+        "The release shipped to every region",
+      ),
+    ).toBeVisible();
+    await expect(page.getByText("Private working notes")).toHaveCount(0);
+  });
+
+  test("a plain message jump to the same record lands on its trailing row", async ({
+    page,
+  }) => {
+    await openSplit(page);
+    await page.evaluate((messageId) => {
+      window.__quoteJumpProbe?.requestJump({ kind: "message", messageId });
+    }, SPLIT_RECORD);
+    await page.waitForFunction(
+      () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
+    );
+
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([SPLIT_TRAILING_ROW]);
+  });
+});

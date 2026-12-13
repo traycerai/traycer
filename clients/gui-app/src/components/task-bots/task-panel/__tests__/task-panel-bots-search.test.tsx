@@ -450,7 +450,60 @@ describe("TaskPanelBotsTab task search", () => {
       useChatTranscriptJumpStore.getState().requestsByChatId[
         chatTranscriptJumpKey(HOST_ID, BOT_ID)
       ]?.target,
-    ).toEqual({ kind: "message", messageId: `${BOT_ID}-message` });
+    ).toEqual({
+      kind: "person-reply",
+      messageId: `${BOT_ID}-message`,
+      text: "the release shipped",
+    });
+  });
+
+  it("labels every line of an expanded bot result by who wrote it, and opens the reply line as a person-reply jump", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const reply = messageMatch(BOT_ID, "reply", "the release shipped").best;
+    const typed = {
+      ...messageMatch(BOT_ID, "user", "did the release go out").best,
+      messageId: `${BOT_ID}-typed`,
+    };
+    searchHandler = (params) => {
+      const match = messageMatch(BOT_ID, "reply", "the release shipped");
+      if (params.tiers === null) return answer([]);
+      return answer([
+        {
+          ...match,
+          matchCount: 2,
+          messages: params.scope.kind === "chat" ? [reply, typed] : [],
+        },
+      ]);
+    };
+    renderPanel();
+    await user.type(searchInput(), "release");
+    await user.click(
+      await screen.findByRole("button", { expanded: false, name: /2/ }),
+    );
+    const lines = await screen.findAllByRole("button", {
+      name: /^(From the bot|You),/,
+    });
+    expect(lines.map((line) => line.textContent)).toEqual([
+      expect.stringMatching(/^Bot/),
+      expect.stringMatching(/^You/),
+    ]);
+    for (const line of lines) {
+      expect(line.textContent).not.toContain("Needle helper");
+    }
+
+    await user.click(lines[0]);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, BOT_ID)
+      ]?.target,
+    ).toEqual({
+      kind: "person-reply",
+      messageId: `${BOT_ID}-message`,
+      text: "the release shipped",
+    });
   });
 
   it("shows the loading row while the host handler is pending", async () => {
