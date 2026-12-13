@@ -8,7 +8,10 @@ import {
   DesktopStateTestMain,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
-import { ManualSendsClock, type TestSendDocument } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import {
+  ManualSendsClock,
+  type TestSendDocument,
+} from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import {
   installDesktopLandingSends,
   type LandingSendsBridge,
@@ -75,22 +78,20 @@ export interface BoundLandingWindow {
   close(keepDirectory: boolean): Promise<void>;
 }
 
+interface BoundLandingWindowRequest {
+  readonly accountId: string;
+  readonly windowId: string;
+  readonly directory: string | null;
+  readonly bindSends: boolean;
+}
+
 /** The preference load and draft projection belong to the same main and window. */
 export function openBoundLandingWindow(
   signal: AbortSignal,
-  accountId: string,
-  windowId: string,
-  directory: string | null,
-  bindSends: boolean,
+  request: BoundLandingWindowRequest,
 ): Promise<BoundLandingWindow> {
   // The test owns acquisition even if a timeout wins before the caller resumes.
-  const opening = acquireBoundLandingWindow(
-    signal,
-    accountId,
-    windowId,
-    directory,
-    bindSends,
-  );
+  const opening = acquireBoundLandingWindow(signal, request);
   onTestFinished(async () => {
     const bound = await untilAborted(opening, signal);
     await bound.close(false);
@@ -104,10 +105,7 @@ let projectionOwner: symbol | null = null;
 
 async function acquireBoundLandingWindow(
   signal: AbortSignal,
-  accountId: string,
-  windowId: string,
-  directory: string | null,
-  bindSends: boolean,
+  { accountId, windowId, directory, bindSends }: BoundLandingWindowRequest,
 ): Promise<BoundLandingWindow> {
   signal.throwIfAborted();
   const token = Symbol();
@@ -176,7 +174,10 @@ async function acquireBoundLandingWindow(
           unbind,
           () => {
             if (interrupted.length > 0)
-              throw new AggregateError(interrupted, "Landing window release failed");
+              throw new AggregateError(
+                interrupted,
+                "Landing window release failed",
+              );
           },
           () => owner?.close(),
         );
@@ -224,7 +225,8 @@ async function acquireBoundLandingWindow(
     preferenceOwner = token;
     await openDesktopPreferences(preferenceBridge);
     signal.throwIfAborted();
-    if (preferenceOwner !== token) throw new Error("Preference window replaced during load");
+    if (preferenceOwner !== token)
+      throw new Error("Preference window replaced during load");
     const installed = Promise.withResolvers<void>();
     const observe = (): void => {
       if (installedAccountPreferences() === accountId) installed.resolve();
@@ -238,7 +240,8 @@ async function acquireBoundLandingWindow(
       unsubscribe();
     }
     signal.throwIfAborted();
-    if (preferenceOwner !== token) throw new Error("Preference window replaced before admission");
+    if (preferenceOwner !== token)
+      throw new Error("Preference window replaced before admission");
     const admission = preferences.admissions.current();
     expect(preferences.admissions.isVerified(accountId)).toBe(true);
     expect(
@@ -252,7 +255,8 @@ async function acquireBoundLandingWindow(
     const snapshot = preload.firstSnapshot();
     const writeId = admission.writeAdmissionId ?? admission.admissionId;
     expect(snapshot.landingAdmissionId).toBe(writeId);
-    if (preferenceOwner !== token) throw new Error("Preference window replaced before projection");
+    if (preferenceOwner !== token)
+      throw new Error("Preference window replaced before projection");
     projectionOwner = token;
     // One bridge carries the drafts and answers the window's flush barrier,
     // as the windows bridge provider installs it.

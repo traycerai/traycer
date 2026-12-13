@@ -2008,7 +2008,12 @@ describe("a staged Send Again uses the press deadline", () => {
 
     // A desktop Send is confirmed under main's preference admission for the
     // signed-in account, so the window is bound as the app binds it.
-    await openBoundLandingWindow(signal, "user-a", "staged-send", null, true);
+    await openBoundLandingWindow(signal, {
+      accountId: "user-a",
+      windowId: "staged-send",
+      directory: null,
+      bindSends: true,
+    });
     stopHeldLandingSends = startHeldLandingSends({
       clientFor: (hostId) =>
         hostId === account.hostId ? account.client : null,
@@ -2287,13 +2292,12 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
 
     // A desktop Send is confirmed under main's preference admission for the
     // signed-in account, so the window is bound as the app binds it.
-    await openBoundLandingWindow(
-      signal,
-      "user-a",
-      "by-hash-deadline",
-      null,
-      true,
-    );
+    await openBoundLandingWindow(signal, {
+      accountId: "user-a",
+      windowId: "by-hash-deadline",
+      directory: null,
+      bindSends: true,
+    });
     stopHeldLandingSends = startHeldLandingSends({
       clientFor: (hostId) =>
         hostId === account.hostId ? account.client : null,

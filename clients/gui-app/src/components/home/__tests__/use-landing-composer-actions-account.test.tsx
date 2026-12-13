@@ -336,13 +336,12 @@ describe("home Send across an account change", () => {
     bindSends: boolean,
   ): Promise<BoundLandingWindow> {
     landingMocks.imagePartition = "account-switch";
-    const bound = await openBoundLandingWindow(
-      testSignal,
-      "user-a",
-      "account-switch",
-      null,
+    const bound = await openBoundLandingWindow(testSignal, {
+      accountId: "user-a",
+      windowId: "account-switch",
+      directory: null,
       bindSends,
-    );
+    });
     boundWindow = bound;
     return bound;
   }
