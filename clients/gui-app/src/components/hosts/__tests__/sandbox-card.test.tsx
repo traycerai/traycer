@@ -299,11 +299,14 @@ function oneSecretGrant(): SandboxGrantsSummary {
             destination: "db.internal",
             port: 5432,
             unready: null,
+            snowflakeSession: null,
           },
         ],
       },
     ],
     github: null,
+    capabilities: [],
+    independentAccess: [],
   };
 }
 
@@ -1769,7 +1772,13 @@ describe("secrets section", () => {
   });
 
   it("shows a refused network event inline", () => {
-    mocks.grantsData = { version: 3, grants: [], github: null };
+    mocks.grantsData = {
+      version: 3,
+      grants: [],
+      github: null,
+      capabilities: [],
+      independentAccess: [],
+    };
     mocks.egressEvents = [untrustedRefusalEvent()];
 
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
@@ -1792,7 +1801,13 @@ describe("secrets section", () => {
   });
 
   it("subscribes to nothing while the sandbox is suspended", () => {
-    mocks.grantsData = { version: 3, grants: [], github: null };
+    mocks.grantsData = {
+      version: 3,
+      grants: [],
+      github: null,
+      capabilities: [],
+      independentAccess: [],
+    };
     renderCard(sandboxOf("suspended", false, { phase: "ready" }));
 
     expect(screen.getByTestId("sandbox-card-secrets")).toBeTruthy();
@@ -2000,12 +2015,26 @@ describe("inline secrets and network", () => {
       source: "approved",
       connectorName: "private-connector",
       rotation: null,
-      routes: [{ route, destination, port: 5432, unready: null }],
+      routes: [
+        {
+          route,
+          destination,
+          port: 5432,
+          unready: null,
+          snowflakeSession: null,
+        },
+      ],
     };
   }
 
   function grantsOf(grants: readonly SandboxGrant[]): SandboxGrantsSummary {
-    return { version: 3, grants, github: null };
+    return {
+      version: 3,
+      grants,
+      github: null,
+      capabilities: [],
+      independentAccess: [],
+    };
   }
 
   it("shows grant and GitHub facts immediately", () => {
@@ -2165,6 +2194,7 @@ describe("inline secrets and network", () => {
             destination: "db.internal",
             port: 5432,
             unready: "connector_offline",
+            snowflakeSession: null,
           },
         ],
       },
@@ -2567,11 +2597,14 @@ describe("Overview Costs and Secrets tabs", () => {
               destination: "db.internal",
               port: 5432,
               unready: null,
+              snowflakeSession: null,
             },
           ],
         },
       ],
       github: null,
+      capabilities: [],
+      independentAccess: [],
     };
     mocks.egressEvents = [
       {

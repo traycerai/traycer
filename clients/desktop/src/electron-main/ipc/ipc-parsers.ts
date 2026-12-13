@@ -54,7 +54,9 @@ import {
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  SANDBOX_ACCESS_DECISIONS,
   SECRET_REQUEST_DECISIONS,
+  type SandboxAccessDecision,
   type SecretRequestDecision,
 } from "@traycer/protocol/host/sandbox-secrets";
 
@@ -796,6 +798,18 @@ export function parseSecretRequestDecision(
   if (decision === undefined) {
     throw new Error(
       'decideSecretRequest.decision must be "approve", "approve_default" or "decline"',
+    );
+  }
+  return decision;
+}
+
+export function parseSandboxAccessDecision(
+  value: unknown,
+): SandboxAccessDecision {
+  const decision = SANDBOX_ACCESS_DECISIONS.find((known) => known === value);
+  if (decision === undefined) {
+    throw new Error(
+      'decideSandboxAccessRequest.decision must be "approve" or "decline"',
     );
   }
   return decision;

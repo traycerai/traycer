@@ -55,6 +55,7 @@ const DETAIL: GrantRequestDetail = {
   destination: "db.example.com",
   port: 3306,
   protocol: "mysql",
+  access: null,
   reason: "Run the migration",
   sandboxName: "build-box",
   environmentId: null,

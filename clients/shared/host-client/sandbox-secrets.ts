@@ -1,8 +1,16 @@
 import {
+  sandboxAccessRevokeBodySchema,
   sandboxGrantsSummarySchema,
+  sandboxSecretsRefusalBodySchema,
   secretRequestDecideBodySchema,
+  snowflakeSessionAuthorizeBodySchema,
+  snowflakeSessionEndBodySchema,
+  snowflakeSessionRedeemBodySchema,
+  type SandboxAccessDecision,
   type SandboxGrantsSummary,
   type SecretRequestDecision,
+  type SnowflakeSessionAuthorization,
+  type SnowflakeSessionOpened,
 } from "@traycer/protocol/host/sandbox-secrets";
 import { z } from "zod";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
@@ -13,19 +21,20 @@ import {
 } from "../environment/expected-host";
 
 /**
- * The two calls a client makes to the secrets broker (authn) with the user's
- * bearer: the grants summary a sandbox's card shows, and the decision on an
- * agent's grant request. Everything else about a secret is the Secrets
- * page's.
+ * The calls a client makes to the secrets broker (authn) with the user's
+ * bearer: the grants summary a sandbox's card shows, the decision on an
+ * agent's grant request, the approval and withdrawal of access for one
+ * sandbox that needs no stored secret, and a separate Snowflake session.
+ * Everything else about a secret is the Secrets page's.
  *
- * Both go to authn directly, never through the sandbox host: a sandbox holds
+ * All go to authn directly, never through the sandbox host: a sandbox holds
  * no user bearer, and its own credential is refused by these routes. Both are
  * rooted at the environment the sandbox or request belongs to; a caller that
  * does not know it (a server or host that predates environments) passes
  * `null`, which resolves the person's Personal environment first.
  */
 
-/** Bounds either call; both are single reads or writes of one row. */
+/** Bounds each call; each is a single read or write of one row. */
 export const SANDBOX_SECRETS_FETCH_TIMEOUT_MS = 15_000;
 
 /**
@@ -357,6 +366,293 @@ export async function decideSecretRequestViaHttp(
         code: parsed.data.code,
         decidedBy: parsed.data.decidedBy,
       };
+}
+
+/**
+ * `POST /api/v3/environments/:environmentId/sandbox-access/requests/:id/decide`:
+ * the person's answer to a request for access that needs no stored secret.
+ * The same `200`/`409` bodies as a grant request's decision.
+ */
+export async function decideSandboxAccessRequestViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  environmentId: string | null,
+  requestId: string,
+  decision: SandboxAccessDecision,
+): Promise<SecretRequestDecideFetchResult> {
+  if (!PATH_ID_PATTERN.test(requestId)) return INVALID_ID;
+  const environment = await environmentOf(
+    authnBaseUrl,
+    bearerToken,
+    environmentId,
+  );
+  if (environment.kind !== "ok") return environment;
+  const raw = await call(
+    environmentsUrl(
+      authnBaseUrl,
+      `${environment.environmentId}/sandbox-access/requests/${requestId}/decide`,
+    ),
+    "POST",
+    JSON.stringify({ decision }),
+    bearerToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  const failure = sharedFailureOf(raw.status);
+  if (failure !== null) return failure;
+  if (raw.status !== 200 && raw.status !== 409) {
+    return {
+      kind: "network-error",
+      detail: `the broker answered HTTP ${raw.status}`,
+    };
+  }
+  const parsed = secretRequestDecideBodySchema.safeParse(raw.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the decision's answer did not match the contract",
+    };
+  }
+  return raw.status === 200
+    ? {
+        kind: "ok",
+        status: parsed.data.status,
+        decidedBy: parsed.data.decidedBy,
+      }
+    : {
+        kind: "conflict",
+        status: parsed.data.status,
+        code: parsed.data.code,
+        decidedBy: parsed.data.decidedBy,
+      };
+}
+
+export type SandboxAccessRevokeFetchResult =
+  | { readonly kind: "ok"; readonly status: string }
+  | SandboxSecretsFailure;
+
+/**
+ * `POST /api/v3/environments/:environmentId/sandbox-access/:accessId/revoke`:
+ * withdraw access approved for one sandbox. A repeat answers the same `200`.
+ */
+export async function revokeSandboxAccessViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  environmentId: string | null,
+  accessId: string,
+): Promise<SandboxAccessRevokeFetchResult> {
+  if (!PATH_ID_PATTERN.test(accessId)) return INVALID_ID;
+  const environment = await environmentOf(
+    authnBaseUrl,
+    bearerToken,
+    environmentId,
+  );
+  if (environment.kind !== "ok") return environment;
+  const raw = await call(
+    environmentsUrl(
+      authnBaseUrl,
+      `${environment.environmentId}/sandbox-access/${accessId}/revoke`,
+    ),
+    "POST",
+    JSON.stringify({}),
+    bearerToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  const failure = sharedFailureOf(raw.status);
+  if (failure !== null) return failure;
+  const parsed = sandboxAccessRevokeBodySchema.safeParse(raw.body);
+  if (raw.status !== 200 || !parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the withdrawal's answer did not match the contract",
+    };
+  }
+  return { kind: "ok", status: parsed.data.status };
+}
+
+/** The refusal code a plain `403` reads as: the person cannot change the sandbox. */
+export const SNOWFLAKE_SESSION_FORBIDDEN = "forbidden";
+
+/**
+ * A Snowflake session call's answer beyond the shared failures: `refused` is a
+ * status the broker explains with a `code` (`snowflake_route_not_found`,
+ * `snowflake_route_unsupported`, `snowflake_authorization_invalid`,
+ * `snowflake_authorization_expired`, `snowflake_authorization_used`,
+ * `snowflake_sign_in_refused`, `broker_unavailable`, ...). A refusal without a
+ * code is read as the shared failure for its status, so an older broker's
+ * plain `404` reads as `not-found`.
+ */
+export type SnowflakeSessionRefusal = {
+  readonly kind: "refused";
+  readonly status: number;
+  readonly code: string;
+};
+
+export type SnowflakeSessionAuthorizeFetchResult =
+  | {
+      readonly kind: "ok";
+      readonly authorization: SnowflakeSessionAuthorization;
+    }
+  | SnowflakeSessionRefusal
+  | SandboxSecretsFailure;
+
+export type SnowflakeSessionRedeemFetchResult =
+  | { readonly kind: "ok"; readonly session: SnowflakeSessionOpened }
+  | SnowflakeSessionRefusal
+  | SandboxSecretsFailure;
+
+export type SnowflakeSessionEndFetchResult =
+  | { readonly kind: "ok"; readonly ended: boolean }
+  | SnowflakeSessionRefusal
+  | SandboxSecretsFailure;
+
+/** What the PKCE exchange hands the broker, from desktop memory only. */
+export interface SnowflakeSessionRedeemInput {
+  readonly authorizationId: string;
+  readonly code: string;
+  readonly codeVerifier: string;
+  readonly redirectUri: string;
+}
+
+type SnowflakeSessionCall =
+  | { readonly kind: "ok"; readonly body: unknown }
+  | SnowflakeSessionRefusal
+  | SandboxSecretsFailure;
+
+async function snowflakeSessionCall(
+  authnBaseUrl: string,
+  bearerToken: string,
+  environmentId: string | null,
+  hostId: string,
+  verb: "authorize" | "redeem" | "end",
+  body: string,
+): Promise<SnowflakeSessionCall> {
+  if (!PATH_ID_PATTERN.test(hostId)) return INVALID_ID;
+  const environment = await environmentOf(
+    authnBaseUrl,
+    bearerToken,
+    environmentId,
+  );
+  if (environment.kind !== "ok") return environment;
+  const raw = await call(
+    secretsUrl(
+      authnBaseUrl,
+      environment.environmentId,
+      `hosts/${hostId}/snowflake-sessions/${verb}`,
+    ),
+    "POST",
+    body,
+    bearerToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (raw.status === 200) return { kind: "ok", body: raw.body };
+  if (raw.status === 401) return { kind: "unauthorized", status: 401 };
+  const refusal = sandboxSecretsRefusalBodySchema.safeParse(raw.body);
+  if (refusal.success && refusal.data.code !== null) {
+    return { kind: "refused", status: raw.status, code: refusal.data.code };
+  }
+  // These routes take the role a grant decision takes: a signed-in member
+  // who cannot change the sandbox is refused, not signed out.
+  if (raw.status === 403) {
+    return { kind: "refused", status: 403, code: SNOWFLAKE_SESSION_FORBIDDEN };
+  }
+  const failure = sharedFailureOf(raw.status);
+  if (failure !== null) return failure;
+  return {
+    kind: "network-error",
+    detail: `the broker answered HTTP ${raw.status}`,
+  };
+}
+
+/**
+ * `POST .../secrets/hosts/:hostId/snowflake-sessions/authorize`: a
+ * single-use authorization to open a separate session on one Snowflake route.
+ */
+export async function authorizeSnowflakeSessionViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  environmentId: string | null,
+  hostId: string,
+  route: string,
+): Promise<SnowflakeSessionAuthorizeFetchResult> {
+  const result = await snowflakeSessionCall(
+    authnBaseUrl,
+    bearerToken,
+    environmentId,
+    hostId,
+    "authorize",
+    JSON.stringify({ route }),
+  );
+  if (result.kind !== "ok") return result;
+  const parsed = snowflakeSessionAuthorizeBodySchema.safeParse(result.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the authorization did not match the contract",
+    };
+  }
+  return { kind: "ok", authorization: parsed.data.authorization };
+}
+
+/**
+ * `POST .../secrets/hosts/:hostId/snowflake-sessions/redeem`: hand the code
+ * the person's browser returned, with its verifier, to the broker.
+ */
+export async function redeemSnowflakeSessionViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  environmentId: string | null,
+  hostId: string,
+  input: SnowflakeSessionRedeemInput,
+): Promise<SnowflakeSessionRedeemFetchResult> {
+  const result = await snowflakeSessionCall(
+    authnBaseUrl,
+    bearerToken,
+    environmentId,
+    hostId,
+    "redeem",
+    JSON.stringify({
+      authorizationId: input.authorizationId,
+      code: input.code,
+      codeVerifier: input.codeVerifier,
+      redirectUri: input.redirectUri,
+    }),
+  );
+  if (result.kind !== "ok") return result;
+  const parsed = snowflakeSessionRedeemBodySchema.safeParse(result.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the session did not match the contract",
+    };
+  }
+  return { kind: "ok", session: parsed.data.session };
+}
+
+/** `POST .../secrets/hosts/:hostId/snowflake-sessions/end`. */
+export async function endSnowflakeSessionViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  environmentId: string | null,
+  hostId: string,
+  route: string,
+): Promise<SnowflakeSessionEndFetchResult> {
+  const result = await snowflakeSessionCall(
+    authnBaseUrl,
+    bearerToken,
+    environmentId,
+    hostId,
+    "end",
+    JSON.stringify({ route }),
+  );
+  if (result.kind !== "ok") return result;
+  const parsed = snowflakeSessionEndBodySchema.safeParse(result.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the answer did not match the contract",
+    };
+  }
+  return { kind: "ok", ended: parsed.data.ended };
 }
 
 /**

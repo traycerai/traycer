@@ -86,12 +86,18 @@ import {
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import { voiceLiveWindows } from "../windows/voice-live-windows";
 import {
+  decideSandboxAccessRequestViaHttp,
   decideSecretRequestViaHttp,
+  endSnowflakeSessionViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
+  revokeSandboxAccessViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
+import { runSnowflakeBrowserSession } from "@traycer-clients/shared/host-client/snowflake-browser-session";
+import { listenSnowflakeLoopback } from "../sandbox-secrets/snowflake-loopback";
+import { shell } from "electron";
 import { config } from "../../config";
 import {
   createCachedIapTokenProvider,
@@ -110,6 +116,7 @@ import {
   parseSandboxLifecycleVerb,
   parseSandboxVerbGesture,
   parseSandboxPatchRequest,
+  parseSandboxAccessDecision,
   parseSecretRequestDecision,
   parseUpdateHostVersionPolicyInput,
 } from "./ipc-parsers";
@@ -1142,6 +1149,119 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         environmentId,
         requestId,
         parseSecretRequestDecision(decision),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.decideSandboxAccessRequest,
+    async (
+      _event,
+      bearerToken: unknown,
+      environmentId: unknown,
+      requestId: unknown,
+      decision: unknown,
+    ) => {
+      assertString(bearerToken, "decideSandboxAccessRequest.bearerToken");
+      assertNullableString(
+        environmentId,
+        "decideSandboxAccessRequest.environmentId",
+      );
+      assertString(requestId, "decideSandboxAccessRequest.requestId");
+      return decideSandboxAccessRequestViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        environmentId,
+        requestId,
+        parseSandboxAccessDecision(decision),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.revokeSandboxAccess,
+    async (
+      _event,
+      bearerToken: unknown,
+      environmentId: unknown,
+      accessId: unknown,
+    ) => {
+      assertString(bearerToken, "revokeSandboxAccess.bearerToken");
+      assertNullableString(environmentId, "revokeSandboxAccess.environmentId");
+      assertString(accessId, "revokeSandboxAccess.accessId");
+      return revokeSandboxAccessViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        environmentId,
+        accessId,
+      );
+    },
+  );
+
+  // The sign-in runs in the person's default browser and comes back to a
+  // one-shot loopback port in this process; the PKCE verifier, the state and
+  // the code never reach the renderer.
+  bridge.handleInvoke(
+    RunnerHostInvoke.openSnowflakeBrowserSession,
+    async (
+      _event,
+      bearerToken: unknown,
+      environmentId: unknown,
+      hostId: unknown,
+      route: unknown,
+    ) => {
+      assertString(bearerToken, "openSnowflakeBrowserSession.bearerToken");
+      assertNullableString(
+        environmentId,
+        "openSnowflakeBrowserSession.environmentId",
+      );
+      assertString(hostId, "openSnowflakeBrowserSession.hostId");
+      assertString(route, "openSnowflakeBrowserSession.route");
+      return runSnowflakeBrowserSession(
+        {
+          listenLoopback: listenSnowflakeLoopback,
+          // `runSnowflakeBrowserSession` opens only the account's own
+          // `https:` page. Not `safelyOpenExternal`: its failure log would
+          // write the sign-in URL, state included, and neither may a
+          // failure's message carry it back to the renderer.
+          openBrowser: async (url) => {
+            try {
+              await shell.openExternal(url);
+            } catch {
+              throw new Error("Couldn't open your browser.");
+            }
+          },
+        },
+        {
+          authnBaseUrl: bridge.options.authnBaseUrl,
+          bearerToken,
+          environmentId,
+          hostId,
+          route,
+        },
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.endSnowflakeSession,
+    async (
+      _event,
+      bearerToken: unknown,
+      environmentId: unknown,
+      hostId: unknown,
+      route: unknown,
+    ) => {
+      assertString(bearerToken, "endSnowflakeSession.bearerToken");
+      assertNullableString(environmentId, "endSnowflakeSession.environmentId");
+      assertString(hostId, "endSnowflakeSession.hostId");
+      assertString(route, "endSnowflakeSession.route");
+      return endSnowflakeSessionViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        environmentId,
+        hostId,
+        route,
       );
     },
   );

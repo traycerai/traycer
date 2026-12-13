@@ -16,6 +16,7 @@ const ROUTE = {
   destination: "db.example.com",
   port: 3306,
   unready: null,
+  snowflakeSession: null,
 };
 
 const BROKERED_GRANT = {
@@ -49,6 +50,8 @@ const SUMMARY = {
       { account: "someone", repositorySelection: "all" },
     ],
   },
+  capabilities: [],
+  independentAccess: [],
 };
 
 describe("sandboxGrantsSummarySchema", () => {
@@ -122,6 +125,8 @@ describe("sandboxGrantsSummarySchema", () => {
         linked: true,
         installations: [{ account: "traycerai", repositorySelection: "all" }],
       },
+      capabilities: [],
+      independentAccess: [],
     });
   });
 

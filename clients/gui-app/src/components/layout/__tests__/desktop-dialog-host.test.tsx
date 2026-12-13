@@ -395,6 +395,14 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "failed" as const }),
     decideSecretRequest: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    decideSandboxAccessRequest: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    revokeSandboxAccess: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    openSnowflakeBrowserSession: () =>
+      Promise.resolve({ kind: "unsupported" as const }),
+    endSnowflakeSession: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),

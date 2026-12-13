@@ -58,8 +58,12 @@ import type {
   SandboxVerbFetchResult,
   SandboxVerbGesture,
   SandboxVersionPolicyFetchResult,
+  SandboxAccessDecision,
+  SandboxAccessRevokeFetchResult,
   SecretRequestDecideFetchResult,
   SecretRequestDecision,
+  SnowflakeBrowserSessionResult,
+  SnowflakeSessionEndFetchResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
   VoiceAvailabilityFetchResult,
@@ -305,6 +309,29 @@ export interface AuthBridgeSurface {
     requestId: string,
     decision: SecretRequestDecision,
   ): Promise<SecretRequestDecideFetchResult>;
+  decideSandboxAccessRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult>;
+  revokeSandboxAccess(
+    bearerToken: string,
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult>;
+  openSnowflakeBrowserSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeBrowserSessionResult>;
+  endSnowflakeSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult>;
   beginAuthAttempt(): void;
   onAuthCallback(handler: Listener<void>): Disposable;
 
@@ -643,6 +670,46 @@ export function buildAuthBridge(): AuthBridgeSurface {
         requestId,
         decision,
       ) as Promise<SecretRequestDecideFetchResult>,
+
+    decideSandboxAccessRequest: (
+      bearerToken,
+      environmentId,
+      requestId,
+      decision,
+    ) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.decideSandboxAccessRequest,
+        bearerToken,
+        environmentId,
+        requestId,
+        decision,
+      ) as Promise<SecretRequestDecideFetchResult>,
+
+    revokeSandboxAccess: (bearerToken, environmentId, accessId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.revokeSandboxAccess,
+        bearerToken,
+        environmentId,
+        accessId,
+      ) as Promise<SandboxAccessRevokeFetchResult>,
+
+    openSnowflakeBrowserSession: (bearerToken, environmentId, hostId, route) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.openSnowflakeBrowserSession,
+        bearerToken,
+        environmentId,
+        hostId,
+        route,
+      ) as Promise<SnowflakeBrowserSessionResult>,
+
+    endSnowflakeSession: (bearerToken, environmentId, hostId, route) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.endSnowflakeSession,
+        bearerToken,
+        environmentId,
+        hostId,
+        route,
+      ) as Promise<SnowflakeSessionEndFetchResult>,
 
     // Desktop does not dedupe browser-return signals on URL identity, so the
     // attempt-boundary hook is a renderer-local no-op. It still exists to

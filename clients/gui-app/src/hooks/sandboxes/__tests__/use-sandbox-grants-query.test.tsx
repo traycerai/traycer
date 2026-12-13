@@ -60,11 +60,14 @@ const SUMMARY: SandboxGrantsSummary = {
           destination: "db.example.com",
           port: 3306,
           unready: null,
+          snowflakeSession: null,
         },
       ],
     },
   ],
   github: { linked: true, installations: [] },
+  capabilities: [],
+  independentAccess: [],
 };
 
 function wrapper() {

@@ -81,8 +81,13 @@ import {
   type VoiceTrayAction,
 } from "../voice-sessions";
 import {
+  decideSandboxAccessRequestViaHttp,
   decideSecretRequestViaHttp,
+  endSnowflakeSessionViaHttp,
   replaceEnvironmentApiKeyViaHttp,
+  revokeSandboxAccessViaHttp,
+  type SandboxAccessRevokeFetchResult,
+  type SnowflakeSessionEndFetchResult,
   type EnvironmentApiKeyReplaceRequest,
   type EnvironmentApiKeyReplaceResult,
   fetchEnvironmentProvidersViaHttp,
@@ -93,7 +98,11 @@ import {
   type TeamEnvironmentFetchResult,
   type SecretRequestDecideFetchResult,
 } from "../sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type {
+  SandboxAccessDecision,
+  SecretRequestDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
+import type { SnowflakeBrowserSessionResult } from "../snowflake-browser-session";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -1117,6 +1126,54 @@ export class MockRunnerHost implements IRunnerHost {
       environmentId,
       requestId,
       decision,
+    );
+  }
+
+  decideSandboxAccessRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult> {
+    return decideSandboxAccessRequestViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      requestId,
+      decision,
+    );
+  }
+
+  revokeSandboxAccess(
+    bearerToken: string,
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult> {
+    return revokeSandboxAccessViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      accessId,
+    );
+  }
+
+  /** The web shell has no loopback port to receive the sign-in on. */
+  openSnowflakeBrowserSession(): Promise<SnowflakeBrowserSessionResult> {
+    return Promise.resolve({ kind: "unsupported" });
+  }
+
+  endSnowflakeSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult> {
+    return endSnowflakeSessionViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      hostId,
+      route,
     );
   }
 

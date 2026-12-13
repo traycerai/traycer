@@ -51,11 +51,14 @@ const SUMMARY_RESULT: SandboxGrantsFetchResult = {
             destination: "db.example.com",
             port: 3306,
             unready: null,
+            snowflakeSession: null,
           },
         ],
       },
     ],
     github: null,
+    capabilities: [],
+    independentAccess: [],
   },
 };
 

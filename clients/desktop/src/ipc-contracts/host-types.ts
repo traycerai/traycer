@@ -133,11 +133,17 @@ export type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
   EnvironmentProvidersFetchResult,
+  SandboxAccessRevokeFetchResult,
   SandboxGrantsFetchResult,
+  SnowflakeSessionEndFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-export type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+export type { SnowflakeBrowserSessionResult } from "@traycer-clients/shared/host-client/snowflake-browser-session";
+export type {
+  SandboxAccessDecision,
+  SecretRequestDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
 export type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
