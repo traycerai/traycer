@@ -364,6 +364,9 @@ class FakeMain {
     switch (request.kind) {
       case "source-removal-capability":
         return "source-removal-v1";
+      // The landing draft this send came from is gone from main's drafts.
+      case "unclaimed-source-absence":
+        return "source-absent";
       case "prepare-driver":
         return this.prepare(request);
       case "check-driver":
@@ -778,7 +781,6 @@ const stageStore = await import("@/stores/composer/staged-sandbox-store");
 const ownershipModule = await import(
   "@/lib/sandboxes/pending-sandbox-send-ownership"
 );
-const sendModule = await import("@/lib/sandboxes/pending-sandbox-send");
 const sendFixtures = await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
 const chatSurfaces = await import(
   "@/components/epic-canvas/renderers/chat-tile-lower-surfaces"
@@ -805,7 +807,6 @@ export const {
 const { NEW_TARGET, installImmediateExclusiveLocks, queueBehindForeignHolder } =
   fixture;
 export const { pendingDispatchInFlight } = dispatchModule;
-export const { returnUnissuedLandingSandboxSend } = sendModule;
 export const { AGENT_CHAT_NOTICE } = chatSurfaces;
 export const { toast } = sonner;
 
