@@ -48,6 +48,7 @@ import {
   editClearsLaterMessages,
   editClearsQuotedMessage,
   ownEditableMessageIds,
+  messagesInEditOrder,
 } from "@/lib/chat/person-edit-gate";
 import {
   clearCourierReply,
@@ -495,7 +496,7 @@ export function useChatMessageActions(
     node,
     chatTitle,
     chatParentId,
-    messages,
+    messages: storedMessages,
     events,
     transcriptWindow,
     profile,
@@ -524,6 +525,20 @@ export function useChatMessageActions(
   // while the scope depends only on which message is being edited. Widening it
   // back would re-run three transcript passes for each character typed.
   const inlineEditTargetMessageId = activeInlineEdit?.targetMessageId ?? null;
+  const editIndex =
+    (canModifyMessages || inlineEditTargetMessageId !== null) &&
+    transcriptWindow !== null &&
+    (transcriptWindow.staleSpans.length > 0 ||
+      transcriptWindow.liveMessages.length > 0)
+      ? transcriptWindow.skeleton
+      : null;
+  const messages = useMemo(
+    () =>
+      editIndex === null
+        ? storedMessages
+        : messagesInEditOrder(storedMessages, editIndex),
+    [storedMessages, editIndex],
+  );
   const revertScope = useMemo<RevertScope | null>(
     () =>
       inlineEditTargetMessageId === null

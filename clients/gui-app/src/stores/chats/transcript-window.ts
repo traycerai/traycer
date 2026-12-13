@@ -22,7 +22,10 @@ import {
   queueSteerRowId,
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { rowRecordIds } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import {
+  rowRecordIds,
+  TRANSCRIPT_RANGE_MAX_BYTES,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
@@ -89,7 +92,7 @@ import type {
  */
 export interface HydratedSpan {
   readonly fromOrdinal: number;
-  /** One row id per row served, in order. Its length is the span's extent. */
+  /** One id per covered row, in order. Its length is the span's extent. */
   readonly rowIds: readonly string[];
   /**
    * What these rows render WITH, by row id - the host's answer to derivations
@@ -336,6 +339,8 @@ export interface TranscriptWindow {
    * Retired by authority: the moment `skeletonComplete` becomes true.
    */
   readonly carriedSkeleton: readonly (RowSkeletonEntry | undefined)[];
+  /** Display seats of held sends absent from an interrupted replacement prefix. */
+  readonly interruptedSendOrdinals: ReadonlyMap<string, number> | null;
   /**
    * Records the client holds that the INDEX has not placed yet.
    *
@@ -576,6 +581,7 @@ export function emptyTranscriptWindow(): TranscriptWindow {
     spans: [],
     staleSpans: [],
     carriedSkeleton: [],
+    interruptedSendOrdinals: null,
     liveMessages: [],
     liveEvents: [],
     snapshotProvisionalMessageIds: [],
@@ -743,6 +749,48 @@ function retainLedgerForSpans(
       [...ledger.events].filter(([id]) => referenced.eventIds.has(id)),
     ),
     revision: ledger.revision + 1,
+  };
+}
+
+/**
+ * Once the outgoing index has placed a person's send it is history, even
+ * when its own range never arrived. At a rebase keep it in the display-only
+ * tier. A live tail would imply the whole suffix was known for edits and
+ * survive deletion from the replacement index. Truly unplaced acceptances
+ * can still overtake a snapshot and need their usual grace period.
+ */
+function carryIndexedSends(window: TranscriptWindow): TranscriptWindow {
+  if (!window.liveMessages.some((message) => message.role === "user"))
+    return window;
+  const indexed = skeletonOrdinalByRowId(window.skeleton);
+  const sends: OpenMessage[] = [];
+  const spans: HydratedSpan[] = [];
+  const liveMessages = window.liveMessages.filter((message) => {
+    if (message.role !== "user") return true;
+    const id = message.messageId;
+    const ordinal = indexed.get(id);
+    if (ordinal === undefined || ordinal >= window.rowCount) return true;
+    const entry = window.skeleton[ordinal];
+    if (entry?.role !== "user") return true;
+    if (!window.records.messages.has(id)) sends.push(message);
+    spans.push({
+      fromOrdinal: ordinal,
+      rowIds: [id],
+      messageIds: [id],
+      eventIds: [],
+      rowContext: {},
+      contextBytes: 0,
+    });
+    return false;
+  });
+  if (spans.length === 0) return window;
+  return {
+    ...window,
+    liveMessages,
+    staleSpans: [...window.staleSpans, ...spans].sort(
+      (left, right) => left.fromOrdinal - right.fromOrdinal,
+    ),
+    records: seatLedgerRecords(window.records, sends, [], window.clock),
   };
 }
 
@@ -2505,7 +2553,9 @@ export function applyWindowedSnapshot(
     rebased,
   );
   if (verdict === "straggler") return window;
-  const reconciledWindow = reconcileSnapshotProvisionalRecords(window);
+  const reconciled = reconcileSnapshotProvisionalRecords(window);
+  const reconciledWindow =
+    rebased && input.rowCount > 0 ? carryIndexedSends(reconciled) : reconciled;
   const missedDeltas = verdict === "gap";
   const provisionalLiveMessages = provisionalLiveMessagesForSnapshot({
     window: reconciledWindow,
@@ -2561,9 +2611,10 @@ export function applyWindowedSnapshot(
           staleSpans: carriedStaleSpans,
           // The row identities stay displayable the same way. See
           // {@link TranscriptWindow.carriedSkeleton}.
-          carriedSkeleton: carriedSkeletonAcrossVoid(
+          ...displayCarryAcrossVoid(
             reconciledWindow,
             input.rowCount,
+            carriedLedger,
           ),
           records: carriedLedger,
           unsettledByteMessageIds:
@@ -3139,8 +3190,10 @@ export function applySkeletonChunk(
  * nothing left to stand in for. See {@link TranscriptWindow.carriedSkeleton}.
  */
 function retireCarriedSkeleton(window: TranscriptWindow): TranscriptWindow {
-  return window.skeletonComplete && window.carriedSkeleton.length > 0
-    ? { ...window, carriedSkeleton: [] }
+  return window.skeletonComplete &&
+    (window.carriedSkeleton.length > 0 ||
+      window.interruptedSendOrdinals !== null)
+    ? { ...window, carriedSkeleton: [], interruptedSendOrdinals: null }
     : window;
 }
 
@@ -3544,12 +3597,6 @@ export function isActiveTurnStreamingEcho(
   return sawUpdated;
 }
 
-/** The turn an ordinal's row belongs to, or `null` if the skeleton cannot say. */
-function turnKeyAt(window: TranscriptWindow, ordinal: number): string | null {
-  const entry = window.skeleton[ordinal];
-  return entry === undefined ? null : assistantRowTurnKey(entry.rowId);
-}
-
 /**
  * Widen an `updated`'s ordinals to every row its rewritten RECORDS can reach.
  *
@@ -3584,26 +3631,25 @@ function turnKeyAt(window: TranscriptWindow, ordinal: number): string | null {
  * here would be O(history) work per token on a 20k-row chat, which is the cost
  * this whole line exists to delete.
  *
- * A steer row is crossed because it carries the turn's records too, and its row
- * id (`steer:<queueItemId>`) does not name the turn - so it cannot be matched,
- * only walked through. Crossing one costs at most a redundant refetch of rows
- * belonging to a neighbouring turn; refusing to cross one costs a stale body
- * with no gap behind it, which nothing repairs. The walk still terminates at
- * the user row that separates two turns.
- *
- * A row whose entry has not been delivered yet answers `null` and widens
- * nothing - the client has no way to know its turn, and inventing one would be
- * a guess about rows it has never seen.
+ * A persisted steer takes the user's message id, not the queue id. It
+ * shares the turn's anchor time, even across a run of agent messages. An
+ * update to the steer itself must also invalidate either slice. Equal times
+ * can include a neighbour by coincidence, so they only widen invalidation,
+ * never establish that a record was served.
  */
 export function recordSharingOrdinals(
   window: TranscriptWindow,
   ordinals: readonly number[],
 ): readonly number[] {
-  if (ordinals.length === 0) return ordinals;
-  const widened = new Set<number>(ordinals);
+  const widened = new Set<number>();
+  const walked = new Set<number>();
   for (const ordinal of ordinals) {
-    const turnKey = turnKeyAt(window, ordinal);
-    if (turnKey === null) continue;
+    if (walked.has(ordinal)) continue;
+    walked.add(ordinal);
+    widened.add(ordinal);
+    const origin = window.skeleton[ordinal];
+    if (origin === undefined || origin.role === "system") continue;
+    const turnKey = assistantRowTurnKey(origin.rowId);
     for (const step of [-1, 1]) {
       for (
         let probe = ordinal + step;
@@ -3612,13 +3658,60 @@ export function recordSharingOrdinals(
       ) {
         const entry = window.skeleton[probe];
         if (entry === undefined) break;
-        const sameTurn = assistantRowTurnKey(entry.rowId) === turnKey;
-        if (!sameTurn && !entry.rowId.startsWith(STEER_ROW_ID_PREFIX)) break;
+        const sameAnchor =
+          entry.role !== "system" && entry.createdAt === origin.createdAt;
+        const probeKey = assistantRowTurnKey(entry.rowId);
+        const sameTurn =
+          turnKey !== null &&
+          (probeKey === turnKey || entry.rowId.startsWith(STEER_ROW_ID_PREFIX));
+        if (!sameAnchor && !sameTurn) break;
         widened.add(probe);
+        // Crossing a queued steer conservatively can reach a neighbour.
+        // Only an identical walk can stand in for that row's own update.
+        if (sameAnchor && probeKey === turnKey) walked.add(probe);
       }
     }
   }
   return [...widened];
+}
+
+/**
+ * Across a hole the contiguous turn walk can miss a shared record. Compare
+ * the served rows with the rewritten anchors, including entries delivered
+ * since the change. An unnamed row can still carry a shared assistant body,
+ * but an ordinary user-only read outside the rewrite stays usable.
+ */
+export function partialRewriteMatcher(
+  window: TranscriptWindow,
+  rewrites: ReadonlySet<number> | readonly number[],
+): (source: OpenChatRangeResponse | HydratedSpan) => boolean {
+  const anchors = new Set<number>();
+  const turns = new Set<string>();
+  for (const ordinal of rewrites) {
+    const entry = window.skeleton[ordinal];
+    if (entry === undefined) return () => true;
+    if (entry.role === "system") continue;
+    anchors.add(entry.createdAt);
+    const key = assistantRowTurnKey(entry.rowId);
+    if (key !== null) turns.add(key);
+  }
+  return (source) => {
+    let unnamed = false;
+    for (const [offset, rowId] of source.rowIds.entries()) {
+      const entry = window.skeleton[source.fromOrdinal + offset];
+      const key = assistantRowTurnKey(rowId);
+      if (key !== null && (turns.has(key) || entry === undefined)) return true;
+      if (entry === undefined) unnamed = true;
+      else if (entry.role !== "system" && anchors.has(entry.createdAt))
+        return true;
+    }
+    if (!unnamed) return false;
+    return "messages" in source
+      ? source.messages.some((message) => message.role === "assistant")
+      : source.messageIds.some(
+          (id) => window.records.messages.get(id)?.record.role === "assistant",
+        );
+  };
 }
 
 /**
@@ -4053,19 +4146,22 @@ function reconcileServedTurnMembership(
  * request has to be framed against.
  */
 function voidedTranscriptWindow(
-  window: TranscriptWindow,
+  previous: TranscriptWindow,
   input: {
     readonly epoch: number;
     readonly rowCount: number;
     readonly indexRevision: number;
   },
 ): TranscriptWindow {
+  const window =
+    input.rowCount > 0 && input.epoch !== previous.epoch
+      ? carryIndexedSends(previous)
+      : previous;
   const liveMessages = window.liveMessages.filter(
     (message) =>
       input.rowCount > 0 &&
-      ((message.role === "user" && input.epoch === window.epoch) ||
-        (message.role === "assistant" &&
-          isTransientLiveAssistantMessageId(message.messageId))),
+      (message.role === "user" ||
+        isTransientLiveAssistantMessageId(message.messageId)),
   );
   const carriedStaleSpans = input.rowCount > 0 ? staleCarrySpans(window) : [];
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
@@ -4081,6 +4177,11 @@ function voidedTranscriptWindow(
     // does. A zero-row authority drops it immediately; otherwise the complete
     // replacement skeleton or durable range retires it.
     liveMessages,
+    // A second reset does not make a provisional message newer than the
+    // suffix already shown after it.
+    snapshotProvisionalMessageIds: window.snapshotProvisionalMessageIds.filter(
+      (id) => liveMessages.some((message) => message.messageId === id),
+    ),
     // Live EVENTS travel with them, under the rule
     // {@link provisionalLiveEventsForSnapshot} already states for this same
     // question: an INVALIDATING transition retains what the client holds live.
@@ -4098,7 +4199,7 @@ function voidedTranscriptWindow(
     // included - see {@link retainLedgerForSpans}.
     staleSpans: carriedStaleSpans,
     // The row identities stay displayable the same way - see the field.
-    carriedSkeleton: carriedSkeletonAcrossVoid(window, input.rowCount),
+    ...displayCarryAcrossVoid(window, input.rowCount, records),
     records,
     unsettledByteMessageIds: window.unsettledByteMessageIds.filter((id) =>
       records.messages.has(id),
@@ -4123,14 +4224,46 @@ function voidedTranscriptWindow(
  * {@link applyWindowedSnapshot} - because the host's frames for one epoch bump
  * can land in either order, and the second must not lose what the first kept.
  */
-function carriedSkeletonAcrossVoid(
+function displayCarryAcrossVoid(
   window: TranscriptWindow,
   rowCount: number,
-): readonly (RowSkeletonEntry | undefined)[] {
-  if (rowCount === 0) return [];
-  return window.skeleton.some((entry) => entry !== undefined)
+  records: RecordLedger,
+): Pick<TranscriptWindow, "carriedSkeleton" | "interruptedSendOrdinals"> {
+  if (rowCount === 0)
+    return { carriedSkeleton: [], interruptedSendOrdinals: null };
+  const carriedSkeleton = window.skeleton.some((entry) => entry !== undefined)
     ? window.skeleton
     : window.carriedSkeleton;
+  if (window.skeletonComplete || records.messages.size === 0)
+    return { carriedSkeleton, interruptedSendOrdinals: null };
+
+  // A replacement may be interrupted before its prefix reaches a send.
+  // Keep only held users' display seats. A named range or inline tail
+  // supplies a more recent seat even when it beats the entire index.
+  let interruptedSendOrdinals: Map<string, number> | null = null;
+  const current = skeletonOrdinalByRowId(window.skeleton);
+  const remember = (id: string, ordinal: number): void => {
+    if (current.has(id) || records.messages.get(id)?.record.role !== "user")
+      return;
+    interruptedSendOrdinals ??= new Map();
+    interruptedSendOrdinals.set(id, ordinal);
+  };
+  if (carriedSkeleton !== window.carriedSkeleton) {
+    const old = skeletonOrdinalByRowId(window.carriedSkeleton);
+    for (const id of records.messages.keys()) {
+      const seat = old.get(id);
+      if (seat !== undefined) remember(id, seat);
+    }
+  }
+  if (window.interruptedSendOrdinals !== null) {
+    for (const [id, seat] of window.interruptedSendOrdinals) remember(id, seat);
+  }
+  for (const span of window.spans) {
+    span.rowIds.forEach((id, offset) =>
+      remember(id, span.fromOrdinal + offset),
+    );
+  }
+  return { carriedSkeleton, interruptedSendOrdinals };
 }
 
 /**
@@ -4463,10 +4596,14 @@ function reconcileUpdatedBodies(
   if (isActiveTurnStreamingEcho(input.changes, input.activeTurnId)) {
     return window;
   }
-  return dropSpansForUpdatedOrdinals(
-    window,
-    recordSharingOrdinals(window, invalidated),
-  );
+  const affected = recordSharingOrdinals(window, invalidated);
+  if (window.skeletonComplete || invalidated.length === 0)
+    return dropSpansForUpdatedOrdinals(window, affected);
+  // Before the index is complete a hole can also hide a sibling whose
+  // range already landed. Retire that span by the same rule as a late read.
+  const shares = partialRewriteMatcher(window, invalidated);
+  const held = window.spans.filter(shares).map((span) => span.fromOrdinal);
+  return dropSpansForUpdatedOrdinals(window, [...affected, ...held]);
 }
 
 /**
@@ -5128,6 +5265,112 @@ function admitRangeResponse(
 }
 
 /**
+ * A complete assistant slice owns ALL the records, steers, decorating events
+ * and context of its turn. A steer alone lacks the events. For an oversized
+ * turn, asking for the next screen of slices would transfer the same multi-MiB
+ * payload again. Share the existing references only when the protocol fold
+ * and the current index agree on every seat, including the served slice.
+ */
+function coverSharedTurn(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  records: RecordLedger,
+  activeTurnId: string | null,
+): HydratedSpan {
+  const sliceId = span.rowIds.find((id) => assistantRowTurnKey(id) !== null);
+  if (sliceId === undefined) return span;
+  const key = assistantRowTurnKey(sliceId);
+  if (key === null || key === activeTurnId || sliceId === assistantRowId(key))
+    return span;
+  if (derivedSpanBytes(records, span, new Set()) <= TRANSCRIPT_RANGE_MAX_BYTES)
+    return span;
+  const seated = { ...window, records };
+  const siblings = projectTranscriptRows({
+    messages: spanMessages(seated, span),
+    events: spanEvents(seated, span),
+    activeTurnId: null,
+    chatId: "",
+  }).filter(
+    ({ source }) =>
+      (source.kind === "assistant-slice" || source.kind === "steer") &&
+      source.turnKey === key,
+  );
+  if (siblings.length <= span.rowIds.length) return span;
+  const offset = siblings.findIndex((row) => row.rowId === span.rowIds[0]);
+  if (
+    offset < 0 ||
+    !span.rowIds.every((id, i) => siblings[offset + i]?.rowId === id)
+  )
+    return span;
+  const fromOrdinal = span.fromOrdinal - offset;
+  const toOrdinal = fromOrdinal + siblings.length;
+  // An isolated legacy turn can project a different time. The index must
+  // still tie every sibling to the same anchor for recordSharingOrdinals.
+  const anchor = window.skeleton[span.fromOrdinal]?.createdAt;
+  if (
+    fromOrdinal < 0 ||
+    toOrdinal > window.rowCount ||
+    !siblings.every((row, i) => {
+      const entry = window.skeleton[fromOrdinal + i];
+      return entry?.rowId === row.rowId && entry.createdAt === anchor;
+    })
+  )
+    return span;
+  // Never merge through an existing span or an unavailable row. They can
+  // carry a newer decision than this fetch, including an incomplete body.
+  const gaps = transcriptHydrationGaps(window, { fromOrdinal, toOrdinal });
+  if (
+    gaps.length !== 1 ||
+    gaps[0].fromOrdinal !== fromOrdinal ||
+    gaps[0].toOrdinal !== toOrdinal
+  )
+    return span;
+  const rowIds = siblings.map((row) => row.rowId);
+  return {
+    ...span,
+    fromOrdinal,
+    rowIds,
+    ...sharedTurnContext(span, sliceId, rowIds),
+  };
+}
+
+function sharedTurnContext(
+  span: HydratedSpan,
+  sliceId: string,
+  rowIds: readonly string[],
+): Pick<HydratedSpan, "rowContext" | "contextBytes"> {
+  if (!Object.hasOwn(span.rowContext, sliceId))
+    return { rowContext: {}, contextBytes: 0 };
+  const context = span.rowContext[sliceId];
+  // Charge the same JSON shape as contextByteLength without serializing a
+  // potentially large shared context once per sibling. Each entry has a
+  // colon and a comma, with the last comma replaced by the closing brace.
+  return {
+    rowContext: Object.fromEntries(rowIds.map((id) => [id, context])),
+    contextBytes:
+      1 +
+      rowIds.length * (utf8ByteLength(JSON.stringify(context)) + 2) +
+      rowIds.reduce((sum, id) => sum + utf8ByteLength(JSON.stringify(id)), 0),
+  };
+}
+
+/** A normal read names the active turn. A repair or a read started
+ * under a partial index can only vouch for rows the host actually served. */
+type RangeAuthority =
+  | string
+  | null
+  | { readonly servedOnly: true; readonly preferHeldTurnId: string | null };
+
+function rangeSeatPolicy(authority: RangeAuthority): {
+  readonly preferHeldTurnId: string | null;
+  readonly servedOnly: boolean;
+} {
+  return authority !== null && typeof authority === "object"
+    ? authority
+    : { preferHeldTurnId: authority, servedOnly: false };
+}
+
+/**
  * Seat one `range` response {@link admitRangeResponse} let through - the
  * three ways an answer can fail to seat, and why they differ, are documented
  * there.
@@ -5135,8 +5378,7 @@ function admitRangeResponse(
 export function applyRangeResponse(
   window: TranscriptWindow,
   response: OpenChatRangeResponse,
-  /** The streaming turn, if any - see {@link preferFresherHeldMessages}. */
-  activeTurnId: string | null,
+  authority: RangeAuthority,
   /**
    * The session's witness store, or `null` where none exists (the legacy
    * line). A range seat STAMPS the copies it lands - it never resets lineage;
@@ -5207,7 +5449,7 @@ export function applyRangeResponse(
             reachedStart: response.reachedStart && runStart === 0,
             reachedEnd: response.reachedEnd && index === response.rowIds.length,
           },
-          activeTurnId,
+          authority,
           witnesses,
         );
         setupRowsBeforeRun += rowIds.filter((rowId) =>
@@ -5226,6 +5468,8 @@ export function applyRangeResponse(
       conflictingRowIds,
     );
   }
+  const { servedOnly, preferHeldTurnId: activeTurnId } =
+    rangeSeatPolicy(authority);
   const completeWindow = withoutUnavailableRows(
     window,
     completeServedRowIds(response.rowIds, response.incompleteRowIds),
@@ -5265,7 +5509,9 @@ export function applyRangeResponse(
     records,
     new Set(completeWindow.unsettledByteMessageIds),
     completeWindow.spans,
-    span,
+    servedOnly
+      ? span
+      : coverSharedTurn(completeWindow, span, records, activeTurnId),
   );
   const servedRowIds = completeServedRowIds(
     response.rowIds,
@@ -5431,11 +5677,10 @@ export function isTailHydrated(window: TranscriptWindow): boolean {
  * whether everything after the turn's SECOND slice is held - and answer `true`
  * for a window missing the rows in between.
  *
- * A live record (accepted, not yet placed by the index) is newer than every
- * placed row by construction, so nothing in the transcript follows it except
- * other live records, which are held. It still needs the tail: the rows
- * between the last placed row and it must be there for the span to be
- * continuous with it.
+ * A newly accepted record follows the placed rows. Once a snapshot
+ * crosses it, the replacement can include later history. Until a range
+ * seats that message, its live copy is displayed after the span records
+ * and cannot prove their order for an edit.
  */
 export function holdsEveryRecordFrom(
   window: TranscriptWindow,
@@ -5443,7 +5688,9 @@ export function holdsEveryRecordFrom(
 ): boolean {
   if (!isTailHydrated(window)) return false;
   if (window.liveMessages.some((message) => message.messageId === messageId)) {
-    return true;
+    if (window.snapshotProvisionalMessageIds.includes(messageId)) return false;
+    const ordinal = skeletonOrdinalByRowId(window.skeleton).get(messageId);
+    return ordinal === undefined || ordinal === window.rowCount - 1;
   }
   const holder = window.spans.find((span) =>
     span.messageIds.includes(messageId),

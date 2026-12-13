@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  editClearsQuotedMessage,
+  messagesInEditOrder,
+  editClearsLaterMessages,
+} from "@/lib/chat/person-edit-gate";
+import { model, windowOf } from "./transcript-list-rows-fixtures";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -14,6 +20,7 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  holdsEveryRecordFrom,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -188,7 +195,7 @@ function skelUser(
   rowId: string,
   createdAt: number,
   preview: string,
-  byteLength = 128,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId,
@@ -203,7 +210,7 @@ function skelUser(
 function skelAgent(
   rowId: string,
   createdAt: number,
-  byteLength = 400,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId,
@@ -218,7 +225,7 @@ function skelAgent(
 function skelAssistant(
   turnId: string,
   createdAt: number,
-  byteLength = 200,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId: `assistant:${turnId}`,
@@ -255,7 +262,7 @@ function chatWithLiveTail(): TranscriptWindow {
     epoch: 1,
     fromOrdinal: 0,
     entries: [
-      skelUser("u-prev", 1000, "Owner previous sent bubble"),
+      skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
       skelAgent("a-old", 1100, 400),
     ],
     isFinal: true,
@@ -276,7 +283,7 @@ function chatWithLiveTail(): TranscriptWindow {
       {
         type: "appended",
         entries: [
-          skelUser("u-new", 2000, "Owner newest message first line..."),
+          skelUser("u-new", 2000, "Owner newest message first line...", 128),
           skelAssistant("turn-2", 2100, 44),
           skelAgent("a-new", 2200, 400),
         ],
@@ -301,7 +308,7 @@ function reindexedAt(
 }
 
 describe("the bots view during a void", () => {
-  it("draws no placeholder for a row it hides, and keeps the person's newest message as its preview", () => {
+  it("draws no placeholder for a row it hides, and keeps the person's newest message in its seat", () => {
     // A real void at the next epoch, as a finished turn's renumbering sends.
     const voided = reindexedAt(chatWithLiveTail(), 2, 5);
     expect(voided.invalidated).toBe(true);
@@ -310,7 +317,7 @@ describe("the bots view during a void", () => {
     expect(plan(botsRows(voided, false))).toEqual([
       "hydrated:u-prev",
       "placeholder:a-old",
-      "placeholder:u-new",
+      "hydrated:u-new",
       "placeholder:assistant:turn-2",
       "placeholder:a-new",
     ]);
@@ -320,13 +327,308 @@ describe("the bots view during a void", () => {
     // is not loaded keeps its placeholder.
     expect(plan(shown)).toEqual([
       "hydrated:u-prev",
-      "placeholder:u-new",
+      "hydrated:u-new",
       "placeholder:assistant:turn-2",
     ]);
-    const newest = shown[1];
-    expect(newest.kind === "placeholder" ? newest.entry?.preview : null).toBe(
-      "Owner newest message first line...",
+    expect(shown[1].ordinal).toBe(2);
+  });
+
+  it("keeps a send accepted before its append through a nonempty reindex only", () => {
+    const accepted = appendLiveRecords(chatWithLiveTail(), {
+      messages: [personMsg("accepted", "Awaiting the index", 3000)],
+      events: [],
+    });
+    const voided = reindexedAt(accepted, 2, 6);
+    expect(plan(botsRows(voided, true)).at(-1)).toBe("hydrated:accepted");
+    expect(botsRows(reindexedAt(voided, 3, 0), true)).toEqual([]);
+    const later = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 6,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 5,
+          rowIds: ["later"],
+          messages: [personMsg("later", "Sent afterwards", 4000)],
+          events: [],
+        },
+      },
+      null,
+      null,
     );
+    expect(plan(botsRows(later, true)).slice(-2)).toEqual([
+      "hydrated:accepted",
+      "hydrated:later",
+    ]);
+    expect(holdsEveryRecordFrom(later, "accepted")).toBe(false);
+    expect(
+      editClearsQuotedMessage({
+        transcriptWindow: later,
+        messages: messagesInEditOrder(
+          hydratedRecords(later).messages,
+          later.skeleton,
+        ),
+        editedMessageId: "accepted",
+        quoted: { kind: "message", messageId: "later" },
+      }),
+    ).toBe(true);
+    expect(plan(botsRows(reindexedAt(later, 3, 6), true)).slice(-2)).toEqual([
+      "hydrated:accepted",
+      "hydrated:later",
+    ]);
+  });
+
+  it("retains a named inline send on shrink before any index chunk", () => {
+    const message = personMsg("accepted", "Awaiting the index", 3000);
+    const accepted = appendLiveRecords(emptyTranscriptWindow(), {
+      messages: [message],
+      events: [],
+    });
+    const served = applyWindowedSnapshot(
+      accepted,
+      {
+        epoch: 2,
+        rowCount: 6,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 5,
+          rowIds: ["accepted"],
+          messages: [message],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    const display = (win: TranscriptWindow) =>
+      botsRows(win, true)
+        .filter((row) => row.key === "accepted")
+        .map((row) => [row.kind, row.ordinal]);
+    expect(display(served)).toEqual([["hydrated", 5]]);
+    const shorter = reindexedAt(served, 3, 5);
+    expect(display(shorter)).toEqual([["hydrated", null]]);
+    expect(holdsEveryRecordFrom(shorter, "accepted")).toBe(false);
+  });
+
+  it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
+    const voided = reindexedAt(chatWithLiveTail(), 2, 2);
+    const oldSend = (win: TranscriptWindow) =>
+      botsRows(win, true)
+        .filter((row) => row.key === "u-new")
+        .map((row) => [row.kind, row.ordinal]);
+    expect(oldSend(voided)).toEqual([["hydrated", null]]);
+    const replacing = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 2,
+        indexRevision: null,
+        tail: { fromOrdinal: 2, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(oldSend(replacing)).toEqual([["hydrated", null]]);
+    const first = skelUser("u-prev", 1000, "Owner previous sent bubble", 128);
+    const partial = applySkeletonChunk(replacing, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: [first],
+      isFinal: false,
+    });
+    const interrupted = reindexedAt(partial, 3, 2);
+    expect(oldSend(interrupted)).toEqual([["hydrated", null]]);
+    const resumed = applyWindowedSnapshot(
+      interrupted,
+      {
+        epoch: 3,
+        rowCount: 2,
+        indexRevision: null,
+        tail: { fromOrdinal: 2, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(oldSend(resumed)).toEqual([["hydrated", null]]);
+    const placed = applySkeletonChunk(resumed, {
+      epoch: 3,
+      fromOrdinal: 0,
+      entries: [first, skelUser("u-new", 2000, "Newest message", 128)],
+      isFinal: true,
+    });
+    expect(oldSend(placed)).toEqual([["hydrated", 1]]);
+    expect(holdsEveryRecordFrom(placed, "u-new")).toBe(false);
+  });
+
+  it("keeps an unseated steer between its equal-time siblings", () => {
+    const steer = (id: string): ChatMessage => ({ ...model(id), role: "user" });
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: 2,
+        spans: [
+          {
+            fromOrdinal: 0,
+            rowIds: ["first", "last"],
+            messages: [personMsg("middle", "Steered", 1000)],
+          },
+        ],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+        carriedSkeleton: ["first", "middle", "last"].map((id) =>
+          skelUser(id, 1000, id, 128),
+        ),
+      }),
+      rendered: ["first", "middle", "last"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows)).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
+      "hydrated:last",
+    ]);
+  });
+
+  it.each([
+    { voidFirst: true, retained: true, rowCount: 3, multi: false },
+    { voidFirst: true, retained: false, rowCount: 3, multi: false },
+    { voidFirst: false, retained: true, rowCount: 3, multi: false },
+    { voidFirst: false, retained: false, rowCount: 3, multi: false },
+    { voidFirst: true, retained: true, rowCount: 2, multi: false },
+    { voidFirst: false, retained: true, rowCount: 3, multi: true },
+  ])(
+    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained, rows $rowCount, multi-row tail $multi)",
+    ({ voidFirst, retained, rowCount, multi }) => {
+      const initial = chatWithLiveTail();
+      const later = personMsg("v", "Later message", 4000);
+      let win = applyWindowedSnapshot(
+        voidFirst ? reindexedAt(initial, 2, rowCount) : initial,
+        {
+          epoch: 2,
+          rowCount,
+          indexRevision: null,
+          tail: {
+            fromOrdinal: rowCount - (multi ? 2 : 1),
+            rowIds: multi ? ["cold", "v"] : ["v"],
+            messages: multi
+              ? [personMsg("cold", "Middle message", 3000), later]
+              : [later],
+            events: [],
+          },
+        },
+        null,
+        null,
+      );
+      // The new tail has taken the old seat, but the replacement index
+      // has not yet told us where the send moved or whether it was deleted.
+      expect(plan(botsRows(win, true)).slice(multi ? -3 : -2)).toEqual([
+        "hydrated:u-new",
+        ...(multi ? ["hydrated:cold"] : []),
+        "hydrated:v",
+      ]);
+      win = applySkeletonChunk(win, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries: [
+          skelUser(
+            retained ? "u-new" : "replacement",
+            2000,
+            "Newest message",
+            128,
+          ),
+          ...(rowCount === 3
+            ? [skelUser("cold", 3000, "Unloaded message", 128)]
+            : []),
+          skelUser("v", 4000, "Later message", 128),
+        ],
+        isFinal: true,
+      });
+
+      const records = hydratedRecords(win);
+      const rows = botsRows(win, true);
+      if (retained) {
+        expect(holdsEveryRecordFrom(win, "u-new")).toBe(false);
+        expect(
+          records.messages.some((message) => message.messageId === "u-new"),
+        ).toBe(true);
+        expect(plan(rows)).toEqual([
+          "hydrated:u-new",
+          ...(rowCount === 3
+            ? [multi ? "hydrated:cold" : "placeholder:cold"]
+            : []),
+          "hydrated:v",
+        ]);
+        expect(rows[0].ordinal).toBe(0);
+        const messages = messagesInEditOrder(records.messages, win.skeleton);
+        expect(
+          editClearsLaterMessages({
+            messages,
+            transcriptWindow: win,
+            messageId: "v",
+          }),
+        ).toBe(false);
+        const clears = (editedMessageId: string, messageId: string) =>
+          editClearsQuotedMessage({
+            messages,
+            transcriptWindow: win,
+            editedMessageId,
+            quoted: { kind: "message", messageId },
+          });
+        expect(clears("u-new", "v")).toBe(true);
+        expect(clears("v", "u-new")).toBe(false);
+      } else {
+        expect(
+          records.messages.some((message) => message.messageId === "u-new"),
+        ).toBe(false);
+        expect(plan(rows)).toEqual([
+          "placeholder:replacement",
+          "placeholder:cold",
+          "hydrated:v",
+        ]);
+      }
+    },
+  );
+
+  it("clears a pending quote of a bot block after a displaced send", () => {
+    const thread = applyWindowedSnapshot(
+      chatWithLiveTail(),
+      {
+        epoch: 2,
+        rowCount: 2,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 1,
+          rowIds: ["assistant:reply"],
+          messages: [hiddenAssistantMsg("bot", "reply", "A later reply", 3000)],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    const win = applySkeletonChunk(thread, {
+      epoch: 2,
+      fromOrdinal: 0,
+      isFinal: true,
+      entries: [
+        skelUser("u-new", 2000, "Newest message", 128),
+        skelAssistant("reply", 3000, 128),
+      ],
+    });
+    const messages = messagesInEditOrder(
+      hydratedRecords(win).messages,
+      win.skeleton,
+    );
+    expect(
+      editClearsQuotedMessage({
+        transcriptWindow: win,
+        messages,
+        editedMessageId: "u-new",
+        quoted: { kind: "block", blockId: "bot-text" },
+      }),
+    ).toBe(true);
   });
 
   it("keeps the preview of the person's message when a range answers it as incomplete", () => {
@@ -350,8 +652,8 @@ describe("the bots view during a void", () => {
       epoch: 1,
       fromOrdinal: 0,
       entries: [
-        skelUser("u-0", 1000, "Earlier message"),
-        skelUser("u-1", 2000, "The message just sent"),
+        skelUser("u-0", 1000, "Earlier message", 128),
+        skelUser("u-1", 2000, "The message just sent", 128),
       ],
       isFinal: true,
     });

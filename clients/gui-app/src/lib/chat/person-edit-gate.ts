@@ -2,14 +2,63 @@ import type {
   OpenMessage,
   OpenUserMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
+import {
+  assistantRowId,
+  assistantSliceRowId,
+  planAssistantTurnRows,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { isPersonReactionRecord } from "@/lib/chat/person-reaction-rows";
 import { otherPersonSenderId } from "@/lib/chat/sender-display";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
 import {
   holdsEveryRecordFrom,
+  skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+
+/**
+ * A carried span still has its pre-refresh ordinal, and a provisional
+ * acceptance follows the spans in storage. For edits, compare current
+ * positions wherever known and use send time while a position is missing.
+ * Keep this work off the streaming and scrolling paths.
+ */
+export function messagesInEditOrder(
+  messages: readonly OpenMessage[],
+  skeleton: TranscriptWindow["skeleton"],
+): readonly OpenMessage[] {
+  const positions = skeletonOrdinalByRowId(skeleton);
+  const ordered = messages.map((message) => {
+    if (message.role === "user") {
+      return {
+        message,
+        ordinal: positions.get(message.messageId),
+        time: message.timestamp,
+      };
+    }
+    const turn = assistantTurnKey(message);
+    return {
+      message,
+      ordinal:
+        positions.get(assistantRowId(turn)) ??
+        positions.get(assistantSliceRowId(turn, 0, true)),
+      time: message.startedAt ?? message.timestamp,
+    };
+  });
+  // Give unknown positions their chronological slots first. Using time
+  // for just one side of a mixed comparison can reverse two known rows.
+  ordered.sort((a, b) => a.time - b.time);
+  const placed = ordered
+    .flatMap(({ ordinal, message }) =>
+      ordinal === undefined ? [] : [{ ordinal, message }],
+    )
+    .sort((a, b) => a.ordinal - b.ordinal);
+  let next = 0;
+  return ordered.map(({ message, ordinal }) =>
+    ordinal === undefined ? message : placed[next++].message,
+  );
+}
 
 /**
  * The viewer's own messages they may edit, by message id: those after the
@@ -108,7 +157,17 @@ export function editClearsQuotedMessage(input: {
   readonly editedMessageId: string;
   readonly quoted: CourierQuotedMessage;
 }): boolean {
-  const { messages, quoted } = input;
+  const { messages, quoted, transcriptWindow } = input;
+  if (transcriptWindow !== null) {
+    const positions = skeletonOrdinalByRowId(transcriptWindow.skeleton);
+    const from = positions.get(input.editedMessageId);
+    const targetId =
+      quoted.kind === "message"
+        ? quoted.messageId
+        : quotedBlockRowId(messages, quoted.blockId);
+    const target = targetId === null ? undefined : positions.get(targetId);
+    if (from !== undefined && target !== undefined) return target >= from;
+  }
   const edited = messages.findIndex(
     (message) =>
       message.role === "user" && message.messageId === input.editedMessageId,
@@ -124,4 +183,29 @@ export function editClearsQuotedMessage(input: {
     input.transcriptWindow !== null &&
     !holdsEveryRecordFrom(input.transcriptWindow, input.editedMessageId)
   );
+}
+
+// An assistant record can straddle the edited steer. Use the slice
+// containing the quoted block rather than the turn's first row.
+function quotedBlockRowId(
+  messages: readonly OpenMessage[],
+  blockId: string,
+): string | null {
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const index = message.blocks.findIndex(
+      (block) => block.blockId === blockId,
+    );
+    if (index === -1) continue;
+    const plan = planAssistantTurnRows(message.blocks);
+    for (const entry of plan.entries) {
+      if (entry.kind === "slice" && entry.blockIndices.includes(index))
+        return assistantSliceRowId(
+          assistantTurnKey(message),
+          entry.chunkIndex,
+          plan.split,
+        );
+    }
+  }
+  return null;
 }
