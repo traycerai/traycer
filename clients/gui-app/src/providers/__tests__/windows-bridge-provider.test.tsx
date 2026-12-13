@@ -2390,34 +2390,27 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       expect(screen.getByTestId("account-draft-tab").textContent).toBe(
         draftId,
       );
-      expect(useLandingDraftStore.getState().drafts).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: draftId,
-            content: landingDesktopContent(editedMarker),
-          }),
-        ]),
-      );
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId)?.content,
+      ).toEqual(landingDesktopContent(editedMarker));
 
       await act(async () => {
         await flushActiveDesktopPerWindowProjection();
       });
-      expect(fake.perWindowUpdates).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            landingAdmissionId: admission.admissionId,
-            landingDraftEdits: expect.arrayContaining([
-              expect.objectContaining({
-                kind: "set",
-                draftId,
-                fields: expect.objectContaining({
-                  content: landingDesktopContent(editedMarker),
-                }),
-              }),
-            ]),
-          }),
-        ]),
-      );
+      expect(
+        fake.perWindowUpdates
+          .filter(
+            (update) => update.landingAdmissionId === admission.admissionId,
+          )
+          .flatMap((update) => update.landingDraftEdits ?? [])
+          .flatMap((edit) =>
+            edit.kind === "set" && edit.draftId === draftId
+              ? [edit.fields.content]
+              : [],
+          ),
+      ).toContainEqual(landingDesktopContent(editedMarker));
 
       act(() => {
         fake.emitPerWindowSnapshot({
