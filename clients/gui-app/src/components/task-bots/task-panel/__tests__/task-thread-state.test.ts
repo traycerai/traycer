@@ -8,6 +8,7 @@ import {
 import {
   agentCountWords,
   botActivityParts,
+  botCardActivityParts,
   botStateParts,
   botStateWord,
   needsYouAsk,
@@ -185,5 +186,37 @@ describe("the words a Tasks-list slot keeps", () => {
       { word: "Failed", detail: null },
     );
     expect(agentCountWords(1)).toBe("1 worker");
+  });
+});
+
+describe("botCardActivityParts, the hover card's words in two parts", () => {
+  it("says Idle with no time, and Replied with its time once the bot moved after being seen", () => {
+    expect(botCardActivityParts(state({}), BOT_ROW, NEVER_SEEN, NOW)).toEqual({
+      word: "Idle",
+      detail: null,
+    });
+    expect(botCardActivityParts(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toEqual({
+      word: "Replied",
+      detail: panelTimeLabel(BOT_ROW.updatedAt, NOW),
+    });
+  });
+
+  it("says Working or Waiting with no time, whatever else holds", () => {
+    expect(
+      botCardActivityParts(
+        state({ activity: "working", needsYou: "reply", failed: true }),
+        BOT_ROW,
+        SEEN_BEFORE,
+        NOW,
+      ),
+    ).toEqual({ word: "Working", detail: null });
+    expect(
+      botCardActivityParts(
+        state({ activity: "waiting" }),
+        BOT_ROW,
+        SEEN_BEFORE,
+        NOW,
+      ).detail,
+    ).toBeNull();
   });
 });
