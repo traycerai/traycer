@@ -242,7 +242,7 @@ describe("useLandingComposerActions", () => {
           return work;
         });
       const decision = async (): Promise<string> => {
-        const [work] = decisions;
+        const work = decisions.at(0);
         if (work === undefined || decisions.length !== 1)
           throw new Error("expected one deadline decision");
         return untilAborted(work, testSignal);
@@ -646,7 +646,9 @@ describe("useLandingComposerActions", () => {
         const epicId = createdEpicIdFromRequests();
         await observeWork("before-deadline", async () => {
           await act(async () => {
-            await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS - 1);
+            await vi.advanceTimersByTimeAsync(
+              HELD_LANDING_SEND_DEADLINE_MS - 1,
+            );
           });
         });
         expect(landingMocks.navigate).not.toHaveBeenCalled();
@@ -682,12 +684,13 @@ describe("useLandingComposerActions", () => {
           method: "epic.getTaskContexts",
         });
         expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+        const expectedTask: unknown = expect.objectContaining({
+          hostId: TEST_HOST_ID,
+          teamId: "team-acme",
+        });
         expect(atPlacement).toEqual([
           {
-            task: expect.objectContaining({
-              hostId: TEST_HOST_ID,
-              teamId: "team-acme",
-            }),
+            task: expectedTask,
             environment: "env-acme",
           },
         ]);
@@ -933,7 +936,7 @@ describe("useLandingComposerActions", () => {
               placeholder="test"
               editorClassName={undefined}
               stabilizeImageAttachmentCaret={false}
-              isActive={true}
+              isActive
               disabled={disabled}
               slashProviderId={null}
               hasPastedImageBytes={null}
@@ -1021,53 +1024,58 @@ describe("useLandingComposerActions", () => {
           expect(view.container.contains(editorElement)).toBe(true);
           expect(editorElement.isConnected).toBe(true);
           expect(editorElement.getAttribute("contenteditable")).toBe("false");
-          if (edit !== "none") {
+          const applyLateEdit = async (): Promise<void> => {
+            if (edit === "none") {
+              expect(runtime.store.getState().contentRevision).toBe(revision);
+              return;
+            }
             act(() => currentHandle.insertDictatedText("late dictated edit"));
             expect(runtime.store.getState().contentRevision).toBeGreaterThan(
               revision,
             );
-            if (edit === "reverted") {
-              runtime.flush();
-              await run("late-edit", flushLandingDraftProjection);
-              const changedRow = desktop.windows
-                .get("w1")
-                .landingDrafts.find(({ id }) => id === draftId);
-              expect(changedRow).toMatchObject({
-                content: null,
-                deviceOnly: {
-                  content: runtime.store.getState().content,
-                  intro,
-                },
-              });
-              expect(JSON.stringify(changedRow?.deviceOnly)).toContain(
-                "late dictated edit",
-              );
-              const editedRevision = runtime.store.getState().contentRevision;
-              act(() => currentHandle.setContent(initial, null));
-              expect(runtime.store.getState().contentRevision).toBeGreaterThan(
-                editedRevision,
-              );
-            }
-          } else {
-            expect(runtime.store.getState().contentRevision).toBe(revision);
-          }
-          const edited = runtime.store.getState().content;
-          if (edit === "changed" || pendingEdit)
-            expect(JSON.stringify(edited)).toContain("late dictated edit");
-          else expect(edited).toEqual(initial);
-          if (!pendingEdit) {
+            if (edit !== "reverted") return;
             runtime.flush();
-            await run("before-reply", flushLandingDraftProjection);
-          }
-          const beforeAnswer = desktop.windows
-            .get("w1")
-            .landingDrafts.find((row) => row.id === draftId);
-          if (marked) {
-            expect(beforeAnswer).toMatchObject({
+            await run("late-edit", flushLandingDraftProjection);
+            const changedRow = desktop.windows
+              .get("w1")
+              .landingDrafts.find(({ id }) => id === draftId);
+            expect(changedRow).toMatchObject({
               content: null,
-              deviceOnly: { content: pendingEdit ? initial : edited, intro },
+              deviceOnly: {
+                content: runtime.store.getState().content,
+                intro,
+              },
             });
-          } else expect(beforeAnswer?.content).toEqual(edited);
+            expect(JSON.stringify(changedRow?.deviceOnly)).toContain(
+              "late dictated edit",
+            );
+            const editedRevision = runtime.store.getState().contentRevision;
+            act(() => currentHandle.setContent(initial, null));
+            expect(runtime.store.getState().contentRevision).toBeGreaterThan(
+              editedRevision,
+            );
+          };
+          await applyLateEdit();
+          const edited = runtime.store.getState().content;
+          const expectEditedBeforeAnswer = async (): Promise<void> => {
+            if (edit === "changed" || pendingEdit)
+              expect(JSON.stringify(edited)).toContain("late dictated edit");
+            else expect(edited).toEqual(initial);
+            if (!pendingEdit) {
+              runtime.flush();
+              await run("before-reply", flushLandingDraftProjection);
+            }
+            const beforeAnswer = desktop.windows
+              .get("w1")
+              .landingDrafts.find((row) => row.id === draftId);
+            if (marked) {
+              expect(beforeAnswer).toMatchObject({
+                content: null,
+                deviceOnly: { content: pendingEdit ? initial : edited, intro },
+              });
+            } else expect(beforeAnswer?.content).toEqual(edited);
+          };
+          await expectEditedBeforeAnswer();
           await run("answer", async () => {
             await act(async () => {
               reply.resolve({ roomInfo: null, initialTurnStarted: true });
@@ -1081,25 +1089,28 @@ describe("useLandingComposerActions", () => {
           await release();
           await run("after-reply", flushLandingDraftProjection);
           await run("disk", () => desktop.disk.flush());
-          const saved =
-            desktop.disk.durableWindowSnapshots()?.["w1"]?.landingDrafts;
-          if (saved === undefined)
-            throw new Error("saved window is unavailable");
-
           // A real edit advances the submitted revision even if its text is then restored.
           const retained = edit !== "none";
-          expect(desktop.store.retiredState(draftId)).toBe(
-            retained ? "live" : "retired",
-          );
-          expect(saved.map((row) => row.id)).toEqual(retained ? [draftId] : []);
-          if (retained) {
+          const expectSavedWindow = (): void => {
+            const saved =
+              desktop.disk.durableWindowSnapshots()?.["w1"]?.landingDrafts;
+            if (saved === undefined)
+              throw new Error("saved window is unavailable");
+            expect(desktop.store.retiredState(draftId)).toBe(
+              retained ? "live" : "retired",
+            );
+            expect(saved.map((row) => row.id)).toEqual(
+              retained ? [draftId] : [],
+            );
+            if (!retained) return;
             if (marked)
               expect(saved[0]).toMatchObject({
                 content: null,
                 deviceOnly: { content: edited, intro },
               });
             else expect(saved[0]?.content).toEqual(edited);
-          }
+          };
+          expectSavedWindow();
           phase = "close";
           await bound.close(true);
           signal.throwIfAborted();
@@ -1114,13 +1125,18 @@ describe("useLandingComposerActions", () => {
           expect(reopened.desktop.draftIds("w1")).toEqual(
             retained ? [draftId] : [],
           );
-          const restored = useLandingDraftStore.getState().drafts;
-          if (retained) {
+          const expectRestoredDrafts = (): void => {
+            const restored = useLandingDraftStore.getState().drafts;
+            if (!retained) {
+              expect(restored).toEqual([]);
+              return;
+            }
             expect(restored).toHaveLength(1);
             expect(restored[0]?.id).toBe(draftId);
             expect(restored[0]?.content).toEqual(edited);
             if (marked) expect(restored[0]?.intro).toEqual(intro);
-          } else expect(restored).toEqual([]);
+          };
+          expectRestoredDrafts();
           expect(createCalls()).toHaveLength(1);
           phase = "done";
         } finally {

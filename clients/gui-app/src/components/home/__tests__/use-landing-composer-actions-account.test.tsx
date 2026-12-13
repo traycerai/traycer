@@ -930,7 +930,8 @@ describe("home Send across an account change", () => {
           confirmedSource: {
             kind: "after-clear",
             clearRevision: admission.clearRevision ?? 0,
-            writeAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
+            writeAdmissionId:
+              admission.writeAdmissionId ?? admission.admissionId,
             ownershipEpoch: null,
           },
         }),
@@ -961,9 +962,7 @@ describe("home Send across an account change", () => {
     main.clock.advance(1_000);
     await waitFor(() => {
       expect(
-        main
-          .view()
-          .deliveries.find((delivery) => delivery.draftId === draftId),
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
       ).toMatchObject({
         deleteTarget: { hostId: host.hostId, accountId: "user-a" },
       });
@@ -1085,10 +1084,13 @@ describe("home Send across an account change", () => {
     testSignal.addEventListener("abort", releaseCreate, { once: true });
     try {
       const completion = sendBoundDraft(bound, draftId, () => send(editor));
-      const first = await untilAborted(Promise.race([
-        createStarted.promise.then(() => "started" as const),
-        completion.then(() => "settled" as const),
-      ]), testSignal);
+      const first = await untilAborted(
+        Promise.race([
+          createStarted.promise.then(() => "started" as const),
+          completion.then(() => "settled" as const),
+        ]),
+        testSignal,
+      );
       expect(first).toBe("started");
       if (outcome === "rollback") main.hold("account-switch");
       const moved = main.windows.moveLandingDraft(
@@ -1109,32 +1111,41 @@ describe("home Send across an account change", () => {
       let owner = destinationId;
       let saved = received;
       const receipts: { epoch: string | null; answer: string }[] = [];
-      if (outcome === "rollback") {
+      const rollBackToSource = async () => {
         const rollback = main.windows.rollbackLandingDraftMove(moved);
         if (rollback === null) throw new Error("rollback refused");
         bound.track(rollback);
         await untilAborted(rollback, testSignal);
-        owner = "account-switch";
-        const row = main.windows.landingProjection(owner).landingDrafts.find(
-          (draft) => draft.id === draftId,
-        );
+        const row = main.windows
+          .landingProjection("account-switch")
+          .landingDrafts.find((draft) => draft.id === draftId);
         if (!row?.ownershipEpoch) throw new Error("no restored owner");
         expect(row.ownershipEpoch).not.toBe(received.ownershipEpoch);
-        saved = row;
         expect(destination.firstSnapshot().landingDrafts).toEqual([]);
-        const stale = useLandingDraftStore.getState().drafts.find(
-          (draft) => draft.id === draftId,
-        );
+        const stale = useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId);
         if (stale === undefined) throw new Error("source notice was not held");
         expect(stale.ownershipEpoch ?? null).toBeNull();
         const call = bound.sends.call.bind(bound.sends);
         vi.spyOn(bound.sends, "call").mockImplementation((request) => {
           const answer = call(request);
-          if (request.kind === "retire-draft" && request.draftId === draftId &&
-              request.confirmedSource?.kind === "row")
-            receipts.push({ epoch: request.confirmedSource.ownershipEpoch, answer: answer.kind });
+          if (
+            request.kind === "retire-draft" &&
+            request.draftId === draftId &&
+            request.confirmedSource?.kind === "row"
+          )
+            receipts.push({
+              epoch: request.confirmedSource.ownershipEpoch,
+              answer: answer.kind,
+            });
           return answer;
         });
+        return row;
+      };
+      if (outcome === "rollback") {
+        saved = await rollBackToSource();
+        owner = "account-switch";
       } else {
         expect(useLandingDraftStore.getState().drafts).not.toContainEqual(
           expect.objectContaining({ id: draftId }),
@@ -1164,7 +1175,9 @@ describe("home Send across an account change", () => {
           }),
         );
       }
-      expect(main.windows.landingProjection(owner).landingDrafts).toContainEqual(saved);
+      expect(
+        main.windows.landingProjection(owner).landingDrafts,
+      ).toContainEqual(saved);
       expect(
         main.disk.durableWindowSnapshots()?.[owner]?.landingDrafts,
       ).toContainEqual(

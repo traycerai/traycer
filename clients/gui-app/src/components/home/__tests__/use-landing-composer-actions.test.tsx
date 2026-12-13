@@ -95,7 +95,15 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { toast } from "sonner";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+  type MockInstance,
+} from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
@@ -156,6 +164,31 @@ function foldedCreateIds(): {
     throw new Error("expected the folded epic and chat ids");
   }
   return { epicId, chatId };
+}
+
+/** The promise of the real image fallback fan-out over exactly `hashes`. */
+function fallbackFanOutFor(
+  spy: MockInstance<typeof mapConcurrency.mapWithConcurrency>,
+  hashes: readonly string[],
+): Promise<unknown> {
+  let fallbackResolution: Promise<unknown> | null = null;
+  for (let index = 0; index < spy.mock.calls.length; index++) {
+    const input = spy.mock.calls[index][0];
+    if (
+      Array.isArray(input) &&
+      input.length === hashes.length &&
+      hashes.every((hash, hashIndex) => input[hashIndex] === hash)
+    ) {
+      const mapped = spy.mock.results[index];
+      if (mapped.type === "return" && mapped.value instanceof Promise) {
+        fallbackResolution = mapped.value;
+      }
+    }
+  }
+  if (fallbackResolution === null) {
+    throw new Error("expected the real image fallback fan-out promise");
+  }
+  return fallbackResolution;
 }
 
 /** Resolves once `settled()` holds, on a store's own change notification. */
@@ -1612,9 +1645,7 @@ describe("useLandingComposerActions", () => {
     });
     try {
       const preview = render(
-        <TabSurfaceActivityProvider
-          activity={{ visible: true, focused: true }}
-        >
+        <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
           <LandingComposerAttachmentStrip
             content={jsonContentForHashImage(hash, "preview")}
             onRemoveImage={() => undefined}
@@ -1623,7 +1654,7 @@ describe("useLandingComposerActions", () => {
         </TabSurfaceActivityProvider>,
       );
       unmountPreview = preview.unmount;
-      const previewWait = waiterStarted[0];
+      const previewWait = waiterStarted.at(0);
       if (previewWait === undefined) {
         throw new Error("expected the preview waiter barrier");
       }
@@ -1649,7 +1680,7 @@ describe("useLandingComposerActions", () => {
           deadline: activeDeadline,
         });
       });
-      const sendWait = waiterStarted[1];
+      const sendWait = waiterStarted.at(1);
       if (sendWait === undefined) {
         throw new Error("expected the Send waiter barrier");
       }
@@ -1679,7 +1710,9 @@ describe("useLandingComposerActions", () => {
       });
       await untilAborted(createStarted.promise, signal);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "epic.create",
+        ),
       ).toHaveLength(1);
       expect(await untilAborted(sendSettled.promise, signal)).toBe(true);
       expect(imageAttrsFromEpicCreate().b64content).toBe(HELLO_BASE64);
@@ -1700,7 +1733,10 @@ describe("useLandingComposerActions", () => {
     }> = [];
     const cloudGates = new Map<
       string,
-      { readonly promise: Promise<CloudImageReply>; resolve(value: CloudImageReply): void }
+      {
+        readonly promise: Promise<CloudImageReply>;
+        resolve(value: CloudImageReply): void;
+      }
     >();
     let deadline: LandingSendDeadline | null = null;
     let fakeTimersInstalled = false;
@@ -1750,16 +1786,19 @@ describe("useLandingComposerActions", () => {
       .setDraftContent(draftId, editor.getJSON(), null);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     const localReadCounts = new Map<string, number>();
-    localGates = images.slice(0, 3).map(() =>
-      deferred<Uint8Array | undefined>(),
-    );
+    localGates = images
+      .slice(0, 3)
+      .map(() => deferred<Uint8Array | undefined>());
     const localReadsStarted = deferred<void>();
     imageStoreMocks.getImageBytes.mockImplementation((hash: string) => {
       const count = (localReadCounts.get(hash) ?? 0) + 1;
       localReadCounts.set(hash, count);
       const index = hashes.indexOf(hash);
       if (count === 1 && index >= 0 && index < localGates.length) {
-        if ([...localReadCounts.values()].filter((value) => value === 1).length === 3) {
+        if (
+          [...localReadCounts.values()].filter((value) => value === 1)
+            .length === 3
+        ) {
           localReadsStarted.resolve();
         }
         return localGates[index]?.promise ?? Promise.resolve(undefined);
@@ -1878,7 +1917,10 @@ describe("useLandingComposerActions", () => {
       const preview = render(
         <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
           <LandingComposerAttachmentStrip
-            content={jsonContentForHashImage(hashes[0] ?? "", "retained preview")}
+            content={jsonContentForHashImage(
+              hashes[0] ?? "",
+              "retained preview",
+            )}
             onRemoveImage={() => undefined}
             hostId={TEST_HOST_ID}
           />
@@ -1910,35 +1952,25 @@ describe("useLandingComposerActions", () => {
       expect(sendSignal.aborted).toBe(true);
       expect(previewSignal.aborted).toBe(false);
 
-      let fallbackResolution: Promise<unknown> | null = null;
-      for (let index = 0; index < activeMapSpy.mock.calls.length; index++) {
-        const call = activeMapSpy.mock.calls[index];
-        const input = call?.[0];
-        if (
-          Array.isArray(input) &&
-          input.length === hashes.length &&
-          hashes.every((hash, hashIndex) => input[hashIndex] === hash)
-        ) {
-          const mapped = activeMapSpy.mock.results[index];
-          if (mapped?.type === "return" && mapped.value instanceof Promise) {
-            fallbackResolution = mapped.value;
-          }
-        }
-      }
-      if (fallbackResolution === null) {
-        throw new Error("expected the real image fallback fan-out promise");
-      }
+      const fallbackResolution = fallbackFanOutFor(activeMapSpy, hashes);
       expect(sendCloudWaitStartedAt).toHaveLength(3);
       expect(
-        sendCloudWaitStartedAt.every((startedAt) => Date.now() - startedAt < 10_000),
+        sendCloudWaitStartedAt.every(
+          (startedAt) => Date.now() - startedAt < 10_000,
+        ),
       ).toBe(true);
-      const sendWaitResults = await untilAborted(Promise.all(sendCloudWaits), signal);
+      const sendWaitResults = await untilAborted(
+        Promise.all(sendCloudWaits),
+        signal,
+      );
       expect(sendWaitResults).toEqual([null, null, null]);
       await untilAborted(fallbackResolution, signal);
       expect(localReadCounts.get(hashes[3] ?? "")).toBeUndefined();
       expect(cloudRequestsByHash.size).toBe(3);
       expect(
-        landingMocks.request.mock.calls.filter(([method]) => method === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          ([method]) => method === "epic.create",
+        ),
       ).toHaveLength(0);
       expect(
         useLandingDraftStore
@@ -1962,7 +1994,9 @@ describe("useLandingComposerActions", () => {
 
       expect(cloudRequestsByHash.size).toBe(3);
       expect(
-        landingMocks.request.mock.calls.filter(([method]) => method === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          ([method]) => method === "epic.create",
+        ),
       ).toHaveLength(0);
 
       imageStoreMocks.getImageBytes.mockImplementation((hash: string) =>
@@ -1990,7 +2024,9 @@ describe("useLandingComposerActions", () => {
       await untilAborted(retryCreateStarted.promise, signal);
       expect(await untilAborted(retrySettled.promise, signal)).toBe(true);
       expect(
-        landingMocks.request.mock.calls.filter(([method]) => method === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          ([method]) => method === "epic.create",
+        ),
       ).toHaveLength(1);
     } finally {
       await testCleanup.run();
@@ -4144,7 +4180,11 @@ describe("useLandingComposerActions", () => {
 
     it("settles a positive existence lookup after expiry when the unstamped create was already sent", async () => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const draftId = markedDraft("draft-lost-after-deadline", TASK_INTRO, "Plan it");
+      const draftId = markedDraft(
+        "draft-lost-after-deadline",
+        TASK_INTRO,
+        "Plan it",
+      );
       const deadline = startLandingSendDeadline(Date.now());
       deadline.transfer();
       const existence = deferred<"exists" | "unknown">();
@@ -4195,7 +4235,9 @@ describe("useLandingComposerActions", () => {
         expect(readChatGreeting(chatId)).toBeNull();
         expect(epicIdFromCreateEpicPayload(createPayload())).toBe(epicId);
         expect(
-          landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
+          landingMocks.request.mock.calls.filter(
+            (call) => call[0] === "epic.create",
+          ),
         ).toHaveLength(1);
         expect(toast.error).not.toHaveBeenCalled();
       } finally {
@@ -4204,8 +4246,6 @@ describe("useLandingComposerActions", () => {
         vi.useRealTimers();
       }
     });
-
-
 
     it("lands a create whose reply was lost through the existence poll, and the marker goes", async () => {
       const draftId = markedDraft("draft-lost", TASK_INTRO, "Plan it");
@@ -4954,9 +4994,9 @@ describe("useLandingComposerActions", () => {
         });
         imageStoreMocks.sessionImageBytes.mockReturnValue(null);
         const readCounts = new Map<string, number>();
-        fallbackGates = images.slice(0, 3).map(() =>
-          deferred<Uint8Array | undefined>(),
-        );
+        fallbackGates = images
+          .slice(0, 3)
+          .map(() => deferred<Uint8Array | undefined>());
         const fallbackHashesStarted: string[] = [];
         const firstFallbackRead = deferred<void>();
         imageStoreMocks.getImageBytes.mockImplementation((hash: string) => {
@@ -5000,7 +5040,8 @@ describe("useLandingComposerActions", () => {
         landingMocks.request.mockImplementation((method) => {
           if (method === "drafts.putBlob")
             return Promise.resolve({ ok: retrying });
-          if (method === "epic.create") return Promise.resolve({ roomInfo: null });
+          if (method === "epic.create")
+            return Promise.resolve({ roomInfo: null });
           return Promise.resolve({});
         });
         const settled = deferred<boolean>();
@@ -5056,24 +5097,7 @@ describe("useLandingComposerActions", () => {
           });
           await untilAborted(firstFallbackRead.promise, signal);
           expect(fallbackHashesStarted).toHaveLength(3);
-          let fallbackResolution: Promise<unknown> | null = null;
-          for (let index = 0; index < activeMapSpy.mock.calls.length; index++) {
-            const call = activeMapSpy.mock.calls[index];
-            const input = call?.[0];
-            if (
-              Array.isArray(input) &&
-              input.length === hashes.length &&
-              hashes.every((hash, hashIndex) => input[hashIndex] === hash)
-            ) {
-              const mapped = activeMapSpy.mock.results[index];
-              if (mapped?.type === "return" && mapped.value instanceof Promise) {
-                fallbackResolution = mapped.value;
-              }
-            }
-          }
-          if (fallbackResolution === null) {
-            throw new Error("expected the real image fallback fan-out promise");
-          }
+          const fallbackResolution = fallbackFanOutFor(activeMapSpy, hashes);
           await untilAborted(
             act(async () => {
               await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
@@ -5119,7 +5143,8 @@ describe("useLandingComposerActions", () => {
           const retryCreateStarted = deferred<void>();
           const retrySettled = deferred<boolean>();
           landingMocks.request.mockImplementation((method) => {
-            if (method === "drafts.putBlob") return Promise.resolve({ ok: true });
+            if (method === "drafts.putBlob")
+              return Promise.resolve({ ok: true });
             if (method === "epic.create") {
               retryCreateStarted.resolve();
               return Promise.resolve({ roomInfo: null });
@@ -5455,7 +5480,9 @@ describe("useLandingComposerActions", () => {
     });
   });
 
-  it("keeps a held repair from uploading late bytes after its deadline or a Clear", async ({ signal }) => {
+  it("keeps a held repair from uploading late bytes after its deadline or a Clear", async ({
+    signal,
+  }) => {
     const session = new DesktopStateTestAuthSession();
     session.set({
       status: "signed-in",
@@ -5468,10 +5495,17 @@ describe("useLandingComposerActions", () => {
       credentialVersion: 0,
     });
     const preferenceWork = DesktopStateTestMain.createWithSession(session);
-    const preferenceMain = await untilAborted(preferenceWork, signal).catch((error: unknown) => {
-      void preferenceWork.then((late) => late.close(), () => undefined).catch(() => undefined);
-      throw error;
-    });
+    const preferenceMain = await untilAborted(preferenceWork, signal).catch(
+      (error: unknown) => {
+        void preferenceWork
+          .then(
+            (late) => late.close(),
+            () => undefined,
+          )
+          .catch(() => undefined);
+        throw error;
+      },
+    );
     let desktop: LandingSendsTestMain | null = null;
     let stopAccountEdge: (() => void) | null = null;
     let stopAccountWatch: (() => void) | null = null;
@@ -5489,17 +5523,25 @@ describe("useLandingComposerActions", () => {
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
     function watchCreateError(epicId: string): Promise<void> {
-      const matches = queryClient.getMutationCache().getAll().filter(
-        (mutation) => epicIdFromCreateEpicPayload(mutation.state.variables) === epicId,
-      );
+      const matches = queryClient
+        .getMutationCache()
+        .getAll()
+        .filter(
+          (mutation) =>
+            epicIdFromCreateEpicPayload(mutation.state.variables) === epicId,
+        );
       expect(matches).toHaveLength(1);
-      const mutation = matches[0];
+      const mutation = matches.at(0);
       if (mutation === undefined || mutation.state.status !== "pending")
         throw new Error("expected the matching create mutation to be pending");
       const finished = deferred<void>();
       stopMutationWatch?.();
       stopMutationWatch = queryClient.getMutationCache().subscribe((event) => {
-        if (event.type === "updated" && event.mutation === mutation && event.action.type === "error")
+        if (
+          event.type === "updated" &&
+          event.mutation === mutation &&
+          event.action.type === "error"
+        )
           finished.resolve();
       });
       return finished.promise;
@@ -5545,10 +5587,17 @@ describe("useLandingComposerActions", () => {
         new ManualSendsClock(),
         session,
       );
-      desktop = await untilAborted(desktopWork, signal).catch((error: unknown) => {
-        void desktopWork.then((late) => late.remove(), () => undefined).catch(() => undefined);
-        throw error;
-      });
+      desktop = await untilAborted(desktopWork, signal).catch(
+        (error: unknown) => {
+          void desktopWork
+            .then(
+              (late) => late.remove(),
+              () => undefined,
+            )
+            .catch(() => undefined);
+          throw error;
+        },
+      );
       const origin = desktop.openWindow("origin");
       installDesktopLandingSends(origin.landingSends);
       setLandingDraftDesktopProjectionBridge(
@@ -5567,7 +5616,11 @@ describe("useLandingComposerActions", () => {
         .createDraftWithId("draft-repair-held-deadline", null);
       useLandingDraftStore
         .getState()
-        .setDraftContent(draftId, jsonContentForPrompt("keep this draft"), null);
+        .setDraftContent(
+          draftId,
+          jsonContentForPrompt("keep this draft"),
+          null,
+        );
       await untilAborted(flushLandingDraftProjection(), signal);
       const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
       if (runtime === null) throw new Error("expected the live draft");
@@ -5627,7 +5680,10 @@ describe("useLandingComposerActions", () => {
       act(() => {
         rendered.result.current.submit({
           draftId,
-          editor: editorHandleForByHashImage("hash-repair-held", "keep this draft"),
+          editor: editorHandleForByHashImage(
+            "hash-repair-held",
+            "keep this draft",
+          ),
           slashCatalog: null,
           owner: null,
           settled: null,
@@ -5652,13 +5708,18 @@ describe("useLandingComposerActions", () => {
       });
       expect(rendered.result.current.isPending).toBe(false);
       expect(
-        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().isSubmitting,
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+          .isSubmitting,
       ).toBe(true);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "epic.create",
+        ),
       ).toHaveLength(1);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "drafts.putBlob"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "drafts.putBlob",
+        ),
       ).toHaveLength(1);
       expect(toast.error).not.toHaveBeenCalled();
 
@@ -5666,10 +5727,14 @@ describe("useLandingComposerActions", () => {
       await untilAborted(lateBytes.promise, signal);
       await Promise.resolve();
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "epic.create",
+        ),
       ).toHaveLength(1);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "drafts.putBlob"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "drafts.putBlob",
+        ),
       ).toHaveLength(1);
 
       releaseLookup.resolve();
@@ -5677,7 +5742,9 @@ describe("useLandingComposerActions", () => {
       expect(toast.error).toHaveBeenCalledOnce();
       expect(toast.error).toHaveBeenCalledWith("Couldn't create task.");
       expect(
-        useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId),
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === draftId),
       ).toBe(true);
 
       sendDeadline.stop();
@@ -5706,7 +5773,10 @@ describe("useLandingComposerActions", () => {
       act(() => {
         rendered.result.current.submit({
           draftId: clearDraftId,
-          editor: editorHandleForByHashImage("hash-repair-clear", "clear this draft"),
+          editor: editorHandleForByHashImage(
+            "hash-repair-clear",
+            "clear this draft",
+          ),
           slashCatalog: null,
           owner: null,
           settled: null,
@@ -5715,9 +5785,9 @@ describe("useLandingComposerActions", () => {
         });
       });
       await untilAborted(repairReadStarted.promise, signal);
-      const clearCreateCall = landingMocks.request.mock.calls.filter(
-        (call) => call[0] === "epic.create",
-      ).at(-1);
+      const clearCreateCall = landingMocks.request.mock.calls
+        .filter((call) => call[0] === "epic.create")
+        .at(-1);
       const clearEpicId = epicIdFromCreateEpicPayload(clearCreateCall?.[1]);
       if (clearEpicId === null) throw new Error("expected Clear create id");
       const clearMutationFinished = watchCreateError(clearEpicId);
@@ -5735,10 +5805,14 @@ describe("useLandingComposerActions", () => {
       expect(clearDeadline.signal.aborted).toBe(false);
       expect(clearResult.revision).toBeGreaterThan(0);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "epic.create",
+        ),
       ).toHaveLength(2);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "drafts.putBlob"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "drafts.putBlob",
+        ),
       ).toHaveLength(2);
       expect(toast.error).toHaveBeenCalledOnce();
 
@@ -5746,10 +5820,14 @@ describe("useLandingComposerActions", () => {
       await untilAborted(lateBytes.promise, signal);
       await Promise.resolve();
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "epic.create"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "epic.create",
+        ),
       ).toHaveLength(2);
       expect(
-        landingMocks.request.mock.calls.filter((call) => call[0] === "drafts.putBlob"),
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "drafts.putBlob",
+        ),
       ).toHaveLength(2);
       expect(toast.error).toHaveBeenCalledOnce();
     } finally {
@@ -5938,7 +6016,9 @@ function registerTestCleanup(): {
   };
 }
 
-async function makeTestImageSet(count: number): Promise<readonly TestHashImage[]> {
+async function makeTestImageSet(
+  count: number,
+): Promise<readonly TestHashImage[]> {
   const images: TestHashImage[] = [];
   for (let index = 0; index < count; index++) {
     const bytes = new Uint8Array([
@@ -5952,9 +6032,13 @@ async function makeTestImageSet(count: number): Promise<readonly TestHashImage[]
   return images;
 }
 
-async function sha256HexForTest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+async function sha256HexForTest(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 function toBase64ForTest(bytes: Uint8Array<ArrayBuffer>): string {

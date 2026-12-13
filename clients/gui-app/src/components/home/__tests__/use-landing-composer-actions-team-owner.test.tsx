@@ -1113,7 +1113,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     expect(resolvedOwner).toEqual(ACME_OWNER);
     let confirmed = false;
     act(() => {
-      result.current.actions.startTaskOnStagedSandbox({
+      void result.current.actions.startTaskOnStagedSandbox({
         draftId: null,
         owner: resolvedOwner,
         sandboxTeamId: "t1",
