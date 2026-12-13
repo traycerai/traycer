@@ -36,6 +36,7 @@ import {
   sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -199,6 +200,7 @@ import {
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import {
   completePendingSandboxTerminal,
+  holdMarkedPendingStop,
   canCancelMarkedPendingSandboxSend,
   canWithdrawPendingSandboxSend,
   returnMarkedPendingSandboxSend,
@@ -231,6 +233,10 @@ import {
 import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import { draftTabIntent } from "@/lib/tab-navigation";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   reportableErrorToast,
   reportableWarningToast,
@@ -355,6 +361,37 @@ function recordStopReceipt(
 }
 
 /** A suspend is an ordinary rest whoever is watching: the message stays on its sandbox. */
+/**
+ * A stopped marked send goes back to its Start-page draft through main, kept
+ * on its sandbox where legacy keeps it (this window's own Stop, or a
+ * suspended sandbox) and on none otherwise, with legacy's Stop receipt.
+ */
+function returnStoppedMarkedSend(
+  send: PendingSandboxSend,
+  stage: StagedSandbox | undefined,
+  attention: StopAttention | undefined,
+  rowState: HostSandboxState | null,
+): void {
+  const accountId = send.userId;
+  const here = attention !== undefined && attention.userId === (useAuthStore.getState().profile?.userId ?? null);
+  let destination: ReturnedSandbox | null = null;
+  if (stage !== undefined && (here || rowState === "suspended")) {
+    const pick = returnedSandboxPick(send, stage, rowState);
+    destination = { target: pick.target, clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null };
+  }
+  void returnMarkedPendingSandboxSend(
+    send.id,
+    { ended: null, destination },
+    () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+  ).then((returned) => {
+    if (!returned || Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)) return;
+    const attempt = stopsInFlight.get(send.id);
+    if (attempt !== undefined) attempt.returned = true;
+    if (stage !== undefined)
+      recordStopReceipt(send, stage, { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(send.id) }, rowState);
+  }, () => undefined);
+}
+
 function giveBackStopped(
   send: PendingSandboxSend,
   stage: StagedSandbox | undefined,
@@ -384,6 +421,11 @@ function returnStoppedPendingSend(
   if (!Object.hasOwn(sends, id)) return;
   const send = sends[id];
   const stage = readStagedSandbox(pendingSendSurfaceKey(id)) ?? send.stopStage;
+  if (Object.hasOwn(send, "landingSource")) {
+    returnStoppedMarkedSend(send, stage, attention, rowState);
+    stopAttention.delete(id);
+    return;
+  }
   if (send.request.kind === "message") {
     const saveInDrafts =
       attention === undefined ||
@@ -495,8 +537,10 @@ function awaitsLandingReturnAdmission(send: PendingSandboxSend | undefined): boo
     send.request.parentId === null && send.request.placement === null &&
     (send.request.browserAnnotations?.length ?? 0) === 0 &&
     (send.epicConfirmed === false || Object.hasOwn(send, "landingSource")) &&
-    send.delivery === null && send.dispatch === null && send.ended !== true && send.stopRequested !== true &&
-    send.returnRequested?.saveInDrafts === true && send.returnRequested.destination != null;
+    send.delivery === null && send.dispatch === null && send.ended !== true &&
+    (send.stopRequested !== true || (send.epicConfirmed && Object.hasOwn(send, "landingSource"))) &&
+    send.returnRequested?.saveInDrafts === true &&
+    (send.returnRequested.destination != null || (send.epicConfirmed && Object.hasOwn(send, "landingSource")));
 }
 
 function PendingMessageReturnDriver(props: {
@@ -1390,12 +1434,12 @@ function returnWatchedSend(
   rowState: HostSandboxState | null,
   ended: PendingSendFacts | null = null,
 ): void {
-  if (Object.hasOwn(send, "landingSource")) {
-    returnMarkedWatchedSend(send, stage, rowState, ended);
-    return;
-  }
   if (send.stopRequested === true) {
     returnStoppedPendingSend(send.id, rowState);
+    return;
+  }
+  if (Object.hasOwn(send, "landingSource")) {
+    returnMarkedWatchedSend(send, stage, rowState, ended);
     return;
   }
   // Ended with its sandbox still up: its task is gone, so the saved draft
@@ -3472,6 +3516,91 @@ function cancelMarkedPendingSend(send: PendingSandboxSend): void {
   }, () => undefined);
 }
 
+/** Opens a marked send's returned Start-page draft, where legacy opens the task composer. */
+function openMarkedReturnedDraft(id: string, router: KeybindingRouter | null): void {
+  const draftId = pendingSandboxRecoveryDraftId(id);
+  useLandingDraftStore.getState().openDraft(draftId);
+  router?.navigateToTabIntent(draftTabIntent(draftId));
+}
+
+const RETURNED_DRAFT_SETTLE_MS = 10_000;
+
+/** Runs `then` once the Start page has staged `target` from the returned draft, or gives up. */
+function whenStartPageStaged(surfaceKey: string, target: StagedSandboxTarget, then: () => void): void {
+  const staged = (): boolean => {
+    const stage = useStagedSandboxStore.getState().bySurface[surfaceKey];
+    return stage !== undefined && jsonValuesEqual(stage.target, target);
+  };
+  if (staged()) {
+    then();
+    return;
+  }
+  const stop = useStagedSandboxStore.subscribe(() => {
+    if (!staged()) return;
+    stop();
+    clearTimeout(timer);
+    then();
+  });
+  const timer = setTimeout(stop, RETURNED_DRAFT_SETTLE_MS);
+}
+
+/** Opens the model picker on the Start page's composer once it is the returned draft's. */
+function whenStartPagePicker(surfaceKey: string): void {
+  const deadline = Date.now() + RETURNED_DRAFT_SETTLE_MS;
+  const attempt = (): void => {
+    if (openActiveModelPickerForHarness("traycer", surfaceKey) || Date.now() > deadline) return;
+    setTimeout(attempt, 100);
+  };
+  attempt();
+}
+
+/**
+ * A marked send's line actions that give its message back, as legacy's do,
+ * to its Start-page draft through main: Change shape keeps the sandbox it
+ * asked for and opens the shape sheet on it; Choose another host keeps no
+ * sandbox; Choose model keeps the sandbox as Cancel would and opens the
+ * picker. Each opens the draft, where legacy opens the task composer.
+ */
+function markedGiveBackActions(input: {
+  readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox;
+  readonly rowState: HostSandboxState | null;
+  readonly router: KeybindingRouter | null;
+  readonly startPageKey: string;
+}): {
+  readonly onChangeShape: () => void;
+  readonly onChooseAnotherHost: () => void;
+  readonly onChooseModel: () => void;
+} {
+  const { send, stage, rowState, router, startPageKey } = input;
+  const accountId = send.userId;
+  const current = (): boolean => (useAuthStore.getState().profile?.userId ?? null) === accountId;
+  const giveBack = (destination: ReturnedSandbox | null, opened: () => void): void => {
+    void returnMarkedPendingSandboxSend(send.id, { ended: null, destination }, current).then((returned) => {
+      if (!returned) {
+        if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
+          toast.error("Couldn't give this message back.");
+        return;
+      }
+      openMarkedReturnedDraft(send.id, router);
+      opened();
+    }, () => undefined);
+  };
+  return {
+    onChangeShape: () => {
+      const destination = { target: stage.target, clientRequestId: null };
+      giveBack(destination, () =>
+        whenStartPageStaged(startPageKey, stage.target, () => openStagedShapeSheet(startPageKey)));
+    },
+    onChooseAnotherHost: () => giveBack(null, () => undefined),
+    onChooseModel: () => {
+      const pick = returnedSandboxPick(send, stage, rowState);
+      giveBack({ target: pick.target, clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null },
+        () => whenStartPagePicker(startPageKey));
+    },
+  };
+}
+
 function PendingSendItem(props: {
   readonly id: string;
   readonly tabId: string;
@@ -3651,7 +3780,12 @@ async function stopPendingSend(
 ): Promise<void> {
   const plan = pendingStopDecision(id, "stop", "unknown", null);
   if (plan?.effects.includes("hold-stop")) {
-    if (!usePendingSandboxSendStore.getState().holdStop(id)) return;
+    const send = usePendingSandboxSendStore.getState().sends[id];
+    // A marked send's Stop intent is recorded by main.
+    const held = send !== undefined && Object.hasOwn(send, "landingSource")
+      ? holdMarkedPendingStop(id)
+      : usePendingSandboxSendStore.getState().holdStop(id);
+    if (!held) return;
     try {
       useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
         failure: { kind: "settings", code: STOP_INTENT_CODE },
@@ -3760,7 +3894,7 @@ function pendingStopDecision(
       stageBlocker(readStagedSandbox(pendingSendSurfaceKey(id))),
     ),
     event,
-    pendingSandboxSendFacts(id, {
+    pendingSendFactsFor(sends[id], {
       ...UNKNOWN_PENDING_SEND_FACTS,
       host,
       observation:
@@ -3964,6 +4098,8 @@ function PendingStagedSendItem(props: {
   const withdrawal = usePendingSendWithdrawal(send.id);
   const canWithdraw = withdrawal.legacy;
   const marked = Object.hasOwn(send, "landingSource");
+  const router = use(CommandPaletteRouterContext);
+  const startPageKey = useComposerSurfaceHostKey();
   const taskDraftOccupied = useNewConversationModalStore((state) =>
     isNewConversationDraftOccupied(
       state.draftPatchesByEpicId[send.epicId],
@@ -4103,9 +4239,18 @@ function PendingStagedSendItem(props: {
   // A marked send's withdrawals go back to its Start-page draft through
   // main, wherever legacy offers its own.
   const markedCancel = marked && withdrawal.marked;
+  const markedActions = marked
+    ? markedGiveBackActions({ send, stage, rowState, router, startPageKey })
+    : null;
   const lineRemedies = pendingMessageRemedies(send, {
-    onChooseModel: chooseModel,
-    onChooseAnotherHost: () => backToComposer(false, null),
+    onChooseModel:
+      markedActions === null
+        ? chooseModel
+        : // As legacy's model recovery: a confirmed chat this window may withdraw.
+          markedCancel && send.epicConfirmed && send.ended !== true
+          ? markedActions.onChooseModel
+          : null,
+    onChooseAnotherHost: markedActions?.onChooseAnotherHost ?? (() => backToComposer(false, null)),
     chooseAnotherHostLabel: giveBackLabel,
   });
   return (
@@ -4121,7 +4266,7 @@ function PendingStagedSendItem(props: {
           costLine={facts.costLine}
           pending={verb.isPending || activeVerbs > 0}
           failed={verb.error !== null || isStopFailure(stage.failure)}
-          canWithdraw={canWithdraw}
+          canWithdraw={marked ? markedCancel : canWithdraw}
           stop={stop}
         />
       ) : (
@@ -4157,18 +4302,18 @@ function PendingStagedSendItem(props: {
               )
                 recordCancelledSandboxSend(send, returned);
             },
-            onChooseAnotherHost: marked ? null : lineRemedies.onChooseAnotherHost,
+            onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
             onRetryCreation: () => retrySend("retry-creation"),
             onRetry: () => retrySend("retry-stage"),
             onSendAgain: () => retrySend("send-again"),
-            onChangeShape: marked ? null : () => backToComposer(true, null),
+            onChangeShape: markedActions?.onChangeShape ?? (() => backToComposer(true, null)),
             onRetryApplying: newHost.onRetryApplying,
             onRepairSetup: newHost.onRepairSetup,
             repairSetupPending: newHost.repairSetupPending,
             applyingPending: newHost.applyingPending,
             applyingError: newHost.applyingError,
-            onStop: marked ? null : stop,
+            onStop: stop,
             onOpenTerminal: terminalOpenButtonAction(newHost.onOpenTerminal),
             onChooseModel: lineRemedies.onChooseModel,
           }}

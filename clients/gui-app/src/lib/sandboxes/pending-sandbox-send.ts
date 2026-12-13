@@ -666,6 +666,18 @@ export function recoverPendingSandboxSendsAfterTaskLoss(
 
 /** Re-read a newer durable claim before recovering; never overwrite a changing record. */
 async function recoverTaskLostSend(id: string): Promise<void> {
+  const marked = usePendingSandboxSendStore.getState().sends[id];
+  if (marked !== undefined && Object.hasOwn(marked, "landingSource")) {
+    // Its task is gone: main ends any claim with the return, on its sandbox.
+    const stage = readStagedSandbox(pendingSendSurfaceKey(id));
+    const accountId = marked.userId;
+    await returnMarkedPendingSandboxSend(id, {
+      ended: null,
+      reason: "task-deleted",
+      destination: stage === null ? null : stagedSandboxDestination(stage),
+    }, () => (useAuthStore.getState().profile?.userId ?? null) === accountId);
+    return;
+  }
   let recovery = taskLossRecovery(id);
   if (recovery?.plan.effects.includes("rehydrate")) {
     await usePendingSandboxSendStore.persist.rehydrate();
@@ -721,15 +733,16 @@ export function canWithdrawPendingSandboxSend(id: string): boolean {
 }
 
 /**
- * A confirmed, unclaimed marked send this window may give back, judged on the
- * record main serves: the same withdrawal legacy allows (exclusive owner, no
- * claim). Main proves the record again when the Cancel is recorded.
+ * An unclaimed marked send this window may give back, judged on the record
+ * main serves: the same withdrawal legacy allows (origin or exclusive owner
+ * before confirmation, exclusive owner after, never a claim). The return
+ * proves the record again when it is recorded.
  */
 export function canCancelMarkedPendingSandboxSend(id: string): boolean {
   const { sends } = usePendingSandboxSendStore.getState();
   if (!Object.hasOwn(sends, id)) return false;
   const send = sends[id];
-  if (!Object.hasOwn(send, "landingSource") || !send.epicConfirmed || (send.dispatch ?? null) !== null ||
+  if (!Object.hasOwn(send, "landingSource") || (send.dispatch ?? null) !== null ||
       send.returnRequested !== undefined || pendingDispatchInFlight(id)) return false;
   return transitionPendingSend(
     pendingSendState(send, "none"),
@@ -806,8 +819,13 @@ export function returnPendingSandboxSend(
 export interface MarkedPendingReturn {
   /** The authoritative row facts that its sandbox ended; `null` for a Cancel or a rest. */
   readonly ended: PendingSendFacts | null;
-  /** The sandbox its draft keeps; by default the stage's own, or for an ended one its ask without a key. */
-  readonly destination?: ReturnedSandbox;
+  /** Its task was deleted: legacy's end-host gives back a claimed send too. */
+  readonly reason?: "task-deleted";
+  /**
+   * The sandbox its draft keeps; `null` for none (another host, or no stage
+   * left). By default the stage's own, or for an ended one its ask without a key.
+   */
+  readonly destination?: ReturnedSandbox | null;
 }
 
 /**
@@ -870,7 +888,8 @@ async function finishUnissuedLandingSandboxSend(
     if (send === undefined || stage === null || send.id !== id || send.epicId !== epicId ||
         send.userId !== accountId || send.request.kind !== "chat" ||
         (confirmed && !Object.hasOwn(send, "landingSource")) ||
-        send.delivery !== null || (send.dispatch !== null && !(confirmed && (marked?.ended ?? null) !== null)) ||
+        send.delivery !== null ||
+        (send.dispatch !== null && !(confirmed && ((marked?.ended ?? null) !== null || marked?.reason === "task-deleted"))) ||
         send.returnRequested !== undefined)
       return "held";
     if (!pendingLandingIntroAdmitted(send.intro, accountId)) return "held";
@@ -945,9 +964,10 @@ async function finishConfirmedMarkedReturn(
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
   const id = send.id;
   const ended = marked?.ended ?? null;
+  const taskDeleted = marked?.reason === "task-deleted";
   const claimed = (send.dispatch ?? null) !== null;
   // A create this window may still have in flight keeps its claim.
-  if ((claimed && ended === null) || pendingDispatchInFlight(id)) return "held";
+  if ((claimed && ended === null && !taskDeleted) || pendingDispatchInFlight(id)) return "held";
   const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
   const before = readUndeliveredSendAt(key);
   const expected = pendingSandboxSendRecordText(send);
@@ -960,8 +980,9 @@ async function finishConfirmedMarkedReturn(
     dispatch: null,
     returnRequested: {
       saveInDrafts: true,
-      destination: marked?.destination ??
-        (ended !== null ? endedSandboxDestination(stage) : stagedSandboxDestination(stage)),
+      destination: marked !== null && marked.destination !== undefined
+        ? marked.destination
+        : ended !== null ? endedSandboxDestination(stage) : stagedSandboxDestination(stage),
     },
   };
   const nextRaw = pendingSandboxSendRecordText(next);
@@ -972,16 +993,16 @@ async function finishConfirmedMarkedReturn(
   try {
     const decision = transitionPendingSend(
       pendingSendState(send, "none"),
-      claimed ? "terminal-row" : "return",
+      taskDeleted ? "task-deleted" : claimed ? "terminal-row" : "return",
       // The row facts decode their own host; an observation that cannot
       // prove the end proves nothing here.
       markedPendingSendFacts(id, ended ?? UNKNOWN_PENDING_SEND_FACTS,
         { state: proof.state, current: proof.proved }),
     );
-    if (!decision.effects.includes(claimed ? "end-host" : "remove") || !current() || !reservationCurrent() ||
-        usePendingSandboxSendStore.getState().sends[id] !== send ||
+    if (!decision.effects.includes(claimed || taskDeleted ? "end-host" : "remove") || !current() ||
+        !reservationCurrent() || usePendingSandboxSendStore.getState().sends[id] !== send ||
         readStagedSandbox(pendingSendSurfaceKey(id)) !== stage) return "held";
-    written = proof.returnIntent(claimed ? "sandbox-ended" : "cancel", nextRaw);
+    written = proof.returnIntent(taskDeleted ? "task-deleted" : claimed ? "sandbox-ended" : "cancel", nextRaw);
   } finally {
     proof.release();
   }
@@ -1021,6 +1042,28 @@ function endedSandboxDestination(stage: StagedSandbox): ReturnedSandbox {
 }
 
 /**
+ * The person's Stop of an unclaimed marked send's sandbox: main records its
+ * durable intent under a fresh unissued proof, as the legacy `holdStop`
+ * writes it. Resolves whether main recorded it; this window reloads it.
+ */
+export function holdMarkedPendingStop(id: string): boolean {
+  try {
+    const send = usePendingSandboxSendStore.getState().sends[id];
+    const reservation = capturePendingSandboxSendReservation(id);
+    if (send === undefined || !Object.hasOwn(send, "landingSource") || (send.dispatch ?? null) !== null ||
+        reservation === null || pendingDispatchInFlight(id)) return false;
+    const proof = captureMarkedRecordProof(send, reservation, true);
+    if (proof === null) return false;
+    let written: "recorded" | "held" | "uncertain";
+    try { written = proof.stop(); } finally { proof.release(); }
+    if (written !== "held") void usePendingSandboxSendStore.persist.rehydrate();
+    return written === "recorded";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Give a confirmed marked send back to its Start-page draft: the person's
  * Cancel or an automatic return of an unclaimed one, or a claimed one whose
  * sandbox ended. Resolves whether the draft holds it now.
@@ -1032,11 +1075,13 @@ export function returnMarkedPendingSandboxSend(
 ): Promise<boolean> {
   try {
     const send = usePendingSandboxSendStore.getState().sends[id];
-    if (send === undefined || send.userId === null || !send.epicConfirmed || !Object.hasOwn(send, "landingSource"))
+    if (send === undefined || send.userId === null || !Object.hasOwn(send, "landingSource"))
       return Promise.resolve(false);
     const before = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
     if (before.value === null) return Promise.resolve(false);
-    return returnUnissuedLandingSandboxSend(id, send.epicId, send.userId, before.value, before.revision, current, marked);
+    // Before its task is confirmed, a marked send goes back by the landing's own unissued return.
+    return returnUnissuedLandingSandboxSend(id, send.epicId, send.userId, before.value, before.revision, current,
+      send.epicConfirmed ? marked : null);
   } catch {
     return Promise.resolve(false);
   }
@@ -1465,7 +1510,8 @@ function returnBoundMessageOnce(
       return marked ? { kind: "none" } as const : returnBoundMessage(id, saveInDrafts, destination);
     if (!desktopUndeliveredSends() || send.request.parentId !== null ||
         send.request.placement !== null || (send.request.browserAnnotations?.length ?? 0) !== 0 ||
-        send.returnRequested?.saveInDrafts !== true || send.returnRequested.destination == null ||
+        send.returnRequested?.saveInDrafts !== true ||
+        (send.returnRequested.destination == null && !(marked && send.epicConfirmed)) ||
         (send.epicConfirmed && !marked) || send.delivery !== null || send.dispatch !== null)
       return marked ? { kind: "none" } as const : returnCapturedChat(id);
     return waitPendingSandboxSendReservation(id).then(async (current) => {

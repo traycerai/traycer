@@ -84,6 +84,8 @@ export function registerPendingLandingReturnIpc(
         return returns.retryDriver(event.sender, frame, windowId, request.data);
       case "return-driver":
         return returns.returnDriver(event.sender, frame, windowId, request.data);
+      case "stop-driver":
+        return returns.stopDriver(event.sender, frame, windowId, request.data);
       case "presence-driver":
         return returns.presenceDriver(event.sender, frame, windowId, request.data);
       case "claim-driver":

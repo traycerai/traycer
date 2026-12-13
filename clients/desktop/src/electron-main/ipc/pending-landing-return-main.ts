@@ -551,6 +551,29 @@ export class PendingLandingReturnMain {
   }
 
   /**
+   * The person's Stop of an unclaimed record's sandbox: its durable intent,
+   * with a boundary strictly after the last, and the stage it stopped, as the
+   * legacy `holdStop` writes them. Only an unissued proof takes it, and a
+   * stopping record is never claimed.
+   */
+  stopDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "stop-driver" }>): "recorded" | "held" | "uncertain" {
+    return this.writeDriver(document, frame, windowId, request.pendingId, request.token, UNISSUED_ONLY,
+      (original, evidence) => {
+        const prior = original.raw.observationRequestedAt;
+        const at = Date.now();
+        if (prior !== undefined && (typeof prior !== "number" || at <= prior)) return null;
+        const stage: unknown = JSON.parse(evidence.stageRaw);
+        if (!isFieldRecord(stage) || stage.createdSandboxId === null) return null;
+        return {
+          stageRaw: null,
+          pendingRaw: JSON.stringify({ ...original.raw, stopRequested: true, stopRequestedAt: at,
+            observationRequestedAt: at, stopStage: stage }),
+        };
+      });
+  }
+
+  /**
    * Record a give-back intent on a confirmed marked record, for the landing
    * return to finish into its Start-page draft. A Cancel takes only an
    * unclaimed record, proved for its return. A claimed one goes back only
@@ -560,7 +583,10 @@ export class PendingLandingReturnMain {
    */
   returnDriver(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "return-driver" }>): "recorded" | "held" | "uncertain" {
-    const accept = request.reason === "cancel" ? UNISSUED_ONLY : CLAIMED_ONLY;
+    // A Cancel takes only an unclaimed record; an ended sandbox only a claim;
+    // a deleted task either, as legacy's end-host does.
+    const accept = request.reason === "cancel" ? UNISSUED_ONLY
+      : request.reason === "sandbox-ended" ? CLAIMED_ONLY : CLAIMED_OR_UNISSUED;
     return this.writeDriver(document, frame, windowId, request.pendingId, request.token, accept, (original, evidence) => {
       if (Object.hasOwn(original.raw, "returnRequested")) return null;
       const returned = pendingLandingReturnRecord(request.returnedRaw, request.pendingId, evidence.admission.accountId);

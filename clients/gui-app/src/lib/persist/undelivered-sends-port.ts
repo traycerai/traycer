@@ -69,8 +69,9 @@ export interface PendingLandingReturnPort {
   readonly markDriverWakeFailed: (pendingId: string, token: string,
     failureCode: string | null) => PendingLandingDriverOutcomeResult;
   readonly retryDriver: (pendingId: string, token: string, requestId: string) => PendingLandingDriverOutcomeResult;
-  readonly returnDriver: (pendingId: string, token: string, reason: "cancel" | "sandbox-ended",
+  readonly returnDriver: (pendingId: string, token: string, reason: "cancel" | "sandbox-ended" | "task-deleted",
     returnedRaw: string) => PendingLandingDriverOutcomeResult;
+  readonly stopDriver: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
 }
 
 /** Capture the exact main bridge that proved it can remove a staged source. */
@@ -177,6 +178,13 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
         if (bridge !== current) return "held";
         const result = pendingLandingDriverOutcomeResultSchema.safeParse(
           finish({ kind: "return-driver", pendingId, token, reason, returnedRaw }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    stopDriver(pendingId, token) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(finish({ kind: "stop-driver", pendingId, token }));
         return bridge === current && result.success ? result.data : "uncertain";
       } catch { return "uncertain"; }
     },

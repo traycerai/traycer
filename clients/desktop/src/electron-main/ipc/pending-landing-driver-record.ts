@@ -113,8 +113,14 @@ export function pendingLandingDriverRecord(
     // The Retry a claim already took; main's retry-driver wrote it.
     if (Object.hasOwn(value, "retryHandledId") &&
         (typeof value.retryHandledId !== "string" || value.retryHandledId.trim().length === 0)) return null;
+    // A Stop's intent: only an unissued proof (writes that never claim) sees it.
+    const stopping = Object.hasOwn(value, "stopRequested") || Object.hasOwn(value, "stopRequestedAt") ||
+      Object.hasOwn(value, "stopStage");
+    if (stopping && (!unissued || value.stopRequested !== true || typeof value.stopRequestedAt !== "number" ||
+        !Number.isFinite(value.stopRequestedAt) || !isFieldRecord(value.stopStage))) return null;
     const { dispatch, createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt,
-      retryHandledId: _retryHandledId, ...rest } = value;
+      retryHandledId: _retryHandledId, stopRequested: _stopRequested, stopRequestedAt: _stopRequestedAt,
+      stopStage: _stopStage, ...rest } = value;
     const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify({ ...rest, dispatch: null }), id, accountId, clearRevision);
     if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId) ||
         (isFieldRecord(value.createdSandbox) && value.createdSandbox.sandboxId !== stage.createdSandboxId)) return null;

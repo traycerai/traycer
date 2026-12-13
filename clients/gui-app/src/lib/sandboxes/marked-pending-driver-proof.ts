@@ -17,6 +17,9 @@ import {
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
+/** Why a marked record goes back: a Cancel, its claimed sandbox ended, or its task was deleted. */
+export type MarkedReturnReason = "cancel" | "sandbox-ended" | "task-deleted";
+
 /** One main-proved snapshot. Writes consume it; every subsequent action needs a fresh proof. */
 interface MarkedPendingDriverProof {
   readonly state: "unclaimed" | "claimed";
@@ -38,7 +41,9 @@ interface MarkedPendingDriverProof {
    * Record this record's give-back intent: a Cancel of a record proved for its
    * return, or a claim whose sandbox the authoritative row says ended.
    */
-  readonly returnIntent: (reason: "cancel" | "sandbox-ended", returnedRaw: string) => "recorded" | "held" | "uncertain";
+  readonly returnIntent: (reason: MarkedReturnReason, returnedRaw: string) => "recorded" | "held" | "uncertain";
+  /** The person's Stop of this unclaimed record's sandbox: its durable intent. */
+  readonly stop: () => "recorded" | "held" | "uncertain";
   /** A wake or create boundary strictly after the last; main stamps it. */
   readonly boundary: () => { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
   /** The created sandbox a stage run names, and whether a list read showed it. */
@@ -74,6 +79,7 @@ export interface MarkedRecordProof {
   readonly retry: MarkedPendingDriverProof["retry"];
   readonly wakeFailed: MarkedPendingDriverProof["wakeFailed"];
   readonly returnIntent: MarkedPendingDriverProof["returnIntent"];
+  readonly stop: MarkedPendingDriverProof["stop"];
   readonly release: () => void;
 }
 
@@ -99,8 +105,8 @@ export function captureMarkedRecordProof(
 ): MarkedRecordProof | null {
   const proof = captureMarkedPendingDriverProof(send, recordCurrent, unissued);
   if (proof === null) return null;
-  const { state, raw, current, receipt, refuse, uncertain, retry, wakeFailed, returnIntent, release } = proof;
-  return { state, raw, proved: current, receipt, refuse, uncertain, retry, wakeFailed, returnIntent, release };
+  const { state, raw, current, receipt, refuse, uncertain, retry, wakeFailed, returnIntent, stop, release } = proof;
+  return { state, raw, proved: current, receipt, refuse, uncertain, retry, wakeFailed, returnIntent, stop, release };
 }
 
 /**
@@ -233,8 +239,10 @@ function captureMarkedPendingDriverProof(
       record((owned) => port.retryDriver(send.id, owned, requestId));
     const wakeFailed = (failureCode: string | null): "recorded" | "held" | "uncertain" =>
       record((owned) => port.markDriverWakeFailed(send.id, owned, failureCode));
-    const returnIntent = (reason: "cancel" | "sandbox-ended", returnedRaw: string): "recorded" | "held" | "uncertain" =>
-      record((owned) => port.returnDriver(send.id, owned, reason, returnedRaw), reason === "cancel" ? "unclaimed" : "claimed");
+    const returnIntent = (reason: MarkedReturnReason, returnedRaw: string): "recorded" | "held" | "uncertain" =>
+      record((owned) => port.returnDriver(send.id, owned, reason, returnedRaw),
+        reason === "cancel" ? "unclaimed" : reason === "sandbox-ended" ? "claimed" : prepared.state);
+    const stop = (): "recorded" | "held" | "uncertain" => record((owned) => port.stopDriver(send.id, owned), "unclaimed");
     // Stage writes take a claimed proof or an unissued proof of an unclaimed record.
     const stageWrite = <T>(write: (owned: string) => T): T | "held" => {
       if (unissued !== (prepared.state === "unclaimed") || !current() || token === null) return "held";
@@ -253,7 +261,7 @@ function captureMarkedPendingDriverProof(
     };
     cancel = null;
     return { state: prepared.state, raw, current, claim, observe, receipt, refuse, uncertain, retry, wakeFailed,
-      returnIntent, boundary, presence, release };
+      returnIntent, stop, boundary, presence, release };
   } catch { return null; }
   finally { cancel?.(); }
 }

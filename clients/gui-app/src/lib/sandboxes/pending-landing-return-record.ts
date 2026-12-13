@@ -11,7 +11,8 @@ export interface PendingLandingReturnRecord {
   readonly epicId: string;
   readonly content: unknown;
   readonly settings: unknown;
-  readonly target: StagedSandboxTarget;
+  /** `null`: the draft keeps no sandbox (a confirmed marked send's own choice). */
+  readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
   readonly landingSource?: PendingLandingSourceRef;
   readonly raw: Readonly<Record<string, unknown>>;
@@ -21,7 +22,7 @@ const fields = new Set([
   "id", "userId", "epicId", "request", "content", "text", "settings", "createdAt",
   "epicConfirmed", "delivery", "dispatch", "returnRequested", "createdSandbox",
   "observationRequestedAt", "sandboxSetupFixFile", "sandboxSetupOrigin", "sandboxSetupStage", "intro", "landingSource",
-  "retryHandledId",
+  "retryHandledId", "stopRequested", "stopRequestedAt", "stopStage",
 ]);
 
 function exactKeys(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
@@ -48,9 +49,16 @@ export function pendingLandingReturnRecord(
       !isFieldRecord(raw.request) || !exactKeys(raw.request, ["kind", "parentId", "placement"]) ||
       raw.request.kind !== "chat" || raw.request.parentId !== null || raw.request.placement !== null ||
       !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
-      raw.returnRequested.saveInDrafts !== true || !isFieldRecord(raw.returnRequested.destination) ||
-      !exactKeys(raw.returnRequested.destination, ["target", "clientRequestId"]) ||
+      raw.returnRequested.saveInDrafts !== true ||
       !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings")) return null;
+  // Only a confirmed marked record may go back with no sandbox, or after a Stop.
+  const confirmedMarked = raw.epicConfirmed === true && Object.hasOwn(raw, "landingSource");
+  const destination = raw.returnRequested.destination;
+  if (destination === null ? !confirmedMarked
+    : !isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) return null;
+  if ((Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") || Object.hasOwn(raw, "stopStage")) &&
+      (!confirmedMarked || raw.stopRequested !== true || typeof raw.stopRequestedAt !== "number" ||
+       !Number.isFinite(raw.stopRequestedAt) || !isFieldRecord(raw.stopStage))) return null;
   const landingSource = Object.hasOwn(raw, "landingSource") ? parsePendingLandingSourceRef(raw.landingSource) : undefined;
   if (landingSource === null || !pendingLandingDisplayMatches(raw.content, raw.text, Object.hasOwn(raw, "intro"))) return null;
   if (Object.hasOwn(raw, "createdSandbox") &&
@@ -62,7 +70,10 @@ export function pendingLandingReturnRecord(
   if (Object.hasOwn(raw, "retryHandledId") &&
       (raw.epicConfirmed !== true || typeof raw.retryHandledId !== "string" || raw.retryHandledId.trim().length === 0))
     return null;
-  const destination = raw.returnRequested.destination;
+  if (destination === null)
+    return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
+      target: null, clientRequestId: null, ...(landingSource === undefined ? {} : { landingSource }), raw };
+  if (!isFieldRecord(destination)) return null;
   const clientRequestId = destination.clientRequestId;
   if (clientRequestId !== null && (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0))
     return null;
