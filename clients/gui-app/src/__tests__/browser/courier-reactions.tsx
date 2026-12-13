@@ -35,6 +35,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { setInstanceLive } from "./chat-scroll-model-support";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -52,6 +53,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The last exchange (`message-8`, `message-9`) starts with the bot's 👍 under
  * the person's message, and the viewer's ❤️ and Ada's 🎉 under the bot's reply.
+ * Before it, Ada's message (left-aligned) carries the bot's 😄.
  */
 
 interface ReactionsProbe {
@@ -77,6 +79,8 @@ declare global {
   }
 }
 
+useSettingsStore.getState().setTheme("dark");
+
 const EPIC_ID = "courier-reactions-epic";
 const CHAT_ID = "courier-reactions-chat";
 const HOST_ID = "courier-reactions-host";
@@ -86,6 +90,8 @@ const VIEWER_ID = "courier-reactions-viewer";
 const ADA_ID = "courier-reactions-ada";
 const BOT_NAME = "Release helper";
 const EXCHANGES = 5;
+const TEAMMATE_ROW_INDEX = 900;
+const TEAMMATE_ROW = `message-${String(TEAMMATE_ROW_INDEX)}`;
 /** The last exchange: its person message and the bot's reply to it. */
 const LAST_PERSON_ROW = `message-${String((EXCHANGES - 1) * 2)}`;
 const LAST_SEND_ID = `send-${String(EXCHANGES - 1)}`;
@@ -148,6 +154,16 @@ function exchanges(): ChatMessage[] {
   const rows: ChatMessage[] = [];
   for (let exchange = 0; exchange < EXCHANGES; exchange += 1) {
     const at = 1_000 + exchange * 100;
+    if (exchange === EXCHANGES - 1) {
+      // A teammate's message, drawn on the left, before the last exchange.
+      rows.push({
+        ...makeMessageAt(TEAMMATE_ROW_INDEX, "user", at - 50),
+        id: TEAMMATE_ROW,
+        content: "Ada asks: does the changelog mention the rename?",
+        senderUserId: ADA_ID,
+        senderLabel: "Ada",
+      });
+    }
     rows.push({
       ...makeMessageAt(exchange * 2, "user", at),
       content: `Question ${String(exchange)}: can you check the release notes for the ${String(exchange)}th package?`,
@@ -163,6 +179,10 @@ function exchanges(): ChatMessage[] {
               reactCall("react-first", {
                 messageId: LAST_PERSON_ROW,
                 emoji: "👍",
+              }),
+              reactCall("react-teammate", {
+                messageId: TEAMMATE_ROW,
+                emoji: "😄",
               }),
             ]
           : []),

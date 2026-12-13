@@ -31,6 +31,8 @@ const LAST_ANSWER = /^Answer 4:/u;
 const LAST_PERSON_ROW = "message-8";
 const BOT_MARK = { name: "Release helper reacted with thumbs up" } as const;
 const OWN_MARK = { name: "You reacted with heart" } as const;
+const TEAMMATE_QUESTION = /^Ada asks:/u;
+const TEAMMATE_MARK = { name: "Release helper reacted with smile" } as const;
 const ADA_MARK = { name: "Ada reacted with party popper" } as const;
 
 async function openFixture(page: Page): Promise<void> {
@@ -113,6 +115,18 @@ for (const layout of LAYOUTS) {
       const bubble = await bubbleBox(page.getByText(LAST_QUESTION));
       const mark = await boxOf(page.getByRole("img", BOT_MARK));
       expect(Math.abs(mark.right - bubble.right)).toBeLessThanOrEqual(2);
+      expect(mark.top).toBeGreaterThanOrEqual(bubble.bottom - 0.5);
+      expect(mark.top - bubble.bottom).toBeLessThanOrEqual(12);
+    });
+
+    test("the bot's mark sits on the left under a teammate's bubble", async ({
+      page,
+    }) => {
+      await openFixture(page);
+
+      const bubble = await bubbleBox(page.getByText(TEAMMATE_QUESTION));
+      const mark = await boxOf(page.getByRole("img", TEAMMATE_MARK));
+      expect(Math.abs(mark.left - bubble.left)).toBeLessThanOrEqual(2);
       expect(mark.top).toBeGreaterThanOrEqual(bubble.bottom - 0.5);
       expect(mark.top - bubble.bottom).toBeLessThanOrEqual(12);
     });
@@ -208,7 +222,8 @@ for (const layout of LAYOUTS) {
 
       await expect(page.getByRole("img", BOT_MARK)).toHaveCount(0);
       await expect(page.getByRole("img", OWN_MARK)).toHaveCount(0);
-      await expect(page.getByTestId("courier-bot-reactions")).toHaveCount(0);
+      // Only the mark under Ada's message is left.
+      await expect(page.getByTestId("courier-bot-reactions")).toHaveCount(1);
       // Ada's stays, now first.
       const bubble = await bubbleBox(page.getByText(LAST_ANSWER));
       const ada = await boxOf(page.getByRole("img", ADA_MARK));
@@ -225,6 +240,7 @@ for (const layout of LAYOUTS) {
       const lines = page.getByTestId("courier-reaction-line");
       await expect(lines).toHaveText([
         "Reacted to your message with👍",
+        "Reacted to Ada's message with😄",
         "You reacted with❤️",
         "Ada reacted with🎉",
       ]);
