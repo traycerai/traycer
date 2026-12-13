@@ -7,6 +7,7 @@ import {
   showNativeFeedNotification,
   showNativeNotification,
 } from "../notifications";
+import { notificationPicture } from "../notification-picture/notification-picture";
 import { safelyOpenExternal } from "../app/security";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import {
@@ -183,6 +184,7 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
       feedSource: unknown,
       foregroundAppLocal: unknown,
       feedOccurrences: unknown,
+      senderMark: unknown,
     ) => {
       assertString(title, "notifications.show");
       assertString(body, "notifications.show");
@@ -232,10 +234,11 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
         feedSource: parsedFeedSource,
         foregroundAppLocal: parsedForegroundAppLocal,
       };
+      const appLocalMark = parseNotificationSenderMark(senderMark);
       return showNativeNotification({
         title,
         body,
-        icon: null,
+        icon: appLocalMark === null ? null : notificationPicture(appLocalMark),
         replaceKey,
         deliveryKey,
         inboxOnly: parsedForegroundAppLocal?.inboxOnly === true,
@@ -421,15 +424,21 @@ function parseNotificationFeedOccurrences(
 }
 
 /**
- * An occurrence's chat mark. A renderer from before marks sends none, which
- * reads as `null`: the notification shows no picture, as it did.
+ * The longest bot chat id a picture is drawn for. Chat ids are UUIDs; a
+ * longer one is not a chat's, and keeps the notification plain.
+ */
+const MAX_SENDER_MARK_CHAT_ID_LENGTH = 128;
+
+/**
+ * A notification's chat mark, or `null` for none. The mark only adds a
+ * picture, so one that is missing (a renderer from before marks) or does not
+ * parse reads as none: the notification still shows, as it did without one.
  */
 function parseNotificationSenderMark(
   value: unknown,
 ): NotificationSenderMark | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== "object" || !("kind" in value)) {
-    throw new Error("notifications.show requires a valid sender mark");
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return null;
   }
   switch (value.kind) {
     case "thread":
@@ -444,14 +453,15 @@ function parseNotificationSenderMark(
       if (
         typeof botChatId !== "string" ||
         botChatId.length === 0 ||
+        botChatId.length > MAX_SENDER_MARK_CHAT_ID_LENGTH ||
         !appearance.success
       ) {
-        throw new Error("notifications.show requires a valid sender mark");
+        return null;
       }
       return { kind: "bot", botChatId, appearance: appearance.data };
     }
     default:
-      throw new Error("notifications.show requires a valid sender mark");
+      return null;
   }
 }
 

@@ -814,7 +814,12 @@ const BASE_LIGHTNESS_MAX = 68;
 /** The most saturated a body is drawn. */
 const BASE_SATURATION_MAX = 85;
 
+/**
+ * Ramps already worked out, by colour. Bounded, since any `#rrggbb` a bot
+ * saved is drawn and this module also runs for the life of the desktop shell.
+ */
 const RAMPS = new Map<string, MascotRamp>();
+const MAX_RAMPS = 256;
 
 /**
  * The ramp a saved colour is drawn in: on its own hue and saturation, around
@@ -831,6 +836,10 @@ function mascotRampOf(hex: string): MascotRamp {
     Math.min(Math.max(lightness, BASE_LIGHTNESS_MIN), BASE_LIGHTNESS_MAX),
   );
   RAMPS.set(hex, ramp);
+  if (RAMPS.size > MAX_RAMPS) {
+    const oldest = RAMPS.keys().next();
+    if (!oldest.done) RAMPS.delete(oldest.value);
+  }
   return ramp;
 }
 

@@ -397,6 +397,7 @@ async function displayNotificationRowsAwaitNative(
       // the v1 host emission).
       feedSource: content.row.source,
       foregroundAppLocal: options.foregroundAppLocal,
+      senderMark: toastSenderMark(content),
     });
   } catch (error) {
     if (!inboxOnly) renderNotificationToast(content, target, "focused");
@@ -826,6 +827,8 @@ async function submitFeedDisplay(
     return await target.showNotification({
       ...display,
       foregroundAppLocal: null,
+      // Each occurrence carries its own.
+      senderMark: null,
     });
   } catch {
     // A host-only or remote-only arrival may never have another feed copy.
@@ -843,6 +846,7 @@ async function submitFeedDisplay(
       return await target.showNotification({
         ...retry,
         foregroundAppLocal: null,
+        senderMark: null,
       });
     } catch {
       // No shell-elected winner: only a focused renderer may sound its local
