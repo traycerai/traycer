@@ -123,6 +123,37 @@ describe("ManagedCommandChatBacklink names its chat", () => {
     expect(screen.queryByTestId("thread-mark")).toBeNull();
   });
 
+  it("keeps every mark at the 12px slot", () => {
+    for (const [chatId, testId] of [
+      ["bot-chat", "bot-mascot-bot-chat"],
+      ["thread-chat", "thread-mark"],
+      ["agent-chat", "worker-mark"],
+    ]) {
+      renderBacklink(untitledTask, chatId);
+      const mark = screen.getByTestId(testId);
+      expect(
+        mark.className.includes("size-3") ||
+          mark.className.includes("data-[size=xs]:size-3"),
+      ).toBe(true);
+      expect(mark.className).not.toContain("size-3.5");
+      cleanup();
+    }
+  });
+
+  it("keeps a muted 12px message icon for a chat whose kind is unresolved", () => {
+    renderBacklink(
+      [chat("orphan-chat", { parentId: "not-yet" })],
+      "orphan-chat",
+    );
+    const icon = screen
+      .getByTestId("backlink")
+      .querySelector("svg.lucide-message-square");
+    expect(icon).not.toBeNull();
+    expect(icon?.getAttribute("class")).toContain("size-3");
+    expect(icon?.getAttribute("class")).not.toContain("size-3.5");
+    expect(screen.queryByTestId("bot-mascot-orphan-chat")).toBeNull();
+  });
+
   it("renders nothing for a chat the task does not hold", () => {
     renderBacklink([], "gone");
     expect(screen.queryByTestId("backlink")).toBeNull();
