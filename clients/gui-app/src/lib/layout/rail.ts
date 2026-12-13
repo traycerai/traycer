@@ -1,4 +1,4 @@
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import type { LayoutValues, Visibility } from "@/lib/layout/layout-values";
 import type { AutoRailRegionId, RailRegionId } from "@/lib/layout/region-id";
 
@@ -44,14 +44,15 @@ export type RailEntry =
  *
  * The order is also where `normalizeRail` puts a panel a stored rail never
  * named: after its nearest canonical predecessor the rail does name. So Bots,
- * first, arrives at the top of any stored rail, and Artifacts sits ahead of
- * Agents so that Threads and Skills follow Agents wherever the person moved
- * Artifacts.
+ * first, arrives at the top of any stored rail.
+ *
+ * A stored rail may still name `railAgents`, the Workers panel's region; it
+ * names no panel now (the Bots panel lists the workers), so the readers drop
+ * it, and any stack naming it, as they drop every id this build does not know.
  */
 export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
   "railBots",
   "railArtifacts",
-  "railAgents",
   "railThreads",
   "railSkills",
   "railTerminals",
@@ -71,9 +72,8 @@ export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
  * `Record` costs a cast and buys nothing: the pair is short enough that a
  * reader checks it by looking.
  */
-const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, LeftPanelId>> = {
+const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, RailPanelId>> = {
   railBots: "bots",
-  railAgents: "chats",
   railThreads: "threads",
   railSkills: "skills",
   railArtifacts: "artifacts",
@@ -92,10 +92,9 @@ const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, LeftPanelId>> = {
  * it already knows: the shipped-key carry, which reads a persisted map keyed
  * by panel id (L-61).
  */
-export const RAIL_REGION_BY_PANEL: Readonly<Record<LeftPanelId, RailRegionId>> =
+export const RAIL_REGION_BY_PANEL: Readonly<Record<RailPanelId, RailRegionId>> =
   {
     bots: "railBots",
-    chats: "railAgents",
     threads: "railThreads",
     skills: "railSkills",
     artifacts: "railArtifacts",
@@ -113,12 +112,12 @@ export const RAIL_REGION_BY_PANEL: Readonly<Record<LeftPanelId, RailRegionId>> =
  * Which sidebar panel a rail region draws, for the surfaces that need the
  * panel's own metadata - its title and its icon - rather than the region's id.
  */
-export function leftPanelIdForRailRegion(regionId: RailRegionId): LeftPanelId {
+export function leftPanelIdForRailRegion(regionId: RailRegionId): RailPanelId {
   return PANEL_BY_RAIL_REGION[regionId];
 }
 
 /** The inverse, for the rail's own writers, which speak in panel ids. */
-export function railRegionForLeftPanelId(panelId: LeftPanelId): RailRegionId {
+export function railRegionForLeftPanelId(panelId: RailPanelId): RailRegionId {
   return RAIL_REGION_BY_PANEL[panelId];
 }
 
@@ -146,9 +145,12 @@ export function isAutoRailRegionId(id: string): id is AutoRailRegionId {
  */
 export function panelVisibilityOverridesFromValues(
   values: Pick<LayoutValues, RailRegionId>,
-): Readonly<Partial<Record<LeftPanelId, boolean>>> {
-  const overrides: Partial<Record<LeftPanelId, boolean>> = {};
+): Readonly<Partial<Record<RailPanelId, boolean>>> {
+  const overrides: Partial<Record<RailPanelId, boolean>> = {};
   for (const regionId of RAIL_REGION_IDS) {
+    // Bots is always drawn: a record that hid it from an earlier build hides
+    // nothing.
+    if (regionId === ALWAYS_SHOWN_RAIL_REGION) continue;
     const shown = values[regionId].shown;
     if (shown === "auto") continue;
     if (shown === "shown" && !isAutoRailRegionId(regionId)) continue;
@@ -172,6 +174,24 @@ export function railVisibilityFor(override: boolean): Visibility {
  * has to hold in a task with no pull requests or comments, so the menu does
  * not count what this task happens to draw.
  */
+/**
+ * The panel the rail always draws: Bots lists the task's bots with their
+ * workers, and every reveal of a bot, a thread or a worker can land there.
+ */
+export const ALWAYS_SHOWN_RAIL_REGION: RailRegionId = "railBots";
+
+/**
+ * Whether a panel's Hidden is off, wherever it is offered, and why: Bots
+ * always, and the last panel shown (T3). `null` while it can be hidden.
+ */
+export function railPanelLockReason(
+  regionId: RailRegionId,
+  isShown: (candidate: RailRegionId) => boolean,
+): string | null {
+  if (regionId === ALWAYS_SHOWN_RAIL_REGION) return BOTS_RAIL_PANEL_REASON;
+  return isLastShownRailPanel(regionId, isShown) ? LAST_RAIL_PANEL_REASON : null;
+}
+
 export function isLastShownRailPanel(
   regionId: RailRegionId,
   isShown: (candidate: RailRegionId) => boolean,
@@ -192,11 +212,15 @@ export function railPanelShownByValue(
   values: Pick<LayoutValues, RailRegionId>,
   regionId: RailRegionId,
 ): boolean {
+  if (regionId === ALWAYS_SHOWN_RAIL_REGION) return true;
   return values[regionId].shown === "shown";
 }
 
 /** Why the last shown panel's Hidden is off, wherever it is offered. */
 export const LAST_RAIL_PANEL_REASON = "One panel always stays shown.";
+
+/** Why Bots' Hidden is off, wherever it is offered. */
+const BOTS_RAIL_PANEL_REASON = "Bots always stays shown.";
 
 /** A divider id is always this shape, so it can never collide with a panel id. */
 const DIVIDER_ID_PREFIX = "divider:";
@@ -308,9 +332,9 @@ export const DEFAULT_RAIL_DIVIDER_SEQ = 0;
  */
 export function visibleRailPanelIds(
   rail: ReadonlyArray<RailEntry>,
-  isVisible: (panelId: LeftPanelId) => boolean,
-): ReadonlyArray<LeftPanelId> {
-  return rail.flatMap((entry): LeftPanelId[] => {
+  isVisible: (panelId: RailPanelId) => boolean,
+): ReadonlyArray<RailPanelId> {
+  return rail.flatMap((entry): RailPanelId[] => {
     if (entry.kind !== "panel") return [];
     const panelId = PANEL_BY_RAIL_REGION[entry.id];
     return isVisible(panelId) ? [panelId] : [];

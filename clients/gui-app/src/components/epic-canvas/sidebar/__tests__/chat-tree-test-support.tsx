@@ -15,7 +15,6 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -173,11 +172,7 @@ export function renderChatTreeObservingDrags(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={session}>
         <DndContext onDragStart={onDragStart}>
-          <ChatTreePanelBody
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-          />
+          <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
         </DndContext>
       </EpicSessionContext.Provider>
     </QueryClientProvider>,

@@ -51,50 +51,23 @@ import {
   TaskHostsViewContext,
   useChatSandboxRowLine,
 } from "@/hooks/sandboxes/use-chat-sandbox-row-line";
-import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
+
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { chatOpensPublishedCopy } from "@/lib/chats/chat-open-tile-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import {
-  useEpicArchiveChat,
-  useEpicDeleteChat,
-  useEpicRenameChat,
-} from "@/hooks/epic/use-epic-chat-mutations";
-import {
-  useChatArchiveSupported,
-  SET_CHAT_ARCHIVED_METHOD,
-} from "@/hooks/epic/use-chat-archive-support";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
-import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
-import { useBotRowDeleteReason } from "@/hooks/epic/use-bot-delete-refusal";
-import { botDeleteBlock } from "@/lib/task-bots/bot-delete-guard";
-import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
-import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
-import {
-  CHAT_NOT_ADOPTED_COPY,
-  type ChatWriteRoute,
-} from "@/stores/epics/open-epic/chat-write-routing";
-import {
-  useCloudChatVisibilitySupport,
-  type CloudChatVisibilitySupport,
-} from "@/hooks/epic/use-chat-sharing-support";
-import { useEpicSetCloudChatVisibility } from "@/hooks/epic/use-epic-chat-visibility-mutations";
+import { useChatArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
+
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
+
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   EPIC_NODE_ICONS,
   EPIC_NODE_SENTENCE_NOUNS,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
-import {
-  describeTreeDeleteDisclosure,
-  selectNestedAgentsKnown,
-  type TreeDeleteDisclosure,
-} from "@/lib/epic-tree-cascade";
+import { type TreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { cn } from "@/lib/utils";
 import { useCompactRelativeTime } from "@/lib/relative-time";
@@ -195,7 +168,6 @@ import {
   useEpicChatIdsNamedByCloudRows,
   useEpicChatPendingMove,
   useEpicConnectionStatus,
-  useEpicNodeArchived,
   useEpicNodeUpdatedAt,
   useEpicChatHarnessId,
   useEpicNodeHostId,
@@ -221,7 +193,6 @@ import {
 import {
   chatListLastActiveAtByKey,
   chatRowLastActiveAt,
-  indexOwnCloudChatsByLocalId,
   localChatLastActiveAtById,
   mergeChatListEntries,
   selectUnfoldedCloudChats,
@@ -230,13 +201,7 @@ import {
   nestCloudChats,
   type UnifiedCloudChatEntry,
 } from "@/lib/chats/unified-chat-list";
-import {
-  decideChatSharingMenuEntry,
-  shouldShowSharedWithTaskIndicator,
-  SHARED_WITH_TASK_TOOLTIP,
-  taskHasCollaborators,
-  type ChatSharingMenuDecision,
-} from "@/lib/chats/chat-sharing-ux";
+import { SHARED_WITH_TASK_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
 import { AgentRoleBadges } from "./agent-role-badges";
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
 import { ChatRowStartedBy } from "@/components/epic-canvas/sidebar/chat-row-started-by";
@@ -252,14 +217,11 @@ import {
   Check,
   MessagesSquare,
   Lock,
-  Pencil,
-  Plus,
   SearchX,
-  Trash2,
   Users,
+  Plus,
 } from "lucide-react";
 import {
-  createContext,
   memo,
   use,
   useCallback,
@@ -270,7 +232,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -294,8 +255,6 @@ import { ChatRowLeadingIconSlot, ChatRowView } from "./chat-row-view";
 import {
   applyVisibleFilter,
   isFilteredTreeEmpty,
-  isTypeToFilterEditableTarget,
-  isTypeToFilterKey,
   mergeForcedExpanded,
   SidebarFilterVisibilityContext,
   SidebarSortClockContext,
@@ -361,19 +320,12 @@ import {
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { SidebarReparentRowDropWrapper } from "@/components/epic-canvas/sidebar/sidebar-reparent-row-drop-wrapper";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
-import { ChatSearchHeaderInput } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-search";
-import type { ChatTreeMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import {
   chatSearchMatchIds,
   expandMatchesToVisibleIds,
   filterCloudChatsBySearch,
   intersectMatchIds,
 } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
-import {
-  usePanelHeaderSearchOpen,
-  usePanelHeaderSearchQuery,
-  usePanelHeaderSearchStore,
-} from "@/stores/epics/panel-header-search-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import type { ChatRecordHeadStamp } from "@traycer/protocol/host/epic/chat-records";
@@ -383,74 +335,40 @@ import {
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
-import { chatActivityIndicator } from "@/components/epic-canvas/renderers/chat-tile-session-state";
-import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
+
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
-  type ChatTreeSurface,
   useChatTreeSurface,
   useRevealRowControls,
+  type ChatTreeSurface,
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
-import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   chatTitleKindIn,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { displayTitle } from "@/lib/display-title";
-import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import { chatIsWorking } from "./chat-tree-bot-scope";
 import {
-  useChatTreeView,
-  useChatTreeViewStore,
-} from "@/stores/epics/chat-tree-view-store";
-import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
-import {
-  chatIsWorking,
-  chatTreeBots,
-  chatTreeFrontOf,
-  shownTreeBot,
-} from "./chat-tree-bot-scope";
-import { ChatTreeFilterBar } from "./chat-tree-filter-bar";
+  SidebarChatSharingContext,
+  chatRowArchiveState,
+  chatRowManageEntries,
+  useChatRowOwnStatusKind,
+  useChatRowManage,
+  useChatRowSharing,
+  useChatSharingValue,
+  type ChatRowArchiveDecision,
+  type ChatRowArchiveInputs,
+  type ChatRowManageEntriesProps,
+  type ChatRowWriteRoutes,
+} from "@/components/epic-canvas/sidebar/chat-row-actions";
 
 interface ChatTreePanelBodyProps {
   readonly epicId: string;
   readonly tabId: string;
-  /**
-   * The message-hit section that follows this tree, built by the mount point
-   * and placed here so it lands inside the tree's own scroll container, right
-   * under the rows rather than pinned to the bottom of the panel. It stays a
-   * SIBLING of `role="tree"` - a hit is not a row of this tree.
-   *
-   * Its `state` is also the one thing the tree needs from it: whether the
-   * search matched anything down there, which decides what this panel's empty
-   * state may still claim. Passed rather than read here so the request is made
-   * once - see `useEpicSidebarMessageHits`.
-   */
-  readonly messageHits: ChatTreeMessageHits;
 }
-
-interface SidebarChatSharingValue {
-  readonly visibilitySupport: CloudChatVisibilitySupport;
-  readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummary>;
-  readonly hasCollaborators: boolean;
-}
-
-const EMPTY_OWN_CLOUD_CHATS: ReadonlyMap<string, CloudChatSummary> = new Map();
-
-/**
- * Per-chat sharing facts that are identical for every row (capability, the
- * fold of local ids onto cloud rows, whether this task has an audience).
- * Resolved once in `ChatTreePanelBody` and read by the rows.
- */
-const SidebarChatSharingContext = createContext<SidebarChatSharingValue>({
-  visibilitySupport: "hidden",
-  ownCloudChatByLocalId: EMPTY_OWN_CLOUD_CHATS,
-  hasCollaborators: false,
-});
 
 /** Frozen so an absent cloud list does not re-run the fold every render. */
 const EMPTY_CLOUD_CHATS: readonly CloudChatSummary[] = [];
@@ -782,12 +700,9 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     readonly filterVisibleIds: ReadonlySet<string> | null;
   },
 ) {
-  const { epicId, messageHits, tabId, indicatorChatIds, epicSessionHostId } =
-    props;
+  const { epicId, tabId, indicatorChatIds, epicSessionHostId } = props;
   // The section found something, or is still looking: either way the search
   // has not come up empty yet, whatever the tree's own rows say.
-  const messageHitsMatched =
-    messageHits.state === "hits" || messageHits.state === "loading";
   const shouldReduceMotion = useReducedMotion() === true;
   const panelId: RootCreatePanelId = "chats";
   const botsLayout = use(ChatTreeBotsLayoutContext);
@@ -802,28 +717,15 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const tree = useEpicTreeIndex();
   const revealRequest = useSidebarNodeRevealRequest(tabId);
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
-  // Bulk selection owns the header outright (`LeftPanelSectionHeader` returns
-  // the selection actions before it ever considers the search row), so while
-  // selection mode is on there is no search input to type into, to read a query
-  // back from, or to press Escape in. Treating search as INACTIVE for that whole
-  // window is what keeps an already-open query from silently narrowing the very
-  // rows the user is trying to select, with no visible control to undo it.
+  // The panel's bulk selection, where its header offers one: the rows draw
+  // their checkboxes, and the tree reports which rows can be selected.
   const bulkSelection = useMaybeSidebarBulkSelection();
   const selectionMode = bulkSelection?.selectionMode === true;
   // Fuzzy title search is a SECOND narrowing layered on the filters, not a
-  // replacement for the tree. Reading the query as "" while search is closed
-  // keeps a half-typed query from narrowing a tree with no visible search box.
-  const searchOpen = usePanelHeaderSearchOpen(tabId, panelId);
-  const rawSearchQuery = usePanelHeaderSearchQuery(tabId, panelId);
-  // A mounting surface may own the query instead - see `ChatTreeSurface`. It
-  // then owns the input too, so this panel's open/closed state says nothing
-  // about whether a query is live and must not gate it.
-  // So does the Bots panel, whose search replaces this list while it has a
-  // query: the tree here narrows by none.
-  const surfaceSearchQuery =
-    useChatTreeSurface()?.searchQuery ?? (botsLayout === null ? null : "");
-  const panelSearchQuery = searchOpen && !selectionMode ? rawSearchQuery : "";
-  const searchQuery = surfaceSearchQuery ?? panelSearchQuery;
+  // replacement for the tree. The mounting surface owns the query and its box
+  // (`ChatTreeSurface`); the Bots panel, whose search replaces this list while
+  // it has a query, narrows by none.
+  const searchQuery = useChatTreeSurface()?.searchQuery ?? "";
   const searchActive = searchQuery.trim().length > 0;
   const searchMatchIds = useMemo(
     () =>
@@ -867,43 +769,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     if (revealPathIds === null) return narrowedVisibleIds;
     return new Set([...narrowedVisibleIds, ...revealPathIds]);
   }, [narrowedVisibleIds, revealRequest, tree]);
-  // Type-to-filter: a bare printable key anywhere in the focused tree enters
-  // search mode seeded with that character, so the keystroke that started the
-  // search is not swallowed by the focus handoff to the header input.
-  //
-  // Subscribed imperatively rather than via `onKeyDown` for the same reason the
-  // artifact panel does it: a JSX key handler on this region would oblige it to
-  // claim an interactive role it does not have (the tree inside owns
-  // `role="tree"`).
-  const openSearch = usePanelHeaderSearchStore((s) => s.openSearch);
   const treeRegionRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const region = treeRegionRef.current;
-    if (region === null) return;
-    // Selection mode: the keystroke would open a search whose input the header
-    // has no room to render.
-    if (searchOpen || selectionMode) return;
-    // A surface owning the query owns the input too, and this writes the PANEL
-    // store - which that surface never renders. Installing it there would
-    // swallow the keystroke and file it somewhere invisible, leaving stale
-    // state for the desktop panel to open with later.
-    if (surfaceSearchQuery !== null) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (isTypeToFilterEditableTarget(event.target)) return;
-      if (!isTypeToFilterKey(event)) return;
-      event.preventDefault();
-      openSearch(tabId, panelId, event.key);
-    };
-    region.addEventListener("keydown", onKeyDown);
-    return () => region.removeEventListener("keydown", onKeyDown);
-  }, [
-    tabId,
-    panelId,
-    searchOpen,
-    selectionMode,
-    openSearch,
-    surfaceSearchQuery,
-  ]);
   const storedArchiveVisibility = useChatArchiveVisibility(epicId);
   // The Bots panel's archive view is a switch, archived hidden or all, so the
   // Workers panel's "Archived only" reads as all there and never hides a live
@@ -919,7 +785,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const storedChatFilter = useChatFilter(epicId);
   const chatFilter = botsLayout === null ? storedChatFilter : EMPTY_CHAT_FILTER;
   const canArchive = useChatArchiveSupported();
-  const visibilitySupport = useCloudChatVisibilitySupport();
   // Epic-session-bound like every other sharing fact in this tree: the
   // shared-with-task glyph must reflect the tab's owning host, not whichever
   // host the app is active on.
@@ -941,7 +806,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     poll: undefined,
     staleTime: undefined,
   });
-  const hasCollaborators = taskHasCollaborators(collaboratorsQuery.data);
   const filterRootIds = useMemo(
     () => applyVisibleFilter(allRootIds, revealVisibleIds),
     [allRootIds, revealVisibleIds],
@@ -1013,29 +877,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       }),
     [cloudChats.data, localChatIds, publicationTargets.data],
   );
-  // The sharing/activity fold uses the same session-host reads as the rendered
-  // cloud list above. The redirect map is host-local (only the epic's host
-  // knows C1→C2), so one shared pair of observers is both sufficient and the
-  // only identity-safe source for local-row cloud facts.
-  const ownCloudChatByLocalId = useMemo(
-    () =>
-      indexOwnCloudChatsByLocalId({
-        chats: cloudChats.data?.chats ?? EMPTY_CLOUD_CHATS,
-        localChatIds,
-        publicationChatIdByChatId: publicationTargetMap(
-          publicationTargets.data,
-        ),
-      }),
-    [cloudChats.data, localChatIds, publicationTargets.data],
-  );
-  const chatSharingValue = useMemo<SidebarChatSharingValue>(
-    () => ({
-      visibilitySupport,
-      ownCloudChatByLocalId,
-      hasCollaborators,
-    }),
-    [hasCollaborators, ownCloudChatByLocalId, visibilitySupport],
-  );
+  // The sharing fold every chat row reads, from the same session-host reads
+  // as the rendered cloud list above (one shared TanStack cache).
+  const chatSharingValue = useChatSharingValue(epicId);
+  const { ownCloudChatByLocalId } = chatSharingValue;
   // The sidebar's own filters apply to cloud rows too. They were reaching only
   // the local tree, so an "Unarchived only" list still drew archived remote
   // chats (and "Archived only" drew unarchived ones) - each row carries the
@@ -1110,16 +955,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     [revealVisibleIds, hiddenIds, tree],
   );
 
-  // The bot picker and the "Working" switch, under the header wherever the
-  // panel draws its own (the desktop column, the phone drawer); a surface
-  // that owns a query brings its own chrome. Which bot the tree shows is
-  // derived here, at each render, from what the person picked and the chat in
-  // front. A control that is not shown filters nothing: while a search runs
-  // both step aside, and what the person chose comes back when it clears.
-  const ownsFilterBar = surfaceSearchQuery === null;
-  const treeView = useChatTreeView(tabId);
-  const pickBot = useChatTreeViewStore((state) => state.pickBot);
-  const setWorking = useChatTreeViewStore((state) => state.setWorking);
   const chatKindState = useEpicStore(
     useShallow((state: OpenEpicState) => ({
       chats: state.chats,
@@ -1128,50 +963,9 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       chatMigration: state.chatMigration,
     })),
   );
-  const bots = useMemo(
-    () =>
-      chatTreeBots({
-        tree,
-        rootIds: allRootIds,
-        visibleIds: filterVisibleIds,
-        cloudChats: visibleCloudChats,
-        kindOf: (id) => chatTitleKindIn(chatKindState, id),
-        appearanceOf: (id) =>
-          chatRow(chatKindState.chats.byId, id)?.appearance ?? null,
-        hiddenIds,
-        labelOf: (title) => displayTitle(title, "bot"),
-      }),
-    [
-      allRootIds,
-      chatKindState,
-      filterVisibleIds,
-      hiddenIds,
-      tree,
-      visibleCloudChats,
-    ],
-  );
-  const front = chatTreeFrontOf(
-    useActiveTileRef(tabId),
-    (chatId) => chatRow(chatKindState.chats.byId, chatId)?.userId,
-  );
-  const frontBot = bots.botOfFront(front);
-  const filterBarShown = ownsFilterBar && !searchActive && bots.keys.size > 0;
-  // The picker follows the bot in front until the person picks; with one bot
-  // listed there is nothing to pick and the tree shows it whole.
-  const shownBot =
-    filterBarShown && bots.keys.size > 1
-      ? shownTreeBot({ pick: treeView.pick, frontBot, botKeys: bots.keys })
-      : null;
-  // One bot shown: the rows under it, down to the next bot. Its children
-  // are the top of the tree, and the bot itself draws no row - the picker
-  // names it.
-  const scopeIds = shownBot === null ? null : bots.localRowsOf(shownBot);
-  // "Working": the chats that work or wait on the person, within the bot
-  // shown, with the rows above them.
-  //
-  // In the Bots panel the same narrowing serves its filter: with workers
-  // hidden, the failed ones; with "Working only", the working and the failed
-  // ones; each with the rows between it and its bot.
+  // The Bots panel's filter: with workers hidden, the failed ones; with
+  // "Working only", the working and the failed ones; each with the rows
+  // between it and its bot. `null` keeps every row.
   const botsPaths = useMemo(
     () =>
       botsLayout === null
@@ -1185,60 +979,22 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
           }),
     [botsLayout, props.workingIds, tree, unscopedVisibleIds],
   );
-  const workingVisibleIds = useMemo(() => {
-    if (botsPaths !== null) return botsPaths.visibleIds;
-    return filterBarShown && treeView.working
-      ? workingRowsIn(props.workingIds, scopeIds, tree)
-      : null;
-  }, [
-    botsPaths,
-    filterBarShown,
-    props.workingIds,
-    scopeIds,
-    tree,
-    treeView.working,
-  ]);
-  const rootIds = useMemo(() => {
-    let roots = unscopedRootIds;
-    if (shownBot !== null) {
-      roots = [...(scopeIds ?? EMPTY_ID_SET)].filter(
-        (id) =>
-          tree.nodeById[id].parentId === shownBot &&
-          (revealVisibleIds === null || revealVisibleIds.has(id)),
-      );
-    }
-    if (workingVisibleIds !== null) {
-      roots = roots.filter((id) => workingVisibleIds.has(id));
-    }
-    return roots;
-  }, [
-    revealVisibleIds,
-    scopeIds,
-    shownBot,
-    tree,
-    unscopedRootIds,
-    workingVisibleIds,
-  ]);
-  const visibleIds = useMemo(
+  const workingVisibleIds = botsPaths === null ? null : botsPaths.visibleIds;
+  const rootIds = useMemo(
     () =>
-      intersectVisibleIds(
-        intersectVisibleIds(unscopedVisibleIds, scopeIds),
-        workingVisibleIds,
-      ),
-    [scopeIds, unscopedVisibleIds, workingVisibleIds],
+      workingVisibleIds === null
+        ? unscopedRootIds
+        : unscopedRootIds.filter((id) => workingVisibleIds.has(id)),
+    [unscopedRootIds, workingVisibleIds],
   );
-  // A shown bot's cloud rows (a cloud bot's), none of another's; none while
-  // "Working" is on, since whether one works is for its own computer to say.
-  const drawnCloudChats = useMemo(() => {
-    if (workingVisibleIds !== null) return EMPTY_CLOUD_CHATS;
-    if (shownBot === null) return visibleCloudChats;
-    const scoped = new Set(
-      bots.cloudRowsOf(shownBot).map((chat) => cloudChatRowKey(chat.identity)),
-    );
-    return visibleCloudChats.filter((chat) =>
-      scoped.has(cloudChatRowKey(chat.identity)),
-    );
-  }, [bots, shownBot, visibleCloudChats, workingVisibleIds]);
+  const visibleIds = useMemo(
+    () => intersectVisibleIds(unscopedVisibleIds, workingVisibleIds),
+    [unscopedVisibleIds, workingVisibleIds],
+  );
+  // None while the filter narrows, since whether one works or failed is for
+  // its own computer to say.
+  const drawnCloudChats =
+    workingVisibleIds === null ? visibleCloudChats : EMPTY_CLOUD_CHATS;
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -1285,9 +1041,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     () => pendingRootCreates.filter((entry) => !rootIds.includes(entry.id)),
     [pendingRootCreates, rootIds],
   );
-  // A chat being created is a new bot: it waits for every bot to be shown.
   const showPendingRootRows =
-    shownBot === null &&
     workingVisibleIds === null &&
     archiveVisibility !== CHAT_ARCHIVE_VISIBILITY.Archived &&
     matchesChatOwnershipFilter(true, chatFilter.ownership);
@@ -1313,19 +1067,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const forcedExpandedIds = useMemo(
     () =>
       mergeForcedExpanded(
-        mergeForcedExpanded(
-          mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
-          revealVisibleIds,
-        ),
-        botsPaths === null ? workingVisibleIds : null,
+        mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
+        revealVisibleIds,
       ),
-    [
-      ancestorIdsOfActive,
-      ancestorIdsOfReveal,
-      botsPaths,
-      revealVisibleIds,
-      workingVisibleIds,
-    ],
+    [ancestorIdsOfActive, ancestorIdsOfReveal, revealVisibleIds],
   );
   // A shared orchestrator's subagents nest under it (`nestCloudChats`), and
   // the branch opens by default exactly as a local root does: its row key
@@ -1673,19 +1418,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       toggleSelection,
     ],
   );
-  // What the live region announces. Counted from the MATCHES, not `listEntries`:
-  // that list holds only local roots (nested matches are listed beneath them,
-  // so two siblings under one parent would announce as one) and it counts
-  // path-only ancestors that matched nothing. Archive-hidden matches are
-  // excluded because they are not on screen to be counted.
-  const searchResultCount = useMemo(() => {
-    if (narrowedMatchIds === null) return 0;
-    let localMatches = 0;
-    for (const id of narrowedMatchIds) {
-      if (!hiddenIds.has(id)) localMatches += 1;
-    }
-    return localMatches + visibleCloudChats.length;
-  }, [narrowedMatchIds, hiddenIds, visibleCloudChats]);
   // "No agents yet" is now a statement about the TASK rather than this device,
   // so a task whose only agents live on an unreachable host is not empty - it
   // is a list of locked rows. That is the whole restoration.
@@ -1730,22 +1462,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     canArchive,
   );
 
-  const scopedTreeEmpty =
-    rootIds.length === 0 && drawnCloudChats.length === 0 && !hasPendingRootRows;
-  const filterBar = filterBarShown ? (
-    <ChatTreeFilterBar
-      options={bots.keys.size > 1 ? bots.options : null}
-      bot={shownBot}
-      working={workingVisibleIds !== null}
-      onPickBot={(bot) => {
-        pickBot(tabId, bot);
-      }}
-      onWorkingChange={(working) => {
-        setWorking(tabId, working);
-      }}
-    />
-  ) : null;
-
   let panelContent: ReactNode;
   if (botsLayout !== null) {
     // The Bots panel says what its list holds, in its own words.
@@ -1784,41 +1500,15 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     // Search is the narrowing the user is actively driving, so it owns the
     // empty state even when a filter is also on - blaming the filter chips for
     // a query that matches nothing would send them to the wrong control.
-    //
-    // Unless the message hits below have something, or are still fetching it:
-    // the search DID match then, and "No workers match your search." is simply
-    // false. The section is the content in that case, so this renders nothing
-    // rather than falling through to the filter's empty state.
-    panelContent = messageHitsMatched ? null : (
+    panelContent = (
       <SidebarPanelEmptyState
         icon={SearchX}
         title="No workers match your search."
         description={chatSearchEmptyStateDescription(
           isChatFilterActive(chatFilter),
-          messageHits.state === "empty",
         )}
         action={null}
         testId="epic-chat-sidebar-search-empty"
-      />
-    );
-  } else if (scopedTreeEmpty && workingVisibleIds !== null) {
-    panelContent = (
-      <SidebarPanelEmptyState
-        icon={MessagesSquare}
-        title="No workers are working."
-        description={null}
-        action={null}
-        testId="epic-chat-sidebar-working-empty"
-      />
-    );
-  } else if (scopedTreeEmpty && shownBot !== null) {
-    panelContent = (
-      <SidebarPanelEmptyState
-        icon={MessagesSquare}
-        title="This bot has no workers yet."
-        description={null}
-        action={null}
-        testId="epic-chat-sidebar-bot-empty"
       />
     );
   } else if (filteredTreeEmpty) {
@@ -1854,14 +1544,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
           <m.div
             key="tree"
             // The tree fills the panel, which is what puts its empty space
-            // below the rows where a drop un-nests to root. With the message
-            // hits following it that space would fall BETWEEN the rows and the
-            // hits, so the rows shrink to their own height and the hits sit
-            // directly under them.
-            className={cn(
-              "flex min-h-0 flex-col",
-              messageHits.node === null ? "flex-1" : "shrink-0",
-            )}
+            // below the rows where a drop un-nests to root.
+            className="flex min-h-0 flex-1 flex-col"
             exit={shouldReduceMotion ? undefined : { opacity: 0, x: -8 }}
             transition={{ duration: shouldReduceMotion ? 0 : 0.16 }}
           >
@@ -1895,15 +1579,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
                       <SidebarFilterVisibilityContext.Provider
                         value={visibleIds}
                       >
-                        {searchOpen &&
-                        !selectionMode &&
-                        surfaceSearchQuery === null ? (
-                          <ChatSearchHeaderInput
-                            tabId={tabId}
-                            resultCount={searchResultCount}
-                          />
-                        ) : null}
-                        {filterBar}
                         {/* One clock for the tree's rows, owner cards and name labels
                         alike: the first waits, the next row's opens at once. */}
                         <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
@@ -1916,7 +1591,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
                                   data-testid="epic-chat-tree-region"
                                 >
                                   {panelContent}
-                                  {messageHits.node}
                                 </SidebarGroupContent>
                               </SidebarGroup>
                             </SidebarContent>
@@ -1966,22 +1640,6 @@ function sameIdSet(
   if (left.size !== right.size) return false;
   for (const id of left) if (!right.has(id)) return false;
   return true;
-}
-
-/**
- * The rows "Working" keeps: the chats that work or wait on the person, within
- * `scopeIds` when a bot is shown, with the rows above them.
- */
-function workingRowsIn(
-  workingIds: ReadonlySet<string>,
-  scopeIds: ReadonlySet<string> | null,
-  tree: TreeSlice,
-): ReadonlySet<string> | null {
-  const matches =
-    scopeIds === null
-      ? workingIds
-      : new Set([...workingIds].filter((id) => scopeIds.has(id)));
-  return expandMatchesToVisibleIds(matches, tree.nodeById);
 }
 
 /** The Bots panel's order for workers: last activity, newest first. */
@@ -2402,41 +2060,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   // Non-null only where this tree is mounted on a surface that cannot express
   // the desktop open gestures - see `ChatTreeSurface`.
   const surface = useChatTreeSurface();
-  const epicHandle = useOpenEpicHandle();
-
-  const deleteChat = useEpicDeleteChat();
-  const renameChat = useEpicRenameChat();
-  const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
-
-  // What this row's default delete dialog says about agents nested under it (they
-  // are kept and move to the top level), subscribed to its ANSWER rather than
-  // to the record list it is computed from.
-  //
-  // `useEpicArtifactRecords()` hands back an array whose identity moves whenever
-  // ANY record in the epic changes - a body write, a chat token, a timestamp
-  // stamp - so every one of these rows re-rendered on every one of those, for a
-  // sentence that almost never moves. Measured on the field's shape (40 rows, 12
-  // bursted): 40 of 40 re-rendered per burst, bystanders included. `memo` is no
-  // defence, because this is the row's OWN subscription rather than a prop.
-  //
-  // `childrenByParent` and `nodeById` are the normalised structure this sidebar
-  // already renders, so the sentence agrees with what the user sees.
-  //
-  // `useShallow` is required, not decorative: the selector mints a fresh
-  // object each call, so without it `useSyncExternalStore` sees a change on
-  // every notification and loops. Its fields are a string, a string-or-null
-  // and a string, so a shallow compare settles.
-  const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      describeTreeDeleteDisclosure({
-        tree: state.tree,
-        kind: "agent",
-        includeNestedAgents: false,
-        nodeIds: [nodeId],
-        nestedAgentsKnown: selectNestedAgentsKnown(state),
-      }),
-    ),
-  );
 
   const artifactType = node?.type ?? "chat";
   const nodeName = node?.title ?? "";
@@ -2454,61 +2077,39 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   // state flips, not on every selection.
   const isActive = useIsActiveEpicArtifact(tabId, nodeId);
 
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const renameInputRef = useRef<HTMLInputElement>(null);
-
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  // The confirmation is this row's own state, so the row stays mounted while
-  // it is open, wherever the list scrolls. A rename needs no pin of its own:
-  // its input holds focus until a blur commits it, and the focused row stays
-  // mounted.
-  useVirtualRowPin(rowKey, confirmDeleteOpen);
-  const deletePending = deleteChat.isPending;
-
-  const ownerHostId = useEpicNodeHostId(nodeId);
-  const sessionHostId = useEpicSessionHostId();
-  const mutationHostId = ownerHostId ?? sessionHostId;
-  // Gated on the host the archive will be SENT to: a live stand-in when the
-  // owner is down, whose manifest this renderer has, rather than an owner that
-  // may never have handshaken with it.
-  const archiveServingHostId = useRecordWriteServingHostId(
-    mutationHostId,
-    "epic.setChatArchived",
-  );
-  const archiveSupported = useHostSupportsMethod(
-    archiveServingHostId,
-    SET_CHAT_ARCHIVED_METHOD,
-  );
-  const isArchived = useEpicNodeArchived(nodeId);
-  const archiveChat = useEpicArchiveChat();
-  const toggleArchive = useCallback(() => {
-    if (!canMutate || !archiveSupported) return;
-    archiveChat.mutate({
-      epicId,
-      chatId: nodeId,
-      hostId: mutationHostId,
-      archived: !isArchived,
-    });
-  }, [
-    archiveChat,
-    archiveSupported,
-    canMutate,
+  const manage = useChatRowManage({
     epicId,
-    isArchived,
+    tabId,
     nodeId,
-    mutationHostId,
-  ]);
-  const archivePending = archiveChat.isPending;
-  const archiveRow = useMemo<ChatRowArchiveInputs>(
-    () => ({
-      supported: archiveSupported,
-      isArchived,
-      pending: archivePending,
-      onToggle: toggleArchive,
-    }),
-    [archiveSupported, isArchived, archivePending, toggleArchive],
-  );
+    nodeName,
+    artifactType,
+    canMutate,
+  });
+  const {
+    ownerHostId,
+    sessionHostId,
+    archive: archiveRow,
+    writeRoutes,
+    botDeleteReason,
+  } = manage;
+  const {
+    isRenaming,
+    value: renameValue,
+    setValue: setRenameValue,
+    inputRef: renameInputRef,
+    start: startRename,
+    commit: commitRename,
+    onKeyDown: handleRenameKeyDown,
+  } = manage.rename;
+  const {
+    open: confirmDeleteOpen,
+    setOpen: setConfirmDeleteOpen,
+    perform: performDelete,
+    confirm: confirmDelete,
+    pending: deletePending,
+    disclosure: deleteDisclosure,
+  } = manage.deletion;
+  useVirtualRowPin(rowKey, confirmDeleteOpen);
 
   // Declared HERE rather than beside `openRef` below, which is the only other
   // thing that reads it: the record-head lookup is keyed on the record
@@ -2594,195 +2195,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     },
     [nodeId, onToggleExpanded],
   );
-
-  // Chat rows only - the hook returns `"registry-rpc"` for every other kind.
-  // Read HERE rather than in the shell body because `startRename` needs it:
-  // a chat whose rename cannot be sent must never become editable at all.
-  const isChat = artifactType === "chat";
-  const renameRoute = useChatWriteRoute(isChat, nodeId, "epic.renameChat");
-  const archiveRoute = useChatWriteRoute(
-    isChat,
-    nodeId,
-    "epic.setChatArchived",
-  );
-  const deleteRoute = useChatWriteRoute(isChat, nodeId, "epic.deleteChat");
-  // A bot the task cannot lose is not deleted from here either.
-  const botDeleteReason = useBotRowDeleteReason(epicId, nodeId);
-  const writeRoutes = useMemo<ChatRowWriteRoutes>(
-    () => ({ rename: renameRoute, archive: archiveRoute, delete: deleteRoute }),
-    [archiveRoute, deleteRoute, renameRoute],
-  );
-  const startRename = useCallback(() => {
-    if (!canMutate) return;
-    // The menu entry that calls this is already disabled, so this is the
-    // keyboard and double-click path. Refusing to ENTER edit mode is the
-    // point: the user is told before they type, not after - a commit-time
-    // refusal would silently discard what they wrote.
-    if (renameRoute !== "registry-rpc") return;
-    setRenameValue(nodeName);
-    setIsRenaming(true);
-    setTimeout(() => {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
-    }, 0);
-  }, [canMutate, nodeName, renameRoute, setIsRenaming, setRenameValue]);
-
-  // ASYNC: the doc write's verdict and the rename-stamp check are both round
-  // trips now. Callers fire-and-forget it, and a function returning
-  // `Promise<void>` is assignable to one returning `void`.
-  const commitRename = useCallback(async () => {
-    const trimmed = renameValue.trim();
-    if (trimmed.length === 0) {
-      setIsRenaming(false);
-      return;
-    }
-    if (trimmed === nodeName) {
-      setIsRenaming(false);
-      return;
-    }
-    // Settle the editor on COMMIT, not on the ack — same contract as the
-    // artifact tree and as `useInlineRename`, which both tab strips rename
-    // through. The overlay below is the feedback; a failure toasts and rolls
-    // back. This also closes a real hole in the arms that follow: the
-    // no-RPC-arm `else` retired the stamp and left the input open forever,
-    // because the only `setIsRenaming(false)` lived in the success callback.
-    setIsRenaming(false);
-    if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
-    // The optimistic overlay, in place of the `renameArtifact` doc write this
-    // used to do. That write no-opped for every registry-backed row — which
-    // post chats-off-YJS is most of this tree — so these renames had no local
-    // feedback at all. Rationale and the promise-carried retire contract live
-    // in `use-rename-canvas-tab.ts`, which this mirrors.
-    const requestId = await epicHandle.store
-      .getState()
-      .beginRenameMutation(nodeId, trimmed);
-    const retire = async (outcome: "landed" | "failed"): Promise<void> => {
-      if (requestId === null) return;
-      await epicHandle.store
-        .getState()
-        .retirePendingMutation(requestId, outcome);
-    };
-    const landed = async (): Promise<void> => {
-      await retire("landed");
-      // The tab snapshot only on settlement - it is a persisted fallback with
-      // no rollback path, so a speculative write would preserve a rejected
-      // title across restarts - and only while this is still the LATEST
-      // stamped rename for the node: settles are unordered, and an older ack
-      // landing last must not overwrite the newer snapshot. See
-      // `use-rename-canvas-tab.ts`.
-      if (
-        requestId === null ||
-        (await epicHandle.store
-          .getState()
-          .isLatestRenameStamp(nodeId, requestId))
-      ) {
-        renameArtifactInTab(tabId, nodeId, trimmed, mutationHostId);
-      }
-    };
-    const failed = async (): Promise<void> => {
-      await retire("failed");
-    };
-    if (artifactType === "chat") {
-      settleDetachedEpicMutation(
-        renameChat
-          .mutateAsync({
-            epicId,
-            chatId: nodeId,
-            title: trimmed,
-            hostId: mutationHostId,
-          })
-          .then(landed, failed),
-        "sidebar tree",
-        "chat rename settlement",
-      );
-    } else {
-      // No RPC arm for this kind - nothing can ack it, so a lingering stamp
-      // would never land; drop it outright. Detached because the retire is a
-      // round trip now and there is nothing here that waits on it - which is
-      // also why its rejection needs a terminal handler of its own.
-      settleDetachedEpicMutation(
-        retire("failed"),
-        "sidebar tree",
-        "retire without an acking RPC",
-      );
-    }
-  }, [
-    artifactType,
-    epicHandle,
-    epicId,
-    nodeName,
-    nodeId,
-    renameArtifactInTab,
-    renameChat,
-    renameValue,
-    mutationHostId,
-    setIsRenaming,
-    tabId,
-  ]);
-
-  const handleRenameKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        // Detached: committing is a round trip now, and a key handler returns
-        // synchronously, so nothing on this stack can await the rejection.
-        settleDetachedEpicMutation(
-          commitRename(),
-          "sidebar tree",
-          "rename commit",
-        );
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        setIsRenaming(false);
-      }
-    },
-    [commitRename, setIsRenaming],
-  );
-
-  const performDelete = () => {
-    if (!canMutate || botDeleteReason !== null) return;
-    setConfirmDeleteOpen(true);
-  };
-
-  const confirmDelete = () => {
-    if (artifactType !== "chat") return;
-    const now = epicHandle.store.getState();
-    if (isProvisionalRecordRow(now, nodeId)) return;
-    // A bot this deletes is leaving from here on, so no other bot's archive
-    // or delete counts on it.
-    const leavingBots = beginBotsDelete(epicId, now, [nodeId]);
-    if (leavingBots === null) return;
-    const settleBots = (deleted: boolean): void => {
-      for (const botId of leavingBots) {
-        settleBotDelete(epicId, botId, epicHandle.store, deleted);
-      }
-    };
-    if (botDeleteBlock(now, [nodeId], leavingBotIds(epicId)) !== null) {
-      settleBots(false);
-      return;
-    }
-    const rollback = prepareAgentDelete(nodeId);
-    const deletion = deleteChat.mutateAsync({
-      epicId,
-      chatId: nodeId,
-      hostId: mutationHostId,
-    });
-    settleDetachedEpicMutation(
-      deletion.then(
-        ({ deleted }) => {
-          settleBots(deleted);
-          if (!deleted) rollback();
-          setConfirmDeleteOpen(false);
-        },
-        () => {
-          settleBots(false);
-          rollback();
-        },
-      ),
-      "sidebar tree",
-      "delete settlement",
-    );
-  };
 
   if (node === null) return null;
   if (pendingMove) {
@@ -4201,563 +3613,40 @@ export function NestedChatStatusGlyph(props: {
   );
 }
 
-/**
- * The row's own status kind. `idle` means nothing notable - the leading icon
- * falls back to the plain glyph and the trailing slot to a relative time.
- */
-type ChatOwnStatusKind =
-  | "failure"
-  | "fork"
-  | "interview"
-  | "approval"
-  | "working"
-  | "background"
-  | "done"
-  | "terminal-failure"
-  | "read-only"
-  | "idle";
-
-/**
- * The precedence lattice, reused unchanged from the per-row notification icon
- * (`NotificationIndicatorIcon`): attention tone (failure > fork > interview >
- * approval) > running turn > background > unread-done > terminal failure >
- * default.
- *
- * `read-only` sits in the DEFAULT slot, not above it - the pre-refactor icon
- * rendered the lock as `NotificationIndicatorIcon`'s `defaultIcon`, i.e. only
- * once no tone, no running state and no unread completion claimed the slot. So
- * a reader still sees "Needs attention" / "Working" on a row that has them, and
- * the lock only replaces the idle relative time.
- */
-function chatOwnStatusKind(
-  state: NotificationIndicatorState,
-  running: IndicatorRunningKind,
-  isReadOnly: boolean,
-): ChatOwnStatusKind {
-  const tone = attentionTone(state);
-  if (tone === FAILURE_TONE) return "failure";
-  if (tone === FORK_TONE) return "fork";
-  if (tone === INTERVIEW_TONE) return "interview";
-  if (tone === APPROVAL_TONE) return "approval";
-  if (running === "turn") return "working";
-  if (running === "background") return "background";
-  if (state.unreadDone) return "done";
-  if (terminalFailureTone(state, "gui") !== null) return "terminal-failure";
-  if (isReadOnly) return "read-only";
-  return "idle";
-}
-
-/**
- * A row's resolved status: the folded lattice kind the icon renders from, PLUS
- * the raw running tier it was folded out of.
- *
- * Both are carried because `chatOwnStatusKind` is lossy in a way that matters
- * here. Its attention arms (`failure` / `interview` / `approval`) return BEFORE
- * it ever tests `running`, so a chat that is genuinely mid-turn while blocked on
- * a tool approval folds to `"approval"` and its turn becomes invisible to any
- * consumer reading `kind` alone. That is correct for the ICON - one glyph, and
- * "needs you" outranks "working" - but it is wrong for an availability gate:
- * a pending approval is raised from INSIDE a running turn, so it is the single
- * most likely moment for a human to be looking at the row and reaching for
- * Archive.
- */
-interface ChatRowStatus {
-  readonly kind: ChatOwnStatusKind;
-  readonly running: IndicatorRunningKind;
-}
-
-/**
- * The row's archive menu state, or `null` on a host that lacks
- * `epic.setChatArchived` - in which case the entry is absent from both menus
- * rather than present-but-disabled.
- */
-interface ChatRowArchiveEntry {
-  readonly isArchived: boolean;
-  readonly disabled: boolean;
-  /** Populated only for the busy arm; `null` whenever `disabled` is false. */
-  readonly disabledTooltip: string | null;
-}
-
-/**
- * A row's archive INPUTS, grouped because they are one concept and always
- * travel together: whether the host can archive at all, whether this row
- * already is, whether a toggle is in flight, and how to toggle it. Passing
- * them as four loose props made the row's prop list four booleans wider for
- * one feature.
- *
- * Distinct from {@link ChatRowArchiveDecision}, which is what the row renders
- * from once those inputs plus the resolved status kind have been folded.
- */
-interface ChatRowArchiveInputs {
-  readonly supported: boolean;
-  readonly isArchived: boolean;
-  readonly pending: boolean;
-  readonly onToggle: () => void;
-}
-
-interface ChatRowArchiveDecision {
-  readonly entry: ChatRowArchiveEntry | null;
-  readonly showButton: boolean;
-}
-
-/**
- * Copy for a refused archive, matched to the tier so the row explains the
- * ACTUAL reason - "working" and "has background items running" are different
- * things to wait on, and a single generic string would misdescribe one of them.
- *
- * This tooltip is the ONLY message these rows get. The entry is soft-disabled,
- * which prevents `onSelect`, so the host's own refusal - and the toast that
- * rewrites it into user-facing copy - never fire from here. Advice that is
- * wrong in this string is wrong with nothing behind it to correct it.
- *
- * So the background arm must not say "stop it". Every stop affordance routes
- * into `ChatSession.stopActiveTurn()`, which early-returns when no turn is
- * running, so an agent held only by a detached subagent, a workflow or a
- * scheduled wake cannot be stopped into an archivable state - the user would
- * press Stop, see nothing change, and be told the same thing again. It names
- * the per-item controls in the chat instead, which is the affordance that
- * actually clears them.
- *
- * The host's `archiveBlockedMessage` splits on exactly this distinction and
- * keeps its two arms disjoint under test; this is the same split one surface
- * earlier, where the user actually is.
- */
-function archiveBlockedReason(
-  // Excludes the idle tier rather than trusting the caller's `running !== false`
-  // guard. Without it a future caller could pass an idle row and silently get
-  // the background-items copy, which describes a state that is not blocked at
-  // all - a wrong explanation, not a missing one.
-  running: Exclude<IndicatorRunningKind, false>,
-  chatKind: ChatTitleKind,
-): string {
-  const noun = chatNoun(chatKind);
-  if (running === "turn") {
-    // Hedged, because this tier is NOT "a turn is running". `chatActivityIndicator`
-    // deliberately maps a detached subagent or workflow fleet outliving its turn
-    // into `"turn"` - it is the agent working, so it earns the busy spinner
-    // rather than the muted background glyph - while `resolvedTurnStatus`
-    // reports no active turn for that same state, precisely so a Stop-turn
-    // affordance does not surface. Promising a stop here would contradict that
-    // and send the user after an action the host early-returns from.
-    return `Can't archive while this ${noun} is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.`;
-  }
-  return `Can't archive while this ${noun} has background items running. Stopping the ${noun} won't clear them — wait for them to finish, or stop them in its conversation.`;
-}
-
-/**
- * Both archive affordances for a row, decided together. Only called for rows
- * whose host supports the method.
- *
- * They are deliberately gated differently, and the MENU entry is the surface
- * that must always work: present on every row, and merely SOFT-disabled while
- * the row is busy (`aria-disabled`, not Radix's `disabled`) so it stays in the
- * arrow-key order and can still announce its reason - see `softDisabledProps`
- * in `sidebar-row-menu-items`. The hover BUTTON is a pointer shortcut that
- * TAKES OVER the trailing status slot, so it may only appear when that slot is
- * showing the idle time and nothing else.
- *
- * The two therefore DO diverge, by design rather than by accident: on a busy
- * row - archived or not - the button is hidden while the entry remains. That
- * is why the entry, not the button, carries the explanation.
- *
- * That last condition is stricter than "my own status is idle", which is why
- * `hasChildren`/`expanded` are inputs. A COLLAPSED PARENT's leading slot renders
- * `ChatRowLeadingIconWithNestedRollup`, which may show a muted rollup glyph
- * standing in for a hidden descendant that needs attention - the only signal
- * those descendants have. Showing the button there would blank the trailing
- * time on hover while that glyph stands for a failure, and offer to archive the
- * whole subtree, failure included. The shell cannot
- * tell which way the rollup resolved without duplicating its subscription, so
- * every collapsed parent is excluded; the menu entry stays the archive path for
- * those rows.
- *
- * Busy is read off `status.running`, NOT off the folded `status.kind`. Folding
- * loses exactly the case this gate exists for - see {@link ChatRowStatus} - so
- * gating on `kind === "working" | "background"` left Archive ENABLED on any
- * running chat that also had a pending approval or interview, which is most of
- * them at the moment a human is looking. The host refuses such an archive
- * anyway; matching it here is what keeps the affordance honest instead of
- * offering an action that will only come back as a toast.
- *
- * "Busy" here means everything the host counts, which includes a chat owning a
- * running shell - not just an in-flight turn. Narrowing this read to exclude
- * shells is what once left Archive offered on a chat the host would bounce, so
- * it must stay whatever {@link chatActivityIndicator} reports.
- *
- * That "the host refuses it anyway" backstop holds only for an agent on the
- * host this RPC goes to. `AgentActivityTracker` is host-LOCAL, while this
- * predicate unions every host's awareness entry, so for a row running on
- * another host the UI gate is the only one that fires on busy-ness. The host
- * refuses those outright (`TARGET_NOT_LOCAL`) rather than guessing, so the
- * failure mode is an explanatory toast, not a bad archive - but the row is
- * still offered, which is a known gap.
- *
- * UNARCHIVING is never gated on busy - the host allows it, and an archived row
- * can be working (an inbound message auto-unarchives and wakes it, so the flag
- * and the run legitimately overlap). Only `archivePending` disables that
- * direction, to stop a double-submit.
- */
-function chatRowArchiveState(args: {
-  /** The row's kind, which the blocked-archive reason names it by. */
-  readonly chatKind: ChatTitleKind;
-  readonly canMutate: boolean;
-  readonly isArchived: boolean;
-  readonly archivePending: boolean;
-  readonly status: ChatRowStatus;
-  readonly selectionMode: boolean;
-  readonly isRenaming: boolean;
-  readonly hasChildren: boolean;
-  readonly expanded: boolean;
-}): ChatRowArchiveDecision {
-  // The tier that BLOCKS, or `false` for none. Carrying the narrowed value
-  // rather than a separate boolean is what lets `archiveBlockedReason` refuse
-  // the idle tier by type: a bare `blocksArchive` flag proves nothing to the
-  // compiler about `status.running` at the call below.
-  const blockingRun: IndicatorRunningKind = args.isArchived
-    ? false
-    : args.status.running;
-  const slotMayShowRollup = args.hasChildren && !args.expanded;
-  return {
-    entry: {
-      isArchived: args.isArchived,
-      disabled: blockingRun !== false || args.archivePending,
-      disabledTooltip:
-        blockingRun === false
-          ? null
-          : archiveBlockedReason(blockingRun, args.chatKind),
-    },
-    showButton:
-      args.canMutate &&
-      args.status.kind === "idle" &&
-      !slotMayShowRollup &&
-      !args.selectionMode &&
-      !args.isRenaming,
-  };
-}
-
-/** A chat row's write gates, one per control, each on the host it is sent to. */
-interface ChatRowWriteRoutes {
-  readonly rename: ChatWriteRoute;
-  readonly archive: ChatWriteRoute;
-  readonly delete: ChatWriteRoute;
-}
-
-interface ChatRowMenuEntriesProps {
+interface ChatRowMenuEntriesProps extends ChatRowManageEntriesProps {
   readonly copyIdEntry: SidebarRowMenuEntry;
-  readonly nodeId: string;
-  readonly canMutate: boolean;
-  /**
-   * Whether each of this row's registry-backed mutations can be sent. Anything
-   * but `"registry-rpc"` disables that entry: `"unavailable"` with
-   * {@link CHAT_NOT_ADOPTED_COPY}, `"computer-needed"` (the computer it would
-   * be sent to cannot take it: on Traycer cloud by the cloud's rule, and on a
-   * computer when that computer's lease is dead) with no copy.
-   *
-   * Never a doc write: on a host with a record plane the doc is not the
-   * authority, so a local edit loses to record-wins on the next answer and the
-   * affordance reads as working while changing nothing. "Not yet" is a thing
-   * the UI can say. Always `"registry-rpc"` for a non-chat row.
-   */
-  readonly writeRoutes: ChatRowWriteRoutes;
-  /** Why Delete would take a bot the task cannot lose; `null` when it would not. */
-  readonly botDeleteReason: string | null;
   readonly childCreateSurface: Pick<
     ChatTreeSurface,
     "newChatUnavailable"
   > | null;
-  readonly archiveEntry: ChatRowArchiveEntry | null;
-  readonly sharingEntry: ChatSharingMenuDecision;
   readonly onNewChildAgent: () => void;
-  readonly onStartRename: () => void;
-  readonly onToggleArchive: () => void;
-  readonly onToggleSharing: () => void;
-  readonly onPerformDelete: () => void;
 }
 
-/**
- * The disabled-tooltip for a registry-backed entry, or `null` when it is not
- * this gate that is blocking.
- *
- * `!canMutate` greys out the whole menu at once, so a per-entry tooltip there
- * would be noise - the same rule {@link archiveMenuEntries} already follows for
- * its busy arm.
- */
-function chatWriteBlockedTooltip(
-  props: ChatRowMenuEntriesProps,
-  route: ChatWriteRoute,
-): string | null {
-  if (!props.canMutate) return null;
-  return route === "unavailable" ? CHAT_NOT_ADOPTED_COPY : null;
-}
-
-/**
- * The Archive / Unarchive entry, or nothing at all. Kept as a spreadable list
- * so `chatRowMenuEntries` stays one flat literal - the ⋯ and right-click menus
- * both render from it, so a single definition covers both surfaces.
- *
- * The label is the ACTION, not the state: an archived row offers "Unarchive".
- */
-function archiveMenuEntries(
-  props: ChatRowMenuEntriesProps,
-): ReadonlyArray<SidebarRowMenuEntry> {
-  const { archiveEntry } = props;
-  if (archiveEntry === null) return [];
-  return [
-    {
-      kind: "item",
-      id: "archive",
-      label: archiveEntry.isArchived ? "Unarchive" : "Archive",
-      icon: archiveEntry.isArchived ? (
-        <ArchiveRestore className="size-3.5" />
-      ) : (
-        <Archive className="size-3.5" />
-      ),
-      disabled:
-        !props.canMutate ||
-        archiveEntry.disabled ||
-        props.writeRoutes.archive !== "registry-rpc",
-      // Only the busy arm explains itself. `!canMutate` greys out every entry
-      // in the menu at once, so a per-entry tooltip there would be noise. The
-      // unadopted arm outranks busy: a row the writer cannot address stays
-      // unaddressable however idle it goes.
-      disabledTooltip:
-        chatWriteBlockedTooltip(props, props.writeRoutes.archive) ??
-        (props.canMutate ? archiveEntry.disabledTooltip : null),
-      variant: "default",
-      testIds: {
-        dropdown: `epic-sidebar-archive-item-${props.nodeId}`,
-        context: `epic-sidebar-context-archive-${props.nodeId}`,
-      },
-      onSelect: props.onToggleArchive,
-    },
-  ];
-}
-
-/**
- * The Share with task / Make private entry, or nothing at all. Same spread
- * shape as {@link archiveMenuEntries} so both the ⋯ and right-click menus
- * pick it up from one definition.
- *
- * The label is the ACTION, not the state: a task-visible row offers
- * "Make private".
- */
-function sharingMenuEntries(
-  props: ChatRowMenuEntriesProps,
-): ReadonlyArray<SidebarRowMenuEntry> {
-  const { sharingEntry } = props;
-  if (sharingEntry.kind === "hidden") return [];
-  const makePrivate = sharingEntry.action === "make-private";
-  return [
-    {
-      kind: "item",
-      id: "share",
-      label: makePrivate ? "Make private" : "Share with task",
-      icon: makePrivate ? (
-        <Lock className="size-3.5" />
-      ) : (
-        <Users className="size-3.5" />
-      ),
-      disabled: !props.canMutate || sharingEntry.disabled,
-      disabledTooltip: props.canMutate ? sharingEntry.disabledTooltip : null,
-      variant: "default",
-      testIds: {
-        dropdown: `epic-sidebar-share-item-${props.nodeId}`,
-        context: `epic-sidebar-context-share-${props.nodeId}`,
-      },
-      onSelect: props.onToggleSharing,
-    },
-  ];
-}
-
-function useChatRowSharing(
-  epicId: string,
-  nodeId: string,
-  artifactType: EpicNodeKind,
-  canMutate: boolean,
-): {
-  readonly entry: ChatSharingMenuDecision;
-  readonly onToggle: () => void;
-  readonly showIndicator: boolean;
-} {
-  const sharing = useContext(SidebarChatSharingContext);
-  const setVisibility = useEpicSetCloudChatVisibility();
-  const sharingInFlight = useChatSharingInFlight(epicId);
-  const cloudChat = sharing.ownCloudChatByLocalId.get(nodeId);
-  const visibility = cloudChat?.visibility ?? null;
-  // A visibility flip is a CLOUD write. The cached cloud-chat rows survive a
-  // demotion to `unverified` (TanStack retains the last success), so the
-  // row's own verdict has to gate the control - the retained data is not
-  // permission to spend. The mutation re-reads the verdict at dispatch too.
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const mayMutate = canMutate && cloudAuthorized;
-  return {
-    entry: decideChatSharingMenuEntry({
-      support: sharing.visibilitySupport,
-      isChat: artifactType === "chat",
-      canMutate: mayMutate,
-      visibility,
-      pending: sharingInFlight,
-    }),
-    onToggle: () => {
-      if (
-        !mayMutate ||
-        sharing.visibilitySupport !== "available" ||
-        sharingInFlight ||
-        cloudChat === undefined
-      ) {
-        return;
-      }
-      setVisibility.mutate({
-        taskId: cloudChat.identity.taskId,
-        chatId: cloudChat.identity.chatId,
-        visibility: cloudChat.visibility === "task" ? "private" : "task",
-      });
-    },
-    showIndicator: shouldShowSharedWithTaskIndicator({
-      visibility,
-      hasCollaborators: sharing.hasCollaborators,
-    }),
-  };
-}
-
+/** The tree row's menu: New child agent first and Copy ID before Delete. */
 function chatRowMenuEntries(
   props: ChatRowMenuEntriesProps,
 ): ReadonlyArray<SidebarRowMenuEntry> {
-  return [
-    {
-      kind: "item",
-      id: "new-child-agent",
-      label: "New child agent",
-      icon: <Plus className="size-3.5" />,
-      disabled:
-        !props.canMutate ||
-        props.childCreateSurface?.newChatUnavailable === true,
-      disabledTooltip: null,
-      variant: "default",
-      testIds: {
-        dropdown: `epic-sidebar-new-child-${props.nodeId}`,
-        context: `epic-sidebar-context-new-child-${props.nodeId}`,
+  return chatRowManageEntries(props, {
+    first: [
+      {
+        kind: "item",
+        id: "new-child-agent",
+        label: "New child agent",
+        icon: <Plus className="size-3.5" />,
+        disabled:
+          !props.canMutate ||
+          props.childCreateSurface?.newChatUnavailable === true,
+        disabledTooltip: null,
+        variant: "default",
+        testIds: {
+          dropdown: `epic-sidebar-new-child-${props.nodeId}`,
+          context: `epic-sidebar-context-new-child-${props.nodeId}`,
+        },
+        onSelect: props.onNewChildAgent,
       },
-      onSelect: props.onNewChildAgent,
-    },
-    {
-      kind: "item",
-      id: "rename",
-      label: "Rename",
-      icon: <Pencil className="size-3.5" />,
-      disabled: !props.canMutate || props.writeRoutes.rename !== "registry-rpc",
-      disabledTooltip: chatWriteBlockedTooltip(props, props.writeRoutes.rename),
-      variant: "default",
-      testIds: {
-        dropdown: `epic-sidebar-rename-${props.nodeId}`,
-        context: `epic-sidebar-context-rename-${props.nodeId}`,
-      },
-      onSelect: props.onStartRename,
-    },
-    ...archiveMenuEntries(props),
-    ...sharingMenuEntries(props),
-    props.copyIdEntry,
-    { kind: "separator", id: "before-delete" },
-    {
-      kind: "item",
-      id: "delete",
-      label: "Delete",
-      icon: <Trash2 className="size-3.5" />,
-      disabled:
-        !props.canMutate ||
-        props.writeRoutes.delete !== "registry-rpc" ||
-        props.botDeleteReason !== null,
-      disabledTooltip:
-        props.canMutate && props.botDeleteReason !== null
-          ? props.botDeleteReason
-          : chatWriteBlockedTooltip(props, props.writeRoutes.delete),
-      variant: "destructive",
-      testIds: {
-        dropdown: `epic-sidebar-delete-${props.nodeId}`,
-        context: `epic-sidebar-context-delete-${props.nodeId}`,
-      },
-      onSelect: props.onPerformDelete,
-    },
-  ];
-}
-
-/**
- * The row's resolved own status kind for the archive affordances, which must
- * appear only on an idle row and stay disabled while one is working.
- *
- * Resolves through the same `chatOwnStatusKind` lattice the leading status icon
- * renders from, so the two can never disagree, but reads an open chat's session
- * through `useSyncExternalStore` rather than the icon's parent/child split.
- * A hook cannot use that split - `useStore` can't be called conditionally on a
- * nullable handle - and the snapshots here are deliberately PRIMITIVES, so this
- * re-renders its caller only when the kind actually flips rather than on every
- * queue or background-item tick of an open chat.
- *
- * Same authority order as the icon: an open chat's session tri-state wins,
- * epic awareness backfills the subscription-gap window and covers unopened
- * rows, and a session's own access snapshot overrides the epic-level viewer
- * role.
- */
-function useChatRowOwnStatusKind(args: {
-  readonly epicId: string;
-  readonly nodeId: string;
-  /** The row's OWN owner host - same rule and same reason as
-   *  {@link ChatRowOwnLeadingIcon}'s, so the archive affordances and the
-   *  leading icon resolve the SAME session and cannot disagree. */
-  readonly ownerHostId: string | null;
-  readonly artifactType: EpicNodeKind;
-}): ChatRowStatus {
-  const { epicId, nodeId, ownerHostId, artifactType } = args;
-  const indicatorState = useSurfaceNotificationIndicatorState(
-    { epicId, chatId: nodeId },
-    ownerHostId,
-  );
-  const awarenessTier = useEpicAgentActivityTiers().get(nodeId);
-  const isChat = artifactType === "chat";
-  const sessionHandle = useExistingChatSessionHandle(
-    epicId,
-    nodeId,
-    ownerHostId,
-  );
-  const subscribeSession = useMemo(
-    () => (onChange: () => void) => {
-      if (sessionHandle === null) return () => undefined;
-      return sessionHandle.store.subscribe(onChange);
-    },
-    [sessionHandle],
-  );
-  const sessionActivity = useSyncExternalStore(subscribeSession, () =>
-    sessionHandle === null
-      ? null
-      : chatActivityIndicator(sessionHandle.store.getState()),
-  );
-  const sessionRole = useSyncExternalStore(subscribeSession, () =>
-    sessionHandle === null
-      ? null
-      : (sessionHandle.store.getState().access?.role ?? null),
-  );
-  if (sessionHandle === null || !isChat) {
-    const running = awarenessTier ?? false;
-    return {
-      // No session, so no access snapshot: the row claims no lock rather
-      // than guessing one from the task's role, which every member may write.
-      kind: chatOwnStatusKind(indicatorState, running, false),
-      running,
-    };
-  }
-  const running = sessionActivity ?? awarenessTier ?? false;
-  return {
-    kind: chatOwnStatusKind(
-      indicatorState,
-      running,
-      // Stay neutral while the access snapshot is unknown so an owner never
-      // sees a read-only row flash before it arrives.
-      sessionRole !== null && sessionRole !== "owner",
-    ),
-    running,
-  };
+    ],
+    beforeDelete: [props.copyIdEntry],
+  });
 }
 
 /**

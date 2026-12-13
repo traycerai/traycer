@@ -6,6 +6,7 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  settledTaskChatRole,
   type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
@@ -135,7 +136,7 @@ export interface TaskBotSummary {
   readonly state: TaskBotState;
   /** Newest first. */
   readonly threads: ReadonlyArray<TaskThreadSummary>;
-  /** The bot's archived threads that were used, which Restore brings back. */
+  /** The bot's archived threads, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * The hosts of the bot's own chat, its threads and its workers that show
@@ -145,6 +146,11 @@ export interface TaskBotSummary {
    * host.
    */
   readonly failedHostIds: ReadonlyArray<string>;
+  /**
+   * The bot's archived threads, most recently archived first, each listed as
+   * its own row while the panel shows what was archived.
+   */
+  readonly archivedThreads: ReadonlyArray<TaskChatRow>;
 }
 
 /**
@@ -243,7 +249,7 @@ export function summarizeTaskBots(input: {
     input.chats.map((chat) => classifiableChat(chat)),
     census,
   );
-  const archivedThreadIds = archivedThreadIdsByBot(input.chats);
+  const archivedThreads = archivedThreadsByBot(input.chats, census);
   // Read under each chat's own host; a chat with no host shows none.
   const failedIds = new Set(
     input.chats
@@ -307,7 +313,10 @@ export function summarizeTaskBots(input: {
         },
       ),
       threads: threads.map((thread) => thread.summary),
-      archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
+      archivedThreadIds: (archivedThreads.get(chat.id) ?? []).map(
+        (thread) => thread.id,
+      ),
+      archivedThreads: archivedThreads.get(chat.id) ?? [],
       failedHostIds: [
         ...new Set(
           failedChats.flatMap((entry) =>
@@ -540,6 +549,8 @@ export function taskAgentsOutsideBots(input: {
 export interface ArchivedTaskBot {
   readonly chat: TaskChatRow;
   readonly threadIds: ReadonlyArray<string>;
+  /** The same threads, most recently archived first, each its own row. */
+  readonly threads: ReadonlyArray<TaskChatRow>;
   /** Its archived agents, which Restore brings back with it. */
   readonly agents: ReadonlyArray<BotGroupMember>;
 }
@@ -553,7 +564,10 @@ function restorable(chat: TaskChatRow): boolean {
   return chat.title.length > 0;
 }
 
-/** The task's archived bots that were used, most recently archived first. */
+/**
+ * The task's archived bots that were used, or that have an archived thread
+ * listed under them, most recently archived first.
+ */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
@@ -565,10 +579,11 @@ export function archivedTaskBots(input: {
     artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
-  const threadIdsByBot = archivedThreadIdsByBot(input.chats);
+  const threadsByBot = archivedThreadsByBot(input.chats, census);
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
-    if (chat.archivedAt === null || !restorable(chat)) continue;
+    if (chat.archivedAt === null) continue;
+    if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children.
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
@@ -578,7 +593,8 @@ export function archivedTaskBots(input: {
     .sort((left, right) => right.at - left.at)
     .map(({ chat }) => ({
       chat,
-      threadIds: threadIdsByBot.get(chat.id) ?? [],
+      threadIds: (threadsByBot.get(chat.id) ?? []).map((thread) => thread.id),
+      threads: threadsByBot.get(chat.id) ?? [],
       agents: botGroup({ ...input, botId: chat.id, archived: true }).agents,
     }));
 }
@@ -628,17 +644,31 @@ export function botGroup(input: {
   };
 }
 
-/** Each bot's archived threads that were used, by the bot's id. */
-function archivedThreadIdsByBot(
+/**
+ * Each bot's archived threads, by the bot's id, most recently archived
+ * first: every one, titled or not, as the panel lists them while it shows
+ * what was archived. A thread is read as the live list reads one, settled
+ * and a thread by its role, so neither an agent that states a parent bot nor
+ * a chat the host is still moving is listed.
+ */
+function archivedThreadsByBot(
   chats: ReadonlyArray<TaskChatRow>,
-): ReadonlyMap<string, ReadonlyArray<string>> {
-  const byBot = new Map<string, string[]>();
+  census: TaskChatCensus,
+): ReadonlyMap<string, ReadonlyArray<TaskChatRow>> {
+  const byBot = new Map<string, TaskChatRow[]>();
   for (const chat of chats) {
     if (chat.threadOf === null || chat.archivedAt === null) continue;
-    if (!restorable(chat)) continue;
+    if (settledTaskChatRole(classifiableChat(chat), census) !== "thread") {
+      continue;
+    }
     const list = byBot.get(chat.threadOf);
-    if (list === undefined) byBot.set(chat.threadOf, [chat.id]);
-    else list.push(chat.id);
+    if (list === undefined) byBot.set(chat.threadOf, [chat]);
+    else list.push(chat);
+  }
+  for (const list of byBot.values()) {
+    list.sort(
+      (left, right) => (right.archivedAt ?? 0) - (left.archivedAt ?? 0),
+    );
   }
   return byBot;
 }

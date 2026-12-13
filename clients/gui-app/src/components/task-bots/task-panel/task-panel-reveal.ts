@@ -1,7 +1,8 @@
+import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
+  revealableTaskChat,
   taskPanelChatList,
   type PanelRowRef,
-  type TaskPanelChatList,
 } from "@/components/task-bots/chat-rows";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
@@ -9,8 +10,9 @@ import {
   TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
+  DEFAULT_LEFT_PANEL_ID,
   isLeftPanelSwitchedOff,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
@@ -29,7 +31,6 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { recordedStarter } from "./task-bots-model";
 import { startedByViewer } from "./task-thread-state";
 import { taskSkillRowId } from "./task-artifacts-model";
-import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 
 /** The chat a tile shows, whose row a reveal lands on; null for any other tile. */
 export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
@@ -60,12 +61,10 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 /**
  * Shows the list that has a row for a chat and asks it to reveal the row: a
  * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person did not start this one, and an agent in Agents.
- *
- * On the desktop column Agents is the task's whole chat tree, so it also
- * takes any other chat, and a chat whose own panel the person switched off.
- * The phone's drawer has no such list: there a chat with no row moves
- * nothing.
+ * the person did not start this one. Only a chat with such a row is
+ * revealed ({@link revealableTaskChat}): no list has one for a worker, for a
+ * thread nobody has written in, or for any thread while Threads is switched
+ * off on the desktop.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,
@@ -73,7 +72,21 @@ export function revealChatInTaskPanel(
   chatId: string,
 ): void {
   const state = handle.store.getState();
+  const phone = isMobileViewport();
+  // The menu offers a reveal only where a row is (`useTaskPanelHasRow`);
+  // this holds the same line for any other caller.
+  if (
+    !revealableTaskChat(
+      state,
+      chatId,
+      phone || !isLeftPanelSwitchedOff("threads"),
+      (chat) => readChatPowers(handle, chat.id, chat.hostId) === "set-aside",
+    )
+  ) {
+    return;
+  }
   const list = taskPanelChatList(state, chatId);
+  if (list !== "bots" && list !== "threads") return;
   if (list === "threads") {
     const chat = state.chats.byId[chatId];
     const starterUserId = recordedStarter(
@@ -90,39 +103,14 @@ export function revealChatInTaskPanel(
       useTaskPanelStore.getState().setThreadFilter(tabId, "all");
     }
   }
-  if (isMobileViewport()) {
-    if (list === null) return;
-    if (list === "agents") showEveryWorker(tabId);
+  if (phone) {
     revealInDrawer(tabId, list, chatId, true);
     return;
   }
-  const panelId = railPanelForChatList(list);
-  if (panelId === "chats") showEveryWorker(tabId);
-  if (list !== null) {
-    revealOnRail(tabId, panelId, chatId, true);
-    return;
-  }
-  // Agents also draws another owner's chat with this id, if the cloud lists
-  // one, as a row of its own: the reveal names the task's own row.
-  requestLocalChatReveal(tabId, chatId);
-  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
-}
-
-/**
- * A chat revealed in the Workers tree: the tree shows every bot with
- * "Working" off, so the chat's row is there whichever bot or filter was
- * picked, and stays so until the person picks again.
- */
-function showEveryWorker(tabId: string): void {
-  const view = useChatTreeViewStore.getState();
-  view.pickBot(tabId, null);
-  view.setWorking(tabId, false);
-}
-
-function railPanelForChatList(list: TaskPanelChatList): LeftPanelId {
-  const view: TaskPanelView =
-    list === "bots" || list === "threads" ? list : "agents";
-  return railPanelForTaskPanelView(view, isLeftPanelSwitchedOff) ?? "chats";
+  const panelId =
+    railPanelForTaskPanelView(list, isLeftPanelSwitchedOff) ??
+    DEFAULT_LEFT_PANEL_ID;
+  revealOnRail(tabId, panelId, chatId, true);
 }
 
 /**
@@ -167,7 +155,7 @@ function revealInDrawer(
 
 function revealOnRail(
   tabId: string,
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
   nodeId: string,
   localChat: boolean,
 ): void {

@@ -12,7 +12,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { EpicSurface } from "@/components/epic-tabs/epic-surface";
-import { ChatFilterMenu } from "@/components/epic-canvas/sidebar/epic-sidebar-filter-menu";
 import { browserGuestCssSheetAnchorName } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import {
@@ -552,8 +551,8 @@ describe("<EpicLeftPanelStaticRail /> indicator mirror (S-06)", () => {
       </TooltipProvider>,
     );
 
-    // "chats" is the default active panel (DEFAULT_LEFT_PANEL_ID).
-    const activeButton = screen.getByTestId("epic-rail-chats");
+    // "bots" is the default active panel (DEFAULT_LEFT_PANEL_ID).
+    const activeButton = screen.getByTestId("epic-rail-bots");
     const indicator = activeButton.querySelector(
       ".pointer-events-none.rounded-full.bg-primary",
     );
@@ -574,25 +573,5 @@ describe("<EpicLeftPanelStaticRail /> indicator mirror (S-06)", () => {
     if (content === null) throw new Error("expected hover card content");
     expect(content.getAttribute("data-side")).toBe("left");
     expect(content.getAttribute("data-align")).toBe("start");
-  });
-});
-
-describe("a real sidebar popover under a right sidebar (D7)", () => {
-  it("opens ChatFilterMenu's content on data-side=left, not the hard-coded right", () => {
-    render(
-      <ColumnEdgeContext.Provider value="right">
-        <ChatFilterMenu epicId={EPIC_ID} tabId={TAB_ID} canArchive={false} />
-      </ColumnEdgeContext.Provider>,
-    );
-
-    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter workers" }),
-      { button: 0 },
-    );
-
-    const menu = screen.getByTestId("epic-sidebar-agent-view-menu");
-    expect(menu.getAttribute("data-side")).toBe("left");
-    expect(menu.getAttribute("data-align")).toBe("start");
   });
 });

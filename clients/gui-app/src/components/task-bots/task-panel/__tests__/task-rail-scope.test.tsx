@@ -124,7 +124,7 @@ describe("<TaskRailScope />", () => {
     ).toBeUndefined();
   });
 
-  it("opens Agents for a pending Threads request while Threads is switched off", () => {
+  it("opens Bots for a pending Threads request while Threads is switched off", () => {
     useLayoutStore
       .getState()
       .setRegionValues("railThreads", { shown: "hidden" });
@@ -134,7 +134,7 @@ describe("<TaskRailScope />", () => {
 
     renderScope();
 
-    expect(activePanel()).toBe("chats");
+    expect(activePanel()).toBe("bots");
     expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
   });
 

@@ -40,17 +40,11 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TaskPanelScrollerContext } from "../task-rail-context";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
-import {
-  requestSidebarNodeReveal,
-  useSidebarNodeRevealStore,
-} from "@/stores/epics/sidebar-node-reveal-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -231,7 +225,7 @@ let tabId = "";
 let inDrawer = false;
 let unreadFailures: ReadonlySet<string> = new Set();
 let closeDrawer = vi.fn<() => void>();
-let panelTab: "bots" | "threads" | "workers" | "both" = "bots";
+let panelTab: "bots" | "threads" = "bots";
 let teammates: ReadonlyArray<TeammateTaskBot> = [];
 let dndKeyboard = false;
 let pendingApprovals: ReadonlySet<string> = new Set();
@@ -320,31 +314,6 @@ function ScrollerHolder(props: { readonly children: ReactNode }): ReactNode {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
-  if (panelTab === "both") {
-    return (
-      <>
-        <div data-testid="bots-side">
-          <BotsTab bots={bots} />
-        </div>
-        <div data-testid="workers-side">
-          <ChatTreePanelBody
-            epicId={EPIC_ID}
-            tabId={tabId}
-            messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-          />
-        </div>
-      </>
-    );
-  }
-  if (panelTab === "workers") {
-    return (
-      <ChatTreePanelBody
-        epicId={EPIC_ID}
-        tabId={tabId}
-        messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-      />
-    );
-  }
   if (panelTab === "threads") {
     return <TaskPanelThreadsTab epicId={EPIC_ID} tabId={tabId} bots={bots} />;
   }
@@ -960,18 +929,6 @@ describe("the marks on the Bots panel's rows", () => {
     expect(listedIds().slice(0, 5)).toEqual(["botA", "w1", "w3", "w2", "w2x"]);
     expect(failedTagIds()).toEqual(["w2x"]);
   });
-
-  it("leaves the Workers panel's row with its status in front and no harness or worker mark", () => {
-    panelTab = "workers";
-    mount(MARKED);
-    setWorking(["w-claude"]);
-
-    const row = rowEl("w-claude");
-    expect(row.querySelector('[data-status-glyph="running"]')).not.toBeNull();
-    expect(within(row).queryByTestId("worker-mark")).toBeNull();
-    expect(row.querySelector(".working-dots")).toBeNull();
-    expect(within(rowEl("w-codex")).queryByTestId("worker-mark")).toBeNull();
-  });
 });
 
 /** A teammate's cloud row of the fixture task. */
@@ -1222,32 +1179,6 @@ describe("the Bots panel's folds", () => {
 });
 
 describe("a reveal in the Bots panel", () => {
-  it("is served by the panel in front: a reveal for Workers stays out of the Bots tree that draws the row too", () => {
-    panelTab = "both";
-    setView(true, false);
-    mount(SEED);
-    act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
-      requestSidebarNodeReveal(tabId, "w1");
-    });
-
-    const workers = within(screen.getByTestId("workers-side"));
-    const bots = within(screen.getByTestId("bots-side"));
-    expect(
-      workers
-        .getByTestId("epic-sidebar-item-w1")
-        .getAttribute("data-sidebar-reveal-highlighted"),
-    ).toBe("true");
-    expect(
-      bots
-        .getByTestId("epic-sidebar-item-w1")
-        .getAttribute("data-sidebar-reveal-highlighted"),
-    ).toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
-    ).toBeUndefined();
-  });
-
   it("highlights the task's own bot, not a teammate's worker with the same chat id", () => {
     const TB = cloudRow({
       chatId: "tb",
@@ -1323,16 +1254,6 @@ describe("a worker row's keyboard in the Bots panel", () => {
     await user.keyboard(" ");
     expect(tileNavigation.openTile).toHaveBeenCalledTimes(2);
     expect(pickedUp()).toBe(false);
-  });
-
-  it("still lifts a Workers panel row by keyboard", async () => {
-    panelTab = "workers";
-    mount(SEED);
-
-    screen.getByTestId("epic-sidebar-item-w1").focus();
-    await userEvent.setup().keyboard(" ");
-
-    expect(pickedUp()).toBe(true);
   });
 });
 

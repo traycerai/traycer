@@ -439,25 +439,19 @@ test.describe("a worker row's keyboard, desktop column 1280", () => {
 test.describe("a reveal in the phone drawer, 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
 
-  test("highlights the row in the panel the drawer moves to, on the first try", async ({
+  test("highlights the bot in Bots on the first try, from the Threads panel", async ({
     page,
   }) => {
     await open(page, "?drawer=1");
-    await setView(page, true, false);
+    await page.getByRole("tab", { name: /Threads/ }).click();
+    await expect(page.getByTestId("task-panel-view-threads")).toBeVisible();
 
-    await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-links"));
+    await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-docs-bot"));
 
-    const row = page
-      .getByTestId("task-panel-view-chats")
-      .locator('[data-sidebar-node-id="wp-links"]');
-    await expect(row).toHaveAttribute(
-      "data-sidebar-reveal-highlighted",
-      "true",
-    );
     await expect(
       page
         .getByTestId("task-panel-view-bots")
-        .locator('[data-sidebar-reveal-highlighted="true"]'),
-    ).toHaveCount(0);
+        .locator('[data-sidebar-node-id="wp-docs-bot"]'),
+    ).toHaveAttribute("data-sidebar-reveal-highlighted", "true");
   });
 });

@@ -9,15 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -36,16 +28,19 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { toast } from "sonner";
-import {
-  HostRpcError,
-  RetryableTransportError,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { domMax, LazyMotion } from "motion/react";
-import { forwardRef, type ReactElement, type ReactNode, useState } from "react";
+import {
+  forwardRef,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import { userEvent } from "@testing-library/user-event";
 import type { Mock } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -55,7 +50,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -65,7 +59,6 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
@@ -85,8 +78,6 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
-import { openChatSession } from "./chat-tree-test-support";
 import {
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
@@ -199,9 +190,10 @@ interface TestState {
   deletedArtifactsAvailable: boolean;
   activeArtifactId: string | null;
   openTileContentIds: ReadonlySet<string>;
-  activePanelId: "chats" | "artifacts";
   artifactFilterKinds: ReadonlyArray<string>;
   chatFilterOwnership: "all" | "mine" | "others";
+  /** The tab's front panel; the reveal is served only by the panel in front. */
+  activeLeftPanelId: "artifacts" | "chats";
   expandedIds: ReadonlySet<string>;
   unreadArtifactIds: ReadonlySet<string>;
   tree: {
@@ -222,6 +214,7 @@ interface TestState {
   rowRenders: string[];
   chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   permissionRole: "owner" | "editor" | null;
+  connectionStatus: "open" | "closed";
   /**
    * The host's `epic.setChatArchived` support, as the registry reports it:
    * `true` advertised, `false` known absent, `null` no handshake yet. One knob
@@ -309,9 +302,9 @@ const testState = vi.hoisted<TestState>(() => ({
   deletedArtifactsAvailable: false,
   activeArtifactId: null,
   openTileContentIds: new Set<string>(),
-  activePanelId: "chats",
   artifactFilterKinds: [],
   chatFilterOwnership: "all",
+  activeLeftPanelId: "artifacts",
   expandedIds: new Set<string>(),
   unreadArtifactIds: new Set<string>(),
   tree: {
@@ -328,6 +321,7 @@ const testState = vi.hoisted<TestState>(() => ({
   rowRenders: [],
   chatHarnessIds: {},
   permissionRole: "owner",
+  connectionStatus: "open",
   archiveSupport: true,
   archiveVisibility: "unarchived",
   archivedIds: [],
@@ -422,12 +416,10 @@ vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/add-node-options", () => ({
-  CHAT_PANEL_EXCLUDED_TYPES: [],
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ChatFilterMenu: () => <button type="button">Chat filter</button>,
   ArtifactFilterMenu: (props: {
     readonly onMarkAllRead: () => void;
     readonly markAllReadDisabled: boolean;
@@ -622,6 +614,13 @@ vi.mock("@/components/ui/hover-card", async (importOriginal) => {
 
 function openRowMore(nodeId: string): void {
   fireEvent.click(screen.getByTestId(`epic-sidebar-more-${nodeId}`));
+}
+
+/** Command-click selects the row and turns the tree into selection mode. */
+function enterSelectionModeOnRow(nodeId: string): void {
+  fireEvent.click(screen.getByTestId(`epic-sidebar-item-${nodeId}`), {
+    metaKey: true,
+  });
 }
 
 const ROW_MORE_NODE_IDS = [
@@ -872,15 +871,6 @@ vi.mock("@/hooks/chats/use-chat-publication-targets", () => ({
   publicationTargetMap: () => new Map<string, string>(),
 }));
 
-// The Agents panel's message-hit section, which the chats panel body asks for
-// on every render. Leave it absent because this fixture has no host client to
-// serve its real query, and message hits are not under test here.
-vi.mock("@/hooks/chats/use-chat-search-message-hits", () => ({
-  useChatSearchMessageHits: (): ChatSearchMessageHitsStatus => ({
-    kind: "absent",
-  }),
-}));
-
 // The task's hosts view is asked for on every render. Leave it out because this
 // fixture has no host client to serve its real query.
 vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
@@ -1001,6 +991,30 @@ vi.mock("@/lib/tab-recovery/history", async (importOriginal) => ({
     testState.pruneRecoveryTiles(isDeleted);
   },
 }));
+
+/**
+ * What the mocked hooks read lives in `testState`, which React cannot watch,
+ * and the tree's body is memoized on props that a re-render of the host leaves
+ * equal. The host publishes here after every render, and the hook below that
+ * the body always calls listens, so a re-render reaches the body and its rows.
+ */
+const renderTick = vi.hoisted(() => {
+  let tick = 0;
+  const listeners = new Set<() => void>();
+  return {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    snapshot: () => tick,
+    publish: () => {
+      tick += 1;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+});
 
 /** Who watches the fake task store, so a test can publish a change to it. */
 const storeListeners = vi.hoisted(() => new Set<(state: unknown) => void>());
@@ -1147,56 +1161,59 @@ vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
 // now, not on the panel store, so the sidebar's two reads are
 // stubbed where they are actually imported from.
 vi.mock("@/lib/layout/rail-view", () => ({
-  useLayoutRail: () => [
-    { kind: "panel", id: RAIL_REGION_BY_PANEL[testState.activePanelId] },
-  ],
+  useLayoutRail: () => [{ kind: "panel", id: RAIL_REGION_BY_PANEL.artifacts }],
   usePanelVisibilityOverrides: () => ({}),
 }));
-vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  CHAT_ARCHIVE_VISIBILITY: {
-    Unarchived: "unarchived",
-    Archived: "archived",
-    All: "all",
-  },
-  CHAT_OWNERSHIP: {
-    All: "all",
-    Mine: "mine",
-    Others: "others",
-  },
-  DEFAULT_LEFT_PANEL_ID: "chats",
-  isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
-  isChatFilterActive: () => testState.chatFilterOwnership !== "all",
-  matchesChatOwnershipFilter: (
-    isOwnedByViewer: boolean,
-    ownership: "all" | "mine" | "others",
-  ) =>
-    ownership === "all" ||
-    (ownership === "mine" ? isOwnedByViewer : !isOwnedByViewer),
-  useAcknowledgedRootCreatePending: () => null,
-  useActiveLeftPanelId: () => testState.activePanelId,
-  useArtifactFilter: () => ({
-    statuses: [],
-    kinds: testState.artifactFilterKinds,
-    read: "all",
-  }),
-  useArtifactSort: () => ({ field: "updated", direction: "desc" }),
-  useChatFilter: () => ({
-    ownership: testState.chatFilterOwnership,
-  }),
-  useChatArchiveVisibility: () => testState.archiveVisibility,
-  useChatSort: () => ({ field: "updated", direction: "desc" }),
-  useCommentsPanelRevealed: () => false,
-  useEpicLeftPanelStore: (selector: (state: unknown) => unknown) =>
-    selector({
-      clearAcknowledgedRootCreatePending: vi.fn(),
-      clearLocalRootCreatePending: vi.fn(),
-      setAcknowledgedRootCreatePending: vi.fn(),
-      setActivePanelId: vi.fn(),
-      setLocalRootCreatePending: vi.fn(),
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    CHAT_ARCHIVE_VISIBILITY: {
+      Unarchived: "unarchived",
+      Archived: "archived",
+      All: "all",
+    },
+    CHAT_OWNERSHIP: {
+      All: "all",
+      Mine: "mine",
+      Others: "others",
+    },
+    isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
+    isChatFilterActive: () => testState.chatFilterOwnership !== "all",
+    matchesChatOwnershipFilter: (
+      isOwnedByViewer: boolean,
+      ownership: "all" | "mine" | "others",
+    ) =>
+      ownership === "all" ||
+      (ownership === "mine" ? isOwnedByViewer : !isOwnedByViewer),
+    useAcknowledgedRootCreatePending: () => null,
+    useActiveLeftPanelId: () => testState.activeLeftPanelId,
+    useArtifactFilter: () => ({
+      statuses: [],
+      kinds: testState.artifactFilterKinds,
+      read: "all",
     }),
-  useLocalRootCreatePending: () => null,
-}));
+    useArtifactSort: () => ({ field: "updated", direction: "desc" }),
+    useChatFilter: () => ({
+      ownership: testState.chatFilterOwnership,
+    }),
+    useChatArchiveVisibility: () => testState.archiveVisibility,
+    useChatSort: () => {
+      useSyncExternalStore(renderTick.subscribe, renderTick.snapshot);
+      return { field: "updated", direction: "desc" };
+    },
+    useCommentsPanelRevealed: () => false,
+    useEpicLeftPanelStore: (selector: (state: unknown) => unknown) =>
+      selector({
+        clearAcknowledgedRootCreatePending: vi.fn(),
+        clearLocalRootCreatePending: vi.fn(),
+        setAcknowledgedRootCreatePending: vi.fn(),
+        setActivePanelId: vi.fn(),
+        setLocalRootCreatePending: vi.fn(),
+      }),
+    useLocalRootCreatePending: () => null,
+  };
+});
 
 vi.mock("@/hooks/epic/use-chat-archive-support", () => ({
   SET_CHAT_ARCHIVED_METHOD: "epic.setChatArchived",
@@ -1344,7 +1361,7 @@ vi.mock("@/lib/epic-selectors", async () => {
       testState.tree.nodeById[artifactId]?.status ?? null,
     useEpicChatHarnessId: (nodeId: string) =>
       testState.chatHarnessIds[nodeId] ?? null,
-    useEpicConnectionStatus: () => "open",
+    useEpicConnectionStatus: () => testState.connectionStatus,
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
     useEpicNodeHostId: (nodeId: string) =>
@@ -1590,6 +1607,8 @@ import {
   EpicLeftPanelHost,
   EpicLeftPanelLoadingHost,
 } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { SidebarBulkSelectionProvider } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
@@ -1735,6 +1754,18 @@ function ServingHostIdProbe(props: {
   return null;
 }
 
+/** The workers' tree on its own, with the bulk-selection state its rows read. */
+function ChatsTreeHost() {
+  useEffect(() => {
+    renderTick.publish();
+  });
+  return (
+    <SidebarBulkSelectionProvider panelId="chats">
+      <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+    </SidebarBulkSelectionProvider>
+  );
+}
+
 function render(ui: ReactElement) {
   return renderWithoutQueryClient(ui, {
     wrapper: ({ children }) => (
@@ -1785,7 +1816,6 @@ function setActivityTiers(next: Map<string, "turn" | "background">): void {
 
 beforeEach(() => {
   queryClient.clear();
-  useChatTreeViewStore.setState({ viewByTabId: {} });
   useAuthStore.setState({ status: "signed-in" });
 });
 
@@ -1833,9 +1863,9 @@ describe("epic sidebar selection mode", () => {
     testState.realOpenEpicHandle = null;
     testState.activeArtifactId = null;
     testState.openTileContentIds = new Set<string>();
-    testState.activePanelId = "chats";
     testState.artifactFilterKinds = [];
     testState.chatFilterOwnership = "all";
+    testState.activeLeftPanelId = "artifacts";
     testState.expandedIds = new Set<string>();
     testState.unreadArtifactIds = new Set<string>();
     testState.tree = {
@@ -1850,6 +1880,7 @@ describe("epic sidebar selection mode", () => {
     testState.activityTierById = new Map();
     testState.chatHarnessIds = {};
     testState.permissionRole = "owner";
+    testState.connectionStatus = "open";
     testState.archiveSupport = true;
     testState.archiveVisibility = "unarchived";
     testState.archivedIds = [];
@@ -1884,12 +1915,13 @@ describe("epic sidebar selection mode", () => {
 
   it("scrolls a requested agent row into view and consumes the request", async () => {
     seedChatTree();
+    testState.activeLeftPanelId = "chats";
     const scrollIntoView = vi
       .spyOn(Element.prototype, "scrollIntoView")
       .mockImplementation(() => undefined);
     requestSidebarNodeReveal(TAB_ID, "agent-root");
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const row = screen.getByTestId("epic-sidebar-item-agent-root");
     await waitFor(() => {
@@ -1908,9 +1940,7 @@ describe("epic sidebar selection mode", () => {
   it("forwards the redirect revision and record-list readiness to targets", () => {
     testState.chatRecordListAuthoritative = false;
     testState.chatRecordListFailed = false;
-    const rendered = render(
-      <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
-    );
+    const rendered = render(<ChatsTreeHost />);
     expect(testState.publicationTargetArgs).toHaveBeenLastCalledWith(
       expect.objectContaining({
         publicationRedirectRevision: null,
@@ -1921,7 +1951,7 @@ describe("epic sidebar selection mode", () => {
     );
 
     testState.chatRecordListFailed = true;
-    rendered.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    rendered.rerender(<ChatsTreeHost />);
     expect(testState.publicationTargetArgs).toHaveBeenLastCalledWith(
       expect.objectContaining({
         publicationRedirectRevision: null,
@@ -1933,7 +1963,7 @@ describe("epic sidebar selection mode", () => {
 
     testState.chatRecordListAuthoritative = true;
     testState.chatRecordListFailed = false;
-    rendered.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    rendered.rerender(<ChatsTreeHost />);
     expect(testState.publicationTargetArgs).toHaveBeenLastCalledWith(
       expect.objectContaining({
         publicationRedirectRevision: null,
@@ -1945,7 +1975,7 @@ describe("epic sidebar selection mode", () => {
 
     testState.chatPublicationRedirectRevision = "redirect-r7";
     testState.chatPublicationRedirectRevisionSupported = true;
-    rendered.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    rendered.rerender(<ChatsTreeHost />);
     expect(testState.publicationTargetArgs).toHaveBeenLastCalledWith(
       expect.objectContaining({
         publicationRedirectRevision: "redirect-r7",
@@ -1958,7 +1988,6 @@ describe("epic sidebar selection mode", () => {
 
   it("scrolls to and flash-highlights a requested artifact row", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.artifactFilterKinds = ["review"];
     usePanelHeaderSearchStore
       .getState()
@@ -1988,7 +2017,6 @@ describe("epic sidebar selection mode", () => {
 
   it("flash-highlights an artifact row while it is being renamed", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     openRowMore("ticket-child");
     fireEvent.click(dropdownItem("rename-ticket-child"));
@@ -2005,7 +2033,8 @@ describe("epic sidebar selection mode", () => {
 
   it("flash-highlights a chat row while it is being renamed", async () => {
     seedChatTree();
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    testState.activeLeftPanelId = "chats";
+    render(<ChatsTreeHost />);
     openRowMore("chat-child");
     fireEvent.click(dropdownItem("rename-chat-child"));
 
@@ -2019,95 +2048,16 @@ describe("epic sidebar selection mode", () => {
     });
   });
 
-  it("selects chat rows explicitly and bulk-deletes every selected agent, nested ones included", async () => {
-    seedChatTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    const startSelectionButton = screen.getByRole("menuitem", {
-      name: "Select workers",
-    });
-    expect(startSelectionButton.textContent).toBe("Select workers");
-    expect(screen.queryByTestId("epic-sidebar-select-chat-root")).toBeNull();
-
-    fireEvent.click(startSelectionButton);
-    const chatCheckbox = screen.getByTestId("epic-sidebar-select-chat-root");
-    expect(
-      screen.getByTestId("epic-sidebar-item-chat-root").style.paddingLeft,
-    ).toBe(`${BASE_PAD_LEFT}px`);
-    expect(
-      screen.getByTestId("epic-sidebar-item-chat-child").style.paddingLeft,
-    ).toBe(`${INDENT_PX + BASE_PAD_LEFT}px`);
-    expect(chatCheckbox.matches(":checked")).toBe(false);
-    fireEvent.click(chatCheckbox);
-    expect(
-      screen
-        .getByTestId("epic-sidebar-delete-selected-chats")
-        .matches(":disabled"),
-    ).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-
-    expect(
-      screen
-        .getAllByRole("checkbox")
-        .every((checkbox) => checkbox.matches(":checked")),
-    ).toBe(true);
-
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-root",
-        hostId: null,
-      });
-    });
-    // Deleting an agent keeps the agents nested under it, so a selected
-    // child is a row the user asked for and nothing else would delete.
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-child",
-        hostId: null,
-      });
-    });
-    expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-      epicId: EPIC_ID,
-      chatId: "agent-root",
-      hostId: null,
-    });
-    expect(testState.deleteChatMutateAsync).toHaveBeenCalledTimes(3);
-  });
-
   it("disables Delete in the menu of the task's only bot", () => {
     seedGuiChatTree();
     testState.survivingBot = false;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     const entry = dropdownItem("delete-chat-root");
 
     expect(isMenuItemUnavailable(entry)).toBe(true);
     fireEvent.click(entry);
     expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
-    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
-  });
-
-  it("refuses a bulk delete that holds the task's only bot, naming it, and sends nothing", async () => {
-    seedGuiChatTree();
-    testState.survivingBot = false;
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    const dialog = await screen.findByTestId("confirm-destructive-dialog");
-    fireEvent.click(within(dialog).getByTestId("confirm-action"));
-
-    expect(dialog.textContent).toContain(
-      "“Root chat” is the task's last bot. A task needs at least one bot.",
-    );
     expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
   });
 
@@ -2129,7 +2079,7 @@ describe("epic sidebar selection mode", () => {
     const held = Promise.withResolvers<{ readonly deleted: boolean }>();
     testState.deleteChatMutateAsync.mockReturnValueOnce(held.promise);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     expect(isMenuItemUnavailable(dropdownItem("delete-agent-root"))).toBe(
       false,
     );
@@ -2155,721 +2105,8 @@ describe("epic sidebar selection mode", () => {
     expect(useBotLeavingStore.getState().leaving).toEqual({});
   });
 
-  it("records a bot deleted in bulk as leaving until the task drops it", async () => {
-    seedChatTree();
-    testState.survivingBot = false;
-    const held = Promise.withResolvers<{ readonly deleted: boolean }>();
-    testState.deleteChatMutateAsync.mockImplementation(
-      (input: { readonly chatId: string }) =>
-        input.chatId === "chat-root"
-          ? held.promise
-          : Promise.resolve({ deleted: true }),
-    );
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-root",
-        hostId: null,
-      });
-    });
-    expect(useBotLeavingStore.getState().leaving).toEqual({
-      [leavingKey]: "delete",
-    });
-
-    await act(async () => {
-      held.resolve({ deleted: true });
-      await held.promise;
-    });
-    projectRootChatGone();
-
-    await waitFor(() => {
-      expect(useBotLeavingStore.getState().leaving).toEqual({});
-    });
-  });
-
-  it("keeps deleting the other selected agents when one delete fails", async () => {
-    seedChatTree();
-    testState.deleteChatMutateAsync.mockImplementation(
-      (input: { readonly chatId: string }) =>
-        input.chatId === "chat-child"
-          ? Promise.reject(new Error("host refused"))
-          : Promise.resolve({ deleted: true }),
-    );
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "agent-root",
-        hostId: null,
-      });
-    });
-    expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-      epicId: EPIC_ID,
-      chatId: "chat-root",
-      hostId: null,
-    });
-    expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-      epicId: EPIC_ID,
-      chatId: "chat-child",
-      hostId: null,
-    });
-  });
-
-  it("keeps a refused bulk delete selected when the host replies deleted false", async () => {
-    seedGuiChatTree();
-    testState.deleteChatMutateAsync.mockImplementation(
-      (input: { readonly chatId: string }) =>
-        Promise.resolve({
-          deleted: input.chatId !== "chat-child",
-          outcome: "applied",
-        }),
-    );
-    const toastError = vi.spyOn(toast, "error");
-
-    try {
-      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-      fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
-      fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-      fireEvent.click(screen.getByTestId("confirm-action"));
-
-      await waitFor(() => {
-        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
-      });
-      expect(
-        screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
-      ).toBe(false);
-      expect(
-        screen
-          .getByTestId("epic-sidebar-select-chat-child")
-          .matches(":checked"),
-      ).toBe(true);
-      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
-        "chat-child",
-      );
-      expect(toastError).toHaveBeenCalledTimes(1);
-    } finally {
-      toastError.mockRestore();
-    }
-  });
-
-  // Deletes go out deepest agent first; the notice's advice follows the
-  // selection (traycerai/traycer#2546, rows 5 and 7).
-  it("lists refusal advice in selection order, not the order the deletes were sent", async () => {
-    seedGuiChatTree();
-    const toastError = vi.spyOn(toast, "error");
-    testState.deleteChatMutateAsync.mockImplementation(
-      (input: { readonly chatId: string }) =>
-        Promise.reject(
-          new HostRpcError({
-            code:
-              input.chatId === "chat-root"
-                ? "FORBIDDEN"
-                : "E_HOST_STORAGE_FULL",
-            message: "refused",
-            requestId: `req-${input.chatId}`,
-            method: "epic.deleteChat",
-            fatalDetails: null,
-          }),
-        ),
-    );
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledTimes(1);
-    });
-    // Sent child first, root second: the child is the deeper agent.
-    expect(testState.deleteChatMutateAsync).toHaveBeenNthCalledWith(1, {
-      epicId: EPIC_ID,
-      chatId: "chat-child",
-      hostId: null,
-    });
-    expect(testState.deleteChatMutateAsync).toHaveBeenNthCalledWith(2, {
-      epicId: EPIC_ID,
-      chatId: "chat-root",
-      hostId: null,
-    });
-    const title = toastError.mock.calls[0][0];
-    const notice = typeof title === "string" ? title : "";
-    const permission = notice.indexOf("You don't have permission to do that.");
-    const diskFull = notice.indexOf("out of disk space");
-    expect(permission).toBeGreaterThan(-1);
-    expect(diskFull).toBeGreaterThan(permission);
-    toastError.mockRestore();
-  });
-
-  it("reports one notice naming one host when every agent in an unreachable bulk delete runs on it", async () => {
-    seedGuiChatTree();
-    const toastMessage = vi.spyOn(toast, "message");
-    testState.deleteChatMutateAsync.mockImplementation(() =>
-      Promise.reject(unreachableOwnerHost("epic.deleteChat")),
-    );
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(toastMessage).toHaveBeenCalledWith(
-        "Traycer can't reach the host these agents run on, so nothing on it was changed. Try again once it is reachable.",
-        expect.anything(),
-      );
-    });
-    expect(toastMessage).toHaveBeenCalledTimes(1);
-    toastMessage.mockRestore();
-  });
-
-  it("archives the topmost selected agents and exits selection mode", async () => {
-    seedChatTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-
-    await waitFor(() => {
-      expect(testState.archiveMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-root",
-        hostId: "host-1",
-        archived: true,
-      });
-      expect(testState.archiveMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "agent-root",
-        hostId: "host-1",
-        archived: true,
-      });
-    });
-    expect(testState.archiveMutateAsync).not.toHaveBeenCalledWith({
-      epicId: EPIC_ID,
-      chatId: "chat-child",
-      hostId: "host-1",
-      archived: true,
-    });
-    // Thread taOw7: the root's request stands for the selected child its
-    // archive hides, so the batch notice counts both.
-    expect(testState.archiveBatchChats).toEqual([
-      expect.objectContaining({
-        chatId: "chat-root",
-        hostId: "host-1",
-        selectedRows: 2,
-      }),
-      expect.objectContaining({
-        chatId: "agent-root",
-        hostId: "host-1",
-        selectedRows: 1,
-      }),
-    ]);
-    // Nothing moved, so each request still covers every row it stood for.
-    await waitFor(() => {
-      expect(testState.archiveCoveredRowsAtSettlement).toEqual([2, 1]);
-    });
-    expect(
-      screen.queryByRole("button", { name: "Cancel selection" }),
-    ).toBeNull();
-  });
-
-  it("exits selection after projection prunes archived rows before the batch settles", async () => {
-    let resolveArchive: (value: { readonly updated: boolean }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    const archivePromise = new Promise<{ readonly updated: boolean }>(
-      (resolve) => {
-        resolveArchive = resolve;
-      },
-    );
-    testState.archiveMutateAsync.mockReturnValue(archivePromise);
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-
-    testState.archivedIds = ["chat-root"];
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    await waitFor(() => {
-      expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
-      expect(
-        screen.getByRole("button", { name: "Cancel selection" }),
-      ).toBeTruthy();
-    });
-
-    resolveArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Cancel selection" }),
-      ).toBeNull();
-    });
-  });
-
-  it("preserves agents selected while an archive batch is pending", async () => {
-    let resolveArchive: (value: { readonly updated: boolean }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    const archivePromise = new Promise<{ readonly updated: boolean }>(
-      (resolve) => {
-        resolveArchive = resolve;
-      },
-    );
-    testState.archiveMutateAsync.mockReturnValue(archivePromise);
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
-    ).toBe(true);
-    expect(
-      screen
-        .getByRole("button", { name: "Cancel selection" })
-        .matches(":disabled"),
-    ).toBe(true);
-    expect(
-      screen
-        .getByTestId("epic-sidebar-delete-selected-chats")
-        .matches(":disabled"),
-    ).toBe(true);
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-agent-root"));
-
-    resolveArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
-      ).toBe(false);
-      expect(
-        screen
-          .getByTestId("epic-sidebar-select-agent-root")
-          .matches(":checked"),
-      ).toBe(true);
-    });
-    expect(
-      screen.getByRole("button", { name: "Cancel selection" }),
-    ).toBeTruthy();
-  });
-
-  it("clears descendants selected before an archive response whose projection lands later", async () => {
-    let resolveArchive: (value: { readonly updated: boolean }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    const archivePromise = new Promise<{ readonly updated: boolean }>(
-      (resolve) => {
-        resolveArchive = resolve;
-      },
-    );
-    testState.archiveMutateAsync.mockReturnValue(archivePromise);
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
-
-    resolveArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Cancel selection" }),
-      ).toBeNull();
-    });
-
-    testState.archivedIds = ["chat-root"];
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    await waitFor(() => {
-      expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Cancel selection" }),
-      ).toBeNull();
-    });
-  });
-
-  it("clears descendants added while an archive request is pending", async () => {
-    let resolveArchive: (value: { readonly updated: boolean }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    const archivePromise = new Promise<{ readonly updated: boolean }>(
-      (resolve) => {
-        resolveArchive = resolve;
-      },
-    );
-    testState.archiveMutateAsync.mockReturnValue(archivePromise);
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-
-    const addedChild = treeNode(
-      "chat-added-child",
-      "chat-root",
-      "Added child",
-      "chat",
-    );
-    testState.tree = {
-      rootIds: testState.tree.rootIds,
-      childrenByParent: {
-        ...testState.tree.childrenByParent,
-        "chat-root": ["chat-child", addedChild.id],
-      },
-      nodeById: {
-        ...testState.tree.nodeById,
-        [addedChild.id]: addedChild,
-      },
-    };
-    testState.records = [...testState.records, recordFromNode(addedChild)];
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByTestId(`epic-sidebar-select-${addedChild.id}`));
-
-    resolveArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Cancel selection" }),
-      ).toBeNull();
-    });
-
-    testState.archivedIds = ["chat-root"];
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.queryByRole("button", { name: "Cancel selection" }),
-    ).toBeNull();
-  });
-
-  it("preserves selected descendants reparented out of an archive request", async () => {
-    let resolveArchive: (value: { readonly updated: boolean }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    const archivePromise = new Promise<{ readonly updated: boolean }>(
-      (resolve) => {
-        resolveArchive = resolve;
-      },
-    );
-    testState.archiveMutateAsync.mockReturnValue(archivePromise);
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
-
-    const reparentedChild = treeNode("chat-child", null, "Child chat", "chat");
-    testState.tree = {
-      rootIds: ["chat-root", reparentedChild.id, "agent-root"],
-      childrenByParent: { "chat-root": [] },
-      nodeById: {
-        ...testState.tree.nodeById,
-        [reparentedChild.id]: reparentedChild,
-      },
-    };
-    testState.records = testState.records.map((record) =>
-      record.id === reparentedChild.id
-        ? recordFromNode(reparentedChild)
-        : record,
-    );
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    resolveArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
-      ).toBe(false);
-      expect(
-        screen
-          .getByTestId("epic-sidebar-select-chat-child")
-          .matches(":checked"),
-      ).toBe(true);
-    });
-    expect(
-      screen.getByRole("button", { name: "Cancel selection" }),
-    ).toBeTruthy();
-
-    testState.archivedIds = ["chat-root"];
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
-    expect(
-      screen.getByTestId("epic-sidebar-select-chat-child").matches(":checked"),
-    ).toBe(true);
-  });
-
-  // A selected child moved out of the selected parent while the archive is
-  // in flight is not archived with it: at settlement the parent's request
-  // covers itself alone, and the child stays selected.
-  it("recounts an archive request's selected rows against the tree it settles in", async () => {
-    let resolveRootArchive: (value: {
-      readonly updated: boolean;
-    }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    testState.archiveMutateAsync.mockImplementation((input) =>
-      input.chatId === "chat-root"
-        ? new Promise<{ readonly updated: boolean }>((resolve) => {
-            resolveRootArchive = resolve;
-          })
-        : Promise.reject(new Error("refused")),
-    );
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-    expect(
-      testState.archiveBatchChats.map((chat) => chat.selectedRows),
-    ).toEqual([2, 1]);
-
-    const reparentedChild = treeNode("chat-child", null, "Child chat", "chat");
-    testState.tree = {
-      rootIds: ["chat-root", reparentedChild.id, "agent-root"],
-      childrenByParent: { "chat-root": [] },
-      nodeById: {
-        ...testState.tree.nodeById,
-        [reparentedChild.id]: reparentedChild,
-      },
-    };
-    testState.records = testState.records.map((record) =>
-      record.id === reparentedChild.id
-        ? recordFromNode(reparentedChild)
-        : record,
-    );
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    resolveRootArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(testState.archiveCoveredRowsAtSettlement).toEqual([1, 1]);
-    });
-    await waitFor(() => {
-      expect(
-        screen
-          .getByTestId("epic-sidebar-select-chat-child")
-          .matches(":checked"),
-      ).toBe(true);
-    });
-  });
-
-  // Archiving a root removes nothing from the tree - archived records stay in
-  // it - so a selected child missing at settlement was deleted, not hidden:
-  // the root's request no longer covers it.
-  it("does not credit an archive request with a selected child deleted before it settles", async () => {
-    let resolveRootArchive: (value: {
-      readonly updated: boolean;
-    }) => void = () => {
-      throw new Error("Archive resolver is unavailable");
-    };
-    testState.archiveMutateAsync.mockImplementation((input) =>
-      input.chatId === "chat-root"
-        ? new Promise<{ readonly updated: boolean }>((resolve) => {
-            resolveRootArchive = resolve;
-          })
-        : Promise.reject(new Error("refused")),
-    );
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-archive-selected-chats"));
-    expect(
-      testState.archiveBatchChats.map((chat) => chat.selectedRows),
-    ).toEqual([2, 1]);
-
-    const { "chat-child": _deletedChild, ...remainingNodes } =
-      testState.tree.nodeById;
-    testState.tree = {
-      rootIds: ["chat-root", "agent-root"],
-      childrenByParent: { "chat-root": [] },
-      nodeById: remainingNodes,
-    };
-    testState.records = testState.records.filter(
-      (record) => record.id !== "chat-child",
-    );
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    resolveRootArchive({ updated: true });
-
-    await waitFor(() => {
-      expect(testState.archiveCoveredRowsAtSettlement).toEqual([1, 1]);
-    });
-  });
-
-  it("hides the bulk archive action when the host lacks archive support", () => {
-    seedChatTree();
-    testState.archiveSupport = false;
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-
-    expect(
-      screen.queryByTestId("epic-sidebar-archive-selected-chats"),
-    ).toBeNull();
-  });
-
-  it("keeps bulk archive disabled while a selected agent is working", () => {
-    seedChatTree();
-    testState.activeAgentIds = new Set(["chat-root"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-
-    expect(
-      screen
-        .getByTestId("epic-sidebar-archive-selected-chats")
-        .matches(":disabled"),
-    ).toBe(true);
-  });
-
-  it("keeps bulk archive disabled for an active collapsed descendant", () => {
-    seedChatTree();
-    testState.expandedIds = new Set<string>();
-    testState.activeAgentIds = new Set(["chat-child"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-
-    expect(screen.queryByTestId("epic-sidebar-select-chat-child")).toBeNull();
-    expect(
-      screen
-        .getByTestId("epic-sidebar-archive-selected-chats")
-        .matches(":disabled"),
-    ).toBe(true);
-  });
-
-  it("toggles the Select all button to Deselect all once everything is selected", () => {
-    seedChatTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-
-    // Nothing selected yet: the button offers "Select all".
-    expect(screen.queryByRole("button", { name: "Deselect all" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-
-    expect(
-      screen
-        .getAllByRole("checkbox")
-        .every((checkbox) => checkbox.matches(":checked")),
-    ).toBe(true);
-    // All selected: the button flips to "Deselect all".
-    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Deselect all" }));
-
-    // Back to nothing selected, but still in selection mode (checkboxes stay
-    // rendered) and the button reverts to "Select all".
-    expect(
-      screen
-        .getAllByRole("checkbox")
-        .every((checkbox) => !checkbox.matches(":checked")),
-    ).toBe(true);
-    expect(
-      screen.queryByTestId("epic-sidebar-select-chat-root"),
-    ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Select all" })).not.toBeNull();
-  });
-
-  it("keeps checkbox focus across Tab onto a never-touched selection row", async () => {
-    seedChatTree();
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-
-    const user = userEvent.setup();
-    screen.getByTestId("epic-sidebar-select-chat-root").focus();
-    await waitFor(() => {
-      const active = document.activeElement;
-      expect(active).toBeInstanceOf(HTMLInputElement);
-      expect(active).not.toBe(document.body);
-      expect(active?.getAttribute("data-testid")).toBe(
-        "epic-sidebar-select-chat-root",
-      );
-    });
-    if (!(document.activeElement instanceof HTMLInputElement)) {
-      throw new Error("expected the row checkbox");
-    }
-    expect(document.activeElement.checked).toBe(false);
-    await user.keyboard(" ");
-    if (!(document.activeElement instanceof HTMLInputElement)) {
-      throw new Error("expected the row checkbox after Space");
-    }
-    expect(document.activeElement.checked).toBe(true);
-  });
-
-  it("gives selection controls the full header row without changing its height", () => {
-    seedChatTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    const section = screen.getByTestId("epic-left-panel-section-chats");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-
-    const selectionHeader = section.querySelector(
-      '[data-panel-header-mode="selection"]',
-    );
-    expect(selectionHeader).not.toBeNull();
-    expect(selectionHeader?.className).toContain("h-9");
-    expect(
-      screen.getByRole("button", { name: "Cancel selection" }),
-    ).not.toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Cancel selection" }));
-    expect(
-      section.querySelector('[data-panel-header-mode="selection"]'),
-    ).toBeNull();
-    expect(screen.getByText("Workers")).not.toBeNull();
-  });
-
   it("keeps artifact header actions in stable create, more, filter order", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -2895,16 +2132,6 @@ describe("epic sidebar selection mode", () => {
     ).not.toBeNull();
   });
 
-  it("keeps the communication graph available in the Agents overflow", () => {
-    seedChatTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen.getByRole("menuitem", { name: "Agent office" }),
-    ).not.toBeNull();
-  });
-
   it("renders loading chat and artifact panels before the epic session handle exists", () => {
     testState.sessionReady = false;
 
@@ -2913,24 +2140,11 @@ describe("epic sidebar selection mode", () => {
     expect(screen.getByTestId("epic-sidebar")).not.toBeNull();
   });
 
-  it("names the primary panel Workers and offers an interface choice when empty", () => {
-    testState.activePanelId = "chats";
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(screen.getByText("Workers")).not.toBeNull();
-    expect(screen.getByTestId("epic-chat-sidebar-empty")).not.toBeNull();
-    expect(screen.getByText("No workers yet.")).not.toBeNull();
-    expect(
-      screen.getByText("Add an agent to start a conversation."),
-    ).not.toBeNull();
-  });
-
   it("exposes each full agent title on hover without worktree metadata", () => {
     seedChatTree();
     testState.rowHostId = null;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByRole("tooltip", { name: "Root chat" })).toBeTruthy();
     expect(
@@ -2942,7 +2156,7 @@ describe("epic sidebar selection mode", () => {
     seedChatTree();
     testState.chatFilterOwnership = "others";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
     expect(screen.queryByTestId("epic-sidebar-item-agent-root")).toBeNull();
@@ -2953,8 +2167,6 @@ describe("epic sidebar selection mode", () => {
   });
 
   it("shows the empty artifact panel state when there are no artifacts", () => {
-    testState.activePanelId = "artifacts";
-
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     expect(screen.getByTestId("epic-artifact-sidebar-empty")).not.toBeNull();
@@ -2964,7 +2176,6 @@ describe("epic sidebar selection mode", () => {
 
   it("shows the filtered artifact empty state when no artifacts match the filter", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.artifactFilterKinds = ["review"];
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -2978,22 +2189,10 @@ describe("epic sidebar selection mode", () => {
     expect(screen.queryByText("No artifacts yet.")).toBeNull();
   });
 
-  it("hides sidebar bulk selection while the role is not known", () => {
-    seedChatTree();
-    testState.permissionRole = null;
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen.queryByRole("menuitem", { name: "Select workers" }),
-    ).toBeNull();
-    expect(screen.queryByTestId("epic-sidebar-select-chat-root")).toBeNull();
-  });
-
   it("uses the shared chat menu for every agent row", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-sidebar-more-agent-root")).not.toBeNull();
     openRowMore("agent-root");
@@ -3005,7 +2204,7 @@ describe("epic sidebar selection mode", () => {
   it("consolidates row actions into one menu with 'New child agent' first, reachable from both the ⋯ dropdown and right-click", async () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // The standalone hover "+" is gone; "New child agent" now lives in the
     // consolidated row menu, reachable via the ⋯ dropdown...
@@ -3039,13 +2238,58 @@ describe("epic sidebar selection mode", () => {
     });
   });
 
+  it("keeps New child agent first and Copy ID just before Delete in the tree's row menu", () => {
+    seedChatTree();
+
+    render(<ChatsTreeHost />);
+    openRowMore("chat-root");
+
+    const labels = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent.trim());
+    expect(labels[0]).toBe("New child agent");
+    expect(labels.at(-1)).toBe("Delete");
+    expect(labels.at(-2)).toBe("Copy ID");
+  });
+
+  it.each([
+    {
+      cause: "the person is demoted to a viewer",
+      lose: () => {
+        testState.permissionRole = null;
+      },
+    },
+    {
+      cause: "the connection closes",
+      lose: () => {
+        testState.connectionStatus = "closed";
+      },
+    },
+  ])(
+    "closes an open delete confirmation when $cause, and sends no delete",
+    async ({ lose }) => {
+      seedChatTree();
+      const view = render(<ChatsTreeHost />);
+      fireEvent.click(dropdownItem("delete-chat-root"));
+      await screen.findByTestId("confirm-destructive-dialog");
+
+      lose();
+      view.rerender(<ChatsTreeHost />);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+      expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not say deleting an agent deletes the agents nested under it", async () => {
     // Deleting an agent removes that one record; its nested agents are kept
     // and drawn at the top level (orphan promotion in `projectTreeSlice`), so
     // the confirm dialog must not claim otherwise.
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(dropdownItem("delete-chat-root"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
@@ -3062,7 +2306,7 @@ describe("epic sidebar selection mode", () => {
     const result = Promise.withResolvers<{ readonly deleted: boolean }>();
     testState.deleteChatMutateAsync.mockReturnValueOnce(result.promise);
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     fireEvent.click(dropdownItem("delete-chat-root"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     fireEvent.click(within(dialog).getByTestId("confirm-action"));
@@ -3106,7 +2350,7 @@ describe("epic sidebar selection mode", () => {
     };
     testState.records = [...testState.records, recordFromNode(grandchild)];
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(dropdownItem("delete-chat-root"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
@@ -3135,7 +2379,7 @@ describe("epic sidebar selection mode", () => {
     };
     testState.records = [...testState.records, recordFromNode(agentChild)];
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(dropdownItem("delete-agent-root"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
@@ -3155,7 +2399,6 @@ describe("epic sidebar selection mode", () => {
    */
   it("says nothing extra when the whole artifact subtree is selected", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -3193,7 +2436,6 @@ describe("epic sidebar selection mode", () => {
       },
     };
     testState.records = [specA, specB, ticketA, ticketB].map(recordFromNode);
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -3213,7 +2455,7 @@ describe("epic sidebar selection mode", () => {
   it("says nothing about nested agents when a deleted agent has none", async () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(dropdownItem("delete-agent-root"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
@@ -3224,7 +2466,6 @@ describe("epic sidebar selection mode", () => {
 
   it("keeps artifact add inline and exposes ellipsis actions on right-click", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -3241,7 +2482,7 @@ describe("epic sidebar selection mode", () => {
   it("enters chat selection mode from cmd-click on a row", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.queryByTestId("epic-sidebar-select-chat-root")).toBeNull();
 
@@ -3252,31 +2493,10 @@ describe("epic sidebar selection mode", () => {
     expect(
       screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
     ).toBe(true);
-    expect(
-      screen
-        .getByTestId("epic-sidebar-delete-selected-chats")
-        .matches(":disabled"),
-    ).toBe(false);
-  });
-
-  it("keeps the Agents overflow actions available during search", () => {
-    seedChatTree();
-    usePanelHeaderSearchStore.getState().openSearch(TAB_ID, "chats", "agent");
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen.getByRole("button", { name: "More worker actions" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Collapse all" })).toBeTruthy();
-    expect(
-      screen.queryByRole("menuitem", { name: "Search workers" }),
-    ).toBeNull();
   });
 
   it("keeps the Artifacts overflow actions available during search", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     usePanelHeaderSearchStore
       .getState()
       .openSearch(TAB_ID, "artifacts", "spec");
@@ -3322,21 +2542,8 @@ describe("epic sidebar selection mode", () => {
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     }
 
-    it("moves focus from the Agents overflow menu into chat search", async () => {
-      seedChatTree();
-
-      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-      await selectOverflowEntry("More worker actions", "Search workers");
-
-      expect(document.activeElement).toBe(
-        screen.getByRole("textbox", { name: "Search workers" }),
-      );
-    });
-
     it("moves focus from the Artifacts overflow menu into artifact search", async () => {
       seedArtifactTree();
-      testState.activePanelId = "artifacts";
 
       render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -3349,8 +2556,6 @@ describe("epic sidebar selection mode", () => {
   });
 
   it("hides artifact selection when there are no artifacts to select", () => {
-    testState.activePanelId = "artifacts";
-
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     expect(
@@ -3365,7 +2570,6 @@ describe("epic sidebar selection mode", () => {
 
   it("disables mark-all-read when no artifacts are unread", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     const { rerender } = render(
       <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
@@ -3402,7 +2606,6 @@ describe("epic sidebar selection mode", () => {
 
   it("marks every unread artifact read from the artifact header action", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.unreadArtifactIds = new Set(["spec-root", "ticket-child"]);
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -3419,7 +2622,6 @@ describe("epic sidebar selection mode", () => {
 
   it("exports one artifact from its row actions without a role", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.permissionRole = null;
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -3440,7 +2642,6 @@ describe("epic sidebar selection mode", () => {
 
   it("exports one artifact with everything nested under it from its row actions", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.permissionRole = null;
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -3459,7 +2660,6 @@ describe("epic sidebar selection mode", () => {
 
   it("offers no nested export on a row with nothing under it", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     openRowMore("ticket-child");
@@ -3471,7 +2671,6 @@ describe("epic sidebar selection mode", () => {
 
   it("bulk-exports every selected visible artifact, including descendants", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.permissionRole = null;
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -3519,7 +2718,6 @@ describe("epic sidebar selection mode", () => {
         return Promise.resolve({ deleted: true });
       },
     };
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -3627,7 +2825,6 @@ describe("epic sidebar selection mode", () => {
         ...treeNode(sourceId, null, "Source spec", "spec"),
         createdAt: 10,
       };
-      testState.activePanelId = "artifacts";
       testState.expandedIds = new Set([parentId]);
       testState.tree = {
         rootIds: [parentId, sourceId],
@@ -3729,7 +2926,6 @@ describe("epic sidebar selection mode", () => {
       nodeById: { "spec-a": specA, "spec-b": specB },
     };
     testState.records = [specA, specB].map(recordFromNode);
-    testState.activePanelId = "artifacts";
     const toastError = vi.spyOn(toast, "error");
     testState.deleteArtifactMutateAsync.mockImplementation(() =>
       Promise.reject(new Error("write rejected")),
@@ -3769,7 +2965,6 @@ describe("epic sidebar selection mode", () => {
       },
     };
     testState.records = [specA, specB, specC].map(recordFromNode);
-    testState.activePanelId = "artifacts";
     const toastError = vi.spyOn(toast, "error");
     const toastMessage = vi.spyOn(toast, "message");
     testState.deleteArtifactMutateAsync.mockImplementation(
@@ -3852,7 +3047,6 @@ describe("epic sidebar selection mode", () => {
     testState.records = [applied, abandoned, abandonedChild, unknown].map(
       recordFromNode,
     );
-    testState.activePanelId = "artifacts";
     const toastError = vi.spyOn(toast, "error");
     const toastMessage = vi.spyOn(toast, "message");
     testState.deleteArtifactMutateAsync.mockImplementation(
@@ -3928,73 +3122,8 @@ describe("epic sidebar selection mode", () => {
     });
   }
 
-  it("keeps an agent that vanished before the delete was sent in the dialog's count, unconfirmed", async () => {
-    seedChatTree();
-    const toastError = vi.spyOn(toast, "error");
-    testState.deleteChatMutateAsync.mockImplementation(
-      (input: { readonly chatId: string }) =>
-        input.chatId === "chat-child"
-          ? Promise.reject(forbidden("epic.deleteChat"))
-          : Promise.resolve({ outcome: "applied" }),
-    );
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    expect(screen.getByText("Delete 3 selected workers?")).toBeTruthy();
-    vanishRecord("agent-root");
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledTimes(1);
-    });
-    expect(toastError.mock.calls[0]?.[0]).toBe(
-      "Couldn't confirm all 3 selected workers were deleted. Check them and delete any that weren't. You don't have permission to do that.",
-    );
-    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalledWith(
-      expect.objectContaining({ chatId: "agent-root" }),
-    );
-    toastError.mockRestore();
-  });
-
-  it("stays quiet when a row vanished before the delete was sent and every sent delete applied", async () => {
-    seedChatTree();
-    const toastError = vi.spyOn(toast, "error");
-    const toastMessage = vi.spyOn(toast, "message");
-    testState.deleteChatMutateAsync.mockResolvedValue({
-      deleted: true,
-      outcome: "applied",
-    });
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    vanishRecord("agent-root");
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledTimes(2);
-    });
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Cancel selection" }),
-      ).toBeNull();
-    });
-    expect(toastError).not.toHaveBeenCalled();
-    expect(toastMessage).not.toHaveBeenCalled();
-    toastError.mockRestore();
-    toastMessage.mockRestore();
-  });
-
   it("keeps a selected descendant that vanished under a selected artifact in the dialog's count, unconfirmed", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     const toastError = vi.spyOn(toast, "error");
     testState.deleteArtifactMutateAsync.mockImplementation(() =>
       Promise.reject(forbidden("epic.deleteArtifact")),
@@ -4023,7 +3152,6 @@ describe("epic sidebar selection mode", () => {
 
   it("enters artifact selection mode from cmd-click on a row", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -4045,7 +3173,6 @@ describe("epic sidebar selection mode", () => {
 
   it("renders nested unread markers inside the artifact row title area", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.unreadArtifactIds = new Set(["ticket-child"]);
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -4064,7 +3191,6 @@ describe("epic sidebar selection mode", () => {
 
   it("shows a descendant unread marker on a collapsed parent artifact", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.expandedIds = new Set<string>();
     testState.unreadArtifactIds = new Set(["ticket-child"]);
 
@@ -4082,7 +3208,6 @@ describe("epic sidebar selection mode", () => {
 
   it("hides the descendant marker once the parent is expanded", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.expandedIds = new Set(["spec-root"]);
     testState.unreadArtifactIds = new Set(["ticket-child"]);
 
@@ -4098,7 +3223,6 @@ describe("epic sidebar selection mode", () => {
 
   it("seeds the artifact read baseline once the snapshot is loaded", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -4113,7 +3237,6 @@ describe("epic sidebar selection mode", () => {
 
   it("does not seed the read baseline before the snapshot is loaded", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.snapshotLoaded = false;
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -4123,7 +3246,6 @@ describe("epic sidebar selection mode", () => {
 
   it("marks the active artifact read when it is the active tile", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.activeArtifactId = "ticket-child";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -4132,90 +3254,12 @@ describe("epic sidebar selection mode", () => {
   });
 
   it("does not mark read when the active tile is not an artifact", () => {
-    seedChatTree();
-    testState.activePanelId = "chats";
+    seedArtifactTree();
     testState.activeArtifactId = "chat-root";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     expect(markRead).not.toHaveBeenCalled();
-  });
-
-  /** Enter select mode, check `ids`, open the delete dialog. */
-  function openChatDeleteDialog(ids: readonly string[]): void {
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    for (const id of ids) {
-      fireEvent.click(screen.getByTestId(`epic-sidebar-select-${id}`));
-    }
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-  }
-
-  /** Gives `agent-root` a child of its own, so two selected rows are parents. */
-  function nestUnderAgentRoot(): void {
-    const agentChild = treeNode(
-      "agent-child",
-      "agent-root",
-      "Nested terminal agent",
-      "chat",
-    );
-    testState.tree = {
-      ...testState.tree,
-      childrenByParent: {
-        ...testState.tree.childrenByParent,
-        "agent-root": ["agent-child"],
-      },
-      nodeById: { ...testState.tree.nodeById, "agent-child": agentChild },
-    };
-    testState.records = [...testState.records, recordFromNode(agentChild)];
-  }
-
-  /**
-   * Deleting an agent removes that one record: the agents nested under it are
-   * KEPT and redrawn at the top level. An agent row's own menu has always
-   * disclosed that; select mode deletes the same records and said only "This
-   * action cannot be undone.", so the reader got less warning for the same
-   * act, by the route that deletes MORE at once.
-   */
-  it("discloses the agent one selected parent promotes, as the row menu does", () => {
-    seedChatTree();
-
-    openChatDeleteDialog(["chat-root"]);
-
-    expect(
-      screen.getByText(
-        "This action cannot be undone. 1 agent nested under it will be kept and moved to the top level.",
-      ),
-    ).toBeTruthy();
-    // A promoted agent SURVIVES, so it must never reach the count paragraph:
-    // routing agent rows through the artifact arm would render "This will also
-    // delete 1 agent nested under it." here. A whole-subtree selection cannot
-    // witness that - the artifact arm subtracts the selection and answers with
-    // the same bare sentence - so the claim lives on this strict subset.
-    expect(screen.queryByTestId("confirm-cascade-meta")).toBeNull();
-  });
-
-  /** What survives, not a per-row sum - see `countPromotedAgentChildren`. */
-  it("says nothing about a child that is itself selected", () => {
-    seedChatTree();
-
-    openChatDeleteDialog(["chat-root", "chat-child"]);
-
-    expect(screen.getByText("This action cannot be undone.")).toBeTruthy();
-  });
-
-  /** Two parents: their children add up, and they are "them", not "it". */
-  it("adds up across selected parents and addresses them as them", () => {
-    seedChatTree();
-    nestUnderAgentRoot();
-
-    openChatDeleteDialog(["chat-root", "agent-root"]);
-
-    expect(
-      screen.getByText(
-        "This action cannot be undone. 2 agents nested under them will be kept and moved to the top level.",
-      ),
-    ).toBeTruthy();
   });
 
   /** Enter select mode, check `ids`, open the artifact delete dialog. */
@@ -4239,7 +3283,6 @@ describe("epic sidebar selection mode", () => {
    */
   it("gives one selected artifact the cascade count its own row menu gives", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     fireEvent.click(dropdownItem("delete-spec-root"));
@@ -4264,7 +3307,6 @@ describe("epic sidebar selection mode", () => {
    */
   it("offers the restore from both routes where the host serves it", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.deletedArtifactsAvailable = true;
     const expected =
       "You can bring it back from Deleted artifacts. Artifacts nested under it come back separately.";
@@ -4287,70 +3329,11 @@ describe("epic sidebar selection mode", () => {
   });
 
   /**
-   * The delete acts on the RECORDS, not on the view, so a promoted agent the
-   * archive filter is hiding is still promoted and still counted. Understating
-   * it would be the panel's filter quietly deciding what the reader is told
-   * about rows it is only hiding.
-   */
-  it("counts a promoted agent the archive filter is hiding", () => {
-    seedChatTree();
-    testState.archivedIds = ["chat-child"];
-
-    openChatDeleteDialog(["chat-root"]);
-
-    expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
-    expect(
-      screen.getByText(
-        "This action cannot be undone. 1 agent nested under it will be kept and moved to the top level.",
-      ),
-    ).toBeTruthy();
-  });
-
-  /**
-   * Before the chat record list answers - and a transient failure leaves it
-   * unanswered - a persisted nested chat can still be absent from the tree, so
-   * a number read off it would be low. The sentence names the consequence and
-   * states none, and the delete stays available: refusing a delete on a row
-   * that is visible and selectable, with a working row menu beside it, is the
-   * worse failure.
-   */
-  it("states no agent count while the nested chats have not all arrived", () => {
-    seedChatTree();
-    testState.chatRecordListAuthoritative = false;
-
-    openChatDeleteDialog(["chat-root"]);
-
-    expect(
-      screen.getByText(
-        "This action cannot be undone. Any agents nested under it will be kept and moved to the top level.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByTestId("confirm-action").matches(":disabled")).toBe(
-      false,
-    );
-  });
-
-  /** The other half of that AND: both answered, so the tree's count stands. */
-  it("states the count once the nested chat has arrived with its list", () => {
-    seedChatTree();
-    nestUnderAgentRoot();
-
-    openChatDeleteDialog(["agent-root"]);
-
-    expect(
-      screen.getByText(
-        "This action cannot be undone. 1 agent nested under it will be kept and moved to the top level.",
-      ),
-    ).toBeTruthy();
-  });
-
-  /**
    * An artifact's subtree is doc-sourced, so the chat record list's readiness
    * does not withhold the count.
    */
   it("states the artifact count while the chat list has not answered", async () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     testState.chatRecordListAuthoritative = false;
 
     openArtifactDeleteDialog(["spec-root"]);
@@ -4449,7 +3432,6 @@ describe("chat descendant status rollup", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = {
       rootIds: [],
@@ -4477,7 +3459,6 @@ describe("chat descendant status rollup", () => {
       "Terminal agent",
       "chat",
     );
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = {
       rootIds: ["chat-root"],
@@ -4522,7 +3503,7 @@ describe("chat descendant status rollup", () => {
       "chat-root": indicator({ pendingFork: true }),
     };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const glyph = screen.getByTestId("chat-sidebar-spinner-fork-chat-root");
     // The indicator survives - an open episode is real state and worth showing
@@ -4544,7 +3525,7 @@ describe("chat descendant status rollup", () => {
     seedNestedChatTree();
     seedLocalChatFailure("chat-grandchild");
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     // The grandchild's row is not even mounted, yet its status reaches the
     // collapsed root as the rollup badge.
@@ -4557,7 +3538,7 @@ describe("chat descendant status rollup", () => {
 
     // Expanding the root moves the rollup down to the still-collapsed child.
     testState.expandedIds = new Set(["chat-root"]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-failure-chat-root"),
     ).toBeNull();
@@ -4567,7 +3548,7 @@ describe("chat descendant status rollup", () => {
 
     // Fully expanded: the grandchild presents its own status, no rollups left.
     testState.expandedIds = new Set(["chat-root", "chat-child"]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-failure-chat-child"),
     ).toBeNull();
@@ -4583,7 +3564,7 @@ describe("chat descendant status rollup", () => {
       "chat-grandchild": indicator({ unreadDone: true }),
     };
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     // Running outranks unread completion...
     expect(
@@ -4597,7 +3578,7 @@ describe("chat descendant status rollup", () => {
     act(() => {
       seedLocalChatFailure("chat-child");
     });
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-running-chat-root"),
     ).toBeNull();
@@ -4612,7 +3593,7 @@ describe("chat descendant status rollup", () => {
       "agent-child": indicator({ unreadDone: true }),
     };
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     // Hidden behind the collapsed root, the agent's completion rolls up.
     expect(
@@ -4622,7 +3603,7 @@ describe("chat descendant status rollup", () => {
     // Expanded, the agent row wears its own done indicator instead of the
     // harness brand mark.
     testState.expandedIds = new Set(["chat-root"]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-done-chat-root"),
     ).toBeNull();
@@ -4639,7 +3620,7 @@ describe("chat descendant status rollup", () => {
       "chat-child": indicator({ unreadDone: true }),
     };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // The parent is running (rank below failure), so the nested failure owns
     // the icon slot - rendered as the muted variant in place of the parent's
@@ -4660,7 +3641,7 @@ describe("chat descendant status rollup", () => {
     testState.activeAgentIds = new Set(["agent-child"]);
     seedLocalChatFailure("chat-root");
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-running-chat-root"),
     ).toBeNull();
@@ -4676,7 +3657,7 @@ describe("chat descendant status rollup", () => {
       "chat-root": indicator({ pendingApproval: true }),
       "chat-grandchild": indicator({ pendingApproval: true }),
     };
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-approval-chat-root"),
     ).toBeNull();
@@ -4692,7 +3673,7 @@ describe("chat descendant status rollup", () => {
     testState.activeAgentIds = new Set(["chat-grandchild"]);
     testState.activityTierById = new Map([["chat-grandchild", "background"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     const backgroundIcon = screen.getByTestId(
       "chat-descendant-status-background-chat-root",
     );
@@ -4730,7 +3711,7 @@ describe("chat descendant status rollup", () => {
       ["chat-grandchild", "turn"],
     ]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     const icon = screen.getByTestId("chat-descendant-status-running-chat-root");
     expect(icon).toBeTruthy();
     // The tooltip breaks the aggregate down across both tiers.
@@ -4749,7 +3730,7 @@ describe("chat descendant status rollup", () => {
       ["chat-grandchild", "turn"],
     ]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     expect(
       screen.getByTestId("chat-descendant-status-running-chat-root"),
     ).toBeTruthy();
@@ -4761,13 +3742,13 @@ describe("chat descendant status rollup", () => {
       "chat-child": indicator({ unreadDone: true }),
     };
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(
       screen.getByTestId("chat-descendant-status-done-chat-root"),
     ).toBeTruthy();
 
     testState.indicatorChats = {};
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-done-chat-root"),
     ).toBeNull();
@@ -4780,7 +3761,7 @@ describe("chat descendant status rollup", () => {
       "chat-grandchild": indicator({ pendingInterview: true }),
     };
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(
       screen.getByTestId("chat-descendant-status-interview-chat-root"),
     ).toBeTruthy();
@@ -4788,7 +3769,7 @@ describe("chat descendant status rollup", () => {
     act(() => {
       seedLocalChatFailure("chat-child");
     });
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("chat-descendant-status-interview-chat-root"),
     ).toBeNull();
@@ -4802,7 +3783,6 @@ describe("chat row leading status icon", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
@@ -4836,7 +3816,7 @@ describe("chat row leading status icon", () => {
       },
     };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(leadingStatusKinds("chat-child")).toEqual(["done"]);
   });
@@ -4844,7 +3824,7 @@ describe("chat row leading status icon", () => {
   it("walks a leaf chat row through every leading status icon in precedence order", () => {
     seedChatTree();
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     // Idle: no attention state, no activity tier - the icon falls back to the
     // plain chat glyph and the trailing slot carries the relative time.
     expect(leadingStatusKinds("chat-child")).toEqual([]);
@@ -4854,7 +3834,7 @@ describe("chat row leading status icon", () => {
     testState.indicatorChats = {
       "chat-child": indicator({ unreadDone: true }),
     };
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["done"]);
     // The tree draws every state through the shared glyph vocabulary,
     // not a surface-specific tone icon.
@@ -4865,7 +3845,7 @@ describe("chat row leading status icon", () => {
     // Background activity outranks unread-done.
     testState.activeAgentIds = new Set(["chat-child"]);
     testState.activityTierById = new Map([["chat-child", "background"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["background-activity"]);
     expect(
       statusGlyphKind("chat-sidebar-spinner-background-activity-chat-child"),
@@ -4873,7 +3853,7 @@ describe("chat row leading status icon", () => {
 
     // A running turn outranks background activity.
     testState.activityTierById = new Map([["chat-child", "turn"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["activity"]);
     expect(statusGlyphKind("chat-sidebar-spinner-activity-chat-child")).toBe(
       "running",
@@ -4883,7 +3863,7 @@ describe("chat row leading status icon", () => {
     testState.indicatorChats = {
       "chat-child": indicator({ pendingApproval: true }),
     };
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["approval"]);
     expect(statusGlyphKind("chat-sidebar-spinner-approval-chat-child")).toBe(
       "approval",
@@ -4896,7 +3876,7 @@ describe("chat row leading status icon", () => {
         pendingInterview: true,
       }),
     };
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["interview"]);
     expect(statusGlyphKind("chat-sidebar-spinner-interview-chat-child")).toBe(
       "interview",
@@ -4911,7 +3891,7 @@ describe("chat row leading status icon", () => {
     act(() => {
       seedLocalChatFailure("chat-child");
     });
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
     expect(statusGlyphKind("chat-sidebar-spinner-failure-chat-child")).toBe(
       "failure",
@@ -4927,7 +3907,6 @@ describe("unreachable-owner chat rows (tree lock + published-copy routing)", () 
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
@@ -4946,7 +3925,7 @@ describe("unreachable-owner chat rows (tree lock + published-copy routing)", () 
     testState.rowHostId = "host-dead";
     testState.rowHostReachability = "unreachable";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-sidebar-tree-lock-chat-root")).toBeTruthy();
   });
@@ -4956,7 +3935,7 @@ describe("unreachable-owner chat rows (tree lock + published-copy routing)", () 
     testState.rowHostId = "host-1";
     testState.rowHostReachability = "reachable";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.queryByTestId("epic-sidebar-tree-lock-chat-root")).toBeNull();
   });
@@ -4966,7 +3945,7 @@ describe("unreachable-owner chat rows (tree lock + published-copy routing)", () 
     testState.rowHostId = "host-dead";
     testState.rowHostReachability = "unreachable";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     fireEvent.click(screen.getByTestId("epic-sidebar-item-chat-root"));
 
     expect(testState.preparedOpenRefs).toHaveLength(1);
@@ -4978,7 +3957,7 @@ describe("unreachable-owner chat rows (tree lock + published-copy routing)", () 
     testState.rowHostId = "host-b";
     testState.rowHostReachability = "reachable";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     fireEvent.click(screen.getByTestId("epic-sidebar-item-chat-root"));
 
     expect(testState.preparedOpenRefs).toHaveLength(1);
@@ -4991,7 +3970,6 @@ describe("chat row read-only arm", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
@@ -5007,7 +3985,7 @@ describe("chat row read-only arm", () => {
     seedChatTree();
     testState.permissionRole = null;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(readOnlyLock("chat-child")).toBeNull();
     const row = screen.getByTestId("epic-sidebar-item-chat-child");
@@ -5020,7 +3998,6 @@ describe("status survives selection mode and rename", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
@@ -5063,7 +4040,7 @@ describe("status survives selection mode and rename", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     seedLocalChatFailure("chat-grandchild");
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     // Sanity check before entering selection mode: chat-root shows its own
     // turn spinner and chat-child shows the hidden grandchild's rollup.
     expect(leadingStatusKinds("chat-root")).toEqual(["activity"]);
@@ -5071,7 +4048,7 @@ describe("status survives selection mode and rename", () => {
       screen.getByTestId("chat-descendant-status-failure-chat-child"),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
+    enterSelectionModeOnRow("chat-root");
 
     // Both signals survive the switch to the selection-mode <label> row, which
     // grows a checkbox between the chevron and the leading icon.
@@ -5085,7 +4062,7 @@ describe("status survives selection mode and rename", () => {
     seedSelectionParityTree();
     seedLocalChatFailure("chat-grandchild");
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     // Sanity check: chat-child is collapsed and rolls the grandchild's
     // failure up while not being renamed.
     expect(
@@ -5176,7 +4153,6 @@ describe("chat status icon session authority (open session vs awareness)", () =>
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
@@ -5203,13 +4179,13 @@ describe("chat status icon session authority (open session vs awareness)", () =>
     });
     testState.sessionHandleByChatId = { "chat-child": handle };
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     expect(leadingStatusKinds("chat-child")).toEqual(["background-activity"]);
 
     // No open session any more - falls back to the awareness tier ("turn").
     testState.sessionHandleByChatId = {};
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["activity"]);
   });
 
@@ -5218,7 +4194,7 @@ describe("chat status icon session authority (open session vs awareness)", () =>
     const handle = createSessionHandle("chat-child");
     testState.sessionHandleByChatId = { "chat-child": handle };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     // Access snapshot not arrived yet (null) - must not flash the lock.
     expect(leadingStatusKinds("chat-child")).toEqual([]);
     expect(readOnlyLock("chat-child")).toBeNull();
@@ -5237,7 +4213,7 @@ describe("chat status icon session authority (open session vs awareness)", () =>
     });
     testState.sessionHandleByChatId = { "chat-child": handle };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(readOnlyLock("chat-child")).toBeTruthy();
     // Exactly ONE announced read-only status in the whole tree. There used to
@@ -5288,26 +4264,26 @@ describe("chat row idle-time compact format", () => {
     const now = Date.now();
 
     seedIdleTimeTree(now);
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(idleTime("chat-root")?.textContent).toBe("now");
 
     seedIdleTimeTree(now - 23 * 60_000);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(idleTime("chat-root")?.textContent).toBe("23m");
 
     seedIdleTimeTree(now - 3 * 60 * 60_000);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(idleTime("chat-root")?.textContent).toBe("3h");
 
     seedIdleTimeTree(now - 6 * 24 * 60 * 60_000);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     const sixDays = idleTime("chat-root");
     expect(sixDays?.textContent).toBe("6d");
     expect(sixDays?.textContent).not.toContain("ago");
 
     const farPast = now - 40 * 24 * 60 * 60_000;
     seedIdleTimeTree(farPast);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     const shortDate = idleTime("chat-root");
     expect(shortDate?.textContent).toBe(
       new Date(farPast).toLocaleDateString(undefined, {
@@ -5334,7 +4310,6 @@ describe("sidebar leading identity icon", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
@@ -5376,10 +4351,10 @@ describe("sidebar leading identity icon", () => {
       "chat-child": "claude",
     };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     expectChatGlyphWithoutHarness("chat-root");
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
+    enterSelectionModeOnRow("chat-root");
     expectChatGlyphWithoutHarness("chat-root");
 
     cleanup();
@@ -5388,7 +4363,7 @@ describe("sidebar leading identity icon", () => {
       "chat-root": "codex",
       "chat-child": "claude",
     };
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     fireEvent.click(dropdownItem("rename-chat-root"));
     expect(
       screen.getByTestId("epic-sidebar-rename-input-chat-root"),
@@ -5399,7 +4374,7 @@ describe("sidebar leading identity icon", () => {
   it("centers the leading icon via horizontal items-center siblings (no fixed row height)", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // jsdom has no layout, so assert the structural contract instead: the row
     // is a horizontal flex with items-center; the chevron and the leading icon
@@ -5448,7 +4423,7 @@ describe("sidebar leading identity icon", () => {
     seedChatTree();
     testState.activeAgentIds = new Set(["chat-child"]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // Idle chat: leading chat glyph, trailing relative time.
     const chatRoot = screen.getByTestId("epic-sidebar-item-chat-root");
@@ -5475,7 +4450,7 @@ describe("sidebar leading identity icon", () => {
     seedChatTree();
     testState.activeAgentIds = new Set(["chat-child"]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // The slot was `aria-hidden` while a trailing status chip existed, because
     // the two said the same thing and a read-only row announced "Read-only
@@ -5513,7 +4488,6 @@ describe("chat row archive", () => {
     testState.deletedArtifactsAvailable = false;
     testState.activeArtifactId = null;
     testState.openTileContentIds = new Set<string>();
-    testState.activePanelId = "chats";
     testState.artifactFilterKinds = [];
     testState.expandedIds = new Set<string>();
     testState.unreadArtifactIds = new Set<string>();
@@ -5570,7 +4544,6 @@ describe("chat row archive", () => {
       "chat",
     );
     const agentRoot = treeNode("agent-root", null, "Terminal agent", "chat");
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set(["chat-root", "chat-child"]);
     testState.tree = {
       rootIds: ["chat-root", "agent-root"],
@@ -5597,7 +4570,7 @@ describe("chat row archive", () => {
     // Only the parent carries the flag - descendants are not in archivedIds.
     testState.archivedIds = ["chat-root"];
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
     expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
@@ -5617,7 +4590,7 @@ describe("chat row archive", () => {
     // clears; the descendant's flag keeps its subtree hidden.
     testState.archivedIds = ["chat-child"];
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-sidebar-item-chat-root")).toBeTruthy();
     expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
@@ -5633,12 +4606,12 @@ describe("chat row archive", () => {
     seedArchiveSubtree();
     testState.archivedIds = ["chat-root"];
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
     expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
 
     testState.archiveVisibility = "all";
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
 
     const rootRow = screen.getByTestId("epic-sidebar-item-chat-root");
     const childRow = screen.getByTestId("epic-sidebar-item-chat-child");
@@ -5648,7 +4621,7 @@ describe("chat row archive", () => {
     expect(childRow.className).not.toContain("opacity-55");
 
     testState.archiveVisibility = "unarchived";
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
     expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
   });
@@ -5658,7 +4631,7 @@ describe("chat row archive", () => {
     testState.archivedIds = ["chat-child"];
     testState.archiveVisibility = "archived";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const ancestor = screen.getByTestId("epic-sidebar-item-chat-root");
     const archived = screen.getByTestId("epic-sidebar-item-chat-child");
@@ -5677,7 +4650,7 @@ describe("chat row archive", () => {
     testState.openTileContentIds = new Set(["agent-root"]);
     testState.activityTierById = new Map([["agent-root", "turn"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy();
     expect(screen.queryByTestId("epic-sidebar-item-agent-root")).toBeNull();
@@ -5689,7 +4662,7 @@ describe("chat row archive", () => {
     seedChatTree();
     testState.archiveSupport = false;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // Hover button absent (not disabled).
     expect(screen.queryByTestId("epic-sidebar-archive-chat-root")).toBeNull();
@@ -5714,7 +4687,7 @@ describe("chat row archive", () => {
     seedChatTree();
     testState.archiveSupport = true;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-sidebar-archive-chat-root")).toBeTruthy();
     expect(dropdownItem("archive-item-chat-root")).toBeTruthy();
@@ -5733,18 +4706,18 @@ describe("chat row archive", () => {
   it("shows the hover archive button only on idle rows (B5)", () => {
     seedChatTree();
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(screen.getByTestId("epic-sidebar-archive-chat-child")).toBeTruthy();
 
     // Working (turn).
     testState.activeAgentIds = new Set(["chat-child"]);
     testState.activityTierById = new Map([["chat-child", "turn"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(screen.queryByTestId("epic-sidebar-archive-chat-child")).toBeNull();
 
     // Background activity.
     testState.activityTierById = new Map([["chat-child", "background"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(screen.queryByTestId("epic-sidebar-archive-chat-child")).toBeNull();
 
     // Attention states: failure / interview / approval / unread-done.
@@ -5759,7 +4732,7 @@ describe("chat row archive", () => {
       testState.indicatorChats = {
         "chat-child": indicator(attention),
       };
-      view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      view.rerender(<ChatsTreeHost />);
       expect(
         screen.queryByTestId("epic-sidebar-archive-chat-child"),
       ).toBeNull();
@@ -5767,24 +4740,24 @@ describe("chat row archive", () => {
 
     // Back to idle: button returns.
     testState.indicatorChats = {};
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(screen.getByTestId("epic-sidebar-archive-chat-child")).toBeTruthy();
   });
 
   it("hides the hover archive button in bulk-selection mode and while renaming (B5)", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     expect(screen.getByTestId("epic-sidebar-archive-chat-root")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
+    enterSelectionModeOnRow("chat-root");
     expect(screen.queryByTestId("epic-sidebar-archive-chat-root")).toBeNull();
 
     // Leave selection mode via deselect all is still selection mode; re-render
     // fresh for the rename case.
     cleanup();
     seedChatTree();
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     fireEvent.click(dropdownItem("rename-chat-root"));
     expect(
       screen.getByTestId("epic-sidebar-rename-input-chat-root"),
@@ -5796,7 +4769,7 @@ describe("chat row archive", () => {
 
   it("closes the rename input on commit while the rename RPC is still in flight", async () => {
     seedChatTree();
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(dropdownItem("rename-chat-root"));
     const input = screen.getByTestId("epic-sidebar-rename-input-chat-root");
@@ -5830,7 +4803,7 @@ describe("chat row archive", () => {
 
   it("issues a second rename committed while the first is still in flight", async () => {
     seedChatTree();
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const commitRename = (value: string): void => {
       fireEvent.click(dropdownItem("rename-chat-root"));
@@ -5881,7 +4854,7 @@ describe("chat row archive", () => {
   it("puts Archive/Unarchive in both the ⋯ menu and the right-click menu for non-running rows (B6)", async () => {
     seedChatTree();
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     const archiveItem = dropdownItem("archive-item-chat-root");
     expect(archiveItem.textContent).toContain("Archive");
@@ -5902,7 +4875,7 @@ describe("chat row archive", () => {
     // itself - see the keyboard-reachability test below.
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(isMenuItemUnavailable(dropdownItem("archive-item-chat-root"))).toBe(
       true,
     );
@@ -5912,7 +4885,7 @@ describe("chat row archive", () => {
     testState.activityTierById = new Map();
     testState.archivedIds = ["chat-root"];
     testState.archiveVisibility = "all";
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(dropdownItem("archive-item-chat-root").textContent).toContain(
       "Unarchive",
     );
@@ -5928,7 +4901,7 @@ describe("chat row archive", () => {
     seedChatTree();
     testState.permissionRole = null;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // Hover button absent without a role (requires canMutate).
     expect(screen.queryByTestId("epic-sidebar-archive-chat-child")).toBeNull();
@@ -5956,10 +4929,10 @@ describe("chat row archive", () => {
     seedChatTree();
     testState.activeAgentIds = new Set(["chat-child"]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     expect(leadingStatusKinds("chat-child")).toEqual(["activity"]);
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
+    enterSelectionModeOnRow("chat-root");
     expect(leadingStatusKinds("chat-child")).toEqual(["activity"]);
 
     cleanup();
@@ -5969,7 +4942,7 @@ describe("chat row archive", () => {
     testState.indicatorChats = {
       "chat-child": indicator({ unreadDone: true }),
     };
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     openRowMore("chat-child");
     fireEvent.click(dropdownItem("rename-chat-child"));
     expect(
@@ -5983,7 +4956,7 @@ describe("chat row archive", () => {
   it("calls the archive mutation without optimistically hiding the row (B9)", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
 
@@ -6000,7 +4973,7 @@ describe("chat row archive", () => {
   it("uses the same archive mutation for another chat row (B9)", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-agent-root"));
 
@@ -6014,7 +4987,7 @@ describe("chat row archive", () => {
 
   it("shows a visible archive loader until a delayed request settles", () => {
     seedChatTree();
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
     expect(testState.archiveMutate).toHaveBeenCalledWith({
@@ -6028,7 +5001,7 @@ describe("chat row archive", () => {
     ).toBeNull();
 
     testState.archiveRowPending = true;
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
 
     const pendingButton = screen.getByTestId("epic-sidebar-archive-chat-root");
     expect(pendingButton.matches(":disabled")).toBe(true);
@@ -6039,7 +5012,7 @@ describe("chat row archive", () => {
     expect(pendingButton.className).toContain("opacity-100");
 
     testState.archiveRowPending = false;
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("epic-sidebar-archive-pending-chat-root"),
     ).toBeNull();
@@ -6053,16 +5026,16 @@ describe("chat row archive", () => {
     testState.archiveMutate.mockImplementation(() => {
       testState.archiveRowPending = true;
     });
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.getByTestId("epic-sidebar-archive-pending-chat-root"),
     ).toBeTruthy();
 
     testState.archiveRowPending = false;
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(
       screen.queryByTestId("epic-sidebar-archive-pending-chat-root"),
     ).toBeNull();
@@ -6072,12 +5045,12 @@ describe("chat row archive", () => {
     seedGuiChatTree();
     testState.expandedIds = new Set<string>();
     seedLocalChatFailure("chat-child");
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(screen.queryByTestId("epic-sidebar-archive-chat-root")).toBeNull();
 
     fireEvent.click(dropdownItem("archive-item-chat-root"));
     testState.archiveRowPending = true;
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
 
     const pendingButton = screen.getByTestId("epic-sidebar-archive-chat-root");
     expect(
@@ -6091,11 +5064,11 @@ describe("chat row archive", () => {
     seedChatTree();
     testState.archivedIds = ["chat-root"];
     testState.archiveVisibility = "all";
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     fireEvent.click(dropdownItem("archive-item-chat-root"));
     testState.archiveRowPending = true;
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
 
     expect(
       screen.getByTestId("epic-sidebar-archive-pending-chat-root"),
@@ -6108,7 +5081,7 @@ describe("chat row archive", () => {
   it("removes the idle-time slot from layout when row controls are revealed", () => {
     seedChatTree();
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const idleTimeSlot = idleTime("chat-root")?.parentElement;
     expect(idleTimeSlot).toBeTruthy();
@@ -6130,12 +5103,8 @@ describe("chat row archive", () => {
     seedChatTree();
     testState.activeArtifactId = "chat-root";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
-    // The bot in front draws no row of its own; picking All bots keeps it.
-    act(() => {
-      useChatTreeViewStore.getState().pickBot(TAB_ID, null);
-    });
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
 
     expect(testState.archiveMutate).toHaveBeenCalled();
@@ -6147,7 +5116,7 @@ describe("chat row archive", () => {
     testState.archivedIds = ["chat-root"];
     testState.openTileContentIds = new Set(["chat-root"]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     expect(row.className).toContain("opacity-55");
@@ -6167,7 +5136,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     expect(within(row).getByTestId("chat-row-archived-label")).toBeTruthy();
@@ -6181,7 +5150,7 @@ describe("chat row archive", () => {
       "chat-root": indicator({ unreadDone: true }),
     };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     expect(within(row).getByTestId("chat-row-archived-label")).toBeTruthy();
@@ -6191,7 +5160,7 @@ describe("chat row archive", () => {
   it("shows the unread badge on the archived row after the update commits", () => {
     seedGuiChatTree();
     testState.archivedIds = ["chat-root"];
-    const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
+    const panel = () => <ChatsTreeHost />;
     const view = render(panel());
 
     expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
@@ -6256,7 +5225,7 @@ describe("chat row archive", () => {
     testState.useRealFleetIndicators = true;
     await runtimeHarness.refreshDirectory([firstOwner, secondOwner]);
 
-    const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
+    const panel = () => <ChatsTreeHost />;
     const view = render(panel());
     await waitFor(() => {
       expect(
@@ -6267,8 +5236,7 @@ describe("chat row archive", () => {
       expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
     });
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
+    enterSelectionModeOnRow("chat-root");
     const rootSelection = screen.getByTestId("epic-sidebar-select-chat-root");
     expect(rootSelection.matches(":checked")).toBe(true);
     const scrollRegion = screen.getByTestId("epic-chat-tree-region")
@@ -6362,7 +5330,7 @@ describe("chat row archive", () => {
     testState.useRealFleetIndicators = true;
     await runtimeHarness.refreshDirectory([owner]);
 
-    const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
+    const panel = () => <ChatsTreeHost />;
     const view = render(panel());
     await waitFor(() => {
       expect(
@@ -6398,7 +5366,7 @@ describe("chat row archive", () => {
     testState.useRealFleetIndicators = true;
     await runtimeHarness.refreshDirectory([]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(testState.realIndicatorRequests).toEqual([]);
     expect(
@@ -6435,7 +5403,7 @@ describe("chat row archive", () => {
     await runtimeHarness.refreshDirectory([owner]);
 
     chatArchiveHiddenHookCalls.count = 0;
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     await waitFor(() => {
       expect(
         testState.realIndicatorRequests.some(
@@ -6499,7 +5467,7 @@ describe("chat row archive", () => {
     await runtimeHarness.refreshDirectory([owner]);
 
     chatArchiveHiddenHookCalls.count = 0;
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     await waitFor(() => {
       expect(
         testState.realIndicatorRequests.some(
@@ -6815,7 +5783,7 @@ describe("chat row archive", () => {
       },
     };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     expect(within(row).getByTestId("chat-row-archived-label")).toBeTruthy();
@@ -6830,7 +5798,7 @@ describe("chat row archive", () => {
     };
     const panel = () => (
       <LazyMotion features={domMax}>
-        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+        <ChatsTreeHost />
       </LazyMotion>
     );
     const view = render(panel());
@@ -6852,71 +5820,23 @@ describe("chat row archive", () => {
     seedGuiChatTree();
     testState.archivedIds = ["chat-root"];
     testState.openTileContentIds = new Set(["chat-root"]);
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("chat-row-archived-label")).toBeTruthy();
 
     testState.archivedIds = [];
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
 
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     expect(within(row).queryByTestId("chat-row-archived-label")).toBeNull();
     expect(row.className).not.toContain("opacity-55");
   });
 
-  it("leaves the bulk-selection delete flow intact alongside archive (B10)", async () => {
-    seedChatTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-root",
-        hostId: null,
-      });
-    });
-    // Archive hover control is not the delete path.
-    expect(testState.archiveMutate).not.toHaveBeenCalled();
-  });
-
-  it("does not close a same-id other-host tab after bulk chat delete", async () => {
-    // Chat tile teardown is hook-owned (`closeConfirmedDeletedAgentTiles` is
-    // host-scoped). An id-only `findOpenArtifactInTab` close here would shut
-    // a surviving clone on another host after the hook already closed the
-    // matching tile.
-    seedChatTree();
-    testState.openArtifactById = {
-      "chat-root": { paneId: "pane-1", instanceId: "peer-same-id" },
-    };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-root",
-        hostId: null,
-      });
-    });
-    expect(testState.closeCanvasTab).not.toHaveBeenCalled();
-  });
-
   it("shows a distinct empty state when every visible agent is archived (B10)", () => {
     seedGuiChatTree();
     testState.archivedIds = ["chat-root"];
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-chat-sidebar-archived-empty")).toBeTruthy();
     expect(screen.getByText("Every worker here is archived.")).toBeTruthy();
@@ -6932,7 +5852,7 @@ describe("chat row archive", () => {
     seedGuiChatTree();
     testState.archiveVisibility = "archived";
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.getByTestId("epic-chat-sidebar-archived-empty")).toBeTruthy();
     expect(
@@ -6951,7 +5871,7 @@ describe("chat row archive", () => {
     testState.expandedIds = new Set<string>();
     seedLocalChatFailure("chat-child");
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(
       screen.getByTestId("chat-descendant-status-failure-chat-root"),
@@ -6970,7 +5890,7 @@ describe("chat row archive", () => {
     testState.archivedIds = ["chat-root"];
     testState.archiveSupport = false;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // The invariant: an archived record must never become unreachable. Every
     // route back to one - the archive visibility filter, Unarchive entry, the
@@ -6993,7 +5913,7 @@ describe("chat row archive", () => {
     // a positive "known absent" reveals.
     testState.archiveSupport = null;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
   });
@@ -7012,7 +5932,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     for (const attention of [
       { pendingApproval: true },
@@ -7021,7 +5941,7 @@ describe("chat row archive", () => {
       { unreadDone: true },
     ] as const) {
       testState.indicatorChats = { "chat-root": indicator(attention) };
-      view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      view.rerender(<ChatsTreeHost />);
       expect(
         isMenuItemUnavailable(dropdownItem("archive-item-chat-root")),
       ).toBe(true);
@@ -7034,7 +5954,7 @@ describe("chat row archive", () => {
     testState.indicatorChats = {
       "chat-root": indicator({ pendingApproval: true }),
     };
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     expect(isMenuItemUnavailable(dropdownItem("archive-item-chat-root"))).toBe(
       false,
     );
@@ -7062,7 +5982,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
 
     const turnItem = dropdownItem("archive-item-chat-root");
     expect(isMenuItemUnavailable(turnItem)).toBe(true);
@@ -7077,7 +5997,7 @@ describe("chat row archive", () => {
     expect(tooltipTextIn(turnItem)).toContain("not a detached subagent");
 
     testState.activityTierById = new Map([["chat-root", "background"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     const bgItem = dropdownItem("archive-item-chat-root");
     expect(tooltipTextIn(bgItem)).toBe(
       "Can't archive while this bot has background items running. Stopping the bot won't clear them — wait for them to finish, or stop them in its conversation.",
@@ -7103,7 +6023,7 @@ describe("chat row archive", () => {
     // make this pass for the wrong reason.
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
     const idleItem = dropdownItem("archive-item-chat-root");
     expect(isMenuItemUnavailable(idleItem)).toBe(false);
     expect(tooltipTextIn(idleItem)).toBeNull();
@@ -7121,7 +6041,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const entry = dropdownItem("archive-item-chat-root");
     expect(entry.textContent).toContain("Unarchive");
@@ -7139,7 +6059,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const item = dropdownItem("archive-item-chat-root");
     expect(item.getAttribute("aria-disabled")).toBe("true");
@@ -7160,7 +6080,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "turn"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const busyItem = dropdownItem("archive-item-chat-root");
     // Same parent as an entry that has no tooltip: no extra level was
@@ -7179,7 +6099,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "background"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     fireEvent.contextMenu(screen.getByTestId("epic-sidebar-item-chat-root"));
 
     const item = screen.getByTestId("epic-sidebar-context-archive-chat-root");
@@ -7213,7 +6133,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set(["chat-root"]);
     testState.activityTierById = new Map([["chat-root", "background"]]);
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     fireEvent.contextMenu(screen.getByTestId("epic-sidebar-item-chat-root"));
 
     const item = screen.getByTestId("epic-sidebar-context-archive-chat-root");
@@ -7246,7 +6166,7 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set();
     testState.archiveRowPending = true;
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     const item = dropdownItem("archive-item-chat-root");
     // Genuinely unavailable...
@@ -7268,7 +6188,7 @@ describe("chat row archive", () => {
     handle.store.setState({ managedCommands: [runningShell("chat-child")] });
     testState.sessionHandleByChatId = { "chat-child": handle };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     // The leading icon has always read the shell; the gate must agree with it,
     // or the row shows "working" beside an Archive that says it is idle.
@@ -7301,7 +6221,7 @@ describe("chat row archive", () => {
     });
     testState.sessionHandleByChatId = { "chat-child": handle };
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
 
     expect(leadingStatusKinds("chat-child")).toEqual([]);
     const entry = dropdownItem("archive-item-chat-child");
@@ -7309,156 +6229,6 @@ describe("chat row archive", () => {
     expect(
       screen.getByTestId("epic-sidebar-archive-chat-child"),
     ).not.toBeNull();
-  });
-});
-
-/**
- * A selection of chats sent to several computers: the bulk Delete and Archive
- * follow each selected row's own rule, so one row whose computer cannot take
- * its write disables the action. The real selection authority and a real
- * open-epic store hold the readiness and the owners.
- */
-describe("bulk chat selection where a row's computer cannot take the write", () => {
-  const OWNERS_BY_CHAT = {
-    "chat-root": "host-on",
-    "chat-child": "host-on",
-    "agent-root": "host-off",
-  } as const;
-
-  /** `chat-root`, `chat-child` and `agent-root`, each owned per `owners`. */
-  function openSelection(
-    sessionHostId: string,
-    owners: Readonly<Record<keyof typeof OWNERS_BY_CHAT, string>>,
-  ): void {
-    seedChatTree();
-    const session = openChatSession([
-      {
-        id: "chat-root",
-        parentId: null,
-        updatedAt: 3,
-        hostId: owners["chat-root"],
-      },
-      {
-        id: "chat-child",
-        parentId: "chat-root",
-        updatedAt: 2,
-        hostId: owners["chat-child"],
-      },
-      {
-        id: "agent-root",
-        parentId: null,
-        updatedAt: 1,
-        hostId: owners["agent-root"],
-      },
-    ]);
-    onTestFinished(() => {
-      handleHostIds.delete(session);
-      session.dispose();
-    });
-    handleHostIds.set(session, sessionHostId);
-    testState.realOpenEpicHandle = session;
-    testState.rowHostIdByNode = owners;
-    testState.rowHostId = sessionHostId;
-    render(
-      <EpicSessionContext.Provider value={session}>
-        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
-      </EpicSessionContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-  }
-
-  function bulkDelete(): HTMLElement {
-    return screen.getByTestId("epic-sidebar-delete-selected-chats");
-  }
-
-  function bulkArchive(): HTMLElement {
-    return screen.getByTestId("epic-sidebar-archive-selected-chats");
-  }
-
-  it("disables bulk Delete while Traycer cloud serves and a selected row's computer is off, and a press opens nothing", () => {
-    mountWriteGateFleet({
-      servedBy: "cloud",
-      computers: { "host-on": "ready", "host-off": "offline" },
-    });
-    openSelection(POOL_HOST_ID, OWNERS_BY_CHAT);
-
-    expect(bulkDelete().matches(":disabled")).toBe(true);
-    fireEvent.click(bulkDelete());
-    expect(screen.queryByTestId("confirm-action")).toBeNull();
-    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
-  });
-
-  it("enables bulk Delete while Traycer cloud serves and every selected row's computer is ready", () => {
-    mountWriteGateFleet({
-      servedBy: "cloud",
-      computers: { "host-on": "ready", "host-off": "offline" },
-    });
-    openSelection(POOL_HOST_ID, {
-      "chat-root": "host-on",
-      "chat-child": "host-on",
-      "agent-root": "host-on",
-    });
-
-    expect(bulkDelete().matches(":disabled")).toBe(false);
-  });
-
-  it("draws bulk Archive disabled while Traycer cloud serves and a selected row's computer is off, though it answers the method, and a press archives nothing", () => {
-    mountWriteGateFleet({
-      servedBy: "cloud",
-      computers: { "host-on": "offline", "host-off": "offline" },
-    });
-    openSelection(POOL_HOST_ID, OWNERS_BY_CHAT);
-
-    expect(bulkArchive().matches(":disabled")).toBe(true);
-    fireEvent.click(bulkArchive());
-    expect(testState.archiveMutateAsync).not.toHaveBeenCalled();
-  });
-
-  it("leaves bulk Archive enabled when a computer serves and a selected chat is not adopted by its host", () => {
-    // The host serves the record plane, and the real chats are doc-homed.
-    ARCHIVE_SUPPORTED_METHODS.add("epic.listChatRecords");
-    onTestFinished(() => {
-      ARCHIVE_SUPPORTED_METHODS.delete("epic.listChatRecords");
-    });
-    mountWriteGateFleet({
-      servedBy: { computer: "host-on" },
-      computers: { "host-on": "ready" },
-    });
-    openSelection("host-on", {
-      "chat-root": "host-on",
-      "chat-child": "host-on",
-      "agent-root": "host-on",
-    });
-
-    expect(bulkArchive().matches(":disabled")).toBe(false);
-  });
-
-  it("offers bulk Archive while Traycer cloud serves and every selected row's computer is ready", () => {
-    mountWriteGateFleet({
-      servedBy: "cloud",
-      computers: { "host-on": "ready", "host-off": "offline" },
-    });
-    openSelection(POOL_HOST_ID, {
-      "chat-root": "host-on",
-      "chat-child": "host-on",
-      "agent-root": "host-on",
-    });
-
-    expect(bulkArchive().matches(":disabled")).toBe(false);
-  });
-
-  it("disables bulk Delete served by a computer when a selected row's owner lease is dead", () => {
-    mountWriteGateFleet({
-      servedBy: { computer: "host-on" },
-      computers: { "host-on": "ready", "host-off": "offline" },
-    });
-    openSelection("host-on", OWNERS_BY_CHAT);
-
-    expect(bulkDelete().matches(":disabled")).toBe(true);
-    fireEvent.click(bulkDelete());
-    expect(screen.queryByTestId("confirm-action")).toBeNull();
-    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
   });
 });
 
@@ -7476,23 +6246,10 @@ function isMenuItemUnavailable(el: HTMLElement): boolean {
   return el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
 }
 
-/** A pre-send failure: the owning host's session was not ready. */
-function unreachableOwnerHost(method: string): RetryableTransportError {
-  return new RetryableTransportError({
-    replaySafetyFromKey: false,
-    code: "RPC_ERROR",
-    message: "Remote session is not ready",
-    requestId: "req-1",
-    method,
-    fatalDetails: null,
-  });
-}
-
 function seedChatTree(): void {
   const chatRoot = treeNode("chat-root", null, "Root chat", "chat");
   const chatChild = treeNode("chat-child", "chat-root", "Child chat", "chat");
   const agentRoot = treeNode("agent-root", null, "Terminal agent", "chat");
-  testState.activePanelId = "chats";
   testState.expandedIds = new Set(["chat-root"]);
   testState.tree = {
     rootIds: ["chat-root", "agent-root"],
@@ -7509,7 +6266,6 @@ function seedChatTree(): void {
 function seedGuiChatTree(): void {
   const chatRoot = treeNode("chat-root", null, "Root chat", "chat");
   const chatChild = treeNode("chat-child", "chat-root", "Child chat", "chat");
-  testState.activePanelId = "chats";
   testState.expandedIds = new Set(["chat-root"]);
   testState.tree = {
     rootIds: ["chat-root"],
@@ -7582,15 +6338,6 @@ function recordFromNode(node: TestTreeNode): TestRecord {
  */
 describe("chat tree on a mounting surface", () => {
   afterEach(cleanup);
-  beforeEach(() => {
-    // This describe drives the panel search store directly, and the outer
-    // suite's reset does not reach here - without this, the case that seeds a
-    // query leaks it into the case asserting the store stays untouched.
-    usePanelHeaderSearchStore.setState(
-      usePanelHeaderSearchStore.getInitialState(),
-      true,
-    );
-  });
 
   function mountedSurface(
     overrides: Partial<ChatTreeSurface>,
@@ -7598,10 +6345,9 @@ describe("chat tree on a mounting surface", () => {
     return {
       onRowActivated: () => undefined,
       revealRowControls: true,
-      searchQuery: null,
+      searchQuery: "",
       startNewChat: () => undefined,
       newChatUnavailable: false,
-      addBot: null,
       ...overrides,
     };
   }
@@ -7609,7 +6355,7 @@ describe("chat tree on a mounting surface", () => {
   function renderOnSurface(surface: ChatTreeSurface | null) {
     return render(
       <ChatTreeSurfaceContext.Provider value={surface}>
-        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+        <ChatsTreeHost />
       </ChatTreeSurfaceContext.Provider>,
     );
   }
@@ -7678,20 +6424,6 @@ describe("chat tree on a mounting surface", () => {
     expect(screen.queryByTestId("epic-sidebar-item-agent-root")).toBeNull();
   });
 
-  it("leaves the panel's own query authoritative when the surface owns none", () => {
-    // The other direction. `searchQuery: null` must read the store, or the
-    // desktop panel silently stops filtering the moment anything mounts a
-    // surface anywhere above it.
-    seedChatTree();
-    act(() => {
-      usePanelHeaderSearchStore.getState().openSearch(TAB_ID, "chats", "Child");
-    });
-    renderOnSurface(mountedSurface({ searchQuery: null }));
-
-    expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy();
-    expect(screen.queryByTestId("epic-sidebar-item-agent-root")).toBeNull();
-  });
-
   it("computes chat filter matches once for the panel subtree", () => {
     seedChatTree();
     testState.chatFilterOwnership = "mine";
@@ -7706,7 +6438,7 @@ describe("chat tree on a mounting surface", () => {
     );
 
     try {
-      renderOnSurface(mountedSurface({ searchQuery: null }));
+      renderOnSurface(mountedSurface({ searchQuery: "" }));
 
       expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy();
       const filterSets = new Set<ReadonlySet<string>>(
@@ -7736,28 +6468,6 @@ describe("chat tree on a mounting surface", () => {
     }
   });
 
-  it("does not write the invisible panel query from type-to-filter", () => {
-    // The surface renders its own field; this store's query would be edited by
-    // a control the user cannot see, and would still be there when the desktop
-    // panel next opened.
-    seedChatTree();
-    renderOnSurface(mountedSurface({ searchQuery: "" }));
-    // The two fields `openSearch` would have written. Asserting them by name
-    // rather than snapshotting the store, which holds live DOM nodes in
-    // `slotBySurfaceKey` and cannot be serialized.
-    const before = usePanelHeaderSearchStore.getState();
-    expect(before.openBySurfaceKey).toEqual({});
-    expect(before.queryBySurfaceKey).toEqual({});
-
-    fireEvent.keyDown(screen.getByTestId("epic-chat-tree-region"), {
-      key: "z",
-    });
-
-    const after = usePanelHeaderSearchStore.getState();
-    expect(after.openBySurfaceKey).toEqual({});
-    expect(after.queryBySurfaceKey).toEqual({});
-  });
-
   it("gives the chevron a hit area only on a mounting surface", () => {
     seedChatTree();
     const onSurface = renderOnSurface(mountedSurface({}));
@@ -7770,27 +6480,6 @@ describe("chat tree on a mounting surface", () => {
     expect(
       desktop.container.querySelector('[class*="before:-left-3"]'),
     ).toBeNull();
-  });
-
-  it("makes the header's + the surface's add-bot path, not the New Conversation modal", () => {
-    seedChatTree();
-    useNewConversationModalOpenStore.getState().close();
-    const addBot = vi.fn();
-    const startNewChat = vi.fn();
-    renderOnSurface(mountedSurface({ addBot, startNewChat }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
-
-    expect(addBot).toHaveBeenCalledOnce();
-    expect(startNewChat).not.toHaveBeenCalled();
-    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
-  });
-
-  it("draws no header + on a surface with no add-bot path", () => {
-    seedChatTree();
-    renderOnSurface(mountedSurface({ addBot: null }));
-
-    expect(screen.queryByTestId("epic-sidebar-add-chat-root")).toBeNull();
   });
 
   it("shows the row's controls with their own row-tall hit area when the surface reveals them, and as desktop's when not", () => {
@@ -7824,7 +6513,7 @@ describe("tree rows whose drag is off", () => {
 
   it("are not announced as disabled: a chat row in selection mode", () => {
     seedChatTree();
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<ChatsTreeHost />);
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     fireEvent.click(row, { metaKey: true });
     expect(
@@ -7836,7 +6525,6 @@ describe("tree rows whose drag is off", () => {
 
   it("are not announced as disabled: an artifact row in selection mode", () => {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     const row = screen.getByTestId("epic-sidebar-item-spec-root");
     fireEvent.click(row, { metaKey: true });
@@ -7870,7 +6558,6 @@ describe("artifact tree on a mounting surface", () => {
 
   function renderArtifactsOnSurface(surface: ArtifactTreeSurface | null) {
     seedArtifactTree();
-    testState.activePanelId = "artifacts";
     return render(
       <ArtifactTreeSurfaceContext.Provider value={surface}>
         <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
@@ -8114,7 +6801,6 @@ describe("chat row re-renders in a task with an archived chat", () => {
       (id) => treeNode(id, null, id, "chat"),
     );
     testState.rowRenders = [];
-    testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
     testState.tree = {
       rootIds: nodes.map((node) => node.id),
@@ -8126,7 +6812,7 @@ describe("chat row re-renders in a task with an archived chat", () => {
     // always shows it; `chat-archived` stays hidden.
     testState.archivedIds = ["chat-archived", "chat-revealed"];
     testState.openTileContentIds = new Set(["chat-revealed"]);
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<ChatsTreeHost />);
     expect(screen.getByTestId("epic-sidebar-item-chat-revealed")).toBeTruthy();
     expect(screen.queryByTestId("epic-sidebar-item-chat-archived")).toBeNull();
     expect(new Set(testState.rowRenders)).toEqual(
@@ -8143,7 +6829,7 @@ describe("chat row re-renders in a task with an archived chat", () => {
         unreadDone: true,
       },
     };
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    view.rerender(<ChatsTreeHost />);
 
     expect(leadingStatusKinds("chat-b")).toEqual(["done"]);
     expect(testState.rowRenders).toEqual([]);

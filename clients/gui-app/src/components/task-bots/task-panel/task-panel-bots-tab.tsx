@@ -1,4 +1,8 @@
 import {
+  SidebarChatSharingContext,
+  useChatSharingValue,
+} from "@/components/epic-canvas/sidebar/chat-row-actions";
+import {
   use,
   useCallback,
   useEffect,
@@ -20,8 +24,10 @@ import type {
   ChatTreeBotRef,
   ChatTreeHeading,
 } from "@/components/epic-canvas/sidebar/chat-tree-rows";
-import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
-import type { ChatTreeMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
+import {
+  ChatTreeSurfaceContext,
+  type ChatTreeSurface,
+} from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -106,8 +112,30 @@ import {
 } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
-import { useDrawerChatTreeSurface } from "./use-drawer-chat-tree-surface";
+import { useSwitcherNewChat } from "@/components/epic-canvas/mobile/use-switcher-new-chat";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { ManagedThreadRow } from "./thread-row-manage";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
+
+/**
+ * Its rows' sharing entries read the task's sharing facts, resolved once for
+ * the list.
+ */
+export function TaskPanelBotsTab(props: {
+  readonly epicId: string;
+  /** The panel's view tab: a row dragged to a message box mentions in it. */
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+}): ReactNode {
+  const chatSharing = useChatSharingValue(props.epicId);
+  return (
+    <SidebarChatSharingContext.Provider value={chatSharing}>
+      <BotsTabBody {...props} />
+    </SidebarChatSharingContext.Provider>
+  );
+}
 
 /**
  * Each bot with the threads the person started nested under it, its workers
@@ -115,7 +143,7 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
  * bots while the task's archive view asks for them, under a search box whose
  * results take the list's place while it holds a query.
  */
-export function TaskPanelBotsTab(props: {
+function BotsTabBody(props: {
   readonly epicId: string;
   /** The panel's view tab: a row dragged to a message box mentions in it. */
   readonly tabId: string;
@@ -257,13 +285,15 @@ function TaskBotsPlainList(props: {
       ))}
       <TeammateBotRows epicId={epicId} />
       {showArchived ? (
-        <ArchivedBots epicId={epicId} sessionHostId={props.sessionHostId} />
+        <ArchivedBots
+          epicId={epicId}
+          tabId={props.tabId}
+          sessionHostId={props.sessionHostId}
+        />
       ) : null}
     </div>
   );
 }
-
-const NO_MESSAGE_HITS: ChatTreeMessageHits = { state: "absent", node: null };
 
 /**
  * The bots with their workers: the task's chat tree in the Bots layout, each
@@ -338,6 +368,7 @@ function TaskBotsTree(props: {
           return (
             <ArchivedBotRow
               epicId={epicId}
+              tabId={tabId}
               sessionHostId={sessionHostId}
               bot={bot}
             />
@@ -381,11 +412,7 @@ function TaskBotsTree(props: {
   );
   const tree = (
     <ChatTreeBotsLayoutContext value={layout}>
-      <ChatTreePanelBody
-        epicId={epicId}
-        tabId={tabId}
-        messageHits={NO_MESSAGE_HITS}
-      />
+      <ChatTreePanelBody epicId={epicId} tabId={tabId} />
     </ChatTreeBotsLayoutContext>
   );
   if (!inDrawer) return tree;
@@ -398,20 +425,39 @@ function TaskBotsTree(props: {
 
 /**
  * The tree's surface in the phone's drawer: a tap opens a worker and closes
- * the drawer, and the row's controls are shown on touch.
+ * the drawer, and the row's controls are shown on touch. "New child agent"
+ * makes an empty chat under the row and opens it, as the phone's tab switcher
+ * does, since a phone cold-launched onto a task never draws the desktop's New
+ * Conversation dialog. The Bots search replaces the list, so nothing narrows
+ * the tree.
  */
 function DrawerTreeSurface(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const surface = useDrawerChatTreeSurface(props.epicId, props.tabId, "");
+  const close = useTaskPanelDrawerClose() ?? keepDrawerOpen;
+  const coarsePointer = useCoarsePointer();
+  const newChat = useSwitcherNewChat(props.epicId, props.tabId, close);
+  const { start, unavailable } = newChat;
+  const surface = useMemo<ChatTreeSurface>(
+    () => ({
+      onRowActivated: close,
+      revealRowControls: coarsePointer,
+      searchQuery: "",
+      startNewChat: start,
+      newChatUnavailable: unavailable,
+    }),
+    [close, coarsePointer, start, unavailable],
+  );
   return (
     <ChatTreeSurfaceContext value={surface}>
       {props.children}
     </ChatTreeSurfaceContext>
   );
 }
+
+function keepDrawerOpen(): void {}
 
 /** A group's heading in the Bots list's layout of the tree. */
 function renderBotsHeading(heading: ChatTreeHeading, count: number): ReactNode {
@@ -437,6 +483,7 @@ function renderBotsHeading(heading: ChatTreeHeading, count: number): ReactNode {
 
 function ArchivedBots(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly sessionHostId: string;
 }): ReactNode {
   const archived = useArchivedTaskBots();
@@ -455,6 +502,7 @@ function ArchivedBots(props: {
           <ArchivedBotRow
             key={bot.chat.id}
             epicId={props.epicId}
+            tabId={props.tabId}
             sessionHostId={props.sessionHostId}
             bot={bot}
           />
@@ -489,6 +537,7 @@ function restoreTarget(hostId: string, chatId: string) {
  */
 function ArchivedBotRow(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: ArchivedTaskBot;
 }): ReactNode {
@@ -527,45 +576,61 @@ function ArchivedBotRow(props: {
   // Its threads, which Restore brings back; never a count of its workers.
   const threads = bot.threadIds.length;
   return (
-    <div
-      data-testid="task-panel-archived-bot-row"
-      data-chat-id={bot.chat.id}
-      className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
-    >
-      <BotMascot
-        chatId={bot.chat.id}
-        appearance={bot.chat.appearance ?? null}
-        size="sm"
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-px">
-        <span className="text-ui-sm wrap-anywhere text-muted-foreground">
-          {displayTitle(bot.chat.title, "bot")}
-        </span>
-        <span className="truncate text-ui-xs text-muted-foreground">
-          {threads === 1 ? "1 thread" : `${String(threads)} threads`}
-        </span>
+    <>
+      <div
+        data-testid="task-panel-archived-bot-row"
+        data-chat-id={bot.chat.id}
+        className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
+      >
+        <BotMascot
+          chatId={bot.chat.id}
+          appearance={bot.chat.appearance ?? null}
+          size="sm"
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-px">
+          <span className="text-ui-sm wrap-anywhere text-muted-foreground">
+            {displayTitle(bot.chat.title, "bot")}
+          </span>
+          <span className="truncate text-ui-xs text-muted-foreground">
+            {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+          </span>
+        </div>
+        {canRestore ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={restore.isPending}
+            onClick={() => {
+              restore.mutate();
+            }}
+          >
+            Restore
+            {restore.isPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+          </Button>
+        ) : null}
       </div>
-      {canRestore ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={restore.isPending}
-          onClick={() => {
-            restore.mutate();
-          }}
-        >
-          Restore
-          {restore.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
+      {bot.threads.length === 0 ? null : (
+        <div className="ms-5.5 me-1.5 mb-1 flex flex-col gap-px">
+          {bot.threads.map((thread) => (
+            <ArchivedThreadRow
+              key={thread.id}
+              epicId={epicId}
+              tabId={props.tabId}
+              sessionHostId={sessionHostId}
+              bot={bot.chat}
+              thread={thread}
             />
-          ) : null}
-        </Button>
-      ) : null}
-    </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -649,12 +714,26 @@ function TaskBotBlock(props: {
           </div>
         )}
       </div>
-      {props.showArchived && bot.archivedThreadIds.length > 0 ? (
-        <ArchivedThreadsRow
-          epicId={epicId}
-          sessionHostId={props.sessionHostId}
-          bot={bot}
-        />
+      {props.showArchived && bot.archivedThreads.length > 0 ? (
+        <>
+          <ArchivedThreadsRow
+            epicId={epicId}
+            sessionHostId={props.sessionHostId}
+            bot={bot}
+          />
+          <div className="ms-5.5 me-1.5 mb-1 flex flex-col gap-px">
+            {bot.archivedThreads.map((thread) => (
+              <ArchivedThreadRow
+                key={thread.id}
+                epicId={epicId}
+                tabId={props.tabId}
+                sessionHostId={props.sessionHostId}
+                bot={bot.chat}
+                thread={thread}
+              />
+            ))}
+          </div>
+        </>
       ) : null}
     </div>
   );
@@ -912,7 +991,11 @@ function TaskThreadRow(props: {
       <div
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
-        className={cn(THREAD_ROW_CLASS, "text-foreground/75")}
+        className={cn(
+          THREAD_ROW_ELBOW_CLASS,
+          THREAD_ROW_BODY_CLASS,
+          "text-foreground/75",
+        )}
       >
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
@@ -927,32 +1010,115 @@ function TaskThreadRow(props: {
     );
   }
   return (
-    <button
-      ref={dragRef}
-      onPointerDown={onPointerDown}
-      type="button"
-      data-testid="task-panel-thread-row"
-      data-chat-powers={powers}
-      className={cn(
-        THREAD_ROW_CLASS,
-        "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
-        props.unread ? "font-semibold text-foreground" : "text-foreground/75",
-        inFront && "bg-foreground/6",
-        cursorClass,
-        isDragging && "opacity-60",
-      )}
-      onClick={() => {
-        openThread(props.epicId, thread.chat.id);
-      }}
+    <ManagedThreadRow
+      epicId={props.epicId}
+      tabId={props.tabId}
+      chatId={thread.chat.id}
+      chatTitle={thread.chat.title}
+      displayTitle={title}
+      className={THREAD_ROW_ELBOW_CLASS}
     >
-      <ThreadMark className="size-3.5" />
-      {powers === "full" ? null : (
+      <button
+        ref={dragRef}
+        onPointerDown={onPointerDown}
+        type="button"
+        data-testid="task-panel-thread-row"
+        data-chat-powers={powers}
+        className={cn(
+          THREAD_ROW_BODY_CLASS,
+          THREAD_ROW_MENU_ROOM_CLASS,
+          inDrawer && "pe-10",
+          "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          props.unread ? "font-semibold text-foreground" : "text-foreground/75",
+          inFront && "bg-foreground/6",
+          cursorClass,
+          isDragging && "opacity-60",
+        )}
+        onClick={() => {
+          openThread(props.epicId, thread.chat.id);
+        }}
+      >
+        <ThreadMark className="size-3.5" />
+        {powers === "full" ? null : (
+          <Lock className="size-3 shrink-0" aria-hidden />
+        )}
+        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        {thread.working ? <WorkingDots /> : null}
+        {thread.needsYou ? <PanelNeedsYouDot /> : null}
+      </button>
+    </ManagedThreadRow>
+  );
+}
+
+/**
+ * An archived thread, listed under its bot while the panel shows what was
+ * archived, drawn as an archived bot is: muted, and opening nothing. Its menu
+ * is a thread's own (Unarchive and Delete among it).
+ */
+function ArchivedThreadRow(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bot: TaskChatRow;
+  readonly thread: TaskChatRow;
+}): ReactNode {
+  const { thread } = props;
+  const title = useThreadDisplayTitle({
+    epicId: props.epicId,
+    thread,
+    bot: props.bot,
+    sessionHostId: props.sessionHostId,
+  });
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const powers = useChatRowPowers(thread.id, thread.hostId);
+  // Set aside: Report is all it offers, archived or not, as a live row.
+  if (powers === "set-aside") {
+    return (
+      <div
+        data-testid="task-panel-archived-thread-row"
+        data-chat-id={thread.id}
+        data-chat-powers={powers}
+        className={cn(
+          THREAD_ROW_ELBOW_CLASS,
+          THREAD_ROW_BODY_CLASS,
+          "text-muted-foreground",
+        )}
+      >
+        <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
-      )}
-      <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
-      {thread.working ? <WorkingDots /> : null}
-      {thread.needsYou ? <PanelNeedsYouDot /> : null}
-    </button>
+        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        <ReportIssueAction
+          context={SET_ASIDE_REPORT_CONTEXT}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      </div>
+    );
+  }
+  return (
+    <ManagedThreadRow
+      epicId={props.epicId}
+      tabId={props.tabId}
+      chatId={thread.id}
+      chatTitle={thread.title}
+      displayTitle={title}
+      className={THREAD_ROW_ELBOW_CLASS}
+    >
+      <div
+        data-testid="task-panel-archived-thread-row"
+        data-chat-id={thread.id}
+        className={cn(
+          THREAD_ROW_BODY_CLASS,
+          THREAD_ROW_MENU_ROOM_CLASS,
+          inDrawer && "pe-10",
+          "text-muted-foreground",
+        )}
+      >
+        <ThreadMark className="size-3.5" />
+        <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
+      </div>
+    </ManagedThreadRow>
   );
 }
 
@@ -989,11 +1155,20 @@ function ThreadRowTitle(props: {
 }
 
 /**
- * A thread row's box, with the elbow from the bot down to it: the first one
- * starts at the bot's row, each later one runs on from the thread above.
+ * A thread row's place under its bot, with the elbow from the bot down to it:
+ * the first one starts at the bot's row, each later one runs on from the
+ * thread above. On the row's outermost element, which is its list's child.
  */
-const THREAD_ROW_CLASS =
-  "relative ms-3 flex min-h-7 min-w-0 pointer-coarse:min-h-11 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]";
+const THREAD_ROW_ELBOW_CLASS =
+  "relative ms-3 before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]";
+
+/** A thread row's box. */
+const THREAD_ROW_BODY_CLASS =
+  "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-11 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
+
+/** Room at the row's end for its "…", while the "…" shows. */
+const THREAD_ROW_MENU_ROOM_CLASS =
+  "pointer-coarse:pe-10 group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8";
 
 /**
  * A bot row's second line: why it is read-only or set aside while the task's

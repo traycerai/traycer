@@ -8,6 +8,7 @@ import {
   MAX_SIDEBAR_WIDTH_PX,
   MIN_SIDEBAR_WIDTH_PX,
   isChatFilterActive,
+  isLeftPanelSwitchedOff,
   matchesChatOwnershipFilter,
   useLeftPanelStore,
   useChatArchiveVisibility,
@@ -19,8 +20,8 @@ import {
 } from "../left-panel-store";
 import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
 import type {
-  LeftPanelId,
   PanelVisibilityOverrideById,
+  RailPanelId,
 } from "@/lib/left-panel-ids";
 import {
   applyRail,
@@ -83,7 +84,7 @@ function resetLayoutStore(): void {
 /** Every panel the rail holds, hiding nothing. */
 function railPanelIds(
   rail: ReadonlyArray<RailEntry>,
-): ReadonlyArray<LeftPanelId> {
+): ReadonlyArray<RailPanelId> {
   return visibleRailPanelIds(rail, () => true);
 }
 
@@ -98,8 +99,8 @@ function currentRail(): ReadonlyArray<RailEntry> {
  * it atomically via `applyRail`.
  */
 function movePanelBeside(
-  sourcePanelId: LeftPanelId,
-  targetPanelId: LeftPanelId,
+  sourcePanelId: RailPanelId,
+  targetPanelId: RailPanelId,
   placeAfter: boolean,
 ): void {
   applyRail(
@@ -158,7 +159,8 @@ describe("useLeftPanelStore", () => {
   beforeEach(resetStore);
   afterEach(resetStore);
 
-  it("defaults to the chats panel per tab", () => {
+  it("defaults to the Bots panel per tab", () => {
+    expect(DEFAULT_LEFT_PANEL_ID).toBe("bots");
     expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
       DEFAULT_LEFT_PANEL_ID,
     );
@@ -169,9 +171,7 @@ describe("useLeftPanelStore", () => {
     expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
       "comments",
     );
-    expect(useLeftPanelStore.getState().getActivePanelId("tab-b")).toBe(
-      "chats",
-    );
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-b")).toBe("bots");
   });
 
   it("does not share same-epic sidebar state across tabs", () => {
@@ -186,9 +186,7 @@ describe("useLeftPanelStore", () => {
     expect(useLeftPanelStore.getState().isCommentsPanelRevealed("tab-a")).toBe(
       true,
     );
-    expect(useLeftPanelStore.getState().getActivePanelId("tab-b")).toBe(
-      "chats",
-    );
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-b")).toBe("bots");
     expect(useLeftPanelStore.getState().isMainCollapsed("tab-b")).toBe(false);
     expect(useLeftPanelStore.getState().isCommentsPanelRevealed("tab-b")).toBe(
       false,
@@ -211,8 +209,8 @@ describe("useLeftPanelStore", () => {
     );
   });
 
-  it("copies a Workers choice to a derived tab, and no choice as no record", () => {
-    useLeftPanelStore.getState().setActivePanelId("tab-a", "chats");
+  it("copies a panel choice to a derived tab, and no choice as no record", () => {
+    useLeftPanelStore.getState().setActivePanelId("tab-a", "terminals");
     useLeftPanelStore.getState().setActivePanelId("tab-d", "artifacts");
 
     useLeftPanelStore.getState().copyTabState("tab-a", "tab-b");
@@ -221,8 +219,35 @@ describe("useLeftPanelStore", () => {
     useLeftPanelStore.getState().copyTabState("tab-c", "tab-d");
 
     const records = useLeftPanelStore.getState().activePanelIdByTabId;
-    expect(records["tab-b"]).toBe("chats");
+    expect(records["tab-b"]).toBe("terminals");
     expect(Object.hasOwn(records, "tab-d")).toBe(false);
+  });
+
+  it("reads a stored active Workers panel as Bots and drops an id it does not know", async () => {
+    useLeftPanelStore.getState().setActivePanelId("tab-b", "artifacts");
+    const stored = readPersistedLeftPanelState();
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        ...stored,
+        state: {
+          ...stored.state,
+          activePanelIdByTabId: {
+            "tab-a": "chats",
+            "tab-b": "artifacts",
+            "tab-c": "not-a-panel",
+          },
+        },
+      }),
+    );
+
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId).toEqual({
+      "tab-a": "bots",
+      "tab-b": "artifacts",
+    });
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-c")).toBe("bots");
   });
 
   it("does not persist comments as the active panel", () => {
@@ -598,14 +623,13 @@ describe("useLeftPanelStore", () => {
   });
 
   it("keeps rail order global instead of scoping layout by tab", () => {
-    movePanelBeside("artifacts", "chats", false);
+    movePanelBeside("artifacts", "threads", false);
     useLeftPanelStore.getState().setActivePanelId("tab-a", "artifacts");
     useLeftPanelStore.getState().setActivePanelId("tab-b", "file-tree");
 
     expect(railPanelIds(currentRail())).toEqual([
       "bots",
       "artifacts",
-      "chats",
       "threads",
       "skills",
       "terminals",
@@ -638,8 +662,8 @@ describe("useLeftPanelStore", () => {
 
   it("normalizes duplicate and missing panel ids written through the rail", () => {
     applyRail([
-      { kind: "panel", id: "railAgents" },
-      { kind: "panel", id: "railAgents" },
+      { kind: "panel", id: "railArtifacts" },
+      { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railComments" },
     ]);
 
@@ -651,7 +675,6 @@ describe("useLeftPanelStore", () => {
     expect(railPanelIds(currentRail())).toEqual([
       "bots",
       "artifacts",
-      "chats",
       "threads",
       "skills",
       "terminals",
@@ -666,14 +689,14 @@ describe("useLeftPanelStore", () => {
   });
 
   it("writes nothing on a no-op rail move", () => {
-    movePanelBeside("artifacts", "chats", false);
+    movePanelBeside("artifacts", "threads", false);
     const before = useLayoutStore.getState().arrangement.rail;
-    movePanelBeside("artifacts", "chats", false);
+    movePanelBeside("artifacts", "threads", false);
     expect(useLayoutStore.getState().arrangement.rail).toBe(before);
   });
 
   it("keeps the rail hook snapshot stable across unrelated writes", () => {
-    movePanelBeside("artifacts", "chats", false);
+    movePanelBeside("artifacts", "threads", false);
     const hook = renderHook(() => useLayoutRail());
     const before = hook.result.current;
 
@@ -789,9 +812,9 @@ describe("useLeftPanelStore", () => {
     // against that preset, and "Reset panel visibility" would write nine of
     // them for a user who had overridden one.
     setRailVisibilityOverride("pull-requests", true);
-    setRailVisibilityOverride("chats", false);
+    setRailVisibilityOverride("terminals", false);
     setRailVisibilityOverride("pull-requests", null);
-    setRailVisibilityOverride("chats", null);
+    setRailVisibilityOverride("terminals", null);
 
     expect(visibilityOverrides()).toEqual(SHIPPED_HIDDEN);
     expect(readPersistedLayoutOverrides()).toEqual({});
@@ -806,18 +829,16 @@ describe("useLeftPanelStore", () => {
 
     useLeftPanelStore.getState().setActivePanelIdAndExpand("tab-a", "comments");
 
-    expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
-      "chats",
-    );
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe("bots");
     expect(useLeftPanelStore.getState().isMainCollapsed("tab-a")).toBe(false);
   });
 
   it("records the default panel for a task that has none, so the phone's drawer can tell a pick from no pick", () => {
-    useLeftPanelStore.getState().setActivePanelId("tab-fresh", "chats");
+    useLeftPanelStore.getState().setActivePanelId("tab-fresh", "bots");
 
     expect(useLeftPanelStore.getState().activePanelIdByTabId).toHaveProperty(
       "tab-fresh",
-      "chats",
+      "bots",
     );
   });
 
@@ -832,19 +853,33 @@ describe("useLeftPanelStore", () => {
     );
   });
 
+  it("never switches Bots off, even when the layout hides it", () => {
+    setRailVisibilityOverride("bots", false);
+
+    expect(readPersistedLayoutOverrides()).toEqual({
+      railBots: { shown: "hidden" },
+    });
+    expect(visibilityOverrides()).toEqual(SHIPPED_HIDDEN);
+    expect(isLeftPanelSwitchedOff("bots")).toBe(false);
+
+    useLeftPanelStore.getState().setActivePanelId("tab-a", "artifacts");
+    useLeftPanelStore.getState().setActivePanelIdAndExpand("tab-a", "bots");
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe("bots");
+  });
+
   it("keeps slice identity when an override is set to its current value", () => {
     const before = useLeftPanelStore.getState();
-    setRailVisibilityOverride("chats", null);
+    setRailVisibilityOverride("terminals", null);
     expect(useLeftPanelStore.getState()).toBe(before);
 
-    setRailVisibilityOverride("chats", false);
+    setRailVisibilityOverride("terminals", false);
     const afterHide = useLeftPanelStore.getState();
-    setRailVisibilityOverride("chats", false);
+    setRailVisibilityOverride("terminals", false);
     expect(useLeftPanelStore.getState()).toBe(afterHide);
 
-    setRailVisibilityOverride("chats", null);
+    setRailVisibilityOverride("terminals", null);
     const cleared = useLeftPanelStore.getState();
-    setRailVisibilityOverride("chats", null);
+    setRailVisibilityOverride("terminals", null);
     expect(useLeftPanelStore.getState()).toBe(cleared);
   });
 });
@@ -1025,12 +1060,12 @@ describe("a stacked pair's split and collapse (L-166)", () => {
 
   it("persists the split the user dragged the handle to", () => {
     useLeftPanelStore.getState().setPanelSectionWeights([
-      { panelId: "chats", weight: 33.333 },
+      { panelId: "bots", weight: 33.333 },
       { panelId: "artifacts", weight: 66.667 },
     ]);
 
     expect(
       readPersistedLeftPanelState().state.panelSectionWeightsByPanelId,
-    ).toEqual({ chats: 33.33, artifacts: 66.67 });
+    ).toEqual({ bots: 33.33, artifacts: 66.67 });
   });
 });

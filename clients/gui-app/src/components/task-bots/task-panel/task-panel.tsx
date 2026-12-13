@@ -1,3 +1,4 @@
+import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import {
   useCallback,
   useEffect,
@@ -51,7 +52,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
-import { isLeftPanelId, type LeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -74,10 +75,7 @@ import { TaskPanelSection } from "./task-panel-sections";
 import { useAddFolderAction } from "./use-add-folder-action";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-import {
-  TaskPanelAgentsTreeTab,
-  TaskPanelArtifactsTreeTab,
-} from "./task-panel-tree-tabs";
+import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
@@ -137,17 +135,16 @@ function TaskPanelBody(props: {
     () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
     [rail, visibilityOverrides],
   );
-  // A task whose panel no one has chosen opens on the rail's first panel, as
-  // does one whose chosen panel this build does not list.
+  // A task whose panel no one has chosen opens on the default panel, as the
+  // rail does; one whose chosen panel this build does not list opens on the
+  // first listed.
   const chosenPanelId = useLeftPanelStore((state) =>
-    Object.hasOwn(state.activePanelIdByTabId, tabId)
-      ? state.activePanelIdByTabId[tabId]
-      : null,
+    state.getActivePanelId(tabId),
   );
   const panelId = shownCategory(categories, chosenPanelId);
   const select = useCallback(
     (value: string) => {
-      if (isLeftPanelId(value)) setActivePanelId(tabId, value);
+      if (isRailPanelId(value)) setActivePanelId(tabId, value);
     },
     [setActivePanelId, tabId],
   );
@@ -219,12 +216,12 @@ function TaskPanelBody(props: {
 }
 
 /** The bots-era lists, which scroll as a whole under the row. */
-function scrollsAsList(panelId: LeftPanelId): boolean {
+function scrollsAsList(panelId: RailPanelId): boolean {
   return panelId === "bots" || panelId === "threads" || panelId === "skills";
 }
 
 function TaskPanelPanelContent(props: {
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly children: ReactNode;
 }): ReactNode {
   // State, not a ref: a list drawn as a window of its rows needs the scroller
@@ -250,14 +247,14 @@ function TaskPanelPanelContent(props: {
 
 /**
  * One rail panel's body: the bots-era lists for Bots, Threads and Skills, the
- * desktop column's trees for Workers and Artifacts, the phone's own lists for
+ * desktop column's tree for Artifacts, the phone's own lists for
  * Browsers and Comments, and every other panel's desktop body under its
  * header.
  */
 function TaskPanelPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly sessionHostId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly frontBotId: string | null;
@@ -286,8 +283,6 @@ function TaskPanelPanelBody(props: {
           frontBotId={frontBotId}
         />
       );
-    case "chats":
-      return <TaskPanelAgentsTreeTab epicId={epicId} tabId={tabId} />;
     case "artifacts":
       return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
     // The phone's own lists, as its tab switcher drew them: Browsers with its
@@ -411,9 +406,9 @@ type TaskPanelDialog = "usage" | "sweep" | "write-commands";
  * column: the task's own upkeep, in the panel menu board's order: how its
  * changes are syncing, first and read rather than pressed, with outstanding
  * changes and the paused export under it while either applies; then, in the
- * phone's drawer, the Detailed view of the chat behind it; then Usage and
- * worktree cleanup; then the music. A status that wants a person to look
- * marks the button too.
+ * phone's drawer, the Detailed view of the chat behind it; then Usage, the
+ * office and worktree cleanup; then the music. A status that wants a person
+ * to look marks the button too.
  */
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
@@ -507,6 +502,7 @@ function TaskPanelMoreMenuBody(props: {
             <>
               <DropdownMenuSeparator />
               <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
+              <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
               <EpicSweepMenuItem
                 epicId={epicId}
                 tabId={tabId}
@@ -547,7 +543,7 @@ function TaskPanelMoreMenuBody(props: {
 function TaskPanelFooter(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId | null;
+  readonly panelId: RailPanelId | null;
 }): ReactNode {
   const { panelId } = props;
   if (panelId !== "threads" && panelId !== "skills") return null;
@@ -578,7 +574,7 @@ function TaskPanelViewFooter(props: {
  */
 function useFocusFollowsPanel(
   tabRow: RefObject<HTMLDivElement | null>,
-  panelId: LeftPanelId | null,
+  panelId: RailPanelId | null,
 ): void {
   useEffect(() => {
     const row = tabRow.current;
@@ -603,8 +599,8 @@ function useFocusFollowsPanel(
  */
 function useShownTabInView(
   tabRow: RefObject<HTMLDivElement | null>,
-  panelId: LeftPanelId | null,
-  categories: SwitcherCategories,
+  panelId: RailPanelId | null,
+  categories: SwitcherCategories<RailPanelId>,
 ): void {
   useLayoutEffect(() => {
     const row = tabRow.current;

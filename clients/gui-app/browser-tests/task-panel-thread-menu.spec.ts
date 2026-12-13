@@ -1,0 +1,228 @@
+import { copyFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+import { hitAreaOf } from "./support/hit-area.ts";
+
+// A thread's own menu in the Bots panel: Rename, Archive, Share with task and
+// Delete, from a right-click and from the row's "..." at the desktop width
+// (1280, the "..." shown on hover or focus), and in the phone's drawer (390,
+// the "..." shown without hover, and a long press opening it). With Show
+// archived on, an archived thread has its own muted row under its bot. The
+// drawer's task menu offers the office. Visibility, hover, touch and the
+// picture are the claims, so a real browser; the entries, their order and what
+// each one sends are pinned in `task-panel-thread-menu.test.tsx`.
+//
+// Pictures (dark), saved with the test's output path and, when
+// THREAD_MENU_SHOTS_DIR is set, there too: thread-menu-1280.png,
+// thread-menu-context-1280.png, thread-menu-390.png, show-archived-1280.png,
+// show-archived-390.png and task-menu-office-390.png.
+
+const SHOTS_DIR = process.env.THREAD_MENU_SHOTS_DIR;
+const THREAD = "task-panel-tabs-thread";
+const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
+const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
+
+test.use({ locale: "en-US", timezoneId: "UTC" });
+
+async function openPanel(
+  page: Page,
+  query: string,
+  drawer: boolean,
+): Promise<void> {
+  await page.clock.setFixedTime(new Date("2026-01-15T12:00:00Z"));
+  await page.goto(
+    `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&theme=dark&thread=1${query}`,
+  );
+  await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await expect(threadRow(page, THREAD)).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+function threadRow(page: Page, id: string): Locator {
+  return page.getByTestId(`task-panel-thread-menu-host-${id}`);
+}
+
+function moreButton(page: Page, id: string): Locator {
+  return page.getByTestId(`epic-sidebar-more-${id}`);
+}
+
+function opacityOf(target: Locator): Promise<number> {
+  return target.evaluate((node) => Number(getComputedStyle(node).opacity));
+}
+
+async function menuLabels(page: Page): Promise<ReadonlyArray<string>> {
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  return (await menu.getByRole("menuitem").allInnerTexts()).map((text) =>
+    text.trim(),
+  );
+}
+
+async function picture(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  const shot = testInfo.outputPath(`${name}.png`);
+  await page.screenshot({ path: shot });
+  await testInfo.attach(name, { path: shot, contentType: "image/png" });
+  if (SHOTS_DIR === undefined) return;
+  await mkdir(SHOTS_DIR, { recursive: true });
+  await copyFile(shot, path.join(SHOTS_DIR, `${name}.png`));
+}
+
+/** A touch press held until the menu it opens is up, then released. */
+async function longPress(target: Locator): Promise<void> {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("the row has no box");
+  const init = {
+    pointerType: "touch",
+    pointerId: 7,
+    isPrimary: true,
+    clientX: box.x + box.width / 2,
+    clientY: box.y + box.height / 2,
+  };
+  await target.dispatchEvent("pointerdown", init);
+  await expect(target.page().getByRole("menu")).toBeVisible();
+  await target.dispatchEvent("pointerup", init);
+}
+
+test.describe("desktop, 1280 wide", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("a right-click on a thread opens its menu, with no New child agent or Copy ID", async ({
+    page,
+  }, testInfo) => {
+    await openPanel(page, "&view=bots", false);
+
+    await threadRow(page, THREAD).click({ button: "right" });
+
+    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await picture(page, testInfo, "thread-menu-context-1280");
+  });
+
+  test("the row's ... is drawn on hover and focus, and opens the same menu", async ({
+    page,
+  }, testInfo) => {
+    await openPanel(page, "&view=bots", false);
+    const more = moreButton(page, THREAD);
+
+    expect(await opacityOf(more)).toBe(0);
+    await threadRow(page, THREAD).hover();
+    await expect.poll(() => opacityOf(more)).toBe(1);
+
+    await more.click();
+    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await picture(page, testInfo, "thread-menu-1280");
+  });
+
+  test("the ... is reached by the keyboard", async ({ page }) => {
+    await openPanel(page, "&view=bots", false);
+
+    await moreButton(page, THREAD).focus();
+
+    await expect.poll(() => opacityOf(moreButton(page, THREAD))).toBe(1);
+  });
+
+  test("Show archived lists an archived thread under its bot, muted, with Unarchive and Delete, beside the Restore line", async ({
+    page,
+  }, testInfo) => {
+    await openPanel(page, "&view=bots&archived=1", false);
+
+    const archived = page.getByTestId("task-panel-archived-thread-row");
+    await expect(archived).toHaveText(/Old review thread/u);
+    await expect(
+      page.getByTestId("task-panel-archived-threads-row"),
+    ).toHaveText(/1 archived thread/u);
+    await threadRow(page, ARCHIVED_THREAD).click({ button: "right" });
+    const labels = await menuLabels(page);
+    expect(labels).toContain("Unarchive");
+    expect(labels).toContain("Delete");
+    await picture(page, testInfo, "show-archived-1280");
+  });
+});
+
+test.describe("phone drawer, 390 wide", () => {
+  test.use({
+    viewport: { width: 390, height: 740 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("the ... is shown without hover, a finger tall, and opens the menu", async ({
+    page,
+  }, testInfo) => {
+    await openPanel(page, "&view=bots", true);
+    const more = moreButton(page, THREAD);
+
+    expect(await opacityOf(more)).toBe(1);
+    expect((await hitAreaOf(more)).width).toBeGreaterThanOrEqual(35.5);
+    await more.tap();
+
+    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await picture(page, testInfo, "thread-menu-390");
+  });
+
+  test("a long press on the row opens the menu under its ...", async ({
+    page,
+  }) => {
+    await openPanel(page, "&view=bots", true);
+
+    await longPress(threadRow(page, THREAD));
+
+    await expect(moreButton(page, THREAD)).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+  });
+
+  test("Show archived lists the archived thread, with its menu", async ({
+    page,
+  }, testInfo) => {
+    await openPanel(page, "&view=bots&archived=1", true);
+
+    await expect(page.getByTestId("task-panel-archived-thread-row")).toHaveText(
+      /Old review thread/u,
+    );
+    await moreButton(page, ARCHIVED_THREAD).tap();
+    const labels = await menuLabels(page);
+    expect(labels).toContain("Unarchive");
+    await picture(page, testInfo, "show-archived-390");
+  });
+
+  test("the task's ... offers the office, and choosing it opens the office tile", async ({
+    page,
+  }, testInfo) => {
+    await openPanel(page, "&view=bots", true);
+
+    await page.getByTestId("task-panel-more").tap();
+    const office = page.getByTestId("epic-sidebar-more-open-comm-graph");
+    await expect(office).toHaveText(/Agent office/u);
+    await picture(page, testInfo, "task-menu-office-390");
+
+    await office.tap();
+
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            window.__taskPanelProbe
+              ?.openedTiles()
+              .some((tile) => tile.startsWith("comm-graph:")) ?? false,
+        ),
+      )
+      .toBe(true);
+  });
+});

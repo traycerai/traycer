@@ -34,10 +34,6 @@ import {
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
-import {
-  CHAT_TREE_MESSAGE_HITS_NONE,
-  type ChatTreeMessageHits,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -676,23 +672,13 @@ function moreTriggerSnapshot(element: HTMLElement): {
 const opened: OpenedStoreForTest[] = [];
 
 function renderTree(): HTMLElement {
-  return renderTreeWithMessageHits(CHAT_TREE_MESSAGE_HITS_NONE);
-}
-
-function renderTreeWithMessageHits(
-  messageHits: ChatTreeMessageHits,
-): HTMLElement {
   const handle = createSession();
   opened.push(handle);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={handle}>
         <DndContext>
-          <ChatTreePanelBody
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            messageHits={messageHits}
-          />
+          <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
         </DndContext>
       </EpicSessionContext.Provider>
     </QueryClientProvider>,
@@ -707,11 +693,7 @@ function renderMixedOwnersTree(): void {
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={handle}>
         <DndContext>
-          <ChatTreePanelBody
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-          />
+          <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
         </DndContext>
       </EpicSessionContext.Provider>
     </QueryClientProvider>,
@@ -727,11 +709,7 @@ function renderTreeInSelectionMode(): HTMLElement {
         <DndContext>
           <SidebarBulkSelectionProvider panelId="chats">
             <EnterSelectionMode>
-              <ChatTreePanelBody
-                epicId={EPIC_ID}
-                tabId={TAB_ID}
-                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-              />
+              <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
             </EnterSelectionMode>
           </SidebarBulkSelectionProvider>
         </DndContext>
@@ -1313,11 +1291,7 @@ describe("sidebar row first-use overlays", () => {
               started.push(String(event.active.id));
             }}
           >
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
           </DndContext>
         </EpicSessionContext.Provider>
       </QueryClientProvider>,
@@ -1367,11 +1341,7 @@ describe("sidebar row first-use overlays", () => {
               mentionOnly.push(event.active.data.current?.mentionOnly);
             }}
           >
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
           </DndContext>
         </EpicSessionContext.Provider>
       </QueryClientProvider>,
@@ -1885,23 +1855,11 @@ describe("chat tree with the task on hosts", () => {
     expect(screen.getByTestId(`epic-sidebar-item-${ROW_B}`)).toBeTruthy();
   });
 
-  it("lets the tree fill the panel when no message hits follow it", () => {
+  it("lets the tree fill the panel", () => {
     renderTree();
 
     const classes = treeContainerClasses();
     expect(classes).toContain("flex-1");
     expect(classes).not.toContain("shrink-0");
-  });
-
-  it("lets the rows shrink to their own height when message hits follow them", () => {
-    renderTreeWithMessageHits({
-      node: <div data-testid="message-hits-probe" />,
-      state: "hits",
-    });
-
-    expect(screen.getByTestId("message-hits-probe")).toBeTruthy();
-    const classes = treeContainerClasses();
-    expect(classes).toContain("shrink-0");
-    expect(classes).not.toContain("flex-1");
   });
 });

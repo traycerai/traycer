@@ -113,7 +113,6 @@ import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -148,6 +147,7 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import {
   chatProjection,
@@ -3627,7 +3627,6 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       true,
     );
     useSurfaceHostSelectionStore.getState().resetForTests();
-    useChatTreeViewStore.setState({ viewByTabId: {} });
     useEpicLeftPanelStore.setState(
       useEpicLeftPanelStore.getInitialState(),
       true,
@@ -3823,9 +3822,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
-    expect(
-      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
-    ).toBe("bots");
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "bots",
+    );
   });
 
   function renderTabMenu(
@@ -3856,10 +3855,35 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     return screen.queryByRole("menuitem", { name: "Reveal in Sidebar" });
   }
 
-  it("reveals an archived chat's tab in the Agents tree on desktop, showing every bot with Working off", () => {
-    useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "bot-picked");
-    useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+  const BOT = chatProjection("bot-of-tab", { chatKind: "bot" });
+
+  it("offers no Reveal in Sidebar for a worker's tab", () => {
+    renderTabMenu(
+      [BOT, chatProjection(CHAT.id, { chatKind: "agent", parentId: BOT.id })],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for an archived chat's tab on desktop", () => {
     renderArchivedChatTab();
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("reveals a thread's tab on its row in Threads", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
 
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
@@ -3869,12 +3893,8 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
-      "chats",
+      "threads",
     );
-    expect(useChatTreeViewStore.getState().viewByTabId[VIEW_TAB_ID]).toEqual({
-      pick: { bot: null },
-      working: false,
-    });
   });
 
   it("offers no Reveal in Sidebar for an archived chat's tab on a phone", () => {
@@ -3913,37 +3933,229 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for an archived chat's tab while the Agents panel is switched off, and changes nothing", () => {
-    useLayoutStore.setState({
-      ...DEFAULT_LAYOUT_SNAPSHOT,
-      overrides: { railAgents: { shown: "hidden" } },
-    });
-    useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "bot-picked");
-    useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a live local bot's", () => {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
+      makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId: CHAT.id,
+        ownerUserId: "teammate-user",
+        ownerHostId: "host-B",
+        name: "Teammate's chat",
+        hostId: "host-A",
+      }),
+    );
 
-    renderArchivedChatTab();
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a thread nobody has written in or branched from a message", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          title: "",
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
 
     expect(revealItem()).toBeNull();
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toBeUndefined();
-    expect(useChatTreeViewStore.getState().viewByTabId[VIEW_TAB_ID]).toEqual({
-      pick: { bot: "bot-picked" },
-      working: true,
+  });
+
+  it("offers Reveal in Sidebar for an untitled thread that branched from a message", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          title: "",
+          anchorMessageId: "message-1",
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).not.toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a thread whose bot the host is still moving", () => {
+    renderTabMenu(
+      [
+        chatProjection(BOT.id, { chatKind: "bot", pendingMove: true }),
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  describe("for a set-aside thread", () => {
+    function renderSetAsideThread(): void {
+      warmEpic("epic-1", [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+          hostId: "host-a",
+        }),
+      ]);
+      const session = __getOpenEpicRegistryForTests().peek("epic-1");
+      if (session === null) throw new Error("epic-1 is not warm");
+      handleHostIds.set(session, "host-a");
+      session.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: "user-1", chatId: CHAT.id }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      });
+      const tabs = [SPEC, CHAT];
+      seedCanvas(tabs, SPEC.instanceId);
+      render(
+        <EpicSessionContext.Provider value={session}>
+          {groupView(tabs, SPEC.instanceId, true)}
+        </EpicSessionContext.Provider>,
+      );
+      fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
+    }
+
+    it("offers no Reveal in Sidebar on desktop", () => {
+      renderSetAsideThread();
+
+      expect(revealItem()).toBeNull();
+    });
+
+    it("offers none on a phone either", () => {
+      const realMatchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string): MediaQueryList =>
+          Object.defineProperty(realMatchMedia(query), "matches", {
+            configurable: true,
+            value: true,
+          }),
+      );
+      try {
+        renderSetAsideThread();
+
+        expect(revealItem()).toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
     });
   });
 
-  it("reveals the archived chat's own row while the task lists a teammate's chat with its id", () => {
+  describe("with Threads switched off", () => {
+    beforeEach(() => {
+      useLayoutStore.getState().setRegionValues("railThreads", {
+        shown: "hidden",
+      });
+    });
+
+    it.each([
+      { whose: "the person's own thread", userId: "user-1" },
+      { whose: "a thread someone else started", userId: "teammate-user" },
+    ])("offers no Reveal in Sidebar for $whose on desktop", ({ userId }) => {
+      renderTabMenu(
+        [
+          BOT,
+          chatProjection(CHAT.id, {
+            chatKind: "thread",
+            threadOf: BOT.id,
+            userId,
+          }),
+        ],
+        CHAT,
+      );
+
+      expect(revealItem()).toBeNull();
+    });
+
+    it("still offers Reveal in Sidebar for a bot on desktop", () => {
+      renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+
+      expect(revealItem()).not.toBeNull();
+    });
+
+    it("still offers Reveal in Sidebar for a thread on a phone, whose drawer lists every panel", () => {
+      const realMatchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string): MediaQueryList =>
+          Object.defineProperty(realMatchMedia(query), "matches", {
+            configurable: true,
+            value: true,
+          }),
+      );
+      try {
+        renderTabMenu(
+          [
+            BOT,
+            chatProjection(CHAT.id, {
+              chatKind: "thread",
+              threadOf: BOT.id,
+              userId: "user-1",
+            }),
+          ],
+          CHAT,
+        );
+
+        expect(revealItem()).not.toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  it("still reveals a bot's tab on its row when a stored layout hides Bots, since Bots is always shown", () => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: { railBots: { shown: "hidden" } },
+    });
+
+    renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    );
+
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "bots",
+    );
+  });
+
+  it("reveals the bot's own row while the task lists a teammate's chat with its id", () => {
     testState.otherCloudRows.push(
       cloudRow(CHAT.id, "teammate-user", "host-B", false),
     );
     renderTabMenu(
-      [
-        chatProjection(CHAT.id, {
-          archivedAt: 1_700_000_000,
-          userId: "user-1",
-        }),
-      ],
+      [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
       CHAT,
     );
 

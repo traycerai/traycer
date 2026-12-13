@@ -23,7 +23,6 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -267,11 +266,7 @@ describe("the Agents tree over a sent team-host chat", () => {
         <TooltipProvider>
           <EpicSessionContext.Provider value={session}>
             <EpicSessionHostClientContext.Provider value={client}>
-              <ChatTreePanelBody
-                epicId={EPIC_ID}
-                tabId={TAB_ID}
-                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-              />
+              <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
             </EpicSessionHostClientContext.Provider>
           </EpicSessionContext.Provider>
         </TooltipProvider>
@@ -316,11 +311,7 @@ describe("the Agents tree over a sent team-host chat", () => {
         <TooltipProvider>
           <EpicSessionContext.Provider value={session}>
             <EpicSessionHostClientContext.Provider value={client}>
-              <ChatTreePanelBody
-                epicId={EPIC_ID}
-                tabId={TAB_ID}
-                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-              />
+              <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
             </EpicSessionHostClientContext.Provider>
           </EpicSessionContext.Provider>
         </TooltipProvider>

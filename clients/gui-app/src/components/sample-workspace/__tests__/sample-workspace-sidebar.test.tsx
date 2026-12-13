@@ -140,7 +140,7 @@ describe("the sample sidebar's icon rail", () => {
 
     const nodes = railEntries();
     // Each visible shipped stack draws as one group icon, and File Tree is off.
-    expect(nodes).toHaveLength(8);
+    expect(nodes).toHaveLength(7);
     const stacks = screen.getAllByTestId("epic-rail-stack");
     expect(stacks).toHaveLength(3);
     expect(
@@ -155,7 +155,7 @@ describe("the sample sidebar's icon rail", () => {
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(8);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(7);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 
@@ -330,8 +330,18 @@ describe("the sample sidebar's body", () => {
     }
   });
 
+  it("lists the sample workers under Bots, and draws no Workers panel of its own", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const body = within(sidebarBody());
+    for (const agent of SAMPLE_SIDEBAR_AGENTS) {
+      expect(body.getByText(agent.title)).not.toBeNull();
+    }
+    expect(screen.queryByLabelText("Workers")).toBeNull();
+  });
+
   it("shows a resource usage chip on each agent row when agent rows readings are on", () => {
-    useLayoutEditorStore.getState().select("railAgents");
+    useLayoutEditorStore.getState().select("railBots");
     useLayoutStore
       .getState()
       .setRegionValues("resourceMonitor", { agentRows: true });

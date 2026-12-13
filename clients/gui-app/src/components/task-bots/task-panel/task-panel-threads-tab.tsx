@@ -1,3 +1,8 @@
+import {
+  SidebarChatSharingContext,
+  useChatSharingValue,
+} from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { ManagedThreadRow } from "./thread-row-manage";
 import { useId, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
@@ -54,8 +59,25 @@ const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   all: "All threads",
 };
 
-/** The task's threads, grouped by the bot each branched from. */
+/**
+ * Its rows' sharing entries read the task's sharing facts, resolved once for
+ * the list.
+ */
 export function TaskPanelThreadsTab(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+}): ReactNode {
+  const chatSharing = useChatSharingValue(props.epicId);
+  return (
+    <SidebarChatSharingContext.Provider value={chatSharing}>
+      <ThreadsTabBody {...props} />
+    </SidebarChatSharingContext.Provider>
+  );
+}
+
+/** The task's threads, grouped by the bot each branched from. */
+function ThreadsTabBody(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
@@ -231,27 +253,38 @@ function ThreadRow(props: {
   }
   const readOnly = powers !== "full";
   return (
-    <PanelRow
-      notice={null}
-      subtitleLines="two"
-      drag={drag}
-      testId="task-panel-threads-row"
-      nodeId={thread.chat.id}
-      lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
-      title={title}
-      bold={props.unread}
-      subtitle={threadRowSubtitle(powers, newest, newestText, bot.chat.title)}
-      right={
-        <>
-          {thread.needsYou ? <PanelNeedsYouDot /> : null}
-          <span>{props.time}</span>
-        </>
-      }
-      active={inFront}
-      onClick={() => {
-        openThread(props.epicId, thread.chat.id);
-      }}
-    />
+    <ManagedThreadRow
+      epicId={props.epicId}
+      tabId={props.tabId}
+      chatId={thread.chat.id}
+      chatTitle={thread.chat.title}
+      displayTitle={title}
+      className=""
+    >
+      <PanelRow
+        notice={null}
+        subtitleLines="two"
+        drag={drag}
+        testId="task-panel-threads-row"
+        nodeId={thread.chat.id}
+        lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
+        title={title}
+        bold={props.unread}
+        subtitle={threadRowSubtitle(powers, newest, newestText, bot.chat.title)}
+        right={
+          // The row's "…" takes this place while it shows: on hover or focus,
+          // and always where a finger points, beside it.
+          <span className="flex items-center gap-1.5 transition-opacity group-hover/tree-item:opacity-0 group-focus-within/tree-item:opacity-0 pointer-coarse:me-8 pointer-coarse:group-hover/tree-item:opacity-100 pointer-coarse:group-focus-within/tree-item:opacity-100">
+            {thread.needsYou ? <PanelNeedsYouDot /> : null}
+            <span>{props.time}</span>
+          </span>
+        }
+        active={inFront}
+        onClick={() => {
+          openThread(props.epicId, thread.chat.id);
+        }}
+      />
+    </ManagedThreadRow>
   );
 }
 

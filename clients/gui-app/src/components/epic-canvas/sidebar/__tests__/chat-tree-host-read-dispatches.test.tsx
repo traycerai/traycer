@@ -19,11 +19,14 @@
  */
 import { act, cleanup, render } from "@testing-library/react";
 import {
+  requestSidebarNodeReveal,
+  useSidebarNodeRevealStore,
+} from "@/stores/epics/sidebar-node-reveal-store";
+import {
   QueryClientProvider,
   notifyManager,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -35,7 +38,6 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import type { ChatTreeRow } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -180,8 +182,11 @@ function refusal(method: SharedRead, count: number): HostRpcError {
 interface Mounted {
   readonly queryClient: QueryClient;
   readonly dispatches: Record<SharedRead, number>;
-  /** Renders the same tree again, as a parent's render would. */
-  readonly renderAgain: () => void;
+  /**
+   * Makes the panel render again with its props unchanged, by a reveal request
+   * for a row the task does not have, which the panel reads and nothing draws.
+   */
+  readonly renderPanelAgain: () => void;
 }
 
 function createHostClient(
@@ -243,29 +248,24 @@ function mountTree(answer: HostAnswer): Mounted {
   const client = createHostClient(queryClient, answer, dispatches);
   const session = openChatSession(rootChats(LOCAL_COUNT));
   opened.push(session);
-  const tree = (): ReactNode => (
+  render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <EpicSessionContext.Provider value={session}>
           <EpicSessionHostClientContext.Provider value={client}>
             <DndContext>
-              <ChatTreePanelBody
-                epicId={EPIC_ID}
-                tabId={TAB_ID}
-                messageHits={{ ...CHAT_TREE_MESSAGE_HITS_NONE }}
-              />
+              <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
             </DndContext>
           </EpicSessionHostClientContext.Provider>
         </EpicSessionContext.Provider>
       </TooltipProvider>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
-  const view = render(tree());
   return {
     queryClient,
     dispatches,
-    renderAgain: () => {
-      view.rerender(tree());
+    renderPanelAgain: () => {
+      requestSidebarNodeReveal(TAB_ID, "no-such-chat");
     },
   };
 }
@@ -375,6 +375,10 @@ afterEach(() => {
   cleanup();
   for (const handle of opened.splice(0)) handle.dispose();
   setCloudChats([]);
+  useSidebarNodeRevealStore.setState({
+    requestsByViewTabId: {},
+    visibleByViewTabId: {},
+  });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -396,7 +400,7 @@ describe("the task's shared host reads, refused, under the windowed tree", () =>
     resetCounts();
 
     act(() => {
-      mounted.renderAgain();
+      mounted.renderPanelAgain();
     });
 
     expect(counts.panelRenders, "the panel rendered again").toBeGreaterThan(0);

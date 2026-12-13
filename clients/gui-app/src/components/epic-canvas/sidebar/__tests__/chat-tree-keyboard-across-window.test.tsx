@@ -13,13 +13,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { RefObject } from "react";
-import {
-  panelHeaderSearchSurfaceKey,
-  usePanelHeaderSearchStore,
-} from "@/stores/epics/panel-header-search-store";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import {
-  TAB_ID,
   mountedChatIds,
   mountedItems,
   rootChats,
@@ -72,18 +67,13 @@ function press(button: RefObject<HTMLButtonElement | null>): void {
 }
 
 describe("Tab and Shift+Tab across the window", () => {
-  it("lands on the first row from above the tree, past the filter row, while the list is scrolled to the middle", async () => {
+  it("lands on the first row from above the tree while the list is scrolled to the middle", async () => {
     const { beforeTree } = mountTree(rootChats(ROOT_COUNT));
     chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX);
     expect(screen.queryByTestId("epic-sidebar-item-c1")).toBeNull();
     const user = userEvent.setup();
     focus(must(beforeTree.current));
 
-    // The filter row sits above the tree: the bot picker, then the switch.
-    await user.tab();
-    expect(focusedElement()).toBe(screen.getByTestId("chat-tree-bot-picker"));
-    await user.tab();
-    expect(focusedElement()).toBe(screen.getByTestId("chat-tree-working"));
     await user.tab();
 
     expect(focusedElement()).toBe(rowButton("c0"));
@@ -217,19 +207,6 @@ describe("keyboard actions on rows reached across the window", () => {
     expect(JSON.stringify(tileNavigation.openTile.mock.calls[0])).toContain(
       "c20",
     );
-  });
-
-  it("opens the panel search seeded with a printable key typed on a row button", async () => {
-    mountTree(rootChats(ROOT_COUNT));
-    const user = userEvent.setup();
-    focus(rowButton("c3"));
-
-    await user.keyboard("x");
-
-    const key = panelHeaderSearchSurfaceKey(TAB_ID, "chats");
-    const search = usePanelHeaderSearchStore.getState();
-    expect(search.openBySurfaceKey[key]).toBe(true);
-    expect(search.queryBySurfaceKey[key]).toBe("x");
   });
 });
 

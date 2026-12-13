@@ -17,7 +17,7 @@ Use this guide when you want several agents working on separate changes in the s
     In the workspace picker, on the start page or in **Start a new agent**, click the gear on the folder's row (**Repository settings**). Enter a **Setup script**, such as `bun install`, and click **Save**. With the folder's run location on **Local**, this writes `.traycer/environment.json` in your folder. Commit that file: a new worktree reads it from the branch it starts from. See [Setup and teardown scripts](/concepts/worktrees/scripts).
   </Step>
   <Step title="Start the first agent on a new worktree">
-    In the **Agents** panel, click **+** to open **Start a new agent**. In the workspace picker, set the folder's run location to **New worktree**. Traycer proposes a branch name, such as `traycer/swift-otter`; click the folder's branch control to change it or to pick a different **Source**. Write the prompt and click **Send**.
+    Choose **New agent** in the command palette to open **Start a new agent**. In the workspace picker, set the folder's run location to **New worktree**. Traycer proposes a branch name, such as `traycer/swift-otter`; click the folder's branch control to change it or to pick a different **Source**. Write the prompt and click **Send**.
   </Step>
   <Step title="Let setup finish">
     The agent shows a setup card: **Creating worktree**, **Setting up worktree**, then **Worktree ready**. Its first message waits for setup. If setup fails, **Open terminal** shows the output and **Retry setup** runs it again.
@@ -26,10 +26,10 @@ Use this guide when you want several agents working on separate changes in the s
     Repeat for each change, choosing **New worktree** every time, so each agent gets its own checkout and branch. To put another agent, such as a reviewer, on a worktree that already exists, choose **Existing worktree** and pick it from the list.
   </Step>
   <Step title="Or let one agent split the work">
-    An agent can create worktrees and start workers in them. Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." The workers appear under it in the **Workers** panel. See [Agent-to-Agent](/concepts/agent-to-agent). Whether agents may create worktrees, and whether they ask you first, is set by [Agent worktrees](/settings/worktrees#agent-worktrees) in **Settings › Worktrees**.
+    An agent can create worktrees and start workers in them. Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." While they work, the workers show in the chips above its message box. See [Agent-to-Agent](/concepts/agent-to-agent). Whether agents may create worktrees, and whether they ask you first, is set by [Agent worktrees](/settings/worktrees#agent-worktrees) in **Settings › Worktrees**.
   </Step>
   <Step title="Keep them in view">
-    Use **Split group right** in the tab strip, or drag a tab to the edge of a group, to keep several agents visible side by side. See [Work Side by Side](/panels#work-side-by-side). **Agent office**, in the **⋯** menu of the Agents panel, shows how the agents are talking to each other.
+    Use **Split group right** in the tab strip, or drag a tab to the edge of a group, to keep several agents visible side by side. See [Work Side by Side](/panels#work-side-by-side). **Agent office**, in the pane opener (⌘T / Ctrl+T), shows how the agents are talking to each other.
   </Step>
   <Step title="Review each branch">
     In **Git Diff**, pick a worktree in the workspace picker to see that agent's changes. See [Review agent changes](/guides/review-agent-changes). When a branch is ready, ask its agent to push it and open a pull request; the **Pull Requests** panel then lists it with its checks.

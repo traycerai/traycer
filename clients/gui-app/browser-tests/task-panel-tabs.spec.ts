@@ -19,18 +19,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // pinned in `task-panel-tab-row.test.tsx`. The last two tests are pictures of
 // the drawer in the dark theme.
 
-declare global {
-  interface Window {
-    __taskPanelProbe?: {
-      readonly showPanel: (panelId: string) => void;
-      readonly reverseRail: () => void;
-      readonly closeCount: () => number;
-      readonly reopenDrawer: () => void;
-      readonly openedTiles: () => ReadonlyArray<string>;
-    };
-  }
-}
-
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 /** The drawer, opened with the fixture's own query (`rail=`, `hide=`, `theme=`, `view=`). */
@@ -238,19 +226,19 @@ test.describe("phone drawer rail row on touch, 390 wide", () => {
   test("the shown tab is brought into view when the rail is reordered, and on a remount with it saved", async ({
     page,
   }) => {
-    await openDrawer(page, "&showall=1&panel=chats");
-    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+    await openDrawer(page, "&showall=1&panel=bots");
+    await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
 
     await page.evaluate(() => {
       window.__taskPanelProbe?.reverseRail();
     });
 
-    expect(await rowOrder(page)).toContain("chats");
-    await expect(tab(page, "chats")).toHaveAttribute("aria-selected", "true");
-    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+    expect(await rowOrder(page)).toContain("bots");
+    await expect(tab(page, "bots")).toHaveAttribute("aria-selected", "true");
+    await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
 
-    await openDrawer(page, "&showall=1&panel=chats&rail=reversed");
-    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+    await openDrawer(page, "&showall=1&panel=bots&rail=reversed");
+    await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
   });
 
   test("Browsers is the phone list, and its search field stays usable while typing", async ({
@@ -277,7 +265,7 @@ test.describe("phone drawer pictures, 390 wide, dark theme", () => {
     deviceScaleFactor: 2,
   });
 
-  test("picture: drawer with a rearranged rail, Artifacts first and Bots later", async ({
+  test("picture: drawer with a rearranged rail, Artifacts first, opens on Bots", async ({
     page,
   }, testInfo) => {
     await openDrawer(page, "&rail=artifacts-first&theme=dark");
@@ -286,11 +274,9 @@ test.describe("phone drawer pictures, 390 wide, dark theme", () => {
     const order = await rowOrder(page);
     expect(order[0]).toBe("artifacts");
     expect(order.indexOf("bots")).toBeGreaterThan(order.indexOf("artifacts"));
-    // No panel is chosen, so the drawer opens on the rail's first.
-    await expect(tab(page, "artifacts")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // No panel is chosen, so the drawer opens on the default, Bots, whatever
+    // the rail's order.
+    await expect(tab(page, "bots")).toHaveAttribute("aria-selected", "true");
     await picture(page, testInfo, "drawer-rearranged-rail-dark-390");
   });
 

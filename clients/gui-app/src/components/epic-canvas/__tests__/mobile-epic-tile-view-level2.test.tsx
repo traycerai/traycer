@@ -212,13 +212,14 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   isMobileViewport: () => true,
 }));
 
-// Category bodies need the epic projection; the chats body is a row whose tap
+// Category bodies need the epic projection; the artifacts body (the first
+// category) is a row whose tap
 // goes through the REAL `useSwitcherActivate`, the rest render nothing.
-vi.mock("@/components/epic-canvas/mobile/switcher-agents-list", async () => {
+vi.mock("@/components/epic-canvas/mobile/switcher-artifacts-list", async () => {
   const { useSwitcherActivate } =
     await import("@/components/epic-canvas/mobile/use-switcher-activate");
   return {
-    SwitcherAgentsList: (props: {
+    SwitcherArtifactsList: (props: {
       readonly tabId: string;
       readonly onClose: () => void;
     }) => {
@@ -251,9 +252,6 @@ vi.mock("@/components/epic-canvas/mobile/switcher-browsers-list", () => ({
 vi.mock("@/components/epic-canvas/mobile/switcher-simulators-list", () => ({
   SwitcherSimulatorsList: () => null,
 }));
-vi.mock("@/components/epic-canvas/mobile/switcher-artifacts-list", () => ({
-  SwitcherArtifactsList: () => null,
-}));
 vi.mock("@/components/epic-canvas/mobile/switcher-comments-list", () => ({
   SwitcherCommentsList: () => null,
 }));
@@ -275,7 +273,6 @@ vi.mock(
 // File Tree is off in the shipped layout, so the switcher does not list it.
 const CATEGORY_TABS = [
   "mobile-switcher-tab-artifacts",
-  "mobile-switcher-tab-chats",
   "mobile-switcher-tab-terminals",
   "mobile-switcher-tab-browsers",
   "mobile-switcher-tab-simulators",

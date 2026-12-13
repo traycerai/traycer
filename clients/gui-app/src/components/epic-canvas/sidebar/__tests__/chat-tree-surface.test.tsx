@@ -17,10 +17,9 @@ function surface(revealRowControls: boolean): ChatTreeSurface {
   return {
     onRowActivated: () => undefined,
     revealRowControls,
-    searchQuery: null,
+    searchQuery: "",
     startNewChat: () => undefined,
     newChatUnavailable: false,
-    addBot: null,
   };
 }
 

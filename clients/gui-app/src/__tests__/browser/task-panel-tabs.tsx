@@ -24,13 +24,17 @@ import {
   drawerPanelForTaskPanelView,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   railFromPanelIdOrder,
   railRegionForLeftPanelId,
 } from "@/lib/layout/rail";
-import { isLeftPanelId, LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import { isRailPanelId, LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   EpicSessionContext,
@@ -91,6 +95,14 @@ const EPIC_ID = "task-panel-tabs-epic";
 const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "task-panel-tabs-owner";
 const NOW = Date.now();
+// The person the task's threads are "mine" for.
+useAuthStore.setState({
+  profile: {
+    userId: OWNER_ID,
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -106,6 +118,8 @@ recordNegotiatedHostManifest(HOST_ID, {
   "chat.search": { major: 1, minor: SEARCH_MINOR },
   // Agent rows offer Archive only where the host can archive.
   "epic.setChatArchived": { major: 1, minor: 0 },
+  // A thread's menu offers Share with task where the host can change it.
+  "epic.setCloudChatVisibility": { major: 1, minor: 1 },
 });
 /** Chats the task does not hold, enough to overflow a phone's drawer. */
 const MANY_HITS = 15;
@@ -339,7 +353,7 @@ const ARTIFACTS = [
 
 // `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
 // ticket's sub-item) and a title too long for a row, and two bots that each
-// hold a worker, for the drawer's Artifacts and Workers trees.
+// hold a worker, for the drawer's Artifacts and Bots trees.
 const WITH_TREE =
   new URLSearchParams(window.location.search).get("tree") === "1";
 const TREE_ARTIFACTS = [
@@ -415,6 +429,26 @@ const THREAD_CHATS = {
   }),
 };
 
+// `?archived=1` adds an archived thread of the bot and shows what was archived,
+// for the Bots panel's archived thread rows.
+const WITH_ARCHIVED =
+  new URLSearchParams(window.location.search).get("archived") === "1";
+const ARCHIVED_CHATS = {
+  "task-panel-tabs-archived-thread": chatProjection(
+    "task-panel-tabs-archived-thread",
+    {
+      title: "Old review thread",
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      chatKind: "thread",
+      threadOf: "task-panel-tabs-bot",
+      createdAt: NOW - 45_000,
+      updatedAt: NOW - 35_000,
+      archivedAt: NOW - 10_000,
+    },
+  ),
+};
+
 const SEEDED_ARTIFACTS = WITH_TREE
   ? [...ARTIFACTS, ...TREE_ARTIFACTS]
   : ARTIFACTS;
@@ -429,6 +463,7 @@ const SEEDED_CHATS = {
   }),
   ...(WITH_TREE ? TREE_CHATS : {}),
   ...(WITH_THREAD ? THREAD_CHATS : {}),
+  ...(WITH_ARCHIVED ? ARCHIVED_CHATS : {}),
 };
 
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
@@ -466,6 +501,12 @@ SESSION.store.setState({
   tree: fixtureTreeSlice(TREE_ENTRIES),
 });
 
+if (WITH_ARCHIVED) {
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+}
+
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // `?font=15` sets the root font to the app's default 15px interface size, in
 // which rem-based padding is smaller than at the page's 16px.
@@ -485,7 +526,7 @@ if (OPENING_VIEW !== null) {
 }
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
 const OPENING_PANEL = PAGE_PARAMS.get("panel");
-if (OPENING_PANEL !== null && isLeftPanelId(OPENING_PANEL)) {
+if (OPENING_PANEL !== null && isRailPanelId(OPENING_PANEL)) {
   useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, OPENING_PANEL);
 }
 function setRailOrder(order: ReadonlyArray<string>): void {
@@ -500,7 +541,7 @@ if (PAGE_PARAMS.get("rail") === "reversed") {
   setRailOrder([...LEFT_PANEL_IDS].reverse());
 }
 // `?showall=1` shows File Tree too, which the shipped layout leaves off, for
-// the rail's thirteen panels.
+// the rail's twelve panels.
 if (PAGE_PARAMS.get("showall") === "1") {
   useLayoutStore.getState().setRegionValues("railFileTree", {
     shown: "shown",
@@ -556,7 +597,7 @@ if (PAGE_PARAMS.get("rail") === "artifacts-first") {
   });
 }
 for (const panelId of (PAGE_PARAMS.get("hide") ?? "").split(",")) {
-  if (!isLeftPanelId(panelId)) continue;
+  if (!isRailPanelId(panelId)) continue;
   useLayoutStore.getState().setRegionValues(railRegionForLeftPanelId(panelId), {
     shown: "hidden",
   });
@@ -593,7 +634,7 @@ export function Panel(): ReactNode {
         setRailOrder([...LEFT_PANEL_IDS].reverse());
       },
       showPanel: (panelId) => {
-        if (isLeftPanelId(panelId)) {
+        if (isRailPanelId(panelId)) {
           useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, panelId);
         }
       },

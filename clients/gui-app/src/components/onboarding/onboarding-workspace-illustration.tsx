@@ -16,6 +16,7 @@ import {
   ArrowRight,
   ArrowUp,
   Bell,
+  Bot,
   Check,
   ChevronDown,
   FileCode,
@@ -31,7 +32,6 @@ import {
   List,
   ListFilter,
   MessageSquare,
-  MessagesSquare,
   Menu,
   Mic,
   MoreHorizontal,
@@ -377,7 +377,7 @@ const DIORAMA_RAIL: readonly {
   readonly panel: DioramaPanelId;
   readonly icon: LucideIcon;
 }[] = [
-  { panel: "chats", icon: MessagesSquare },
+  { panel: "chats", icon: Bot },
   { panel: "terminals", icon: Terminal },
   { panel: "git", icon: GitBranch },
   { panel: "pulls", icon: GitPullRequest },
@@ -502,8 +502,8 @@ function DioramaWindow(props: {
                 data-active={beat.panel === "chats"}
               >
                 <SidebarSection
-                  title="Workers"
-                  icon={<MessagesSquare className="size-3.5" />}
+                  title="Bots"
+                  icon={<Bot className="size-3.5" />}
                   beat={beat}
                   regionId="agents"
                 >
@@ -969,20 +969,17 @@ function PhoneScene(props: {
         >
           <div className="mx-auto mb-3 mt-2.5 h-1 w-9 rounded-full bg-foreground/20" />
           <div className="mb-2 flex items-center gap-4 border-b border-border px-4 pb-2.5 text-ui-sm text-muted-foreground">
-            <span className="font-medium text-foreground">Workers</span>
-            <span>Terminals</span>
+            <span className="font-medium text-foreground">Terminals</span>
             <span>Browsers</span>
             <span>Artifacts</span>
           </div>
           <div className="mx-2 flex min-h-11 items-center gap-3 rounded-xl bg-foreground/8 px-3 text-ui">
-            <MessageSquare className="size-5 shrink-0 text-info-foreground" />
-            <span className="min-w-0 flex-1 truncate">Build the page</span>
-            <HarnessIcon harnessId="claude" className="size-5" />
+            <Terminal className="size-5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">bun dev</span>
           </div>
           <div className="mx-2 flex min-h-11 items-center gap-3 rounded-xl px-3 text-ui">
-            <MessageSquare className="size-5 shrink-0 text-info-foreground" />
-            <span className="min-w-0 flex-1 truncate">Review changes</span>
-            <HarnessIcon harnessId="codex" className="size-5" />
+            <Terminal className="size-5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">zsh · website</span>
           </div>
         </div>
       </div>

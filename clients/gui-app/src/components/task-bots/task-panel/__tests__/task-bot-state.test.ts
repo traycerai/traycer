@@ -4,6 +4,7 @@ import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import {
+  archivedTaskBots,
   botSlotState,
   summarizeTaskBots,
   taskAgentsOutsideBots,
@@ -470,5 +471,102 @@ describe("botSlotState, the winner the selected Tasks-list row reads", () => {
       kind: "idle",
     });
     expect(botSlotState(rest)).toEqual({ kind: "idle" });
+  });
+});
+
+describe("a bot's archived threads", () => {
+  const OLD_BOT = chat("old-bot", { chatKind: "bot", archivedAt: 5 });
+  const chats = [
+    BOT,
+    thread("first", { archivedAt: 10 }),
+    thread("latest", { archivedAt: 30 }),
+    thread("middle", { archivedAt: 20 }),
+    thread("live", {}),
+    thread("untitled", { archivedAt: 5, title: "" }),
+    OLD_BOT,
+    thread("old-first", { threadOf: "old-bot", archivedAt: 7 }),
+    thread("old-latest", { threadOf: "old-bot", archivedAt: 9 }),
+  ];
+
+  it("lists every archived thread of a live bot, untitled too, most recently archived first, as rows and as ids", () => {
+    const found = summarizeTaskBots(inputOf(chats, {})).find(
+      (summary) => summary.chat.id === "bot",
+    );
+    if (found === undefined) throw new Error("no bot");
+
+    expect(found.archivedThreads.map((row) => row.id)).toEqual([
+      "latest",
+      "middle",
+      "first",
+      "untitled",
+    ]);
+    expect(found.archivedThreadIds).toEqual([
+      "latest",
+      "middle",
+      "first",
+      "untitled",
+    ]);
+  });
+
+  it("lists an archived bot's archived threads, most recently archived first, as rows and as ids", () => {
+    const [archived] = archivedTaskBots({
+      chats,
+      artifactIds: [],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.chat.id).toBe("old-bot");
+    expect(archived.threads.map((row) => row.id)).toEqual([
+      "old-latest",
+      "old-first",
+    ]);
+    expect(archived.threadIds).toEqual(["old-latest", "old-first"]);
+  });
+
+  it("lists an untitled archived bot that has an archived thread, and not one that has none", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("blank-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
+        thread("blank-bot-thread", {
+          threadOf: "blank-bot",
+          archivedAt: 6,
+        }),
+        chat("bare-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
+      ],
+      artifactIds: [],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id)).toEqual(["blank-bot"]);
+    expect(archived[0].threadIds).toEqual(["blank-bot-thread"]);
+  });
+
+  it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {
+    const found = summarizeTaskBots(
+      inputOf(
+        [
+          BOT,
+          thread("kept", { archivedAt: 10 }),
+          chat("typed-agent", {
+            chatKind: "agent",
+            threadOf: "bot",
+            archivedAt: 11,
+          }),
+          thread("moving", { archivedAt: 12, pendingMove: true }),
+        ],
+        {},
+      ),
+    ).find((summary) => summary.chat.id === "bot");
+
+    expect(found?.archivedThreads.map((row) => row.id)).toEqual(["kept"]);
+    expect(found?.archivedThreadIds).toEqual(["kept"]);
+  });
+
+  it("lists none for a bot with no archived thread", () => {
+    const found = summarizeTaskBots(
+      inputOf([BOT, thread("live", {})], {}),
+    ).find((summary) => summary.chat.id === "bot");
+
+    expect(found?.archivedThreads).toEqual([]);
   });
 });

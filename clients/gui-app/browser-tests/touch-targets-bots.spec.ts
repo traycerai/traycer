@@ -201,7 +201,7 @@ const SURFACES: readonly Surface[] = [
       page
         .getByText("Old question", { exact: true })
         .first()
-        .locator("xpath=ancestor::*[contains(@class, 'ms-3 flex')][1]"),
+        .locator("xpath=ancestor::*[@data-testid='task-panel-thread-row'][1]"),
     desktop: { width: null, height: 28 },
   },
   {

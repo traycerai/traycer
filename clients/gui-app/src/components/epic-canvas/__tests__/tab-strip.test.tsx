@@ -361,8 +361,7 @@ function renderTabStrip(input: {
   readonly onPromotePreview: (groupId: string) => void;
   readonly onOpenBlankTab: (groupId: string) => void;
   readonly onSplit:
-    | ((groupId: string, direction: SplitDirection) => void)
-    | undefined;
+    ((groupId: string, direction: SplitDirection) => void) | undefined;
 }) {
   renderTabStripForTab(TAB, input, []);
 }
@@ -376,8 +375,7 @@ function renderTabStripForTab(
     readonly onPromotePreview: (groupId: string) => void;
     readonly onOpenBlankTab: (groupId: string) => void;
     readonly onSplit:
-      | ((groupId: string, direction: SplitDirection) => void)
-      | undefined;
+      ((groupId: string, direction: SplitDirection) => void) | undefined;
   },
   browserSessions: readonly BrowserSessionInfo[],
 ) {
@@ -397,8 +395,7 @@ function renderTabStripWithSession(
     readonly onPromotePreview: (groupId: string) => void;
     readonly onOpenBlankTab: (groupId: string) => void;
     readonly onSplit:
-      | ((groupId: string, direction: SplitDirection) => void)
-      | undefined;
+      ((groupId: string, direction: SplitDirection) => void) | undefined;
   },
   context: {
     readonly browserSessions: readonly BrowserSessionInfo[];
@@ -1779,21 +1776,10 @@ describe("<TabStrip /> task pane More menu", () => {
     expect(await screen.findByText("Everything in this task")).toBeTruthy();
   });
 
-  it("still offers it while Bots is off, Agents showing the bots", async () => {
+  it("still offers it when the layout hides Bots, which always stays shown", async () => {
     useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
     await openMore();
 
     expect(await screen.findByText("Everything in this task")).toBeTruthy();
-  });
-
-  it("leaves it out while Bots and Agents are both off", async () => {
-    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
-    useLayoutStore
-      .getState()
-      .setRegionValues("railAgents", { shown: "hidden" });
-    await openMore();
-
-    expect(await screen.findByText("Add a bot")).toBeTruthy();
-    expect(screen.queryByText("Everything in this task")).toBeNull();
   });
 });
