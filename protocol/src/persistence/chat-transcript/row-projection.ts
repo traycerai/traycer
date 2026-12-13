@@ -2969,6 +2969,50 @@ function describeTurnRows(input: {
   const context =
     Object.keys(turnContext).length === 0 ? EMPTY_ROW_CONTEXT : turnContext;
 
+  const needsBoundary = assistantTurnNeedsTrailingRow({
+    plan,
+    turnComplete,
+    stopped: input.stopped !== null,
+    hasRunState: false,
+  });
+  return assistantTurnRowSources({
+    turn,
+    plan,
+    usersById: input.usersById,
+    decoratingEventIds,
+    boundary: needsBoundary,
+  }).map(({ rowId, source }) => ({
+    rowId,
+    // Every row of a turn is anchored at the turn start, not its block's own
+    // timestamp, so a steer bubble stays contiguous with its slices and a
+    // synthesized boundary keeps its place by push order under the stable sort.
+    createdAt: rowAnchorAt,
+    source,
+    context,
+  }));
+}
+
+/**
+ * A turn's rows as its records give them: each row's id and source, from the
+ * turn's records and plan, the chat's user records (the steered ones) and the
+ * turn's decorating events, with the stopped boundary after them when
+ * `boundary`. The rows' anchor and context are the caller's.
+ */
+export function assistantTurnRowSources(input: {
+  readonly turn: DurableTurnAccumulator;
+  readonly plan: AssistantTurnRowPlan;
+  readonly usersById: ReadonlyMap<string, OpenUserMessage>;
+  readonly decoratingEventIds: readonly string[];
+  readonly boundary: boolean;
+}): readonly {
+  readonly rowId: string;
+  readonly source: Extract<
+    TranscriptRowSource,
+    { kind: "assistant-slice" | "steer" }
+  >;
+}[] {
+  const { turn, plan, decoratingEventIds } = input;
+  const blocks = turn.blocks;
   // The turn's surviving steered user records, in block order. Computed once
   // for the whole turn because every row of it names the same set - see
   // `steeredMessageIds` on the source variants.
@@ -2978,7 +3022,7 @@ function describeTurnRows(input: {
       : [],
   );
 
-  const rows: TranscriptRowDescriptor[] = plan.entries.map((entry) => {
+  const rows = plan.entries.map((entry) => {
     if (entry.kind === "steer") {
       const block = blocks[entry.blockIndex];
       if (block.type !== "steer") {
@@ -2990,11 +3034,8 @@ function describeTurnRows(input: {
           steeredRecord === undefined
             ? queueSteerRowId(block.queueItemId)
             : steeredRecord.messageId,
-        // Anchored at the turn start, not the block's own timestamp, so the
-        // steer bubble stays contiguous with its surrounding slices.
-        createdAt: rowAnchorAt,
         source: {
-          kind: "steer",
+          kind: "steer" as const,
           turnKey: turn.turnKey,
           messageIds: turn.messageIds,
           steeredMessageId:
@@ -3003,14 +3044,12 @@ function describeTurnRows(input: {
           blockId: block.blockId,
           queueItemId: block.queueItemId,
         },
-        context,
       };
     }
     return {
       rowId: assistantSliceRowId(turn.turnKey, entry.chunkIndex, plan.split),
-      createdAt: rowAnchorAt,
       source: {
-        kind: "assistant-slice",
+        kind: "assistant-slice" as const,
         turnKey: turn.turnKey,
         messageIds: turn.messageIds,
         blockIds: entry.blockIndices.map((index) => blocks[index].blockId),
@@ -3020,26 +3059,15 @@ function describeTurnRows(input: {
         decoratingEventIds,
         steeredMessageIds,
       },
-      context,
     };
   });
-
-  if (
-    assistantTurnNeedsTrailingRow({
-      plan,
-      turnComplete,
-      stopped: input.stopped !== null,
-      hasRunState: false,
-    })
-  ) {
-    rows.push({
+  if (!input.boundary) return rows;
+  return [
+    ...rows,
+    {
       rowId: assistantSliceRowId(turn.turnKey, plan.nextChunkIndex, true),
-      // Reuses the turn anchor exactly: every other row of the turn does, and
-      // position here rests on push order under the stable sort, not on a
-      // numerically later value.
-      createdAt: rowAnchorAt,
       source: {
-        kind: "assistant-slice",
+        kind: "assistant-slice" as const,
         turnKey: turn.turnKey,
         messageIds: turn.messageIds,
         // A synthesized boundary carries no blocks of its own - it exists to
@@ -3051,8 +3079,6 @@ function describeTurnRows(input: {
         decoratingEventIds,
         steeredMessageIds,
       },
-      context,
-    });
-  }
-  return rows;
+    },
+  ];
 }

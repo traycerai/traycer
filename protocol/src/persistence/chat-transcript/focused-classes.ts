@@ -11,8 +11,14 @@ import {
   buildTranscriptRecordLookup,
   type TranscriptRecordLookup,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import {
+  accumulateDurableTurns,
+  assistantTurnRowSources,
+  decoratingEventIdsByTurn,
   planAssistantTurnRows,
+  userMessagesById,
+  type DurableTurnAccumulator,
   type TranscriptRowDescriptor,
   type TranscriptRowSource,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -32,7 +38,7 @@ export type FocusedTurnModels =
   | ReadonlyMap<number, FocusedSliceModel>
   | "unknown";
 
-/** A turn whose rows and records were checked whole (see {@link checkedTurn}). */
+/** A turn as the records given make it (see {@link checkedTurn}). */
 interface CheckedTurn {
   readonly blocksById: ReadonlyMap<string, OpenContentBlock>;
   readonly steeredUsers: ReadonlyMap<string, UserRecord>;
@@ -41,15 +47,17 @@ interface CheckedTurn {
 
 /**
  * The focused class of each row, parallel to `rows`, with each turn's slice
- * models by turn key (an empty map for a checked turn of steers alone, which
- * plans no slice).
+ * models by turn key (an empty map for a turn of steers alone, which plans no
+ * slice).
  *
  * `messages` and `events` are the records the rows render from: a fold unit's
- * or a whole chat's. Each turn is checked once, whole, before any of its rows
- * is classified ({@link checkedTurn}): when the turn's rows are not the turn's
- * whole plan, or a record or event they name is missing, repeated or of the
- * wrong kind, every row of the turn is `full`. A partial turn can move a
- * send's home or the turn's anchor, so no row of it is read on its own.
+ * or a whole chat's. A turn is made from them, not from its rows: its records
+ * are every assistant record given with its turn key, its plan is
+ * `planAssistantTurnRows` of their blocks, and its decorating events are those
+ * the events given decorate it with. Its rows only say which outputs are
+ * wanted: a row whose source is not the one those records give it (a row
+ * stored from other records, or the records given not the whole turn) makes
+ * every row of the turn `full`, as does a record or event given twice.
  */
 export function focusedRowClasses(
   rows: readonly TranscriptRowDescriptor[],
@@ -61,26 +69,40 @@ export function focusedRowClasses(
 } {
   const lookup = buildTranscriptRecordLookup(messages, events);
   const repeated = repeatedRecordIds(messages, events);
-  const sourcesByTurn = new Map<string, (SliceSource | SteerSource)[]>();
+  const given: GivenTurns = {
+    turns: accumulateDurableTurns(messages),
+    usersById: userMessagesById(messages),
+    decorating: decoratingEventIdsByTurn(events),
+    lookup,
+    repeated,
+  };
+  const rowsByTurn = new Map<string, TranscriptRowDescriptor[]>();
   for (const row of rows) {
     const { source } = row;
     if (source.kind !== "assistant-slice" && source.kind !== "steer") continue;
-    const sources = sourcesByTurn.get(source.turnKey) ?? [];
-    sources.push(source);
-    sourcesByTurn.set(source.turnKey, sources);
+    const turnRows = rowsByTurn.get(source.turnKey) ?? [];
+    turnRows.push(row);
+    rowsByTurn.set(source.turnKey, turnRows);
   }
   const checked = new Map<string, CheckedTurn | "unknown">();
-  for (const [turnKey, sources] of sourcesByTurn) {
-    checked.set(turnKey, checkedTurn(sources, lookup, repeated));
-  }
   const turns = new Map<string, FocusedTurnModels>();
-  for (const [turnKey, turn] of checked) {
+  for (const [turnKey, turnRows] of rowsByTurn) {
+    const turn = checkedTurn(turnKey, turnRows, given);
+    checked.set(turnKey, turn);
     turns.set(turnKey, turn === "unknown" ? "unknown" : turn.models);
   }
   return {
     classes: rows.map((row) => rowClass(row, lookup, repeated, checked)),
     turns,
   };
+}
+
+interface GivenTurns {
+  readonly turns: ReadonlyMap<string, DurableTurnAccumulator>;
+  readonly usersById: ReadonlyMap<string, UserRecord>;
+  readonly decorating: ReadonlyMap<string, readonly string[]>;
+  readonly lookup: Lookup;
+  readonly repeated: ReadonlySet<string>;
 }
 
 /** Message and event ids the given records hold more than once. */
@@ -101,169 +123,120 @@ function repeatedRecordIds(
 }
 
 /**
- * A turn checked whole, or `unknown`:
- *
- * - its rows agree on the turn's records, steered records and decorating
- *   events;
- * - each named record is present once and of its kind (assistant records,
- *   steered user records), with no block id used twice; each event is present
- *   once;
- * - its rows are exactly the turn's plan (`planAssistantTurnRows` over the
- *   turn's blocks): every slice with its chunk index, split flag and ordered
- *   block ids, every steer with its block, queue item and steered record, and
- *   at most a stopped turn's empty trailing boundary besides.
+ * The turn the records given make, or `unknown` when any of its rows is not
+ * the row those records give (`assistantTurnRowSources`), or a record, event
+ * or block id it uses is given twice.
  */
 function checkedTurn(
-  sources: readonly (SliceSource | SteerSource)[],
-  lookup: Lookup,
-  repeated: ReadonlySet<string>,
+  turnKey: string,
+  turnRows: readonly TranscriptRowDescriptor[],
+  given: GivenTurns,
 ): CheckedTurn | "unknown" {
-  const [first] = sources;
-  if (first === undefined) return "unknown";
-  const slices = sources.filter(
-    (source): source is SliceSource => source.kind === "assistant-slice",
-  );
-  const steers = sources.filter(
-    (source): source is SteerSource => source.kind === "steer",
-  );
-  const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
-    a.length === b.length && a.every((id, index) => id === b[index]);
+  const turn = given.turns.get(turnKey);
+  if (turn === undefined) return "unknown";
+  const decoratingEventIds = given.decorating.get(turnKey) ?? [];
   if (
-    sources.some(
-      (source) =>
-        !sameIds(source.messageIds, first.messageIds) ||
-        !sameIds(source.steeredMessageIds, first.steeredMessageIds),
-    ) ||
-    slices.some(
-      (slice) =>
-        !sameIds(slice.decoratingEventIds, slices[0]?.decoratingEventIds ?? []),
-    )
+    turn.messageIds.some((id) => given.repeated.has(id)) ||
+    decoratingEventIds.some((id) => given.repeated.has(`event:${id}`))
   ) {
     return "unknown";
   }
-
-  const blocks: OpenContentBlock[] = [];
-  const blocksById = new Map<string, OpenContentBlock>();
-  let harnessId: string | null = null;
-  for (const messageId of first.messageIds) {
-    const message = lookup.messagesById.get(messageId);
-    if (
-      message === undefined ||
-      message.role !== "assistant" ||
-      repeated.has(messageId)
-    ) {
+  const plan = planAssistantTurnRows(turn.blocks);
+  const expected = assistantTurnRowSources({
+    turn,
+    plan,
+    usersById: given.usersById,
+    decoratingEventIds,
+    // The records allow a stopped turn's boundary only after a trailing
+    // steer.
+    boundary: plan.entries.at(-1)?.kind === "steer",
+  });
+  const expectedById = new Map(
+    expected.map(({ rowId, source }) => [rowId, source]),
+  );
+  for (const row of turnRows) {
+    const source = expectedById.get(row.rowId);
+    if (source === undefined || !sameTurnSource(source, row.source)) {
       return "unknown";
     }
-    harnessId ??= message.sender.harnessId;
-    for (const block of message.blocks) {
-      if (blocksById.has(block.blockId)) return "unknown";
-      blocksById.set(block.blockId, block);
-      blocks.push(block);
-    }
+  }
+
+  const blocksById = new Map<string, OpenContentBlock>();
+  for (const block of turn.blocks) {
+    if (blocksById.has(block.blockId)) return "unknown";
+    blocksById.set(block.blockId, block);
   }
   const steeredUsers = new Map<string, UserRecord>();
-  for (const messageId of first.steeredMessageIds) {
-    const message = lookup.messagesById.get(messageId);
-    if (
-      message === undefined ||
-      message.role !== "user" ||
-      repeated.has(messageId)
-    ) {
-      return "unknown";
-    }
-    steeredUsers.set(messageId, message);
+  for (const block of turn.blocks) {
+    if (block.type !== "steer") continue;
+    const user = given.usersById.get(block.messageId);
+    if (user === undefined) continue;
+    if (given.repeated.has(block.messageId)) return "unknown";
+    steeredUsers.set(block.messageId, user);
   }
-  const events: OpenChatEvent[] = [];
-  for (const eventId of slices[0]?.decoratingEventIds ?? []) {
-    const event = lookup.eventsById.get(eventId);
-    if (event === undefined || repeated.has(`event:${eventId}`)) {
-      return "unknown";
-    }
-    events.push(event);
-  }
-
-  if (!matchesPlan(slices, steers, blocks, steeredUsers)) return "unknown";
+  const events = decoratingEventIds.flatMap((id) => {
+    const event = given.lookup.eventsById.get(id);
+    return event === undefined ? [] : [event];
+  });
+  const firstRecord = given.lookup.messagesById.get(turn.messageIds[0] ?? "");
   const models = focusedTurnSlices({
-    slices: slices.map((slice) => ({
-      chunkIndex: slice.chunkIndex,
-      split: slice.split,
-      blockIds: slice.blockIds,
-    })),
+    // The boundary is modelled only where a row asks for it: whether a
+    // stopped turn has one rests on its events, which the rows decide.
+    slices: expected.flatMap(({ rowId, source }) =>
+      source.kind === "assistant-slice" &&
+      (!source.synthesizedBoundary ||
+        turnRows.some((row) => row.rowId === rowId))
+        ? [
+            {
+              chunkIndex: source.chunkIndex,
+              split: source.split,
+              blockIds: source.blockIds,
+            },
+          ]
+        : [],
+    ),
     blocksById,
-    harnessId,
+    harnessId:
+      firstRecord !== undefined && firstRecord.role === "assistant"
+        ? firstRecord.sender.harnessId
+        : null,
     events,
   });
   if (models === "unknown") return "unknown";
   return { blocksById, steeredUsers, models };
 }
 
-/** Whether a turn's slice and steer rows are exactly its plan's. */
-function matchesPlan(
-  slices: readonly SliceSource[],
-  steers: readonly SteerSource[],
-  blocks: readonly OpenContentBlock[],
-  steeredUsers: ReadonlyMap<string, UserRecord>,
+/** Whether a row's stored source is the one a turn's records give it. */
+function sameTurnSource(
+  expected: SliceSource | SteerSource,
+  actual: TranscriptRowSource,
 ): boolean {
-  const plan = planAssistantTurnRows(blocks);
-  const planned = new Map<number, readonly string[]>();
-  const plannedSteers = new Map<string, OpenContentBlock>();
-  for (const entry of plan.entries) {
-    if (entry.kind === "slice") {
-      planned.set(
-        entry.chunkIndex,
-        entry.blockIndices.map((index) => blocks[index]?.blockId ?? ""),
-      );
-    } else {
-      const block = blocks[entry.blockIndex];
-      if (block !== undefined) plannedSteers.set(block.blockId, block);
-    }
+  const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+  if (
+    actual.kind !== expected.kind ||
+    actual.turnKey !== expected.turnKey ||
+    !sameIds(actual.messageIds, expected.messageIds) ||
+    !sameIds(actual.steeredMessageIds, expected.steeredMessageIds)
+  ) {
+    return false;
   }
-  const seenChunks = new Set<number>();
-  let boundary = false;
-  for (const slice of slices) {
-    if (seenChunks.has(slice.chunkIndex)) return false;
-    seenChunks.add(slice.chunkIndex);
-    if (slice.synthesizedBoundary) {
-      // A stopped turn ending on a steer gets an empty row after its plan.
-      if (
-        boundary ||
-        slice.blockIds.length > 0 ||
-        slice.chunkIndex !== plan.nextChunkIndex ||
-        !slice.split ||
-        plan.entries.at(-1)?.kind !== "steer"
-      ) {
-        return false;
-      }
-      boundary = true;
-      continue;
-    }
-    const ids = planned.get(slice.chunkIndex);
-    if (
-      ids === undefined ||
-      slice.split !== plan.split ||
-      ids.length !== slice.blockIds.length ||
-      ids.some((id, index) => id !== slice.blockIds[index])
-    ) {
-      return false;
-    }
+  if (expected.kind === "steer" && actual.kind === "steer") {
+    return (
+      actual.steeredMessageId === expected.steeredMessageId &&
+      actual.blockId === expected.blockId &&
+      actual.queueItemId === expected.queueItemId
+    );
   }
-  if (seenChunks.size - (boundary ? 1 : 0) !== planned.size) return false;
-  const seenSteers = new Set<string>();
-  for (const steer of steers) {
-    const block = plannedSteers.get(steer.blockId);
-    if (
-      block === undefined ||
-      block.type !== "steer" ||
-      seenSteers.has(steer.blockId) ||
-      steer.queueItemId !== block.queueItemId ||
-      steer.steeredMessageId !==
-        (steeredUsers.has(block.messageId) ? block.messageId : null)
-    ) {
-      return false;
-    }
-    seenSteers.add(steer.blockId);
-  }
-  return seenSteers.size === plannedSteers.size;
+  return (
+    expected.kind === "assistant-slice" &&
+    actual.kind === "assistant-slice" &&
+    actual.chunkIndex === expected.chunkIndex &&
+    actual.split === expected.split &&
+    actual.synthesizedBoundary === expected.synthesizedBoundary &&
+    sameIds(actual.blockIds, expected.blockIds) &&
+    sameIds(actual.decoratingEventIds, expected.decoratingEventIds)
+  );
 }
 
 function rowClass(
@@ -299,8 +272,14 @@ function rowClass(
       if (turn === undefined || turn === "unknown") return "full";
       return turn.models.get(source.chunkIndex)?.focusedClass ?? "full";
     }
-    case "notification-anchor":
-      return lookup.eventsById.has(source.eventId) ? "drawn" : "full";
+    case "notification-anchor": {
+      const event = lookup.eventsById.get(source.eventId);
+      return event !== undefined &&
+        !repeated.has(`event:${source.eventId}`) &&
+        notificationAnchorRowSource(event) !== null
+        ? "drawn"
+        : "full";
+    }
     case "stopped-turn":
     case "forked-chat-link":
     case "imported-chat-marker":
