@@ -19724,6 +19724,16 @@ describe("<ChatTile />", () => {
               userId: "owner-1",
             }),
           ],
+          transcriptDerived: {
+            latestAssistantUsage: null,
+            pinnedTodo: null,
+            pinnedTaskTodoItems: [],
+            latestForkableAssistantMessageId: null,
+            restorableSetupInterruption: null,
+            interviewAnswerability: [],
+            latestAssistantAuthFailureTurnKey: null,
+            setupCardWindows: [],
+          },
           transcriptWindow: {
             ...session.transcriptWindow,
             rowCount: 3,
