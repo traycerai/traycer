@@ -52,6 +52,11 @@ const dispatchMock = vi.fn<typeof callHostRpcWithDispatch>();
 const fetchMock = vi.fn<typeof fetch>();
 
 const BINDING = 7;
+const MATERIAL = 11;
+const LIST_FLOOR = {
+  method: "providers.list",
+  version: { major: 10, minor: 19 },
+};
 const SET_ENABLED_FLOOR = {
   method: "providers.setEnabled",
   version: { major: 2, minor: 3 },
@@ -64,6 +69,9 @@ const SET_PROFILE_ENABLED_FLOOR = {
 /** The fake host: what it lists, what binding it holds now, what it applied. */
 const host: {
   binding: number;
+  material: number;
+  /** The highest providers.list minor the host negotiates. */
+  listMinor: number;
   /** The highest minor of each write the host negotiates. */
   setEnabledMinor: number;
   setProfileEnabledMinor: number;
@@ -74,6 +82,8 @@ const host: {
   list: ProvidersListResponse;
 } = {
   binding: BINDING,
+  material: MATERIAL,
+  listMinor: 19,
   setEnabledMinor: 3,
   setProfileEnabledMinor: 1,
   deleted: false,
@@ -139,6 +149,8 @@ function listOf(overrides: {
   readonly scope?: "personal" | null;
   readonly onHostOnly?: readonly string[] | null;
   readonly placement?: object | null;
+  readonly missingRevision?: string;
+  readonly duplicate?: string;
 }): ProvidersListResponse {
   const onHostOnly =
     overrides.onHostOnly === undefined
@@ -187,10 +199,24 @@ function listOf(overrides: {
     ...(onHostOnly === null
       ? {}
       : {
-          onHostOnly: onHostOnly.map((profileId) => ({
-            providerId: "claude-code",
-            profileId,
-          })),
+          onHostOnly: [
+            ...onHostOnly.map((profileId) => ({
+              providerId: "claude-code",
+              profileId,
+              ...(overrides.missingRevision === profileId
+                ? {}
+                : { materialRevision: MATERIAL }),
+            })),
+            ...(overrides.duplicate !== undefined
+              ? [
+                  {
+                    providerId: "claude-code",
+                    profileId: overrides.duplicate,
+                    materialRevision: MATERIAL + 1,
+                  },
+                ]
+              : []),
+          ],
         }),
     ...(placement === null
       ? {}
@@ -224,6 +250,9 @@ function writeCalls(): readonly string[] {
 function installHost(): void {
   dispatchMock.mockImplementation(async (method, params, dispatch) => {
     if (method === "providers.list") {
+      const listFloor = dispatch.requiredHostMethodVersion;
+      if (listFloor === null || listFloor.version.minor > host.listMinor)
+        throw new Error("host lists no material revision");
       const answer = host.list;
       host.afterList?.();
       return answer;
@@ -237,7 +266,9 @@ function installHost(): void {
       throw new Error("host does not take the guarded write");
     if (
       !("expectedLocalBindingVersion" in params) ||
-      params.expectedLocalBindingVersion !== host.binding
+      params.expectedLocalBindingVersion !== host.binding ||
+      !("expectedLocalMaterialRevision" in params) ||
+      params.expectedLocalMaterialRevision !== host.material
     )
       throw new Error("binding changed");
     host.applied.push(method);
@@ -250,6 +281,8 @@ function installHost(): void {
 beforeEach(() => {
   vi.clearAllMocks();
   host.binding = BINDING;
+  host.material = MATERIAL;
+  host.listMinor = 19;
   host.setEnabledMinor = 3;
   host.setProfileEnabledMinor = 1;
   host.deleted = false;
@@ -265,6 +298,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   expect(createManagedHostRequest).toHaveBeenCalledTimes(1);
+  expect(dispatchMock).toHaveBeenNthCalledWith(
+    1,
+    "providers.list",
+    { native: null },
+    expect.objectContaining({ requiredHostMethodVersion: LIST_FLOOR }),
+  );
   expect(callHostRpcWithDispatchAndAuth).not.toHaveBeenCalled();
   expect(callHostRpcWithDispatch).not.toHaveBeenCalled();
   expect(resolveHostAuth).not.toHaveBeenCalled();
@@ -302,6 +341,7 @@ describe("managed local profile writes carry the listed binding", () => {
           environmentProfileId: null,
         },
         expectedLocalBindingVersion: BINDING,
+        expectedLocalMaterialRevision: MATERIAL,
       },
       expect.objectContaining({ requiredHostMethodVersion: SET_ENABLED_FLOOR }),
     );
@@ -324,6 +364,7 @@ describe("managed local profile writes carry the listed binding", () => {
           profileId: "local-work",
           enabled,
           expectedLocalBindingVersion: BINDING,
+          expectedLocalMaterialRevision: MATERIAL,
         },
         expect.objectContaining({
           requiredHostMethodVersion: SET_PROFILE_ENABLED_FLOOR,
@@ -342,6 +383,7 @@ describe("managed local profile writes carry the listed binding", () => {
         enabled: true,
         profileAction: { type: "remove", profileId: "local-work" },
         expectedLocalBindingVersion: BINDING,
+        expectedLocalMaterialRevision: MATERIAL,
       },
       expect.objectContaining({ requiredHostMethodVersion: SET_ENABLED_FLOOR }),
     );
@@ -389,10 +431,33 @@ describe("managed local profile writes carry the listed binding", () => {
         expect.objectContaining({
           profileAction: { type: "remove", profileId: "prompt\nwork" },
           expectedLocalBindingVersion: BINDING,
+          expectedLocalMaterialRevision: MATERIAL,
         }),
         expect.anything(),
       );
       expect(host.deleted).toBe(true);
+    });
+
+    it.each([
+      ["no material revision listed", { missingRevision: "prompt\nwork" }],
+      ["two canonical entries listed", { duplicate: "prompt\nwork" }],
+    ] as const)(
+      "asks nothing and sends nothing with %s",
+      async (_name, overrides) => {
+        host.list = listOf(overrides);
+
+        await expect(removeAtPrompt()).rejects.toMatchObject({ exitCode: 1 });
+
+        expect(promptMock.question).not.toHaveBeenCalled();
+        expect(writeCalls()).toEqual([]);
+      },
+    );
+
+    it("refuses a 10.18 list before asking about removal", async () => {
+      host.listMinor = 18;
+      await expect(removeAtPrompt()).rejects.toThrow("no material revision");
+      expect(promptMock.question).not.toHaveBeenCalled();
+      expect(writeCalls()).toEqual([]);
     });
 
     it("sends nothing when the prompt is declined", async () => {
@@ -417,25 +482,29 @@ describe("managed local profile writes carry the listed binding", () => {
       expect(writeCalls()).toEqual([]);
     });
 
-    it("deletes nothing when the folder is rebound while the prompt is open", async () => {
-      promptMock.question.mockImplementationOnce(async () => {
-        host.binding = BINDING + 1;
-        return "y";
-      });
+    it.each(["binding", "material"] as const)(
+      "deletes nothing when only the %s version changes while confirming",
+      async (version) => {
+        promptMock.question.mockImplementationOnce(async () => {
+          host[version] += 1;
+          return "y";
+        });
 
-      await expect(removeAtPrompt()).rejects.toThrow("binding changed");
+        await expect(removeAtPrompt()).rejects.toThrow("binding changed");
 
-      expect(writeCalls()).toEqual(["providers.setEnabled"]);
-      expect(dispatchMock).toHaveBeenLastCalledWith(
-        "providers.setEnabled",
-        expect.objectContaining({
-          profileAction: { type: "remove", profileId: "prompt\nwork" },
-          expectedLocalBindingVersion: BINDING,
-        }),
-        expect.anything(),
-      );
-      expect(host.deleted).toBe(false);
-    });
+        expect(writeCalls()).toEqual(["providers.setEnabled"]);
+        expect(dispatchMock).toHaveBeenLastCalledWith(
+          "providers.setEnabled",
+          expect.objectContaining({
+            profileAction: { type: "remove", profileId: "prompt\nwork" },
+            expectedLocalBindingVersion: BINDING,
+            expectedLocalMaterialRevision: MATERIAL,
+          }),
+          expect.anything(),
+        );
+        expect(host.deleted).toBe(false);
+      },
+    );
   });
 
   it("requires --yes for non-interactive removal", async () => {
@@ -449,22 +518,32 @@ describe("managed local profile writes carry the listed binding", () => {
     expect(writeCalls()).toEqual([]);
   });
 
-  it.each([
+  const actions = [
     ["rename", () => rename("local-work")],
     ["toggle", () => toggle("local-work")],
     ["remove", () => remove("local-work")],
-  ] as const)(
-    "%s applies nothing when the binding changed after the list",
+  ] as const;
+
+  describe.each(["binding", "material"] as const)(
+    "only the %s version changed after the list",
+    (version) => {
+      it.each(actions)("%s applies nothing", async (_name, run) => {
+        host.afterList = () => {
+          host[version] += 1;
+        };
+        await expect(run()).rejects.toThrow("binding changed");
+        expect(writeCalls()).toHaveLength(1);
+        expect(host.applied).toEqual([]);
+      });
+    },
+  );
+
+  it.each(actions)(
+    "refuses %s before any write on a list below 10.19",
     async (_name, run) => {
-      host.afterList = () => {
-        host.binding = BINDING + 1;
-      };
-
-      await expect(run()).rejects.toThrow("binding changed");
-
-      expect(writeCalls()).toHaveLength(1);
-      expect(host.applied).toEqual([]);
-      expect(host.deleted).toBe(false);
+      host.listMinor = 18;
+      await expect(run()).rejects.toThrow("no material revision");
+      expect(writeCalls()).toEqual([]);
     },
   );
 
@@ -507,6 +586,16 @@ describe("managed writes refuse targets the host does not list as local", () => 
     ["the ambient row", "ambient-alias", {}],
     ["a row whose binding is unknown", "unknown-alias", {}],
     ["a folded record carrying otherNames []", "folded-alias", {}],
+    [
+      "a row listed with no material revision",
+      "local-alias",
+      { missingRevision: "local-work" },
+    ],
+    [
+      "a duplicate canonical onHostOnly entry",
+      "local-alias",
+      { duplicate: "local-work" },
+    ],
     ["a row with no presence", "bare-alias", {}],
     ["no local list", "local-alias", { onHostOnly: null }],
     ["no item evidence", "local-alias", { placement: null }],

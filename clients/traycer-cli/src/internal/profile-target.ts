@@ -85,6 +85,7 @@ export function isProfileRemoved(
 
 export interface LocalProfileBinding {
   readonly expectedLocalBindingVersion: number;
+  readonly expectedLocalMaterialRevision: number;
 }
 
 /** A local folder can name itself as its environment profile, just like a synced row. */
@@ -99,10 +100,13 @@ function listedLocalBinding(
     readonly profileId: string;
   }): boolean =>
     profile.providerId === providerId && profile.profileId === row.profileId;
+  const local = response.onHostOnly?.filter(matches);
+  const materialRevision =
+    local?.length === 1 ? local[0]?.materialRevision : undefined;
   if (
     row.kind !== "managed" ||
     response.scope !== "personal" ||
-    !response.onHostOnly?.some(matches) ||
+    materialRevision === undefined ||
     items?.placement.kind !== "environment" ||
     (response.profileRecordsEnvironmentId !== undefined &&
       response.profileRecordsEnvironmentId !== items.placement.environmentId) ||
@@ -114,7 +118,10 @@ function listedLocalBinding(
     row.presence.bindingVersion === "unknown"
   )
     throw managedSignInRefusal();
-  return { expectedLocalBindingVersion: row.presence.bindingVersion };
+  return {
+    expectedLocalBindingVersion: row.presence.bindingVersion,
+    expectedLocalMaterialRevision: materialRevision,
+  };
 }
 
 // A confirmation can outlive the sign-in mode that authorized the list.
@@ -158,7 +165,17 @@ export async function readListedProfile(
         )
       : {
           response: await toAgentCliError(
-            managed("providers.list", { native: null }, PLAIN_DISPATCH),
+            managed(
+              "providers.list",
+              { native: null },
+              {
+                ...PLAIN_DISPATCH,
+                requiredHostMethodVersion: {
+                  method: "providers.list",
+                  version: { major: 10, minor: 19 },
+                },
+              },
+            ),
           ),
           auth: null,
         };

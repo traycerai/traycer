@@ -140,6 +140,7 @@ async function readThenPrepareWrite(): Promise<
         profileId: "work",
         enabled: false,
         expectedLocalBindingVersion: 7,
+        expectedLocalMaterialRevision: 11,
       },
       {
         ...PLAIN_DISPATCH,
@@ -163,7 +164,10 @@ describe("createManagedHostRequest", () => {
     ).toMatchObject({
       method: "providers.setProfileEnabled",
       schemaVersion: { major: 1, minor: 1 },
-      params: { expectedLocalBindingVersion: 7 },
+      params: {
+        expectedLocalBindingVersion: 7,
+        expectedLocalMaterialRevision: 11,
+      },
     });
     expect(token).toBe(
       encodeManagedCliOpen({ token: "token-2", taskCapability: null }),
@@ -197,12 +201,13 @@ describe("createManagedHostRequest", () => {
     expect(peer.sockets).toHaveLength(1);
   });
 
-  describe("a guarded profile write against a host that negotiates the older minor", () => {
+  describe("a managed profile operation against a host that negotiates the older minor", () => {
     const GUARDED_SET_ENABLED = {
       providerId: "claude-code",
       enabled: true,
       profileAction: { type: "remove", profileId: "work" },
       expectedLocalBindingVersion: 7,
+      expectedLocalMaterialRevision: 11,
     } as const;
 
     async function answerOpenWith(
@@ -259,12 +264,30 @@ describe("createManagedHostRequest", () => {
               profileId: "work",
               enabled: false,
               expectedLocalBindingVersion: 7,
+              expectedLocalMaterialRevision: 11,
             },
             {
               ...PLAIN_DISPATCH,
               requiredHostMethodVersion: {
                 method: "providers.setProfileEnabled",
                 version: { major: 1, minor: 1 },
+              },
+            },
+          ),
+      ],
+      [
+        "a managed list when providers.list negotiates 10.18",
+        "providers.list",
+        { major: 10, minor: 18 },
+        () =>
+          createManagedHostRequest()(
+            "providers.list",
+            { native: null },
+            {
+              ...PLAIN_DISPATCH,
+              requiredHostMethodVersion: {
+                method: "providers.list",
+                version: { major: 10, minor: 19 },
               },
             },
           ),
