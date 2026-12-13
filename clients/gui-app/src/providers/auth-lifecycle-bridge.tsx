@@ -20,6 +20,7 @@ import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
 import { retireOnboardingReminder } from "@/lib/toast/onboarding-reminder-toast";
 import { clearImagePathForIdentityTeardown } from "@/lib/attachments/image-path-identity-teardown";
@@ -110,6 +111,10 @@ export function EpicSessionLifecycleBridge(
       // habits (the popover's tab and size, the panel's ordering) stay: those
       // are window habits, not account facts.
       useWatchHostStore.getState().setScopedHostId(null);
+      // The history list's search and filters are what the outgoing person
+      // typed and picked: their words, repositories and computers. Saved for
+      // the device, they would open the next person's list on them.
+      useHistorySearchStore.getState().clear();
       // The Add-host dialog is module-level too, and it carries more than a
       // boolean: `knownHostIds` is the snapshot the arrival watcher diffs
       // against to decide which machine is NEW. Left standing across a switch

@@ -108,10 +108,29 @@ export interface LandingRecoveryReceiptCandidate {
   readonly upgrade?: true;
 }
 
+/** A window's tabs, kept for one person while another is signed in. */
+export interface ParkedWindowTabs {
+  readonly epicTabs: PerWindowSnapshot["epicTabs"];
+  readonly activeTabId: string | null;
+  readonly canvasByTabId: PerWindowSnapshot["canvasByTabId"];
+  readonly tabStripLayout: JsonValue | null;
+  readonly activeRoute: string | null;
+}
+
 interface DesktopStatePayload {
   readonly version: number;
   readonly windows: Readonly<Record<string, PerWindowSnapshot>>;
   readonly ownership: readonly OwnershipEntry[];
+  /**
+   * The account hash whose tabs `windows` hold; `null` while nobody is
+   * signed in. A file from before tabs had an owner has none, and the first
+   * person to sign in keeps what it holds.
+   */
+  readonly windowsAccount?: string | null;
+  /** Every other person's tabs, by account hash and then window. */
+  readonly parkedWindows?: Readonly<
+    Record<string, Readonly<Record<string, ParkedWindowTabs>>>
+  >;
   readonly legacyLandingAccount?: string;
   readonly landingDraftLineage?: LandingDraftLineage;
   /**
@@ -454,7 +473,7 @@ export class DesktopStateStore {
     if (!this.retiredOrganizations.has(hash))
       this.organizationLayoutRevision += 1;
     this.retiredOrganizations.add(hash);
-    let changed = false;
+    let changed = this.dropParkedWindows((account) => account === hash);
     const windows = Object.fromEntries(
       Object.entries(this.payload.windows).map(([id, snapshot]) => {
         const next = this.withoutRetiredOrganizations(snapshot);
@@ -712,6 +731,67 @@ export class DesktopStateStore {
   /** Carried by the next write, with the rows the stash import put. */
   recordLegacyStash(generation: number): void {
     this.payload = { ...this.payload, legacyStash: generation };
+  }
+
+  /** `undefined` until a person has claimed the tabs of a file from before owners. */
+  getWindowsAccount(): string | null | undefined {
+    return this.payload.windowsAccount;
+  }
+
+  getParkedWindows(
+    hash: string,
+  ): Readonly<Record<string, ParkedWindowTabs>> | undefined {
+    return this.payload.parkedWindows?.[hash];
+  }
+
+  /** Every parked window, for the persisted image roots. */
+  allParkedWindows(): readonly ParkedWindowTabs[] {
+    return Object.values(this.payload.parkedWindows ?? {}).flatMap((windows) =>
+      Object.values(windows),
+    );
+  }
+
+  /**
+   * Hands the windows to `account`: `entries` are the windows as that person
+   * sees them, `parked` the outgoing person's tabs (keyed by their hash), and
+   * `account`'s own parked tabs leave the parked set. One write.
+   */
+  switchWindowsAccount(
+    account: string | null,
+    entries: Readonly<Record<string, PerWindowSnapshot>>,
+    parked: {
+      readonly hash: string;
+      readonly windows: Readonly<Record<string, ParkedWindowTabs>>;
+    } | null,
+  ): Promise<void> {
+    const parkedWindows = { ...this.payload.parkedWindows };
+    if (account !== null) delete parkedWindows[account];
+    if (parked !== null && Object.keys(parked.windows).length > 0)
+      parkedWindows[parked.hash] = parked.windows;
+    else if (parked !== null) delete parkedWindows[parked.hash];
+    this.payload = {
+      ...this.payload,
+      windowsAccount: account,
+      parkedWindows,
+    };
+    return this.setWindowSnapshots(entries, [], null);
+  }
+
+  /** A Clear of local app state leaves no one's parked tabs behind. */
+  clearParkedWindows(): Promise<void> {
+    if (!this.dropParkedWindows(() => true)) return Promise.resolve();
+    return this.scheduleWrite();
+  }
+
+  private dropParkedWindows(drop: (hash: string) => boolean): boolean {
+    const parked = this.payload.parkedWindows;
+    if (parked === undefined) return false;
+    const kept = Object.fromEntries(
+      Object.entries(parked).filter(([hash]) => !drop(hash)),
+    );
+    if (Object.keys(kept).length === Object.keys(parked).length) return false;
+    this.payload = { ...this.payload, parkedWindows: kept };
+    return true;
   }
 
   getLegacyLandingAccount(): string | null {
@@ -1521,6 +1601,12 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
           ),
         }
       : {}),
+    ...(typeof obj.windowsAccount === "string" || obj.windowsAccount === null
+      ? { windowsAccount: obj.windowsAccount }
+      : {}),
+    ...(isRecord(obj.parkedWindows)
+      ? { parkedWindows: parseParkedWindows(obj.parkedWindows) }
+      : {}),
     ...(typeof obj.legacyLandingAccount === "string"
       ? { legacyLandingAccount: obj.legacyLandingAccount }
       : {}),
@@ -1548,6 +1634,35 @@ function parseWindowSnapshots(
     out[windowId] = parsePerWindowSnapshot(snapshot);
   }
   return out;
+}
+
+function parseParkedWindows(
+  value: Record<string, unknown>,
+): Readonly<Record<string, Readonly<Record<string, ParkedWindowTabs>>>> {
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([hash, windows]) => {
+      if (hash.length === 0) return [];
+      const parsed = Object.fromEntries(
+        Object.entries(parseWindowSnapshots(windows)).map(
+          ([windowId, snapshot]) => [windowId, parkedWindowTabs(snapshot)],
+        ),
+      );
+      return Object.keys(parsed).length === 0 ? [] : [[hash, parsed]];
+    }),
+  );
+}
+
+/** The tab fields of a window, as they are parked. */
+export function parkedWindowTabs(
+  snapshot: PerWindowSnapshot,
+): ParkedWindowTabs {
+  return {
+    epicTabs: snapshot.epicTabs,
+    activeTabId: snapshot.activeTabId,
+    canvasByTabId: snapshot.canvasByTabId,
+    tabStripLayout: snapshot.tabStripLayout ?? null,
+    activeRoute: snapshot.activeRoute ?? null,
+  };
 }
 
 function parseOwnershipEntries(value: unknown): readonly OwnershipEntry[] {

@@ -169,6 +169,9 @@ export function parseLandingDraft(
     ...(typeof obj.runSettingsKey === "string" && obj.runSettingsKey.length > 0
       ? { runSettingsKey: obj.runSettingsKey }
       : {}),
+    ...(typeof obj.ownerAccountId === "string" && obj.ownerAccountId.length > 0
+      ? { ownerAccountId: obj.ownerAccountId }
+      : {}),
     ...(obj.accountFollowsDefault === true
       ? { accountFollowsDefault: true }
       : {}),

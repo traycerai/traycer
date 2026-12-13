@@ -1,4 +1,7 @@
-import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
+import {
+  bindDesktopAccountRetirement,
+  bindWindowsAccount,
+} from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -1078,6 +1081,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
   livePerWindowState = perWindowState;
+  const stopWindowsAccount = bindWindowsAccount(perWindowState, authSession);
   // Before any window reads its drafts: a delivered draft is never served.
   perWindowState.bindDeliveredLandingDrafts(landingSends);
   perWindowState.followAcceptedClear(() =>
@@ -1118,6 +1122,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     const roots = new Set<string>();
     hexHashesIn(perWindowState.allSnapshots(), roots);
     hexHashesIn(desktopStateStore.getWindowSnapshots(), roots);
+    hexHashesIn(desktopStateStore.allParkedWindows(), roots);
     return roots;
   });
   // Every unsent draft's images, as the draft records name them.
@@ -1326,6 +1331,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
     stopSharedAccountRetirement();
+    stopWindowsAccount();
     landingSends.dispose();
     undeliveredSends.dispose();
     draftImageStore.dispose();

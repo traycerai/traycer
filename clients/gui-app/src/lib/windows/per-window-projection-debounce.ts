@@ -8,6 +8,15 @@ export interface DesktopPerWindowProjectionBridge {
   dispose(): void;
 }
 
+/** The bridge a window installs, which alone can let go of what it owes. */
+export interface OwnedDesktopPerWindowProjectionBridge extends DesktopPerWindowProjectionBridge {
+  /**
+   * Drops everything not yet sent or not yet applied: after main switched the
+   * window to another person, it is the previous person's.
+   */
+  discard(): void;
+}
+
 interface DesktopPerWindowProjectionTarget {
   /** Main's acknowledgement; anything falsy means main applied nothing. */
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
@@ -44,7 +53,7 @@ type ProjectedValue =
  */
 export function createDesktopPerWindowProjectionBridge(
   target: DesktopPerWindowProjectionTarget,
-): DesktopPerWindowProjectionBridge {
+): OwnedDesktopPerWindowProjectionBridge {
   let pendingPatch: DesktopPerWindowStatePatch | null = null;
   let pendingSend: PromiseWithResolvers<void> | null = null;
   let disposed = false;
@@ -126,7 +135,7 @@ export function createDesktopPerWindowProjectionBridge(
     }
   };
 
-  const bridge: DesktopPerWindowProjectionBridge = {
+  const bridge: OwnedDesktopPerWindowProjectionBridge = {
     update: (patch) => {
       if (disposed) return Promise.resolve();
       pendingPatch =
@@ -143,6 +152,14 @@ export function createDesktopPerWindowProjectionBridge(
       return pendingSend.promise;
     },
     flush,
+    discard: () => {
+      const waiter = pendingSend;
+      pendingPatch = null;
+      pendingSend = null;
+      owed.clear();
+      unwrittenSend = null;
+      waiter?.resolve();
+    },
     dispose: () => {
       disposed = true;
     },

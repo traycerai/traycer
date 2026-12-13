@@ -4662,6 +4662,21 @@ export function applyEpicCanvasDesktopProjection(
   }
 }
 
+/**
+ * Empties the canvas without projecting it. Main has switched the window to
+ * another person, and the snapshot applied next holds that person's tabs:
+ * nothing of the previous person's may stay for their views to read.
+ */
+export function resetEpicCanvasForAccountSwitch(): void {
+  const wasApplyingDesktopProjection = applyingDesktopProjection;
+  applyingDesktopProjection = true;
+  try {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
+  } finally {
+    applyingDesktopProjection = wasApplyingDesktopProjection;
+  }
+}
+
 useEpicCanvasStore.subscribe((state, previous) => {
   if (applyingDesktopProjection || desktopProjectionBridge === null) return;
   // Local writes queue the displayed open canvases. A silent inbound apply

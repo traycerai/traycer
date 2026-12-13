@@ -8,6 +8,7 @@ import type { PerWindowState } from "../windows/per-window-state";
 import type { DesktopStateService } from "./desktop-state-service";
 import type { LandingSendStore } from "./landing-send-store";
 import type { UndeliveredSendsStore } from "./undelivered-sends-store";
+import { desktopLocalAccountId } from "./desktop-state-admissions";
 
 export function bindDesktopAccountRetirement(
   service: DesktopStateService,
@@ -77,4 +78,26 @@ export function bindDesktopAccountRetirement(
     stopEvidence();
     session.off("change", change);
   };
+}
+
+/**
+ * Serves the windows the tabs of the person the session holds. A launch starts
+ * signed out until the stored session is restored, so a sign-out counts only
+ * once this launch has held an account; a sign-in in progress changes nothing.
+ */
+export function bindWindowsAccount(
+  windows: Pick<PerWindowState, "switchAccount">,
+  session: DesktopAuthSession,
+): () => void {
+  let heldAccount = false;
+  const follow = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
+    if (projection.status === "signing-in") return;
+    const accountId = desktopLocalAccountId(projection);
+    if (accountId === null && !heldAccount) return;
+    heldAccount = true;
+    windows.switchAccount(accountId);
+  };
+  follow(session.get());
+  session.on("change", follow);
+  return () => session.off("change", follow);
 }

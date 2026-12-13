@@ -23,9 +23,12 @@ import type {
   PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../ipc-contracts/window-types";
-import type {
-  DesktopStateStore,
-  LandingRecoveryReceiptCandidate,
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import {
+  parkedWindowTabs,
+  type DesktopStateStore,
+  type LandingRecoveryReceiptCandidate,
+  type ParkedWindowTabs,
 } from "./desktop-state-store";
 
 export interface PerWindowStateChange {
@@ -41,7 +44,8 @@ export interface PerWindowStateChange {
     | "landing-transfer"
     | "landing-restore"
     | "landing-delivered"
-    | "account-layout";
+    | "account-layout"
+    | "account-switch";
 }
 
 /** Durable landing draft admission and the content evidence retained for Send. */
@@ -156,6 +160,23 @@ export class PerWindowState {
   private unannouncedStash: number | null = null;
   private delivered: DeliveredLandingDrafts | null = null;
 
+  /**
+   * Counts the switches of whose tabs main serves this launch. A renderer
+   * quotes the one it applied; tabs quoted under an older one are the
+   * previous person's and are not taken.
+   */
+  private accountEpoch = 0;
+  /** The person each epoch served, for stamping drafts written under it. */
+  private readonly epochAccounts = new Map<number, string | null>([[0, null]]);
+  /** Whose tabs the windows hold, when there is no store to say. */
+  private memoryWindowsAccount: string | null | undefined = undefined;
+  /** A switch asked for while the window file could not be read. */
+  private owedAccount: { readonly accountId: string | null } | null = null;
+  /** Other people's tabs, when there is no store to keep them. */
+  private memoryParked: Readonly<
+    Record<string, Readonly<Record<string, ParkedWindowTabs>>>
+  > = {};
+
   /** A base for edits already in transit when the delivery removed an ID. */
   private readonly deliveredRows = new Map<
     string,
@@ -171,6 +192,8 @@ export class PerWindowState {
       ))
         this.takeSnapshot(windowId, snapshot);
       store.onLandingRowsRestored((restored) => {
+        const owed = this.owedAccount;
+        if (owed !== null) this.switchAccount(owed.accountId);
         for (const [windowId, draftIds] of restored) {
           const snapshot = store.getWindowSnapshots()[windowId];
           if (snapshot === undefined) continue;
@@ -245,6 +268,96 @@ export class PerWindowState {
     }
   }
 
+  /**
+   * Serves every window the tabs of `accountId`, the person now signed in, or
+   * none while nobody is (`null`). The outgoing person's tabs are parked under
+   * their account hash and come back when they sign in again; tabs from before
+   * tabs had an owner stay with the first person to sign in. Landing drafts
+   * stay where they are, each stamped with its person, and the renderer hides
+   * another person's.
+   */
+  switchAccount(accountId: string | null): void {
+    if (this.store !== null && !this.store.loadedAuthoritatively()) {
+      this.owedAccount = { accountId };
+      return;
+    }
+    this.owedAccount = null;
+    const hash = accountId === null ? null : credentialAccountHash(accountId);
+    const owner =
+      this.store === null
+        ? this.memoryWindowsAccount
+        : this.store.getWindowsAccount();
+    if (owner === hash) {
+      this.epochAccounts.set(this.accountEpoch, accountId);
+      return;
+    }
+    if (owner === undefined && hash === null) return;
+    this.accountEpoch += 1;
+    this.epochAccounts.set(this.accountEpoch, accountId);
+    const outgoing: Record<string, ParkedWindowTabs> = {};
+    const incoming = hash === null ? undefined : this.parkedFor(hash);
+    const entries: Record<string, PerWindowSnapshot> = {};
+    for (const [windowId, snapshot] of this.snapshots) {
+      const landingDrafts = stampDraftOwners(snapshot.landingDrafts, accountId);
+      const active = landingDrafts.find(
+        ({ id }) => id === snapshot.activeLandingDraftId,
+      );
+      const stamped = {
+        ...snapshot,
+        landingDrafts,
+        // The previous person's open draft is not the next person's.
+        activeLandingDraftId:
+          active === undefined ||
+          (active.ownerAccountId !== undefined &&
+            active.ownerAccountId !== accountId)
+            ? null
+            : snapshot.activeLandingDraftId,
+      };
+      if (owner === undefined) {
+        entries[windowId] = {
+          ...stamped,
+          revision: (snapshot.revision ?? 0) + 1,
+        };
+        continue;
+      }
+      if (owner !== null) outgoing[windowId] = parkedWindowTabs(snapshot);
+      const restored = incoming?.[windowId] ?? emptyWindowTabs();
+      entries[windowId] = {
+        ...stamped,
+        ...restored,
+        revision: (snapshot.revision ?? 0) + 1,
+      };
+    }
+    for (const [windowId, next] of Object.entries(entries))
+      this.snapshots.set(windowId, next);
+    const parked =
+      owner === undefined || owner === null
+        ? null
+        : { hash: owner, windows: outgoing };
+    if (this.store === null) {
+      this.memoryWindowsAccount = hash;
+      this.memoryParked = parkedAfterSwitch(this.memoryParked, hash, parked);
+    } else {
+      void this.store
+        .switchWindowsAccount(hash, entries, parked)
+        .catch(() => undefined);
+    }
+    for (const windowId of Object.keys(entries))
+      this.events.emit("change", {
+        windowId,
+        snapshot: this.landingProjection(windowId),
+        origin: "account-switch",
+      });
+  }
+
+  private parkedFor(
+    hash: string,
+  ): Readonly<Record<string, ParkedWindowTabs>> | undefined {
+    return this.store === null
+      ? this.memoryParked[hash]
+      : this.store.getParkedWindows(hash);
+  }
+
   private storedSnapshot(windowId: string): PerWindowSnapshot {
     return (
       this.snapshots.get(windowId) ??
@@ -262,7 +375,12 @@ export class PerWindowState {
   }
 
   get(windowId: string): PerWindowSnapshot {
-    const snapshot = this.servedLandingSnapshot(windowId);
+    const served = this.servedLandingSnapshot(windowId);
+    // Absent until the first switch: a renderer reads no epoch as 0.
+    const snapshot =
+      this.accountEpoch === 0
+        ? served
+        : { ...served, accountEpoch: this.accountEpoch };
     if (this.store === null) return snapshot;
     this.projectedOrganizationWindows.add(windowId);
     return this.store.projectOrganizationLayout(snapshot);
@@ -336,6 +454,8 @@ export class PerWindowState {
   clearLandingDrafts(clearRevision: number): Promise<void> {
     if (clearRevision <= this.landingClearRevision) return Promise.resolve();
     this.landingClearRevision = clearRevision;
+    this.memoryParked = {};
+    const parkedCleared = this.store?.clearParkedWindows() ?? Promise.resolve();
     this.transferredDrafts.clear();
     this.deliveredRows.clear();
     const cleared: Record<string, PerWindowSnapshot> = {};
@@ -355,8 +475,11 @@ export class PerWindowState {
       this.snapshots.set(windowId, next);
     }
     if (this.store === null || Object.keys(cleared).length === 0)
-      return Promise.resolve();
-    return this.store.setWindowSnapshots(cleared, [], null);
+      return parkedCleared;
+    return Promise.all([
+      parkedCleared,
+      this.store.setWindowSnapshots(cleared, [], null),
+    ]).then(() => undefined);
   }
 
   /**
@@ -477,8 +600,19 @@ export class PerWindowState {
 
   update(
     windowId: string,
-    patch: PerWindowStatePatch,
+    offered: PerWindowStatePatch,
   ): Promise<PerWindowStateUpdateAcknowledgement> {
+    // A window that has not applied the current person's tabs yet is still
+    // writing the previous person's: its drafts keep that person, and its tabs
+    // are not taken. A patch quoting no epoch (main's own moves and clears)
+    // is the current person's.
+    const epoch = offered.accountEpoch ?? this.accountEpoch;
+    const patch =
+      epoch === this.accountEpoch ? offered : withoutTabFields(offered);
+    const draftAccount =
+      this.epochAccounts.get(epoch) ??
+      this.epochAccounts.get(this.accountEpoch) ??
+      null;
     const stored = this.storedSnapshot(windowId);
     const current = this.reconcileLandingSnapshot(windowId, stored, "store");
     // A whole list names no clear, so once one is applied a list with drafts
@@ -508,9 +642,9 @@ export class PerWindowState {
               current,
             )
           : uniqueLandingDrafts(current.landingDrafts);
-    const landingDrafts = this.preserveHeldRows(
-      current.landingDrafts,
-      accepted,
+    const landingDrafts = stampDraftOwners(
+      this.preserveHeldRows(current.landingDrafts, accepted),
+      draftAccount,
     );
     const activeLandingDraftId =
       "activeLandingDraftId" in patch && !staleList
@@ -1514,6 +1648,60 @@ export class PerWindowState {
   off(event: "change", listener: PerWindowStateListener): void {
     this.events.off(event, listener);
   }
+}
+
+/** A patch without the fields that belong to whoever is signed in. */
+function withoutTabFields({
+  epicTabs: _epicTabs,
+  activeTabId: _activeTabId,
+  canvasByTabId: _canvasByTabId,
+  activeLandingDraftId: _activeLandingDraftId,
+  tabStripLayout: _tabStripLayout,
+  organizationLayoutRevision: _organizationLayoutRevision,
+  activeRoute: _activeRoute,
+  ...rest
+}: PerWindowStatePatch): PerWindowStatePatch {
+  return rest;
+}
+
+function emptyWindowTabs(): ParkedWindowTabs {
+  const { epicTabs, activeTabId, canvasByTabId } =
+    createEmptyPerWindowSnapshot();
+  return {
+    epicTabs,
+    activeTabId,
+    canvasByTabId,
+    tabStripLayout: null,
+    activeRoute: null,
+  };
+}
+
+/** Each draft without a person gets `accountId`'s; none while signed out. */
+function stampDraftOwners(
+  drafts: readonly PerWindowLandingDraft[],
+  accountId: string | null,
+): readonly PerWindowLandingDraft[] {
+  if (accountId === null || drafts.every((d) => d.ownerAccountId !== undefined))
+    return drafts;
+  return drafts.map((draft) =>
+    draft.ownerAccountId === undefined
+      ? { ...draft, ownerAccountId: accountId }
+      : draft,
+  );
+}
+
+function parkedAfterSwitch(
+  parked: Readonly<Record<string, Readonly<Record<string, ParkedWindowTabs>>>>,
+  incoming: string | null,
+  outgoing: {
+    readonly hash: string;
+    readonly windows: Readonly<Record<string, ParkedWindowTabs>>;
+  } | null,
+): Readonly<Record<string, Readonly<Record<string, ParkedWindowTabs>>>> {
+  const next = { ...parked };
+  if (incoming !== null) delete next[incoming];
+  if (outgoing !== null) next[outgoing.hash] = outgoing.windows;
+  return next;
 }
 
 function uniquePerWindowTabs(

@@ -254,6 +254,12 @@ export interface LandingDraftTab {
    * restored and projected with the draft's text, by the same writes.
    */
   readonly intro?: LandingDraftIntro;
+  /**
+   * The person signed in when the desktop first saved this draft. Another
+   * person's draft is hidden, and kept, until they are back
+   * (`landingDraftShownNow`). Stamped by the desktop's main process.
+   */
+  readonly ownerAccountId?: string;
 }
 
 export type LandingDraftAdoption =
@@ -292,16 +298,32 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
 }
 
 /**
- * Whether the signed-in account is shown `draft` at all: a New task or New
- * factory draft of another account is hidden, and kept, until that account
- * is back (`landingDraftIntroShown`).
+ * Whether the signed-in account is shown `draft` at all: a draft another
+ * account started, or its New task or New factory draft, is hidden, and kept,
+ * until that account is back.
  */
 export function landingDraftShownNow(draft: {
   readonly intro?: LandingDraftIntro;
+  readonly ownerAccountId?: string;
 }): boolean {
-  return landingDraftIntroShown(
-    draft.intro,
+  return landingDraftShownTo(
+    draft,
     useAuthStore.getState().profile?.userId ?? null,
+  );
+}
+
+function landingDraftShownTo(
+  draft: {
+    readonly intro?: LandingDraftIntro;
+    readonly ownerAccountId?: string;
+  },
+  signedInUserId: string | null,
+): boolean {
+  return (
+    landingDraftIntroShown(draft.intro, signedInUserId) &&
+    (draft.ownerAccountId === undefined ||
+      signedInUserId === null ||
+      draft.ownerAccountId === signedInUserId)
   );
 }
 
@@ -1214,6 +1236,7 @@ function readProjectedDrafts(
         ...(draft.content === null && deviceOnly !== null
           ? parseIntroField(deviceOnly.intro)
           : {}),
+        ...ownerAccountField(draft.ownerAccountId),
         ...parseSetupOriginField(draft.sandboxSetupOrigin),
         ...parseSetupStageField(draft.sandboxSetupStage),
       },
@@ -1329,6 +1352,12 @@ function parsePersistedLandingDrafts(
           namedHostId: parseNamedHostId(raw.namedHostId),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
           ...parseIntroField(raw.intro),
+          ...ownerAccountField(
+            typeof raw.ownerAccountId === "string" &&
+              raw.ownerAccountId.length > 0
+              ? raw.ownerAccountId
+              : undefined,
+          ),
           ...parseSetupOriginField(raw.sandboxSetupOrigin),
           ...parseSetupStageField(raw.sandboxSetupStage),
         },
@@ -1353,6 +1382,13 @@ function parseSetupFixFileField(
 ): Pick<LandingDraftTab, "sandboxSetupFixFile"> {
   const result = sandboxSetupFixFileSchema.safeParse(value);
   return result.success ? { sandboxSetupFixFile: result.data } : {};
+}
+
+/** `ownerAccountId` as an optional field: absent unless main stamped one. */
+function ownerAccountField(
+  ownerAccountId: string | undefined,
+): Pick<LandingDraftTab, "ownerAccountId"> {
+  return ownerAccountId === undefined ? {} : { ownerAccountId };
 }
 
 function parseSetupOriginField(
@@ -2787,12 +2823,32 @@ useAuthStore.subscribe((auth) => {
     return {
       drafts: [...state.drafts],
       activeDraftId:
-        active !== undefined && !landingDraftIntroShown(active.intro, userId)
+        active !== undefined && !landingDraftShownTo(active, userId)
           ? null
           : state.activeDraftId,
     };
   });
 });
+
+// A browser has no main process to stamp each draft with its person, so the
+// signed-in person's drafts are stamped here as they appear. On the desktop
+// main stamps them, from the session it holds.
+function stampBrowserDraftOwners(): void {
+  if (landingDraftsUseDesktopProjection()) return;
+  const userId = useAuthStore.getState().profile?.userId ?? null;
+  if (userId === null) return;
+  const { drafts } = useLandingDraftStore.getState();
+  if (drafts.every((draft) => draft.ownerAccountId !== undefined)) return;
+  useLandingDraftStore.setState({
+    drafts: drafts.map((draft) =>
+      draft.ownerAccountId === undefined
+        ? { ...draft, ownerAccountId: userId }
+        : draft,
+    ),
+  });
+}
+useLandingDraftStore.subscribe(stampBrowserDraftOwners);
+useAuthStore.subscribe(stampBrowserDraftOwners);
 
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.
@@ -2969,6 +3025,7 @@ function projectLandingDraftForDesktop(
       ? { accountFollowsDefault: true }
       : {}),
     ...(draft.namedHostId === null ? {} : { namedHostId: draft.namedHostId }),
+    ...ownerAccountField(draft.ownerAccountId),
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
@@ -4678,7 +4735,9 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       !isDeviceOnlyLandingDraft(draft) &&
       !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration &&
-      landingDraftMayRestore(draft.id),
+      landingDraftMayRestore(draft.id) &&
+      // Another person's draft never goes to the signed-in person's host.
+      landingDraftShownNow(draft),
   );
 }
 
@@ -4699,6 +4758,8 @@ export function dropForeignLandingMirrorsAbsent(
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId === hostId) continue;
+    // The signed-in person's listing says nothing about another's draft.
+    if (!landingDraftShownNow(draft)) continue;
     if (draft.generation > draft.syncedGeneration) continue;
     // Listed by id AND owner: cloud ids are host-minted and a same id under
     // another host says nothing about this row. A row with no recorded

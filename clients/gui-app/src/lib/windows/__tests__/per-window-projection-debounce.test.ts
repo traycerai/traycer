@@ -50,6 +50,39 @@ function mainWindowState(): {
 }
 
 describe("createDesktopPerWindowProjectionBridge", () => {
+  it("sends nothing it held unsent once discarded", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+
+    const held = bridge.update({ activeTabId: "previous-person-tab" });
+    bridge.discard();
+    await expect(held).resolves.toBeUndefined();
+    await bridge.flush();
+
+    expect(main.sent).toEqual([]);
+    bridge.dispose();
+  });
+
+  it("resends nothing main did not apply or could not write once discarded", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+    main.ignoreNext = true;
+    await expect(bridge.update({ activeTabId: "tab-a" })).rejects.toThrow(
+      "main did not apply",
+    );
+    main.failWrites = 1;
+    await expect(bridge.update({ activeRoute: "/old" })).rejects.toThrow(
+      "write failed",
+    );
+    const sentBefore = main.sent.length;
+
+    bridge.discard();
+    await bridge.flush();
+
+    expect(main.sent).toHaveLength(sentBefore);
+    bridge.dispose();
+  });
+
   it("sends a patch when the task that made it ends, with no timer", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);

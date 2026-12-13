@@ -126,6 +126,11 @@ export interface PerWindowLandingDraft {
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /**
+   * The person signed in when main first saved the draft. Main stamps it; the
+   * renderer hides, and keeps, another person's drafts.
+   */
+  readonly ownerAccountId?: string;
+  /**
    * The host the draft was opened for (a draft that names its machine).
    * Present only while the draft has one.
    */
@@ -189,6 +194,11 @@ export interface PerWindowSnapshot {
   readonly tabStripLayout?: JsonValue | null;
   /** Last accepted app-relative route, paired atomically with tabStripLayout. */
   readonly activeRoute?: string | null;
+  /**
+   * Which signed-in person's tabs main is serving, as a count of switches
+   * this launch. A renderer echoes the one it applied in every update.
+   */
+  readonly accountEpoch?: number;
 }
 
 export interface PerWindowStatePatch {
@@ -202,6 +212,8 @@ export interface PerWindowStatePatch {
   readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: JsonValue | null;
   readonly activeRoute?: string | null;
+  /** The `accountEpoch` of the snapshot this window last applied. */
+  readonly accountEpoch?: number;
 }
 
 export type DesktopAuthSessionStatus =
