@@ -210,14 +210,18 @@ for (const form of FORMS) {
     }) => {
       for (const id of ROWS) {
         const reading = await read(rowOf(page, id));
-        expect(reading.parts, `${id}: its marks`).toEqual(MARKS[id]);
-        expect(reading.pips, `${id}: its dots`).toEqual(PIPS[id]);
-        expect(reading.clipped, `${id}: parts outside the row`).toEqual([]);
-        expect(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
-        expect(reading.hasTime, `${id}: a time beside its marks`).toBe(
-          MARKS[id].length === 0 ? reading.hasTime : false,
-        );
-        expect(reading.foldedWordsKept, `${id}: folded words kept`).toBe(true);
+        expect.soft(reading.parts, `${id}: its marks`).toEqual(MARKS[id]);
+        expect.soft(reading.pips, `${id}: its dots`).toEqual(PIPS[id]);
+        expect
+          .soft(reading.clipped, `${id}: parts outside the row`)
+          .toEqual([]);
+        expect.soft(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
+        expect
+          .soft(reading.hasTime, `${id}: a time beside its marks`)
+          .toBe(MARKS[id].length === 0 ? reading.hasTime : false);
+        expect
+          .soft(reading.foldedWordsKept, `${id}: folded words kept`)
+          .toBe(true);
       }
       expect((await read(rowOf(page, "many"))).more).toBe("+2");
     });
@@ -226,10 +230,12 @@ for (const form of FORMS) {
       for (const id of ROWS) {
         const reading = await read(rowOf(page, id));
         const floor = Math.min(96, reading.nameNatural);
-        expect(
-          reading.nameWidth,
-          `${id}: the name is ${String(reading.nameWidth)} wide`,
-        ).toBeGreaterThanOrEqual(floor - 1);
+        expect
+          .soft(
+            reading.nameWidth,
+            `${id}: the name is ${String(reading.nameWidth)} wide`,
+          )
+          .toBeGreaterThanOrEqual(floor - 1);
       }
     });
 
@@ -240,16 +246,16 @@ for (const form of FORMS) {
       async ({ page }) => {
         for (const id of ["meter", "everything", "needs", "failed"] as const) {
           const reading = await read(rowOf(page, id));
-          expect(reading.fit, `${id}: its fit`).toBe(
-            form.fold ? "glyphs" : "full",
-          );
+          expect
+            .soft(reading.fit, `${id}: its fit`)
+            .toBe(form.fold ? "glyphs" : "full");
           if (MARKS[id].includes("failed")) {
-            expect(reading.chips, `${id}: the Failed chip`).toBe(
-              form.fold ? 0 : 1,
-            );
-            expect(reading.glyphs, `${id}: the failure glyph`).toBe(
-              form.fold ? 1 : 0,
-            );
+            expect
+              .soft(reading.chips, `${id}: the Failed chip`)
+              .toBe(form.fold ? 0 : 1);
+            expect
+              .soft(reading.glyphs, `${id}: the failure glyph`)
+              .toBe(form.fold ? 1 : 0);
           }
         }
         expect((await read(rowOf(page, "everything"))).pips).toEqual(
