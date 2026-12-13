@@ -676,6 +676,46 @@ export const CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR = 12;
 export const CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR = 11;
 
 /**
+ * When the bot last sent the person a message: the host's clock at the write
+ * that stored its newest send to the person that completed with no error, by
+ * the rule the bot's conversation uses to draw its bubbles. Nothing else moves
+ * it: a turn that ends without such a send, a person's message or reaction,
+ * and a later edit or delete of the send leave it where it is. On the same
+ * clock as the row's `updatedAt` and never after it.
+ *
+ * - a number: that time.
+ * - `null`: the chat's host knows of no such send.
+ * - absent: not known: a row from an older host, a chat its host has not
+ *   worked it out for yet, a foreign replica the cloud has not told about it.
+ *
+ * It only moves forward, so a row without it never withdraws a value a
+ * reader holds, and a reader keeps the later of the two.
+ */
+export const chatLastReplyAtSchema = lazySchema(() =>
+  z.number().int().nonnegative().nullable(),
+);
+export type ChatLastReplyAt = z.infer<typeof chatLastReplyAtSchema>;
+
+/**
+ * The bot facts from `epic.listChatRecords@1.13` and
+ * `host.chatRecords.subscribe@1.12`: the facts above plus `lastReplyAt`
+ * ({@link chatLastReplyAtSchema}).
+ */
+const chatRecordBotFactsShapeV113 = {
+  ...chatRecordBotFactsShapeV112,
+  lastReplyAt: lazySchema(() => chatLastReplyAtSchema.optional()),
+} as const;
+
+/**
+ * The first `epic.listChatRecords` minor whose rows can state `lastReplyAt`;
+ * the stream's is {@link CHAT_RECORDS_STREAM_LAST_REPLY_MINOR}.
+ */
+export const CHAT_RECORDS_LIST_LAST_REPLY_MINOR = 13;
+
+/** The first `host.chatRecords.subscribe` minor whose rows can state `lastReplyAt`. */
+export const CHAT_RECORDS_STREAM_LAST_REPLY_MINOR = 12;
+
+/**
  * The chat's public id as the host knows it, so the app can match typed text
  * against its own list without asking. Filled only on a row the viewer may
  * see, from the host's confirmed binding for its own row or the authenticated
@@ -815,6 +855,36 @@ export type ListChatRecordsResponseV112 = z.infer<
   typeof listChatRecordsResponseV112Schema
 >;
 
+// `epic.listChatRecords@1.13`: the `@1.12` row plus `lastReplyAt`, an optional
+// added key a `@1.12` peer's schema strips, so its rows upgrade unchanged.
+
+/** The `@1.13` row: the `@1.8` row plus the `@1.13` bot facts. */
+export const chatRecordSummaryV113Schema = lazySchema(() =>
+  chatRecordSummaryV18Schema.extend(chatRecordBotFactsShapeV113),
+);
+export type ChatRecordSummaryV113 = z.infer<typeof chatRecordSummaryV113Schema>;
+
+/** The `@1.8` response with `@1.13` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV113Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV113Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV113 = z.infer<
+  typeof listChatRecordsResponseV113Schema
+>;
+
 /**
  * The `host.chatRecords.subscribe@1.3` chat row: the FROZEN base row plus the
  * publication head - and deliberately NOT {@link chatRecordSummaryV12Schema}.
@@ -905,6 +975,14 @@ export const chatRecordSummaryStreamV111Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV111 = z.infer<
   typeof chatRecordSummaryStreamV111Schema
+>;
+
+/** The `@1.7` stream row plus the `@1.13` list row's bot facts. */
+export const chatRecordSummaryStreamV112Schema = lazySchema(() =>
+  chatRecordSummaryStreamV17Schema.extend(chatRecordBotFactsShapeV113),
+);
+export type ChatRecordSummaryStreamV112 = z.infer<
+  typeof chatRecordSummaryStreamV112Schema
 >;
 
 /**
@@ -1592,6 +1670,51 @@ export const hostChatRecordsSubscribeV111 = defineStreamRpcContract({
   } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV111,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.12`: the `@1.11` frames, the chat row adding
+// `lastReplyAt` to its bot facts, an optional added key a `@1.11` subscriber's
+// schema strips.
+export const hostChatRecordsSubscribeServerFrameSchemaV112 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV112Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV112 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV112
+>;
+
+export const hostChatRecordsSubscribeV112 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORDS_STREAM_LAST_REPLY_MINOR,
+  } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV112,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 

@@ -220,6 +220,19 @@ row and the cloud list never clear a held value; the cloud list carries only
 confirmed values. The shared records stream client hands each delta's
 capability to its callback (`ChatRecordsStreamCapability`).
 
+### Logged change: a bot's row says when it last replied
+
+`epic.listChatRecords` 1.13, `host.chatRecords.subscribe` 1.12 and
+`epic.listCloudChats` 1.5 add optional, nullable `lastReplyAt` to a chat's row
+(`chatLastReplyAtSchema`): the host's clock at the write that stored the bot's
+newest send to the person that completed with no error, never after the row's
+`updatedAt`. `null` says the host knows of no such send; absence says nothing
+(an older host, a chat its host has not worked it out for yet, a replica the
+cloud has not told). No record changes on this surface. A peer below these
+minors strips the key and reads a reply from `updatedAt` as before. The value
+only moves forward, so a row without it never clears a held value and a reader
+keeps the later of the two.
+
 ## Frozen epic-schema guard
 
 `epic-schema-surface-compat.test.ts` resolves the latest epic schema through the

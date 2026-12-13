@@ -945,6 +945,8 @@ import {
   epicListChatRecordsV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsV112,
+  epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsV113,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicGetChatMemoryV10,
@@ -971,6 +973,8 @@ import {
   epicListCloudChatsV13,
   epicListCloudChatsV14,
   epicListCloudChatsUpgradeV13ToV14,
+  epicListCloudChatsV15,
+  epicListCloudChatsUpgradeV14ToV15,
   epicListCloudChatsUpgradeV12ToV13,
   epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
@@ -1505,6 +1509,7 @@ import {
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11083,7 +11088,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   "epic.listCloudChats": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicListCloudChatsV10,
@@ -11104,6 +11109,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicListCloudChatsV14,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
+        },
+        5: {
+          contract: epicListCloudChatsV15,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11300,9 +11309,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.12 says on a thread when its starting message was removed
   // (`anchorRemovedAt`), an optional added key; a @1.11 peer's rows upgrade
   // unchanged.
+  // @1.13 says when a bot last sent the person a message (`lastReplyAt`), an
+  // optional added key; a @1.12 peer's rows upgrade unchanged.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11331,6 +11342,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
           // No `responseGrowthProjectionGated`: zod strips the optional anchorRemovedAt for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // No `responseGrowthProjectionGated`: zod strips the optional lastReplyAt for a 1.12 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -17085,10 +17101,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
   // chat row, optional keys a @1.8 subscriber's schema strips. @1.11 adds a
   // thread's `anchorRemovedAt`, an optional key a @1.10 subscriber's schema
-  // strips.
+  // strips. @1.12 adds `lastReplyAt`, an optional key a @1.11 subscriber's
+  // schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17100,6 +17117,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         9: { contract: hostChatRecordsSubscribeV19 },
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
+        12: { contract: hostChatRecordsSubscribeV112 },
       },
     },
   },

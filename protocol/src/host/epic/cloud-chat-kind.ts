@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { chatKindSchema } from "@traycer/protocol/host/epic/chat-records";
+import {
+  chatKindSchema,
+  chatLastReplyAtSchema,
+} from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatSummarySchema } from "@traycer/protocol/host/epic/cloud-chat";
 
 /**
@@ -72,4 +75,30 @@ export const listCloudChatsResponseV14Schema = lazySchema(() =>
 );
 export type ListCloudChatsResponseV14 = z.infer<
   typeof listCloudChatsResponseV14Schema
+>;
+
+/** The first `epic.listCloudChats` minor whose rows can state `lastReplyAt`. */
+export const LIST_CLOUD_CHATS_LAST_REPLY_MINOR = 5;
+
+/**
+ * The `@1.5` row: the `@1.4` row plus `lastReplyAt`
+ * ({@link chatLastReplyAtSchema}), as the cloud row stores it. Absent from a
+ * server that stores none and on a row whose host never stated it.
+ *
+ * Below 1.5 the host sends no key.
+ */
+export const cloudChatSummaryV15Schema = lazySchema(() =>
+  cloudChatSummaryV14Schema.extend({
+    lastReplyAt: chatLastReplyAtSchema.optional(),
+  }),
+);
+export type CloudChatSummaryV15 = z.infer<typeof cloudChatSummaryV15Schema>;
+
+export const listCloudChatsResponseV15Schema = lazySchema(() =>
+  z.object({
+    chats: z.array(cloudChatSummaryV15Schema),
+  }),
+);
+export type ListCloudChatsResponseV15 = z.infer<
+  typeof listCloudChatsResponseV15Schema
 >;

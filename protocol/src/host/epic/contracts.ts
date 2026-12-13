@@ -197,8 +197,10 @@ import {
 import {
   LIST_CLOUD_CHATS_KIND_MINOR,
   LIST_CLOUD_CHATS_ANCHOR_REMOVED_MINOR,
+  LIST_CLOUD_CHATS_LAST_REPLY_MINOR,
   listCloudChatsResponseV13Schema,
   listCloudChatsResponseV14Schema,
+  listCloudChatsResponseV15Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
@@ -219,7 +221,9 @@ import {
   listChatRecordsResponseV110Schema,
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
+  listChatRecordsResponseV113Schema,
   CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR,
+  CHAT_RECORDS_LIST_LAST_REPLY_MINOR,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -1940,6 +1944,29 @@ export const epicListCloudChatsUpgradeV13ToV14 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// A row states when its bot last sent the person a message (`lastReplyAt`),
+// so a cloud-only open reads a reply the way its owner's devices do.
+export const epicListCloudChatsV15 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: {
+    major: 1,
+    minor: LIST_CLOUD_CHATS_LAST_REPLY_MINOR,
+  } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV15Schema,
+});
+
+/** A 1.4 row is a 1.5 row that does not say when its bot last replied. */
+export const epicListCloudChatsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicListCloudChatsV14,
+  typeof epicListCloudChatsV15
+>({
+  from: epicListCloudChatsV14.schemaVersion,
+  to: epicListCloudChatsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicListCloudChatsUpgradeV10ToV11 = defineUpgradePath<
   typeof epicListCloudChatsV10,
   typeof epicListCloudChatsV11
@@ -2215,6 +2242,29 @@ export const epicListChatRecordsUpgradeV111ToV112 = defineUpgradePath<
 >({
   from: epicListChatRecordsV111.schemaVersion,
   to: epicListChatRecordsV112.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.13` adds `lastReplyAt` to the bot facts. Request unchanged from `@1.3`;
+// the added row key is optional, which a `@1.12` peer's schema strips.
+export const epicListChatRecordsV113 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORDS_LIST_LAST_REPLY_MINOR,
+  } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV113Schema,
+});
+
+/** A `@1.12` host does not say when a bot last replied, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV112ToV113 = defineUpgradePath<
+  typeof epicListChatRecordsV112,
+  typeof epicListChatRecordsV113
+>({
+  from: epicListChatRecordsV112.schemaVersion,
+  to: epicListChatRecordsV113.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
