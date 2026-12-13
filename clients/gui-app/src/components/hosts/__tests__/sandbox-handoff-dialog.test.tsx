@@ -285,9 +285,10 @@ const GIVE_OFFER: SandboxHandoffOffer = {
   pendingOperationKey: null,
 };
 
+/** A personal row never given: no allocation yet, so it is its own card at revision 0. */
 const PERSONAL_ROW = sandboxSummaryFixture({
   environmentId: PERSONAL_ENV,
-  handoff: GIVE_OFFER,
+  handoff: { ...GIVE_OFFER, allocationId: null, revision: 0 },
 });
 
 const TEAM_ROW = sandboxSummaryFixture({

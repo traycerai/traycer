@@ -287,7 +287,8 @@ export type SandboxHandoffStatus = z.infer<typeof sandboxHandoffStatusSchema>;
  *  - `allocationId` and `tenure` fold the active row and the private copy a
  *    giver left behind (`retained`) into one card; `revision` is the
  *    allocation's current one, which the server reads into a new plan's
- *    binding;
+ *    binding. A row never given has no allocation yet: `allocationId` is
+ *    `null`, `revision` is `0`, and the row is its own card;
  *  - `retainedUntil`: when a retained row's giver-paid hold ends (epoch
  *    milliseconds); `null` on the active row;
  *  - `offer`: the verb this viewer may start now, `null` while admissions
@@ -298,8 +299,8 @@ export type SandboxHandoffStatus = z.infer<typeof sandboxHandoffStatusSchema>;
  */
 export const sandboxHandoffOfferSchema = lazySchema(() =>
   z.object({
-    allocationId: rowIdSchema,
-    revision: revisionSchema,
+    allocationId: rowIdSchema.nullable(),
+    revision: z.number().int().nonnegative(),
     tenure: z.enum(["active", "retained"]),
     retainedUntil: z.number().int().nonnegative().nullable(),
     offer: sandboxHandoffKindSchema.nullable().catch(null),
