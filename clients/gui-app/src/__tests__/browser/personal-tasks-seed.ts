@@ -1,0 +1,113 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type {
+  ListTaskLight,
+  ListTasksResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+
+const PERSONAL: EnvironmentDescriptorV11 = {
+  environmentId: "env-personal",
+  ownerKind: "user",
+  ownerId: "fixture-user",
+  roomId: "room-personal",
+  label: "Personal",
+  effectiveRole: "owner",
+  kind: "personal",
+  hostCount: 1,
+  providerHandle: null,
+};
+
+const TEAM: EnvironmentDescriptorV11 = {
+  environmentId: "env-acme",
+  ownerKind: "organization",
+  ownerId: "org-acme",
+  roomId: "room-acme",
+  label: "acme",
+  effectiveRole: "editor",
+  kind: "team",
+  hostCount: 2,
+  providerHandle: "acme",
+};
+
+function listed(id: string, title: string): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: "fixture-user",
+        version: "1.0.0",
+      },
+      permission: {
+        role: "editor",
+        accessType: "direct",
+        userId: "fixture-user",
+        grantedBy: "fixture-user",
+        grantedAt: 0,
+      },
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    home: "cloud",
+    ownerEnvironmentId: PERSONAL.environmentId,
+    kind: "task",
+  };
+}
+
+/**
+ * Answers the task list's two reads without a signed request context: the
+ * environment directory (Personal and a team "acme") and the History listing,
+ * whose rows each name Personal as their environment. A row is placed by that
+ * environment alone, so it lands under Personal for no viewer id. The listing
+ * is the replica's page for each of `hostIds`, the serving hosts the list may
+ * read it as.
+ */
+export async function seedPersonalTasks(input: {
+  readonly queryClient: QueryClient;
+  readonly accountId: string;
+  readonly hostIds: readonly string[];
+  readonly tasks: readonly (readonly [id: string, title: string])[];
+}): Promise<void> {
+  input.queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.list",
+        {},
+      ),
+      input.accountId,
+      [],
+    ],
+    { environments: [PERSONAL, TEAM] },
+  );
+  const page: ListTasksResponse = {
+    tasks: input.tasks.map(([id, title]) => listed(id, title)),
+    hasMore: false,
+  };
+  // Reads miss until the account's replica is warmed, as the app does at sign-in.
+  await viewReplicaStore.warm(input.accountId);
+  for (const hostId of input.hostIds) {
+    rememberHistoryFirstPage({
+      accountId: input.accountId,
+      hostId,
+      request: LIST_CLOUD_TASKS_REQUEST,
+      page,
+      observedAt: Date.now(),
+    });
+  }
+}

@@ -8,72 +8,44 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { useTabsStore } from "@/stores/tabs/store";
-import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
+import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
-import type { HeaderTab, TabRef } from "@/stores/tabs/types";
-import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { TaskList } from "../task-list";
 import { TaskListInDrawerContext } from "../task-list-in-drawer";
 import { TASK_LIST_SECTION_ROWS_CLASS } from "../side-strip-tokens";
+import { taskListEnvironments } from "../task-list-grouping";
+
 import {
-  taskListEnvironments,
-  type TaskListEnvironmentOption,
-} from "../task-list-grouping";
-import type { TabStripController } from "../../tab-strip-controller";
-import { HANDLERS } from "./strip-sections-fixture";
+  ALL,
+  HOST_A,
+  OTHER,
+  PERSONAL,
+  TEAM,
+  VIEWER,
+  computerEntry,
+  controller,
+  draftTab,
+  epicTab,
+  inTeam,
+  mine,
+  mineFactory,
+  openTabs,
+  openMenu,
+  resetWorld,
+  rowsOf,
+  sectionKeys,
+  sectionOf,
+  sharedWithMe,
+  toggleOf,
+  world,
+} from "./task-list-sections-world";
 
-const VIEWER = "user-1";
-const OTHER = "user-2";
-const HOST_A = "host-a";
-
-const PERSONAL: EnvironmentDescriptorV11 = {
-  environmentId: "env-personal",
-  ownerKind: "user",
-  ownerId: VIEWER,
-  roomId: "room-personal",
-  label: "Personal",
-  effectiveRole: "owner",
-  kind: "personal",
-  hostCount: 1,
-  providerHandle: null,
-};
-
-const TEAM: EnvironmentDescriptorV11 = {
-  environmentId: "env-acme",
-  ownerKind: "organization",
-  ownerId: "org-acme",
-  roomId: "room-acme",
-  label: "acme",
-  effectiveRole: "editor",
-  kind: "team",
-  hostCount: 2,
-  providerHandle: "acme",
-};
-
-const world = vi.hoisted(() => ({
-  environments: [] as readonly TaskListEnvironmentOption[],
-  tasks: [] as readonly unknown[],
-  tabs: [] as readonly HeaderTab[],
-  items: [] as readonly HeaderStripItem[],
-  active: null as string | null,
-  /** The host directory's rows, by host id. */
-  entries: new Map<string, HostDirectoryEntry>(),
-  /** What the account says of a computer's owner, by host id, once read. */
-  ownership: new Map<string, HostOwnerPrincipal>(),
-}));
 const queryClient = new QueryClient();
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
@@ -125,173 +97,6 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   },
 }));
 
-function listedTask(
-  id: string,
-  options: {
-    readonly owner: string;
-    readonly factory: boolean;
-    readonly team: boolean;
-  },
-): ListTaskLight {
-  return {
-    epic: {
-      light: {
-        id,
-        title: id,
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "draft",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: options.owner,
-        version: "1.0.0",
-      },
-      permission: {
-        role: "editor",
-        accessType: "direct",
-        userId: options.owner,
-        grantedBy: options.owner,
-        grantedAt: 0,
-      },
-      repos: [],
-      workspaces: [],
-      roomInfo: null,
-    },
-    pinned: false,
-    home: "cloud",
-    ...(options.team ? { ownerEnvironmentId: TEAM.environmentId } : {}),
-    ...(options.factory
-      ? {
-          kind: "factory" as const,
-          appearance: { color: "green" as const, mascot: null },
-        }
-      : { kind: "task" as const }),
-  };
-}
-
-/** The viewer's own task, in Personal. */
-function mine(id: string): ListTaskLight {
-  return listedTask(id, { owner: VIEWER, factory: false, team: false });
-}
-function mineFactory(id: string): ListTaskLight {
-  return listedTask(id, { owner: VIEWER, factory: true, team: false });
-}
-function inTeam(id: string): ListTaskLight {
-  return listedTask(id, { owner: VIEWER, factory: false, team: true });
-}
-function sharedWithMe(id: string): ListTaskLight {
-  return listedTask(id, { owner: OTHER, factory: false, team: false });
-}
-
-function epicTab(epicId: string): HeaderTab {
-  return {
-    kind: "epic",
-    id: epicId,
-    epicId,
-    hostId: null,
-    route: `/epics/${epicId}`,
-    name: epicId,
-    icon: null,
-    canClose: true,
-    canDuplicate: true,
-    canOpenInNewWindow: true,
-  };
-}
-
-function draftTab(draftId: string): HeaderTab {
-  return {
-    kind: "draft",
-    id: draftId,
-    route: `/draft/${draftId}`,
-    name: "",
-    icon: null,
-    canDuplicate: true,
-    canOpenInNewWindow: true,
-  };
-}
-
-function refOf(tab: HeaderTab): TabRef {
-  return tab.kind === "epic"
-    ? { kind: "epic", id: tab.epicId }
-    : { kind: "draft", id: tab.id };
-}
-
-/** `tasks` are listed and open, in strip order; the first is the open one. */
-function openTabs(
-  tabs: readonly HeaderTab[],
-  listed: readonly ListTaskLight[],
-  active: string | null,
-): void {
-  const activeTab = tabs.find((tab) => tab.id === active);
-  const activeItemId =
-    activeTab === undefined ? null : tabItemId(refOf(activeTab));
-  world.tasks = listed;
-  world.tabs = tabs;
-  world.active = activeItemId;
-  world.items = tabs.map((tab) => ({
-    kind: "tab",
-    id: tabItemId(refOf(tab)),
-    tab,
-  }));
-  for (const tab of tabs) {
-    if (tab.kind === "epic") {
-      useEpicCanvasStore
-        .getState()
-        .seedEpic(tab.epicId, { tabId: tab.id, name: tab.epicId }, []);
-    }
-  }
-  useTabsStore.setState({
-    version: 2,
-    items: tabs.map((tab) => ({
-      kind: "tab",
-      id: tabItemId(refOf(tab)),
-      ref: refOf(tab),
-    })),
-    activeItemId,
-    stripOrder: tabs.map(refOf),
-    systemTabs: { history: null, settings: null },
-  });
-}
-
-function controller(): TabStripController {
-  const itemIds = world.items.map((item) => item.id);
-  return {
-    ...HANDLERS,
-    headerItemIds: itemIds,
-    layoutItems: world.items.map((item) =>
-      item.kind === "tab"
-        ? { kind: "tab", id: item.id, ref: refOf(item.tab) }
-        : (() => {
-            throw new Error("only lone tabs here");
-          })(),
-    ),
-    groups: undefined,
-    customizations: undefined,
-    tabs: world.tabs,
-    activeItemId: world.active,
-    homeTabDrawn: false,
-    homeIsActive: false,
-    isEmptyLanding: false,
-    dropIndicatorIndex: null,
-    dropGroupId: null,
-    dragSourceItemId: null,
-    offsets: new Map(),
-    indicators: {
-      epicIds: [],
-      indicators: { epics: {}, chats: {} },
-      chatEpicIds: {},
-      chatScopes: [],
-    },
-    onNewTab: vi.fn(),
-    onHomeTab: vi.fn(),
-    onCloseGroup: vi.fn(),
-    dialogs: null,
-  };
-}
-
 function Mount(props: { readonly inDrawer: boolean }): ReactNode {
   return (
     <TestRouterProvider>
@@ -323,83 +128,8 @@ async function renderListInDrawer(): Promise<void> {
   await screen.findByRole("tablist", { name: "Open tabs" });
 }
 
-function sectionKeys(): readonly (string | null)[] {
-  return Array.from(document.querySelectorAll("[data-task-list-section]")).map(
-    (section) => section.getAttribute("data-task-list-section"),
-  );
-}
-
-function sectionOf(key: string): HTMLElement {
-  const section = document.querySelector<HTMLElement>(
-    `[data-task-list-section="${key}"]`,
-  );
-  if (section === null) throw new Error(`no section ${key}`);
-  return section;
-}
-
-/** The rows a section draws, as the lanes hold them: factories, then tasks. */
-function rowsOf(key: string): readonly (readonly [string | null, string])[] {
-  return Array.from(
-    sectionOf(key).querySelectorAll<HTMLElement>("[data-strip-lane]"),
-  ).map((row) => [
-    row.getAttribute("data-strip-lane"),
-    (row.matches("[data-testid^='tab-']")
-      ? row
-      : row.querySelector("[data-testid^='tab-']")
-    )?.getAttribute("data-testid") ?? "",
-  ]);
-}
-
-function toggleOf(heading: string): HTMLElement {
-  return screen.getByRole("button", {
-    name: new RegExp(`^${heading}, \\d+ open$`),
-  });
-}
-
-function openMenu(trigger: HTMLElement): void {
-  fireEvent.keyDown(trigger, { key: "Enter" });
-}
-
-/** A computer of this device, whose directory row names `owner`, or none. */
-function computerEntry(owner: HostOwnerPrincipal | null): HostDirectoryEntry {
-  return {
-    hostId: HOST_A,
-    label: "Ada's Mac",
-    kind: "local",
-    websocketUrl: "ws://127.0.0.1:4917/rpc",
-    version: "0.0.0-test",
-    transportDialability: "dialable",
-    ...(owner === null ? {} : { owner }),
-  };
-}
-
-const ALL = taskListEnvironments(
-  [PERSONAL, TEAM],
-  [{ hostId: HOST_A, label: "Ada's Mac" }],
-);
-
 beforeEach(() => {
-  world.environments = taskListEnvironments([PERSONAL, TEAM], []);
-  world.entries = new Map([
-    [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
-  ]);
-  world.ownership = new Map();
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: [],
-    foldedSectionKeys: [],
-  });
-  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useTabsStore.setState(useTabsStore.getInitialState(), true);
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-  useAuthStore.setState({
-    status: "signed-in",
-    profile: {
-      userId: VIEWER,
-      userName: "Ada",
-      email: "ada@example.com",
-      avatarUrl: null,
-    },
-  });
+  resetWorld();
 });
 
 afterEach(() => {
@@ -409,18 +139,22 @@ afterEach(() => {
 });
 
 describe("the task list's environment sections", () => {
-  it("draws Personal alone with its name, its count and its +, when it is the only environment", async () => {
+  it("draws Personal alone as its rows only, with no heading, count or +, when it is the only environment", async () => {
     world.environments = taskListEnvironments([PERSONAL], []);
     openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
     await renderList();
 
     expect(sectionKeys()).toEqual(["personal"]);
-    const toggle = toggleOf("Personal");
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(within(toggle).getByText("2")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "New in Personal" }),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: /^Personal, \d+ open$/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "New in Personal" }),
+    ).toBeNull();
+    expect(rowsOf("personal").map(([, id]) => id)).toEqual([
+      "tab-epic-a",
+      "tab-epic-b",
+    ]);
   });
 
   it("draws a team's section in directory order with a count of 0 and its +, though nothing of the team is open", async () => {

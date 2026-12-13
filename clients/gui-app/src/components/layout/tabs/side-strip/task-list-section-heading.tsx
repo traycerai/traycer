@@ -27,11 +27,7 @@ export function TaskListSectionHeading(props: {
   readonly hostId: string | null;
   readonly count: number;
 }): ReactNode {
-  const lease = useHostLease(props.hostId);
-  const health =
-    props.hostId === null ? null : hostHealthOf(lease?.status ?? null, null);
-  const word =
-    health === "pending" || health === "down" ? HOST_HEALTH_WORD[health] : null;
+  const word = useSectionHostWord(props.hostId);
   // One text run for a screen reader ("Personal, 5 open"): the drawn parts
   // are separate boxes, which it would read with a gap before the comma.
   const spoken = [props.heading, `${String(props.count)} open`, word]
@@ -67,5 +63,39 @@ export function TaskListSectionHeading(props: {
       </span>
       <span className="sr-only">{spoken}</span>
     </>
+  );
+}
+
+/**
+ * What a computer's group says of its computer while it cannot answer:
+ * "Connecting" or "Unavailable", in the account row's words; `null` while it
+ * is connected, and for any other group (`hostId` `null`).
+ */
+function useSectionHostWord(hostId: string | null): string | null {
+  const lease = useHostLease(hostId);
+  const health =
+    hostId === null ? null : hostHealthOf(lease?.status ?? null, null);
+  return health === "pending" || health === "down"
+    ? HOST_HEALTH_WORD[health]
+    : null;
+}
+
+/**
+ * The only section's word for its computer, which has no heading to carry
+ * it: the same muted line, over the rows, so its tasks read as not answered
+ * rather than gone. Nothing while the computer is connected.
+ */
+export function TaskListLoneSectionHostWord(props: {
+  readonly hostId: string | null;
+}): ReactNode {
+  const word = useSectionHostWord(props.hostId);
+  if (word === null) return null;
+  return (
+    <p
+      data-testid="task-list-section-host-word"
+      className="truncate px-2 pt-1 pb-0.5 text-ui-xs leading-tight text-muted-foreground/70"
+    >
+      {word}
+    </p>
   );
 }
