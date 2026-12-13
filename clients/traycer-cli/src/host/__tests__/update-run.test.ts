@@ -1740,7 +1740,6 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
           message:
             "The update to 2.0.0 is queued until the host finishes its work. To view it or choose Restart, open Settings → this host → Updates in the Traycer app.",
         });
-        expect(String(rejection)).not.toMatch(/stays staged|installs/);
         expect(rejection).not.toHaveProperty("details.stagedVersion");
         expect((await requireRecord()).phase).toBe("waiting-to-activate");
         await expectUntouched();

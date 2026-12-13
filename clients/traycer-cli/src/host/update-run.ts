@@ -4210,7 +4210,7 @@ async function parkForActivation(
   // very read the PARK write recorded, under the same lock span the busy
   // decision was made in (#1752 round 14). The activation resumes beside a
   // stage whose evidence cannot be read, so it is still queued, but that
-  // stage is not named.
+  // stage is not named: it cannot be applied until its evidence can be read.
   const staged =
     refresh.staged?.evidenceReadable === false
       ? null
