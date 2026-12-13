@@ -99,15 +99,23 @@ const CLAIMED_ONLY = (evidence: DriverEvidence): boolean => evidence.state === "
 const UNISSUED_ONLY = (evidence: DriverEvidence): boolean => evidence.state === "unclaimed" && evidence.unissued;
 const CLAIMED_OR_UNISSUED = (evidence: DriverEvidence): boolean => CLAIMED_ONLY(evidence) || UNISSUED_ONLY(evidence);
 
+/** What main reads of each desktop service. */
+type ReturnAccounts = Pick<DesktopStateAdmissions, "canWrite" | "current" | "windowLifetime">;
+type ReturnWindows = Pick<PerWindowState, "checkPendingLandingReturn" | "insertPendingLandingReturn" |
+  "landingMoveLifetime" | "removeStagedLandingDraft" | "restorePendingLandingReturn" | "retireStagedLandingSource" |
+  "stagedLandingSourceAbsent" | "stagedLandingSourceRetired">;
+type ReturnPreferences = Pick<DesktopStateService, "checkPendingLandingRunPick" | "ensurePendingLandingRunPick">;
+type ReturnImages = Pick<DraftImageStore, "get">;
+
 /** The bridge preserves the existing undelivered writer/other-window fanout. */
 export class PendingLandingReturnMain {
   private readonly slots = new PendingReturnProofSlot<Evidence>();
   constructor(
-    private readonly accounts: DesktopStateAdmissions,
-    private readonly windows: PerWindowState,
-    private readonly preferences: DesktopStateService,
+    private readonly accounts: ReturnAccounts,
+    private readonly windows: ReturnWindows,
+    private readonly preferences: ReturnPreferences,
     private readonly sends: UndeliveredSendsStore,
-    private readonly images: DraftImageStore,
+    private readonly images: ReturnImages,
     private readonly windowFor: (document: ProofDocument) => string | null,
     private readonly captureNotify: (windowId: string) => (answer: UndeliveredSendsAnswer) => void,
   ) {}
