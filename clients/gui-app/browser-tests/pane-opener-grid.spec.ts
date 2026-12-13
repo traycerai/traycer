@@ -263,8 +263,8 @@ test.describe("wide pane", () => {
     await expect(searchField(page)).toBeFocused();
     await page.keyboard.type("idle");
 
-    await expect(option(page, /^Idle worker/)).toBeVisible();
-    await expect(option(page, /^Running worker/)).toHaveCount(0);
+    await expect(option(page, /Idle worker/)).toBeVisible();
+    await expect(option(page, /Running worker/)).toHaveCount(0);
   });
 
   test("keeps aria-activedescendant on the selected option on the root, in results and after clearing", async ({
@@ -274,7 +274,11 @@ test.describe("wide pane", () => {
     await expectDescendantIsSelectedOption(page);
 
     await page.keyboard.type("term");
-    await expect(option(page, "Terminals")).toBeVisible();
+    await expect(
+      page
+        .getByTestId("pane-opener")
+        .getByRole("option", { name: "Terminals", exact: true }),
+    ).toBeVisible();
     await expectDescendantIsSelectedOption(page);
 
     await searchField(page).fill("");
@@ -305,7 +309,7 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
     await option(page, "Workers").click();
-    await option(page, /^Idle worker/).click();
+    await option(page, /Idle worker/).click();
     await expect
       .poll(() =>
         page.evaluate(
