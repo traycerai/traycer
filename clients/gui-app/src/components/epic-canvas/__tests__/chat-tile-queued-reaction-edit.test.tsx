@@ -14,7 +14,6 @@ import {
   hostState,
   QUEUED_CONTENT,
   queuedPromptItem,
-  renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
