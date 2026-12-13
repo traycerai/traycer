@@ -331,6 +331,91 @@ for (const form of FORMS) {
   });
 }
 
+/** What the selected all-three row needs in full, and the room it has, in CSS pixels. */
+function roomOf(row: Locator): Promise<{
+  readonly rowWidth: number;
+  readonly needed: number;
+  readonly fit: string | null;
+}> {
+  return row.evaluate((rowElement) => {
+    const width = (selector: string): number =>
+      rowElement.querySelector<HTMLElement>(selector)?.offsetWidth ?? 0;
+    const marks = rowElement.querySelector('[data-testid="task-row-marks"]');
+    const measure = marks?.querySelector("[aria-hidden]");
+    const labelsInFull =
+      measure?.firstElementChild instanceof HTMLElement
+        ? measure.firstElementChild.offsetWidth
+        : 0;
+    const name = rowElement.querySelector<HTMLElement>(
+      '[data-testid="task-list-row-name"] .header-tab-title-text',
+    );
+    // The gap between the meter and the labels is 6px.
+    const needed =
+      (name?.scrollWidth ?? 0) +
+      width('[data-testid="side-tab-meter"]') +
+      6 +
+      labelsInFull +
+      width('[data-testid="task-row-panel-toggle"]');
+    return {
+      rowWidth: rowElement.getBoundingClientRect().width,
+      needed,
+      fit: marks?.getAttribute("data-marks-fit") ?? null,
+    };
+  });
+}
+
+test.describe("a list that is widened or narrowed after its labels folded", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  const setWidth = (page: Page, width: number): Promise<unknown> =>
+    page.evaluate(`window.__sideTabStripProbe.setWidth(${String(width)})`);
+
+  test("unfolds in full when the list widens, and folds again when it narrows", async ({
+    page,
+  }) => {
+    await openList(page, { ...DESKTOP, list: 192 }, "");
+    const row = rowOf(page, "everything");
+    await expect.poll(async () => (await read(row)).fit).toBe("glyphs");
+
+    await setWidth(page, 400);
+    await expect.poll(async () => (await read(row)).fit).toBe("full");
+    const wide = await read(row);
+    expect(wide.chips, "the Failed chip").toBe(1);
+    expect(wide.glyphs, "the failure glyph").toBe(0);
+    await expect(
+      row.getByTestId("task-row-needs-you-label").getByText("Needs you"),
+    ).toBeVisible();
+    expect(wide.clipped).toEqual([]);
+
+    await setWidth(page, 192);
+    await expect.poll(async () => (await read(row)).fit).toBe("glyphs");
+    const narrow = await read(row);
+    expect(narrow.chips, "the Failed chip").toBe(0);
+    expect(narrow.glyphs, "the failure glyph").toBe(1);
+    expect(narrow.clipped).toEqual([]);
+  });
+});
+
+test.describe("the selected row in the phone's drawer", () => {
+  test.use({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
+
+  test("is drawn in full wherever its name, its full marks and its toggle fit", async ({
+    page,
+  }, testInfo) => {
+    await openList(page, PHONE, "");
+    const room = await roomOf(rowOf(page, "everything"));
+    const slack = room.rowWidth - room.needed;
+    testInfo.annotations.push({
+      type: "room",
+      description: `row ${String(room.rowWidth)}px, needed ${String(room.needed)}px, slack ${String(slack)}px, fit ${String(room.fit)}`,
+    });
+    // Beyond the row's own insets and gaps (about 16px), the marks have room.
+    if (slack >= 16) {
+      expect(room.fit, JSON.stringify(room)).toBe("full");
+    }
+  });
+});
+
 test.describe("in the phone's drawer", () => {
   test.use({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
 
