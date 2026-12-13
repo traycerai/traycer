@@ -14,6 +14,7 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  holdsEveryRecordFrom,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -188,7 +189,7 @@ function skelUser(
   rowId: string,
   createdAt: number,
   preview: string,
-  byteLength = 128,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId,
@@ -203,7 +204,7 @@ function skelUser(
 function skelAgent(
   rowId: string,
   createdAt: number,
-  byteLength = 400,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId,
@@ -218,7 +219,7 @@ function skelAgent(
 function skelAssistant(
   turnId: string,
   createdAt: number,
-  byteLength = 200,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId: `assistant:${turnId}`,
@@ -255,7 +256,7 @@ function chatWithLiveTail(): TranscriptWindow {
     epoch: 1,
     fromOrdinal: 0,
     entries: [
-      skelUser("u-prev", 1000, "Owner previous sent bubble"),
+      skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
       skelAgent("a-old", 1100, 400),
     ],
     isFinal: true,
@@ -276,7 +277,7 @@ function chatWithLiveTail(): TranscriptWindow {
       {
         type: "appended",
         entries: [
-          skelUser("u-new", 2000, "Owner newest message first line..."),
+          skelUser("u-new", 2000, "Owner newest message first line...", 128),
           skelAssistant("turn-2", 2100, 44),
           skelAgent("a-new", 2200, 400),
         ],
@@ -301,7 +302,7 @@ function reindexedAt(
 }
 
 describe("the bots view during a void", () => {
-  it("draws no placeholder for a row it hides, and keeps the person's newest message as its preview", () => {
+  it("draws no placeholder for a row it hides, and keeps the person's newest message in its seat", () => {
     // A real void at the next epoch, as a finished turn's renumbering sends.
     const voided = reindexedAt(chatWithLiveTail(), 2, 5);
     expect(voided.invalidated).toBe(true);
@@ -310,7 +311,7 @@ describe("the bots view during a void", () => {
     expect(plan(botsRows(voided, false))).toEqual([
       "hydrated:u-prev",
       "placeholder:a-old",
-      "placeholder:u-new",
+      "hydrated:u-new",
       "placeholder:assistant:turn-2",
       "placeholder:a-new",
     ]);
@@ -320,14 +321,80 @@ describe("the bots view during a void", () => {
     // is not loaded keeps its placeholder.
     expect(plan(shown)).toEqual([
       "hydrated:u-prev",
-      "placeholder:u-new",
+      "hydrated:u-new",
       "placeholder:assistant:turn-2",
     ]);
-    const newest = shown[1];
-    expect(newest.kind === "placeholder" ? newest.entry?.preview : null).toBe(
-      "Owner newest message first line...",
-    );
+    expect(shown[1].ordinal).toBe(2);
   });
+
+  it.each([
+    { voidFirst: true, retained: true },
+    { voidFirst: true, retained: false },
+    { voidFirst: false, retained: true },
+    { voidFirst: false, retained: false },
+  ])(
+    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained)",
+    ({ voidFirst, retained }) => {
+      const rowCount = 3;
+      const initial = chatWithLiveTail();
+      const later = personMsg("v", "Later message", 4000);
+      let win = applyWindowedSnapshot(
+        voidFirst ? reindexedAt(initial, 2, rowCount) : initial,
+        {
+          epoch: 2,
+          rowCount,
+          indexRevision: null,
+          tail: {
+            fromOrdinal: rowCount - 1,
+            rowIds: ["v"],
+            messages: [later],
+            events: [],
+          },
+        },
+        null,
+        null,
+      );
+      win = applySkeletonChunk(win, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries: [
+          skelUser(
+            retained ? "u-new" : "replacement",
+            2000,
+            "Newest message",
+            128,
+          ),
+          skelUser("cold", 3000, "Unloaded message", 128),
+          skelUser("v", 4000, "Later message", 128),
+        ],
+        isFinal: true,
+      });
+
+      const records = hydratedRecords(win);
+      const rows = botsRows(win, true);
+      if (retained) {
+        expect(holdsEveryRecordFrom(win, "u-new")).toBe(false);
+        expect(
+          records.messages.some((message) => message.messageId === "u-new"),
+        ).toBe(true);
+        expect(plan(rows)).toEqual([
+          "hydrated:u-new",
+          "placeholder:cold",
+          "hydrated:v",
+        ]);
+        expect(rows[0].ordinal).toBe(0);
+      } else {
+        expect(
+          records.messages.some((message) => message.messageId === "u-new"),
+        ).toBe(false);
+        expect(plan(rows)).toEqual([
+          "placeholder:replacement",
+          "placeholder:cold",
+          "hydrated:v",
+        ]);
+      }
+    },
+  );
 
   it("keeps the preview of the person's message when a range answers it as incomplete", () => {
     let win = applyWindowedSnapshot(
@@ -350,8 +417,8 @@ describe("the bots view during a void", () => {
       epoch: 1,
       fromOrdinal: 0,
       entries: [
-        skelUser("u-0", 1000, "Earlier message"),
-        skelUser("u-1", 2000, "The message just sent"),
+        skelUser("u-0", 1000, "Earlier message", 128),
+        skelUser("u-1", 2000, "The message just sent", 128),
       ],
       isFinal: true,
     });

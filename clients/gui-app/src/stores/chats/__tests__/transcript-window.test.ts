@@ -2,11 +2,23 @@ import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ImageResolutionEntry } from "@traycer/protocol/persistence/epic/schemas";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import {
+  openChatRangeResponseSchema,
+  type OpenChatRangeResponse,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { chatEventSchema } from "@traycer/protocol/persistence/epic/chat-events";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import {
+  buildTranscriptRecordLookup,
+  sliceTranscriptRange,
+  TRANSCRIPT_RANGE_MAX_BYTES,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import {
   assistantRowId,
   queueSteerRowId,
+  projectTranscriptRows,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { transientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { createImageWitnessStore } from "@/stores/chats/image-witness-store";
@@ -1291,6 +1303,224 @@ describe("the active turn's streaming echo exemption in applyIndexChange", () =>
     });
 
     expect(updated.spans).toEqual([]);
+  });
+});
+
+describe("range response for a projected oversized split turn", () => {
+  function fixture(): {
+    window: TranscriptWindow;
+    slice: OpenChatRangeResponse;
+    steer: OpenChatRangeResponse;
+    turnIds: readonly string[];
+    turnFrom: number;
+  } {
+    const unrelated = messageSchema.parse(userMessage("unrelated", 1));
+    const agentSender = {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "agent-1",
+      displayName: "Bot",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    };
+    const steered = messageSchema.parse({
+      role: "user",
+      messageId: "steered",
+      sender: agentSender,
+      message: {
+        kind: "agent",
+        content: { type: "text", text: "steer" },
+        fromAgentId: "agent-1",
+        senderTitle: null,
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      timestamp: 2,
+      sessionAnchor: null,
+    });
+    const turn = messageSchema.parse({
+      ...assistantMessage("turn-record", "turn-1", 3),
+      startedAt: null,
+      blocks: [
+        {
+          type: "text",
+          blockId: "before",
+          status: "completed",
+          timestamp: 3,
+          text: "x".repeat(TRANSCRIPT_RANGE_MAX_BYTES + 1),
+          providerNotice: null,
+        },
+        {
+          type: "steer",
+          blockId: "steer-block",
+          status: "completed",
+          timestamp: 4,
+          queueItemId: "queue-1",
+          messageId: steered.messageId,
+          content: { type: "doc" },
+          mode: "safe_point",
+          sender: agentSender,
+        },
+        {
+          type: "text",
+          blockId: "after",
+          status: "completed",
+          timestamp: 5,
+          text: "after steer",
+          providerNotice: null,
+        },
+      ],
+    });
+    const decor = chatEventSchema.parse(event("completed", 6));
+    const input = {
+      messages: [unrelated, steered, turn],
+      events: [decor],
+      activeTurnId: null,
+      chatId: "chat-1",
+    };
+    const rows = projectTranscriptRows(input);
+    const entries = buildRowSkeleton(
+      input,
+      (content) => content.text ?? "",
+      null,
+    );
+    const turnFrom = rows.findIndex(
+      (row) => row.source.kind === "assistant-slice",
+    );
+    const steerOrdinal = rows.findIndex((row) => row.source.kind === "steer");
+    const turnIds = rows.slice(turnFrom).map((row) => row.rowId);
+    expect(rows.map((row) => row.source.kind)).toEqual([
+      "user",
+      "assistant-slice",
+      "steer",
+      "assistant-slice",
+    ]);
+    const lookup = buildTranscriptRecordLookup(input.messages, input.events);
+    const responseAt = (ordinal: number): OpenChatRangeResponse =>
+      openChatRangeResponseSchema.parse({
+        requestId: `request-${ordinal}`,
+        epoch: 1,
+        ...sliceTranscriptRange(
+          rows,
+          lookup,
+          {
+            fromOrdinal: ordinal,
+            toOrdinal: ordinal,
+            maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+          },
+          null,
+        ),
+      });
+    const window = applySkeletonChunk(
+      applyWindowedSnapshot(
+        emptyTranscriptWindow(),
+        {
+          epoch: 1,
+          rowCount: rows.length,
+          indexRevision: null,
+          tail: { fromOrdinal: rows.length, messages: [], events: [] },
+        },
+        null,
+        null,
+      ),
+      { epoch: 1, fromOrdinal: 0, entries: [...entries], isFinal: true },
+    );
+    return {
+      window,
+      slice: responseAt(turnFrom),
+      steer: responseAt(steerOrdinal),
+      turnIds,
+      turnFrom,
+    };
+  }
+
+  it("hydrates contiguous indexed siblings from one complete assistant slice", () => {
+    const { window, slice, turnIds, turnFrom } = fixture();
+    expect(slice.rowIds).toEqual([turnIds[0]]);
+    expect(slice.events).toHaveLength(1);
+    expect(slice.rowContext[turnIds[0]]?.legacyRowAnchorAt).toBeDefined();
+    const seated = applyRangeResponse(window, slice, null, null);
+    expect(
+      transcriptHydrationGaps(seated, {
+        fromOrdinal: turnFrom,
+        toOrdinal: turnFrom + turnIds.length,
+      }),
+    ).toEqual([]);
+    expect(
+      planTranscriptHydration(
+        seated,
+        { fromOrdinal: turnFrom, toOrdinal: turnFrom + turnIds.length },
+        [],
+      ),
+    ).toBeNull();
+    expect(seated.spans[0].contextBytes).toBe(
+      new TextEncoder().encode(JSON.stringify(seated.spans[0].rowContext))
+        .length,
+    );
+    for (const rowId of turnIds) {
+      expect(
+        seated.spans.find((span) => span.rowIds.includes(rowId))?.rowContext[
+          rowId
+        ],
+      ).toEqual(slice.rowContext[turnIds[0]]);
+    }
+    expect(
+      transcriptHydrationGaps(seated, { fromOrdinal: 0, toOrdinal: turnFrom }),
+    ).toEqual([{ fromOrdinal: 0, toOrdinal: turnFrom }]);
+  });
+
+  it("does not infer siblings from a steer without the decorating event", () => {
+    const { window, steer, turnFrom } = fixture();
+    expect(steer.events).toEqual([]);
+    const seated = applyRangeResponse(window, steer, null, null);
+    expect(
+      transcriptHydrationGaps(seated, {
+        fromOrdinal: turnFrom,
+        toOrdinal: turnFrom + 1,
+      }),
+    ).toEqual([{ fromOrdinal: turnFrom, toOrdinal: turnFrom + 1 }]);
+  });
+
+  it("does not infer siblings from an incomplete slice", () => {
+    const { window, slice, turnFrom, turnIds } = fixture();
+    const seated = applyRangeResponse(
+      window,
+      { ...slice, incompleteRowIds: slice.rowIds },
+      null,
+      null,
+    );
+    expect(seated.spans).toHaveLength(0);
+    expect(
+      transcriptHydrationGaps(seated, {
+        fromOrdinal: turnFrom,
+        toOrdinal: turnFrom + turnIds.length,
+      }),
+    ).toEqual([
+      { fromOrdinal: turnFrom + 1, toOrdinal: turnFrom + turnIds.length },
+    ]);
+  });
+
+  it("does not hydrate a sibling whose indexed name disagrees with the projection", () => {
+    const { window, slice, turnFrom, turnIds } = fixture();
+    const entries = window.skeleton.map((entry, index) =>
+      index === turnFrom + 2 && entry !== undefined
+        ? { ...entry, rowId: "different-row" }
+        : entry,
+    );
+    const seated = applyRangeResponse(
+      { ...window, skeleton: entries },
+      slice,
+      null,
+      null,
+    );
+    expect(
+      transcriptHydrationGaps(seated, {
+        fromOrdinal: turnFrom + 2,
+        toOrdinal: turnFrom + turnIds.length,
+      }),
+    ).toEqual([
+      { fromOrdinal: turnFrom + 2, toOrdinal: turnFrom + turnIds.length },
+    ]);
   });
 });
 

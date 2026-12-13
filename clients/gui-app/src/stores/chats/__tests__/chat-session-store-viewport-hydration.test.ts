@@ -1573,64 +1573,88 @@ describe("chat session viewport hydration: a range answered out of order", () =>
     }
   });
 
-  it("discards an answer carrying the records of a SIBLING row the frame rewrote", () => {
-    // The ordinals a request asked for are not the rows its answer can be stale
-    // in. A range serves a row from its TURN's shared records, so an answer for
-    // slice 0 carries the same message record slice 1 renders from - and an
-    // `updated` naming only slice 1 leaves an ordinal-keyed intersection empty.
-    //
-    // Seating it covers slice 0 with pre-update records while slice 1, which
-    // need never be visible, is the only row anything would re-ask for.
-    const harness = createViewportHarness();
-    try {
-      hydrateTail(harness);
-      harness.callbacks().onSkeletonChunk(turnSkeletonChunk());
-      harness.handle.store
-        .getState()
-        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
-      const sliceRequestId = harness.lastRangeRequestId();
+  it.each([
+    { label: "queue steer and rewritten slice", persisted: false, updated: 12 },
+    {
+      label: "persisted agent steer and rewritten slice",
+      persisted: true,
+      updated: 12,
+    },
+    { label: "rewritten persisted agent steer", persisted: true, updated: 11 },
+  ])(
+    "discards an answer carrying records of a rewritten sibling: $label",
+    ({ persisted, updated }) => {
+      // The ordinals a request asked for are not the rows its answer can be stale
+      // in. A range serves a row from its TURN's shared records, so an answer for
+      // slice 0 carries the same message record slice 1 renders from - and an
+      // `updated` naming only slice 1 leaves an ordinal-keyed intersection empty.
+      //
+      // Seating it covers slice 0 with pre-update records while slice 1, which
+      // need never be visible, is the only row anything would re-ask for.
+      const harness = createViewportHarness();
+      try {
+        hydrateTail(harness);
+        const chunk = turnSkeletonChunk();
+        const entries: RowSkeletonEntry[] = chunk.chunk.entries.map(
+          (entry, ordinal) => {
+            if (!persisted || ordinal < 10 || ordinal > 12) return entry;
+            return {
+              ...entry,
+              rowId: ordinal === 11 ? "agent-msg-1" : entry.rowId,
+              createdAt: 10,
+              role: ordinal === 11 ? "user" : "assistant",
+              ...(ordinal === 11 ? { sentByAgent: true } : {}),
+            };
+          },
+        );
+        harness.callbacks().onSkeletonChunk({
+          ...chunk,
+          chunk: { ...chunk.chunk, entries },
+        });
+        harness.handle.store
+          .getState()
+          .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+        const sliceRequestId = harness.lastRangeRequestId();
 
-      // Rewrites the SIBLING slice, outside [10, 11).
-      harness.callbacks().onIndexChanged(
-        indexChanged({
-          epoch: 1,
-          rowCount: 40,
-          indexRevision: 1,
-          changes: [
-            {
-              type: "updated",
-              entries: [
-                {
-                  ordinal: 12,
-                  entry: {
-                    ...skeletonEntry(12),
-                    rowId: "assistant:t-9:part:1",
-                    byteLength: 4096,
+        harness.callbacks().onIndexChanged(
+          indexChanged({
+            epoch: 1,
+            rowCount: 40,
+            indexRevision: 1,
+            changes: [
+              {
+                type: "updated",
+                entries: [
+                  {
+                    ordinal: updated,
+                    entry: { ...entries[updated], byteLength: 4096 },
                   },
-                },
-              ],
-            },
-          ],
-        }),
-      );
-
-      harness
-        .callbacks()
-        .onRange(
-          turnRangeAnswering(sliceRequestId, 10, 11, [
-            userMessage("shared-turn-record", 10),
-          ]),
+                ],
+              },
+            ],
+          }),
         );
 
-      // Asserted on the WINDOW, not on a request count: the failure this pins
-      // is a body that seats and then renders forever, and a count says
-      // nothing about which bodies are held.
-      const window = harness.handle.store.getState().transcriptWindow;
-      expect(window.spans.some((span) => span.fromOrdinal === 10)).toBe(false);
-    } finally {
-      harness.handle.dispose();
-    }
-  });
+        harness
+          .callbacks()
+          .onRange(
+            turnRangeAnswering(sliceRequestId, 10, 11, [
+              userMessage("shared-turn-record", 10),
+            ]),
+          );
+
+        // Asserted on the WINDOW, not on a request count: the failure this pins
+        // is a body that seats and then renders forever, and a count says
+        // nothing about which bodies are held.
+        const window = harness.handle.store.getState().transcriptWindow;
+        expect(window.spans.some((span) => span.fromOrdinal === 10)).toBe(
+          false,
+        );
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
 
   it("still seats an answer when the rewritten row shares no turn with it", () => {
     // The bound. Widening to the turn must not become "discard whatever is in

@@ -242,6 +242,7 @@ import {
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import {
   RequestAnswerPlacementsContext,
   requestAnswerPlacements,
@@ -534,9 +535,13 @@ function courierRowView({
         return false;
       }
       if (entry !== null && entry.rowId === greetingEndRowId) return false;
+      // Answers arrive as user rows. The card can absorb the answer, so
+      // reserving a bubble before delivery can move the whole conversation.
       if (
         ordinal >= tailStart &&
-        (entry === null || entry.role === "assistant")
+        (entry === null ||
+          entry.role === "assistant" ||
+          requestIdOfAnswerMessage(entry.rowId) !== null)
       ) {
         return !holdsSavedPlace(entry);
       }

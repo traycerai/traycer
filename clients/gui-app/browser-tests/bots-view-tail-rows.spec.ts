@@ -82,6 +82,8 @@ interface Frame {
   readonly t: number;
   readonly watchedTop: number | null;
   readonly watchedText: string | null;
+  readonly watchedVisible: boolean;
+  readonly invalidated: boolean;
   readonly toolState: "absent" | "pending" | "loaded";
   /** Placeholder rows overlapping the viewport. */
   readonly placeholdersInView: number;
@@ -123,11 +125,14 @@ declare global {
 async function startSampling(
   page: Page,
   watchedId: string | null,
+  reindexOnSibling: boolean,
 ): Promise<void> {
   await page.evaluate(
-    ({ personText, steerText, messageId }) => {
+    ({ personText, steerText, messageId, reindexOnSibling }) => {
       const frames: Frame[] = [];
       let running = true;
+      let reindexed = false;
+      let rememberedSteerOrdinal: number | null = null;
       const start = performance.now();
       const toolState = (
         ordinals: Set<number>,
@@ -135,6 +140,33 @@ async function startSampling(
       ): Frame["toolState"] => {
         if (ordinals.size === 0) return "absent";
         return Array.from(ordinals).every(loaded) ? "loaded" : "pending";
+      };
+      const readWatched = (node: HTMLElement, view: DOMRect) => {
+        const watched =
+          messageId === null
+            ? null
+            : node.querySelector<HTMLElement>(
+                `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
+              );
+        if (watched === null)
+          return { watchedVisible: false, watchedTop: null, watchedText: null };
+        const box = watched.getBoundingClientRect();
+        return {
+          watchedVisible:
+            box.bottom > view.top &&
+            box.top < view.bottom &&
+            watched.checkVisibility({ visibilityProperty: true }),
+          watchedTop: box.top - view.top,
+          watchedText: watched.textContent,
+        };
+      };
+      const reindex = (siblingOnly: boolean): void => {
+        if (!reindexOnSibling || !siblingOnly || reindexed) return;
+        reindexed = true;
+        const probe = window.__chatScrollProbe;
+        probe.holdRanges();
+        probe.holdResnapshots();
+        probe.reindex();
       };
       const sample = (): void => {
         const node = document.querySelector<HTMLElement>(
@@ -176,6 +208,7 @@ async function startSampling(
           const steerOrdinal = window.__chatScrollProbe.ordinalOf(
             "steered-person-message",
           );
+          rememberedSteerOrdinal = steerOrdinal ?? rememberedSteerOrdinal;
           const coverage = probe.hydratedRange();
           const spanOver = (ordinal: number): boolean =>
             (coverage?.spans ?? []).some(
@@ -183,38 +216,31 @@ async function startSampling(
             );
           const steerSpanned = steerOrdinal !== null && spanOver(steerOrdinal);
           const text = node.textContent;
-          const watched =
-            messageId === null
-              ? null
-              : node.querySelector<HTMLElement>(
-                  `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
-                );
+          const siblingOnly =
+            steerOrdinal !== null &&
+            !steerSpanned &&
+            spanOver(steerOrdinal + 1) &&
+            !(coverage?.liveMessageIds ?? []).includes(
+              "steered-person-message",
+            );
           frames.push({
-            watchedTop:
-              watched === null
-                ? null
-                : watched.getBoundingClientRect().top - view.top,
-            watchedText: watched?.textContent ?? null,
+            ...readWatched(node, view),
+            invalidated: probe.windowState()?.invalidated === true,
             toolState: toolState(toolOrdinals, spanOver),
             personSeen: text.includes(personText),
             steerSeen: text.includes(steerText),
             steerSpanned,
-            steerSiblingOnly:
-              steerOrdinal !== null &&
-              !steerSpanned &&
-              spanOver(steerOrdinal + 1) &&
-              !(coverage?.liveMessageIds ?? []).includes(
-                "steered-person-message",
-              ),
+            steerSiblingOnly: siblingOnly,
             steerPlaceholder:
-              steerOrdinal !== null &&
+              rememberedSteerOrdinal !== null &&
               node.querySelector(
-                `[data-testid="chat-transcript-placeholder-row"][data-ordinal="${String(steerOrdinal)}"]`,
+                `[data-testid="chat-transcript-placeholder-row"][data-ordinal="${String(rememberedSteerOrdinal)}"]`,
               ) !== null,
             t: performance.now() - start,
             placeholdersInView: placeholders.length,
             knownHiddenPlaceholders: knownHidden,
           });
+          reindex(siblingOnly);
         }
         if (running) requestAnimationFrame(sample);
       };
@@ -226,7 +252,12 @@ async function startSampling(
         },
       };
     },
-    { personText: PERSON_TEXT, steerText: STEER_TEXT, messageId: watchedId },
+    {
+      personText: PERSON_TEXT,
+      steerText: STEER_TEXT,
+      messageId: watchedId,
+      reindexOnSibling,
+    },
   );
 }
 
@@ -305,7 +336,7 @@ test("following the end of a bot's chat, a row the bots view is known not to dra
   page,
 }) => {
   await openBots(page, "bots", QUERY);
-  await startSampling(page, null);
+  await startSampling(page, null, false);
   await runBurst(page, BURST);
   await expectSuffixDrawn(page, SHOWN_TEXTS);
   await nextFrames(page, 10);
@@ -342,7 +373,7 @@ for (const view of ["bots", "detailed"] as const) {
     page,
   }) => {
     await openBots(page, view, QUERY);
-    await startSampling(page, null);
+    await startSampling(page, null, false);
     await runBurst(page, STEER_ALONE);
     // The sibling slice's range has landed with the person's record, and no
     // span draws the person's row yet ...
@@ -382,6 +413,72 @@ for (const view of ["bots", "detailed"] as const) {
   });
 }
 
+test("a steered person's row stays visible while a sibling-only index is reissued", async ({
+  page,
+}) => {
+  await openBots(page, "bots", QUERY);
+  // The first range serves only the sibling; a later request for the person's
+  // row stays pending long enough for the sampler to reindex on that state.
+  await page.evaluate(() =>
+    window.__chatScrollProbe.setHydrationLatency(2_000),
+  );
+  await startSampling(page, "steered-person-message", true);
+  await runBurst(page, STEER_ALONE);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.__tailFrames?.frames.some((frame) => frame.invalidated) ??
+          false,
+      ),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  expect(
+    await page.evaluate(
+      () => window.__chatScrollProbe.windowState()?.invalidated,
+    ),
+    "the resnapshot is held through the void",
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__chatScrollProbe.releaseResnapshots();
+    window.__chatScrollProbe.releaseRanges();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const probe = window.__chatScrollProbe;
+        const state = probe.windowState();
+        const ordinal = probe.ordinalOf("steered-person-message");
+        return (
+          state?.invalidated === false &&
+          state.skeletonComplete &&
+          ordinal !== null &&
+          state.spans.some(
+            (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+          )
+        );
+      }),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  const frames = await stopSampling(page);
+  const start = frames.findIndex((frame) => frame.steerSiblingOnly);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(
+    frames
+      .slice(start)
+      .filter(
+        (frame) =>
+          !frame.watchedVisible ||
+          !frame.watchedText?.includes(STEER_TEXT) ||
+          frame.steerPlaceholder,
+      ),
+    "the steered row stays visible through recovery",
+  ).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
 test("the person's send and the bot's sends to the person all appear", async ({
   page,
 }) => {
@@ -406,7 +503,7 @@ for (const view of ["bots", "detailed"] as const) {
     page,
   }) => {
     await openBots(page, view, QUERY);
-    await startSampling(page, null);
+    await startSampling(page, null, false);
     await runBurst(page, BURST);
     await expectSuffixDrawn(page, endTexts(view));
     await nextFrames(page, 10);
@@ -502,7 +599,7 @@ test("following a loaded bot chat, an index-only tool turn keeps the visible tai
   if (top === null) throw new Error("no visible tail row");
 
   await page.evaluate(() => window.__chatScrollProbe.holdRanges());
-  await startSampling(page, messageId);
+  await startSampling(page, messageId, false);
   await runBurst(page, [{ atMs: 100, op: "tool", text: "" }]);
   const lastToolState = () =>
     page.evaluate(() => window.__tailFrames?.frames.at(-1)?.toolState);

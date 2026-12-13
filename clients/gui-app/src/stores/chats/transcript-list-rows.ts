@@ -963,6 +963,7 @@ function remappedActiveModelForSpanRow(input: {
 }
 
 function seatStaleRows(input: {
+  readonly isLiveBacked: (model: ChatMessageModel) => boolean;
   readonly window: TranscriptWindow;
   readonly rendered: readonly ChatMessageModel[];
   readonly modelsById: ReadonlyMap<string, ChatMessageModel>;
@@ -1045,6 +1046,31 @@ function seatStaleRows(input: {
       input.modelByOrdinal.set(ordinal, model);
       input.placedRowIds.add(effectiveRowId);
     });
+  }
+
+  // The index may have placed a send whose own row has never been served.
+  // Its whole record is live or rode in with a sibling slice. Keep it in
+  // its old seat during a void, yielding to the replacement index as soon
+  // as it names the message or takes that ordinal for another row.
+  if (window.carriedSkeleton.length === 0) return;
+  const carried = skeletonOrdinalByRowId(window.carriedSkeleton);
+  for (const model of input.rendered) {
+    if (model.role !== "user" || input.placedRowIds.has(model.id)) continue;
+    const ordinal = carried.get(model.id);
+    if (
+      ordinal === undefined ||
+      ordinal >= window.rowCount ||
+      window.skeleton[ordinal] !== undefined ||
+      input.skeletonOrdinals.has(model.id) ||
+      input.excludedRowIds.has(model.id) ||
+      input.modelByOrdinal.has(ordinal) ||
+      input.suppressedOrdinals.has(ordinal)
+    )
+      continue;
+    if (!holdsPersonRecord(window, model) && !input.isLiveBacked(model))
+      continue;
+    input.modelByOrdinal.set(ordinal, model);
+    input.placedRowIds.add(model.id);
   }
 }
 
@@ -1227,6 +1253,7 @@ function invalidatedTranscriptListRows(
   const staleByOrdinal = new Map<number, ChatMessageModel>();
   const staleSeatedRowIds = new Set<string>();
   seatStaleRows({
+    isLiveBacked,
     window,
     rendered,
     modelsById: new Map(rendered.map((model) => [model.id, model])),
@@ -1539,8 +1566,9 @@ function unfoldedTranscriptListRows(
   // Carried stale bodies fill whatever the fresh spans and live records did
   // not - by replacement-skeleton name, or into an entry-less hole at their
   // old ordinal. After the span and live passes so a fresh body always wins.
-  if (window.staleSpans.length > 0) {
+  if (window.staleSpans.length > 0 || window.carriedSkeleton.length > 0) {
     seatStaleRows({
+      isLiveBacked,
       window,
       rendered,
       modelsById,
