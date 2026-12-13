@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type {
@@ -49,6 +50,12 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 // back to a kind's untitled name.
 vi.mock("@/lib/bots-in-tasks/use-chat-title-kind", () => ({
   useChatTitleKind: () => "chat",
+}));
+
+// The mark lookup reads the same raw store; real PR-owner marks are covered in
+// pr-owner-label-marks.test.tsx, so here every owner draws its fallback icon.
+vi.mock("@/components/task-bots/task-chat-mark-icon", () => ({
+  TaskChatMark: (props: { readonly fallback: ReactNode }) => props.fallback,
 }));
 
 function buildPrDetailCore(owners: readonly PrOwnerRef[]): PrDetailCore {
