@@ -199,6 +199,8 @@ describe("a bot's bubble in its conversation", () => {
 describe("on a phone", () => {
   it("draws Copy text at Reply's size in the strip a tap on the bubble shows over the list", () => {
     mobile.phone = true;
+    // jsdom has no visual viewport; a window with none reads as the whole screen.
+    vi.stubGlobal("visualViewport", null);
     renderIn(<TappableBubble />);
     expect(screen.queryByTestId("courier-bubble-line")).toBeNull();
 
