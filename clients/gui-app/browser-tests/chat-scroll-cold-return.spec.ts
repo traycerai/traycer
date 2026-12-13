@@ -652,15 +652,17 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
     page: Page,
     seed: Seed,
     incomplete: boolean,
+    heightCap: number | null,
   ): Promise<void> {
     await page.setViewportSize({ width: 390, height: 844 });
+    const cap = heightCap === null ? "" : `&heightCap=${String(heightCap)}`;
     const suffix = incomplete
       ? `&incompleteRow=${encodeURIComponent(seed.anchorRowKey)}`
       : "";
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
         `&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}` +
-        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}`,
+        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}${cap}`,
     );
     await page.waitForFunction(() => "__chatScrollProbe" in window);
     await waitForSkeletonComplete(page);
@@ -716,13 +718,23 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   }
 
   for (const saved of [
-    { title: "whole row", seed: LONG_ROW_ANCHOR },
-    { title: "part of a long turn", seed: PART_ANCHOR },
+    { title: "whole row", seed: LONG_ROW_ANCHOR, cap: null },
+    { title: "part of a long turn", seed: PART_ANCHOR, cap: null },
+    {
+      title: "whole row outside the tail slice",
+      seed: LONG_ROW_ANCHOR,
+      cap: 20_000,
+    },
+    { title: "part outside the tail slice", seed: PART_ANCHOR, cap: 20_000 },
   ]) {
     test(`keeps recent text visible across hide and remount until the saved ${saved.title} loads`, async ({
       page,
     }) => {
-      await openPhone(page, saved.seed, false);
+      await openPhone(page, saved.seed, false, saved.cap);
+      if (saved.cap !== null) {
+        const view = await settle(page, 20);
+        expect(view.scrollHeight).toBeLessThanOrEqual(saved.cap);
+      }
       await expectHeldAndCold(page, saved.seed.anchorRowKey);
       const scroll = page.locator(SCROLL);
       await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
@@ -766,7 +778,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   test("a newer jump gets its own read before the saved reply arrives", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, false);
+    await openPhone(page, LONG_ROW_ANCHOR, false, null);
     const jump = 500;
     await page.evaluate(
       (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
@@ -794,7 +806,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   test("an incomplete saved row ends the restore and follows latest", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, true);
+    await openPhone(page, LONG_ROW_ANCHOR, true, null);
     await expectHeldAndCold(page, LONG_ROW);
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
     await page.waitForFunction(

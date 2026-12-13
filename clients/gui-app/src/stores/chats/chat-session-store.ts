@@ -7048,13 +7048,25 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
-    // A different tile can keep a lower ordinal held even after this tile
-    // asks for a jump or a Find result. Preserve both holds, but give the
-    // explicit read first choice after the planner's mandatory tail work.
-    const explicitReadAheadOfHold = (
+    // A question in the composer cannot be reached by scrolling. Once
+    // the tail and questions are served, a jump or Find result takes
+    // precedence over another tile's held position.
+    const priorityReadAheadOfHold = (
       state: ChatSessionState,
     ): OrdinalRange | null => {
       if (state.heldReadOrdinals.length === 0) return null;
+      const questions = pendingInterviewOrdinals(
+        state.transcriptDerived?.interviewAnswerability ?? null,
+        state.pendingInterviews,
+      );
+      if (questions.length > 0) {
+        const question = planTranscriptHydration(
+          state.transcriptWindow,
+          null,
+          questions,
+        );
+        if (question !== null) return question;
+      }
       if (state.jumpTargetOrdinal === null && state.findReadOrdinal === null)
         return null;
       const targets = [state.jumpTargetOrdinal, state.findReadOrdinal].filter(
@@ -7069,7 +7081,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       const transcript = state.transcriptWindow;
       const required = requiredHydrationOrdinalsOf(state);
       const planned =
-        explicitReadAheadOfHold(state) ??
+        priorityReadAheadOfHold(state) ??
         planTranscriptHydration(transcript, visibleTranscriptRange, required);
       if (servedPrefix === null) return planned;
       if (
@@ -7128,6 +7140,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       epoch: number,
       now: number,
     ): boolean => {
+      // During a live turn a later read can carry writes a previous one
+      // missed. Leave the streaming repair sequence in charge of those reads.
+      if (get().activeTurn !== null) return false;
       // Only an exact match is safe for a middle gap. A wider request can
       // be truncated before the saved row. This map shares the ledger's cap.
       for (const { mark, wait } of hydrationRequestMarks.values()) {
@@ -7237,7 +7252,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // happens to hold when it lands.
       hydrationRequestMarks.set(requestId, {
         mark: activeTurnWriteMark,
-        wait: request,
+        wait: state.activeTurn === null ? request : null,
       });
       if (repairs) {
         pendingCatchUp = null;

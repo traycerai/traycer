@@ -15,6 +15,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   createChatSessionStore,
+  HYDRATION_REQUEST_TIMEOUT_MS,
   MAX_PROVISIONAL_CATCH_UP_ROUNDS,
   STREAM_COMPLETION_TIMEOUT_MS,
   type ChatSessionStoreHandle,
@@ -559,6 +560,63 @@ describe("host answers a windowed client cannot derive", () => {
       expect(request.toOrdinal).toBe(4);
     } finally {
       harness.handle.dispose();
+    }
+  });
+
+  it("retries a pending question before a jump and a held row, then requests the jump", () => {
+    vi.useFakeTimers();
+    const harness = createWindowedHarness();
+    try {
+      const callbacks = harness.callbacks();
+      callbacks.onWindowedSnapshot(
+        withPendingQuestion(
+          windowedSnapshot({
+            epoch: 4,
+            rowCount: 30,
+            tailFromOrdinal: 29,
+            tailMessages: [userMessage("m-29", 29)],
+            accumulatedFileChangeCount: 0,
+          }),
+          {
+            pendingInterviews: [{ blockId: "ask-1", requestedAt: 10 }],
+            interviewAnswerability: [{ blockId: "ask-1", ordinal: 8 }],
+          },
+        ),
+      );
+      harness.handle.store.getState().holdTranscriptOrdinal(3);
+      harness.handle.store.getState().requestTranscriptOrdinal(15);
+
+      // The first question request is lost. The card still needs its own row.
+      const before = harness.rangeRequests.length;
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+      expect(harness.rangeRequests[before]).toMatchObject({
+        fromOrdinal: 8,
+        toOrdinal: 8,
+      });
+      callbacks.onRange({
+        kind: "range",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        range: {
+          requestId: harness.rangeRequests[before].requestId,
+          epoch: 4,
+          fromOrdinal: 8,
+          rowIds: ["row-8"],
+          messages: [userMessage("m-8", 8)],
+          events: [],
+          rowContext: {},
+          reachedStart: false,
+          reachedEnd: false,
+        },
+      });
+      expect(harness.rangeRequests.at(-1)).toMatchObject({
+        fromOrdinal: 15,
+        toOrdinal: 15,
+      });
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 

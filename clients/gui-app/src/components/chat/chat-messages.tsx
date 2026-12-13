@@ -6636,11 +6636,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const parked = parkedRowRef.current;
     if (parked === null) return;
     const index = rowIndexByKeyRef.current.get(parked.key);
-    const row = index === undefined ? undefined : listRows[index];
+    const row =
+      index === undefined
+        ? chatRows.find((candidate) => candidate.key === parked.key)
+        : listRows[index];
     if (row?.kind !== "placeholder" || row.ordinal !== parked.ordinal) {
       releaseParkedRow();
     }
-  }, [listRows, releaseParkedRow]);
+  }, [chatRows, listRows, releaseParkedRow]);
 
   // A saved coordinate found to be gone retires and the reader follows the
   // latest, through `scrollToEnd`, which sets state: a microtask, as an effect
@@ -6804,22 +6807,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (anchorId === null) return;
     // The cold row the saved position lies in - the saved row itself, or the
     // owner of a saved part - must load before we can restore the offset.
-    const awaitColdRow = (
+    const parkColdRow = (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
-      rowIndex: number,
-    ): void => {
+    ): boolean => {
+      if (!phoneRestore) return false;
       const window = transcriptWindowRef.current;
       if (
-        phoneRestore &&
-        (window?.unavailableRowIds.includes(row.key) ||
-          window?.unavailableRowOrdinals.includes(row.ordinal))
+        window?.unavailableRowIds.includes(row.key) ||
+        window?.unavailableRowOrdinals.includes(row.ordinal)
       ) {
         releaseParkedRow();
         retireGoneAnchor();
-        return;
+        return true;
       }
       if (
-        phoneRestore &&
         initialParkAtEnd &&
         holdTranscriptOrdinal !== undefined &&
         (parkedRowRef.current !== null || listRows.at(-1)?.kind === "hydrated")
@@ -6834,8 +6835,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             release: holdTranscriptOrdinal(row.ordinal),
           };
         }
-        return;
+        return true;
       }
+      return false;
+    };
+    const awaitColdRow = (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+      rowIndex: number,
+    ): void => {
+      if (parkColdRow(row)) return;
       onVisibleOrdinalRangeChange({
         fromOrdinal: row.ordinal,
         toOrdinal: row.ordinal + 1,
@@ -6858,23 +6866,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return;
       }
       if (rawSavedTabState === null) return;
-      // A saved row the chat holds outside the list's slice: re-seat around
-      // it, and this effect lands it when the rows change.
-      if (revealRowInSlice(anchorId, () => undefined, null) !== "unchanged") {
-        return;
-      }
+      // Re-seating the slice unmounts the readable tail. Check the full
+      // transcript first, including the owner of a saved turn part.
+      const revealSavedRow = (key: string): boolean => {
+        if (phoneRestore) {
+          const row = chatRows.find((candidate) => candidate.key === key);
+          if (row?.kind === "placeholder" && parkColdRow(row)) return true;
+        }
+        return revealRowInSlice(key, () => undefined, null) !== "unchanged";
+      };
+      if (revealSavedRow(anchorId)) return;
       const rowKeys = chatRows.map((row) => row.key);
       if (savedAnchorTurnWasSplit(rawSavedTabState, rowKeys)) {
         replaySplitTurnAnchor(rawSavedTabState, rowKeys);
         return;
       }
       const owner = savedChatTabAnchorRowKey(rawSavedTabState, rowKeys);
-      if (
-        owner !== null &&
-        revealRowInSlice(owner, () => undefined, null) !== "unchanged"
-      ) {
-        return;
-      }
+      if (owner !== null && owner !== anchorId && revealSavedRow(owner)) return;
       const ownerIndex =
         owner === null ? undefined : rowIndexByKeyRef.current.get(owner);
       if (ownerIndex === undefined) {
