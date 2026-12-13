@@ -136,7 +136,14 @@ import {
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
-import { ComposerReadonlyWorkspaceModeRow } from "@/components/home/composer/composer-workspace-mode-row";
+import {
+  ComposerReadonlyWorkspaceModeRow,
+  ComposerRowLead,
+} from "@/components/home/composer/composer-workspace-mode-row";
+import {
+  CourierBareEyeRow,
+  CourierRowEye,
+} from "@/components/courier/courier-detailed-view-toggle";
 import {
   chatBackgroundSectionVisible,
   lowerScrollRegionMaxHeightClass,
@@ -466,8 +473,8 @@ interface ComposerSurfaceLayout {
 }
 
 /**
- * The chat composer's bottom strip: where this chat runs, then how much
- * context is left.
+ * The chat composer's bottom strip: where this chat runs, the view eye, then
+ * how much context is left.
  *
  * The compact chips used to close the left cell, hard against the
  * context-usage cluster. They live above the composer now (A12, L-97), which
@@ -484,9 +491,9 @@ export function ChatDockWorkspaceControls(props: {
     <>
       {/* No passive marker on this cell: the host / workspace label marks its
           own root instead - see `host-workspace-selector.tsx`. */}
-      <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+      <ComposerRowLead eye={<CourierRowEye />}>
         {props.hostWorkspaceSelector}
-      </div>
+      </ComposerRowLead>
       {props.usageChip}
     </>
   );
@@ -957,6 +964,10 @@ const ChatLowerInteractionSurfacesBody = memo(
                 layout={composerLayout}
               />
             </ComposerFocusLayoutContext>
+            <CourierBareEyeRow
+              hidden={composerModel.subagentView !== null}
+              frame={bareEyeRowFrame}
+            />
             <StopChildrenDialog
               open={stopConfirmation?.kind === "children"}
               onOpenChange={(open) => {
@@ -2107,6 +2118,15 @@ const SLOT_TOP_PADDING: Readonly<Record<ChatLowerSurfaceTopSpacing, string>> = {
   close: "pt-2",
   connected: "pt-0",
 };
+
+/** The eye's own row where no composer footer row holds it. */
+function bareEyeRowFrame(row: ReactNode): ReactNode {
+  return (
+    <ComposerSlotShell topSpacing="connected" bottomSpacing="normal">
+      {row}
+    </ComposerSlotShell>
+  );
+}
 
 export function ComposerSlotShell(props: {
   readonly children: ReactNode;

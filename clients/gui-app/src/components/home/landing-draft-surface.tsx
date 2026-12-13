@@ -41,6 +41,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { ComposerRowLead } from "@/components/home/composer/composer-workspace-mode-row";
 import { cn } from "@/lib/utils";
 import { LandingVisibleDraftImagePrefetch } from "./visible-draft-image-prefetch";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -212,19 +213,9 @@ export function LandingDraftSurface() {
         )}
       >
         <LandingAppearanceWallpaper />
-        {/* The eye that picks the view new bots start in. On a desktop it
-            floats in the corner beside the panel toggle, and a notice starts
-            below that corner; on a phone, which keeps that toggle in its
-            header, it has a band of its own at the top, so nothing on the page
-            runs under it. */}
-        <div className="flex min-w-0 flex-col">
-          <div className="flex justify-end pt-3 pr-4 md:absolute md:top-1.25 md:right-11 md:z-10 md:p-0">
-            <NewBotsDetailedViewToggle />
-          </div>
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pt-3 max-md:px-4 md:has-[>*]:pt-11">
-            <HostUpdateBanner className={undefined} />
-            <AccessCheckNotice />
-          </div>
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pt-3 max-md:px-4">
+          <HostUpdateBanner className={undefined} />
+          <AccessCheckNotice />
         </div>
 
         <section
@@ -501,5 +492,10 @@ function renderLandingWorkspaceControls(
   surface: { readonly kind: "home"; readonly draftId: string | null },
   disabled: boolean,
 ) {
-  return <HostWorkspaceSelector surface={surface} disabled={disabled} />;
+  // The eye that picks the view new bots start in, at the row's right end.
+  return (
+    <ComposerRowLead eye={<NewBotsDetailedViewToggle />}>
+      <HostWorkspaceSelector surface={surface} disabled={disabled} />
+    </ComposerRowLead>
+  );
 }
