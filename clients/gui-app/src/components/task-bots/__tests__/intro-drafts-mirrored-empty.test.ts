@@ -29,13 +29,19 @@ import {
   applyLandingHostDocuments,
   collectLandingDirtyWrites,
   isOpenLandingDraft,
+  LANDING_DRAFT_PERSIST_KEY,
   resumableLandingDraftId,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { flattenLayoutRefs, tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
-import { openIntroDraft, type IntroDraftSpec } from "../intro-drafts";
+import {
+  introDraftAdmission,
+  introDraftOwnerNow,
+  openIntroDraft,
+  type IntroDraftSpec,
+} from "../intro-drafts";
 
 const HOST = "host-owner";
 const ADOPTED = "adopted-empty";
@@ -390,3 +396,148 @@ describe("what the press still does as before", () => {
     expect(marked[0]?.id).not.toBe(ADOPTED);
   });
 });
+
+describe.each(["task", "factory"] as const)(
+  "Personal's New %s pressed over an older synced Team draft of that kind",
+  (kind) => {
+    const TEAM = { teamId: "t1", slug: "acme", avatarUrl: null };
+    const teamEnvironment = {
+      id: "t1",
+      bucket: "team" as const,
+      ownerId: "t1",
+      hostId: null,
+    };
+    const PERSONAL_SPEC: IntroDraftSpec = {
+      kind,
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: null,
+    };
+
+    function markAsTeam(id: string): void {
+      useLandingDraftStore.getState().setDraftIntro(id, {
+        kind,
+        environment: teamEnvironment,
+        badgeColor: null,
+        openedAt: 1,
+        accountId: "user-1",
+        hostId: null,
+      });
+    }
+
+    /** A reload: the store starts empty and reads both saved halves back. */
+    async function rehydrate(): Promise<void> {
+      const keys = [
+        LANDING_DRAFT_PERSIST_KEY,
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+      ];
+      const saved = keys.map(
+        (key) => [key, window.localStorage.getItem(key)] as const,
+      );
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
+      for (const [key, value] of saved) {
+        if (value !== null) window.localStorage.setItem(key, value);
+      }
+      await useLandingDraftStore.persist.rehydrate();
+    }
+
+    function pressPersonal(): void {
+      openIntroDraft(navigate, PERSONAL_SPEC, undefined, false);
+    }
+
+    beforeEach(() => {
+      useAuthStore.setState({ shareableTeams: [TEAM] });
+    });
+
+    it("opens a fresh Personal draft and leaves the synced Team one to the mirror", async () => {
+      openAdoptedAsResume();
+      markAsTeam(ADOPTED);
+      await rehydrate();
+      const before = rowOf(ADOPTED);
+      expect(before?.intro?.environment.id).toBe("t1");
+      expect(before?.adoption.state).toBe("adopted");
+
+      pressPersonal();
+
+      const active = useLandingDraftStore.getState().activeDraftId;
+      if (active === null) throw new Error("expected an active draft");
+      // (a)
+      expect(active).not.toBe(ADOPTED);
+      expect(rowOf(active)?.intro?.kind).toBe(kind);
+      expect(rowOf(active)?.intro?.environment.id).toBe("personal");
+      // (b)
+      expect(
+        introDraftOwnerNow(active, { teamId: "t1", slug: "acme" }),
+      ).toBeNull();
+      expect(
+        introDraftAdmission({
+          draftId: active,
+          host: {
+            hostId: "h-team",
+            owner: { kind: "team", id: "t1", name: "acme" },
+            isThisComputer: true,
+            makesFactories: true,
+          },
+          sandbox: null,
+        }),
+      ).toBe("This computer belongs to acme. Pick one of your own computers.");
+      // (c)
+      expect(rowOf(ADOPTED)?.content).toEqual(before?.content);
+      expect(rowOf(ADOPTED)?.adoption.state).toBe("adopted");
+      expect(rowOf(ADOPTED)?.closedOnThisDevice).toBe(true);
+      expect(openIds()).toEqual([active]);
+      // (d)
+      const listed = [
+        ...listDraftInventory({
+          scope: { surface: "landing", activeDraftId: active },
+          filter: "current",
+          landing: rows(),
+          composer: {},
+          newChat: {},
+          openChatDraftKeys: new Set(),
+          liveSessionHostIds: new Set(),
+        }),
+      ].map(({ id }) => id);
+      expect(listed).not.toContain(ADOPTED);
+    });
+
+    it.each(["an unwritten edit", "an upload hold"] as const)(
+      "reopens a synced Team draft with %s in place",
+      (work) => {
+        openAdoptedAsResume();
+        markAsTeam(ADOPTED);
+        const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
+        if (runtime === null) throw new Error("expected a runtime");
+        const release =
+          work === "an upload hold" ? runtime.beginWork() : () => undefined;
+        if (work === "an unwritten edit") runtime.setSnapshot(TYPED, null);
+        const idsBefore = rows().map(({ id }) => id);
+
+        pressPersonal();
+
+        expect(rows().map(({ id }) => id)).toEqual(idsBefore);
+        expect(openIds()).toEqual([ADOPTED]);
+        expect(rowOf(ADOPTED)?.intro?.environment.id).toBe("t1");
+        release();
+      },
+    );
+
+    it("still moves a never-synced Team draft to Personal in place", () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      markAsTeam(id);
+
+      pressPersonal();
+
+      expect(rows().map((draft) => draft.id)).toEqual([id]);
+      expect(rowOf(id)?.intro?.kind).toBe(kind);
+      expect(rowOf(id)?.intro?.environment.id).toBe("personal");
+    });
+  },
+);
