@@ -5,7 +5,10 @@ import {
 } from "@traycer-clients/shared/preference-field-edits";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
-import { parsePendingLandingSourceRef, type PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
+import {
+  parsePendingLandingSourceRef,
+  type PendingLandingSourceRef,
+} from "@/lib/sandboxes/pending-landing-source-ref";
 import { parseStagedTarget } from "@/lib/sandboxes/returned-sandbox-target";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 
@@ -23,14 +26,39 @@ export interface PendingLandingReturnRecord {
 }
 
 const fields = new Set([
-  "id", "userId", "epicId", "request", "content", "text", "settings", "createdAt",
-  "epicConfirmed", "delivery", "dispatch", "returnRequested", "createdSandbox",
-  "observationRequestedAt", "sandboxSetupFixFile", "sandboxSetupOrigin", "sandboxSetupStage", "intro", "landingSource",
-  "retryHandledId", "stopRequested", "stopRequestedAt", "stopStage",
+  "id",
+  "userId",
+  "epicId",
+  "request",
+  "content",
+  "text",
+  "settings",
+  "createdAt",
+  "epicConfirmed",
+  "delivery",
+  "dispatch",
+  "returnRequested",
+  "createdSandbox",
+  "observationRequestedAt",
+  "sandboxSetupFixFile",
+  "sandboxSetupOrigin",
+  "sandboxSetupStage",
+  "intro",
+  "landingSource",
+  "retryHandledId",
+  "stopRequested",
+  "stopRequestedAt",
+  "stopStage",
 ]);
 
-function exactKeys(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
-  return Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));
+function exactKeys(
+  record: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+): boolean {
+  return (
+    Object.keys(record).length === keys.length &&
+    keys.every((key) => Object.hasOwn(record, key))
+  );
 }
 
 /**
@@ -43,44 +71,145 @@ export function pendingLandingReturnRecord(
   accountId: string,
 ): PendingLandingReturnRecord | null {
   let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return null; }
-  if (!isFieldRecord(raw) || id.trim().length === 0 || accountId.trim().length === 0 ||
-      Object.keys(raw).some((key) => !fields.has(key)) || raw.id !== id || raw.userId !== accountId ||
-      typeof raw.epicId !== "string" || raw.epicId.trim().length === 0 ||
-      typeof raw.text !== "string" || typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt) ||
-      raw.delivery !== null || raw.dispatch !== null ||
-      !isFieldRecord(raw.request) || !exactKeys(raw.request, ["kind", "parentId", "placement"]) ||
-      raw.request.kind !== "chat" || raw.request.parentId !== null || raw.request.placement !== null ||
-      !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
-      raw.returnRequested.saveInDrafts !== true ||
-      !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings") ||
-      !markedReturnFieldsAdmitted(raw, raw.returnRequested.destination)) return null;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (
+    !isFieldRecord(raw) ||
+    !ownedReturnRecord(raw, id, accountId) ||
+    !nonBlank(raw.epicId) ||
+    typeof raw.text !== "string" ||
+    !undeliveredChatRecord(raw) ||
+    !isFieldRecord(raw.returnRequested) ||
+    !savesInDrafts(raw.returnRequested) ||
+    !markedReturnFieldsAdmitted(raw, raw.returnRequested.destination)
+  )
+    return null;
   const destination = raw.returnRequested.destination;
-  const landingSource = Object.hasOwn(raw, "landingSource") ? parsePendingLandingSourceRef(raw.landingSource) : undefined;
-  if (landingSource === null || !pendingLandingDisplayMatches(raw.content, raw.text, Object.hasOwn(raw, "intro"))) return null;
-  if (Object.hasOwn(raw, "createdSandbox") &&
-      (!isFieldRecord(raw.createdSandbox) || !exactKeys(raw.createdSandbox, ["sandboxId", "rowSeen"]) ||
-       typeof raw.createdSandbox.sandboxId !== "string" || raw.createdSandbox.sandboxId.trim().length === 0 ||
-       typeof raw.createdSandbox.rowSeen !== "boolean")) return null;
-  if (Object.hasOwn(raw, "observationRequestedAt") &&
-      (typeof raw.observationRequestedAt !== "number" || !Number.isFinite(raw.observationRequestedAt))) return null;
-  const returned = destination === null ? { target: null, clientRequestId: null } : returnDestination(destination);
+  const landingSource = optionalLandingSource(raw);
+  if (
+    landingSource === null ||
+    !pendingLandingDisplayMatches(
+      raw.content,
+      raw.text,
+      Object.hasOwn(raw, "intro"),
+    )
+  )
+    return null;
+  if (!createdSandboxAdmitted(raw) || !observationAdmitted(raw)) return null;
+  const returned = returnDestination(destination);
   if (returned === null) return null;
-  return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
-    ...returned, ...(landingSource === undefined ? {} : { landingSource }), raw };
+  return {
+    id,
+    accountId,
+    epicId: raw.epicId,
+    content: raw.content,
+    settings: raw.settings,
+    ...returned,
+    ...(landingSource === undefined ? {} : { landingSource }),
+    raw,
+  };
 }
 
-/** The sandbox a returned draft keeps, exactly as the GUI reader would read it back. */
+function nonBlank(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** Only known fields, and this account's send under this id. */
+function ownedReturnRecord(
+  raw: PreferenceFieldRecord,
+  id: string,
+  accountId: string,
+): boolean {
+  return (
+    nonBlank(id) &&
+    nonBlank(accountId) &&
+    !Object.keys(raw).some((key) => !fields.has(key)) &&
+    raw.id === id &&
+    raw.userId === accountId
+  );
+}
+
+/** A first chat send, neither delivered nor dispatched, that still holds its content. */
+function undeliveredChatRecord(raw: PreferenceFieldRecord): boolean {
+  return (
+    typeof raw.createdAt === "number" &&
+    Number.isFinite(raw.createdAt) &&
+    raw.delivery === null &&
+    raw.dispatch === null &&
+    isFieldRecord(raw.request) &&
+    exactKeys(raw.request, ["kind", "parentId", "placement"]) &&
+    raw.request.kind === "chat" &&
+    raw.request.parentId === null &&
+    raw.request.placement === null &&
+    Object.hasOwn(raw, "content") &&
+    Object.hasOwn(raw, "settings")
+  );
+}
+
+function savesInDrafts(returnRequested: PreferenceFieldRecord): boolean {
+  return (
+    exactKeys(returnRequested, ["saveInDrafts", "destination"]) &&
+    returnRequested.saveInDrafts === true
+  );
+}
+
+/** `null`: a landing source is present and malformed; `undefined`: there is none. */
+function optionalLandingSource(
+  raw: PreferenceFieldRecord,
+): PendingLandingSourceRef | null | undefined {
+  return Object.hasOwn(raw, "landingSource")
+    ? parsePendingLandingSourceRef(raw.landingSource)
+    : undefined;
+}
+
+function createdSandboxAdmitted(raw: PreferenceFieldRecord): boolean {
+  if (!Object.hasOwn(raw, "createdSandbox")) return true;
+  const created = raw.createdSandbox;
+  return (
+    isFieldRecord(created) &&
+    exactKeys(created, ["sandboxId", "rowSeen"]) &&
+    nonBlank(created.sandboxId) &&
+    typeof created.rowSeen === "boolean"
+  );
+}
+
+function observationAdmitted(raw: PreferenceFieldRecord): boolean {
+  return (
+    !Object.hasOwn(raw, "observationRequestedAt") ||
+    (typeof raw.observationRequestedAt === "number" &&
+      Number.isFinite(raw.observationRequestedAt))
+  );
+}
+
+/**
+ * The sandbox a returned draft keeps, exactly as the GUI reader would read it
+ * back; no destination keeps none.
+ */
 function returnDestination(
   destination: PreferenceFieldValue,
-): { readonly target: StagedSandboxTarget; readonly clientRequestId: string | null } | null {
+): {
+  readonly target: StagedSandboxTarget | null;
+  readonly clientRequestId: string | null;
+} | null {
+  if (destination === null) return { target: null, clientRequestId: null };
   if (!isFieldRecord(destination)) return null;
   const clientRequestId = destination.clientRequestId;
-  if (clientRequestId !== null && (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0))
+  if (
+    clientRequestId !== null &&
+    (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0)
+  )
     return null;
   const target = parseStagedTarget(destination.target);
-  if (target === null || !jsonValuesEqual(target, destination.target) ||
-      !pendingLandingTargetValid(target) || (target.kind === "existing" && clientRequestId !== null)) return null;
+  if (
+    target === null ||
+    !jsonValuesEqual(target, destination.target) ||
+    !pendingLandingTargetValid(target) ||
+    (target.kind === "existing" && clientRequestId !== null)
+  )
+    return null;
   return { target, clientRequestId };
 }
 
@@ -89,38 +218,72 @@ function returnDestination(
  * back with no sandbox (another host); only a confirmed one after a Stop, or
  * after main handled its Retry.
  */
-function markedReturnFieldsAdmitted(raw: PreferenceFieldRecord, destination: PreferenceFieldValue): boolean {
+function markedReturnFieldsAdmitted(
+  raw: PreferenceFieldRecord,
+  destination: PreferenceFieldValue,
+): boolean {
   const marked = Object.hasOwn(raw, "landingSource");
-  if (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && marked)) return false;
+  if (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && marked))
+    return false;
   // Past the check above, a confirmed record is a marked one.
   const confirmedMarked = raw.epicConfirmed;
   if (destination === null) {
     if (!marked) return false;
-  } else if (!isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) {
+  } else if (
+    !isFieldRecord(destination) ||
+    !exactKeys(destination, ["target", "clientRequestId"])
+  ) {
     return false;
   }
   if (!stopFieldsAdmitted(raw, confirmedMarked)) return false;
-  return !Object.hasOwn(raw, "retryHandledId") ||
-    (confirmedMarked && typeof raw.retryHandledId === "string" && raw.retryHandledId.trim().length > 0);
+  return (
+    !Object.hasOwn(raw, "retryHandledId") ||
+    (confirmedMarked &&
+      typeof raw.retryHandledId === "string" &&
+      raw.retryHandledId.trim().length > 0)
+  );
 }
 
 /** A Stop's intent: all three fields, on a confirmed marked record only. */
-function stopFieldsAdmitted(raw: PreferenceFieldRecord, confirmedMarked: boolean): boolean {
-  const stopped = Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") ||
+function stopFieldsAdmitted(
+  raw: PreferenceFieldRecord,
+  confirmedMarked: boolean,
+): boolean {
+  const stopped =
+    Object.hasOwn(raw, "stopRequested") ||
+    Object.hasOwn(raw, "stopRequestedAt") ||
     Object.hasOwn(raw, "stopStage");
-  return !stopped || (confirmedMarked && raw.stopRequested === true && typeof raw.stopRequestedAt === "number" &&
-    Number.isFinite(raw.stopRequestedAt) && isFieldRecord(raw.stopStage));
+  return (
+    !stopped ||
+    (confirmedMarked &&
+      raw.stopRequested === true &&
+      typeof raw.stopRequestedAt === "number" &&
+      Number.isFinite(raw.stopRequestedAt) &&
+      isFieldRecord(raw.stopStage))
+  );
 }
 
 /** Reject identities and numeric values that the permissive GUI reader can normalize. */
-export function pendingLandingTargetValid(target: StagedSandboxTarget): boolean {
-  if (target.configuration.kind === "team" && target.configuration.teamId.trim().length === 0) return false;
+export function pendingLandingTargetValid(
+  target: StagedSandboxTarget,
+): boolean {
+  if (
+    target.configuration.kind === "team" &&
+    target.configuration.teamId.trim().length === 0
+  )
+    return false;
   if (target.kind === "existing")
-    return target.hostId.trim().length > 0 && target.sandboxId.trim().length > 0;
+    return (
+      target.hostId.trim().length > 0 && target.sandboxId.trim().length > 0
+    );
   const shape = target.shape;
-  return Number.isFinite(shape.cpus) && Number.isFinite(shape.memoryMb) &&
+  return (
+    Number.isFinite(shape.cpus) &&
+    Number.isFinite(shape.memoryMb) &&
     Number.isFinite(shape.idleMinutes) &&
     (shape.diskMb === null || Number.isFinite(shape.diskMb)) &&
-    (shape.destroyAfterRestingMinutes === null || Number.isFinite(shape.destroyAfterRestingMinutes)) &&
-    shape.region.trim().length > 0;
+    (shape.destroyAfterRestingMinutes === null ||
+      Number.isFinite(shape.destroyAfterRestingMinutes)) &&
+    shape.region.trim().length > 0
+  );
 }

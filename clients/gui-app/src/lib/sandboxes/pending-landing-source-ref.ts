@@ -8,16 +8,37 @@ export interface PendingLandingSourceRef {
   readonly clearRevision: number;
 }
 
-export function parsePendingLandingSourceRef(value: unknown): PendingLandingSourceRef | null {
-  if (!isFieldRecord(value) || Object.keys(value).length !== 4 ||
-      !Object.hasOwn(value, "draftId") || !Object.hasOwn(value, "windowId") ||
-      !Object.hasOwn(value, "ownershipEpoch") || !Object.hasOwn(value, "clearRevision") ||
-      typeof value.draftId !== "string" || value.draftId.trim().length === 0 || value.draftId.length > 1024 ||
-      typeof value.windowId !== "string" || value.windowId.trim().length === 0 || value.windowId.length > 1024 ||
-      (value.ownershipEpoch !== null && (typeof value.ownershipEpoch !== "string" ||
-        value.ownershipEpoch.trim().length === 0 || value.ownershipEpoch.length > 1024)) ||
-      typeof value.clearRevision !== "number" || !Number.isSafeInteger(value.clearRevision) || value.clearRevision < 0)
+const SOURCE_KEYS = [
+  "draftId",
+  "windowId",
+  "ownershipEpoch",
+  "clearRevision",
+] as const;
+
+export function parsePendingLandingSourceRef(
+  value: unknown,
+): PendingLandingSourceRef | null {
+  if (
+    !isFieldRecord(value) ||
+    Object.keys(value).length !== 4 ||
+    !SOURCE_KEYS.every((key) => Object.hasOwn(value, key))
+  )
     return null;
-  return { draftId: value.draftId, windowId: value.windowId,
-    ownershipEpoch: value.ownershipEpoch, clearRevision: value.clearRevision };
+  const { draftId, windowId, ownershipEpoch, clearRevision } = value;
+  if (
+    !isBoundedId(draftId) ||
+    !isBoundedId(windowId) ||
+    (ownershipEpoch !== null && !isBoundedId(ownershipEpoch)) ||
+    typeof clearRevision !== "number" ||
+    !Number.isSafeInteger(clearRevision) ||
+    clearRevision < 0
+  )
+    return null;
+  return { draftId, windowId, ownershipEpoch, clearRevision };
+}
+
+function isBoundedId(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.trim().length > 0 && value.length <= 1024
+  );
 }
