@@ -56,6 +56,7 @@ import {
   type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   ChatMessage,
@@ -1384,7 +1385,10 @@ function CourierNewDivider() {
   );
 }
 
-/** The time under a run that ends on a card, which has no line of its own. */
+/**
+ * The time under a run that ends on a card, which has no line of its own;
+ * none while the Layout setting hides message times.
+ */
 const COURIER_CARD_RUN_TIME_CLASSNAME =
   "self-start px-1 pt-2 text-ui-xs text-muted-foreground tabular-nums";
 
@@ -1420,7 +1424,11 @@ function CourierTimelineRow({
   // A phone's line opens in place, growing its row while it is open.
   const phone = useIsMobileViewport();
   const day = marks.dayBefore.get(rowKey);
-  const cardRunTime = marks.cardRunTime.get(rowKey) ?? null;
+  // Follows the Timestamps setting, as every bubble's own time does.
+  const timesShown = useTimestampsShown();
+  const cardRunTime = timesShown
+    ? (marks.cardRunTime.get(rowKey) ?? null)
+    : null;
   const cards = rowPullRequestCards(pullRequestCards, message.id, part);
   const { actions } = share;
   const ending =
