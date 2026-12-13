@@ -203,11 +203,13 @@ export function sandboxDestroyMutationOptions(
           throw new SandboxOperationError(result);
         },
       ),
-    onSuccess: (_data, _variables, context) => {
+    onSuccess: async (_data, _variables, context) => {
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      // The destroy stays pending until the lists are read again, so a
+      // surface that shows it never falls back to the row read before it.
+      await queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
     },

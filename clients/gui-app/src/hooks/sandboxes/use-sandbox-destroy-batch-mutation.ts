@@ -145,14 +145,17 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       }
       return results;
     },
-    onSettled: (_data, _error, _variables, context) => {
+    onSettled: async (_data, _error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      // The batch, and with it each row it destroyed, stays pending until
+      // the lists are read again.
+      const reread = queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
+      await reread;
     },
     onError: (error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;

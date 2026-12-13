@@ -112,17 +112,20 @@ export function useSandboxVerb(
           throw new SandboxOperationError(result);
         },
       ),
-    onSettled: (_data, _error, _verb, context) => {
+    onSettled: async (_data, _error, _verb, context) => {
       // Settled, not success: a `sandbox_busy` refusal puts the row back to
       // `awake` and a conflict means it moved, so the lists are stale either
       // way.
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      // The press stays pending until the lists are read again, so a surface
+      // that shows it never falls back to the state read before it.
+      const reread = queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
+      await reread;
     },
   });
   return useAccountFencedMutation(mutation);
