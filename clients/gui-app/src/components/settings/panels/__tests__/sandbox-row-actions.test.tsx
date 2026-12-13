@@ -66,6 +66,7 @@ const createMutateAsync = vi.hoisted(() =>
   vi.fn<(variables: SandboxCreateSubmit) => Promise<SandboxCreateAccepted>>(),
 );
 const destroyMutate = vi.hoisted(() => vi.fn());
+const verbMutate = vi.hoisted(() => vi.fn());
 
 // The auth service is the network boundary of the Automations open and read.
 const automation = vi.hoisted(() => ({
@@ -126,7 +127,7 @@ vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: () => mutation(),
+  useSandboxVerb: () => ({ mutate: verbMutate, isPending: false }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
   useSandboxDestroy: () => ({ mutate: destroyMutate, isPending: false }),
@@ -154,13 +155,14 @@ const settings = vi.hoisted(() => ({
   legacy: vi.fn<SettingsMutate>(),
   retrySupported: { value: false },
   legacySupported: { value: false },
+  pending: { value: false },
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
   () => ({
     useSandboxRepairGuestConfigurationOnHost: () => ({
       mutate: settings.retry,
-      isPending: false,
+      isPending: settings.pending.value,
     }),
     useSandboxRepairGuestSetupOnHost: () => ({
       mutate: settings.legacy,
@@ -273,10 +275,12 @@ beforeEach(() => {
   createMutateAsync.mockReset();
   createMutateAsync.mockImplementation(() => new Promise(() => undefined));
   destroyMutate.mockClear();
+  verbMutate.mockClear();
   settings.retry.mockReset();
   settings.legacy.mockReset();
   settings.retrySupported.value = false;
   settings.legacySupported.value = false;
+  settings.pending.value = false;
   runStagedSandbox.mockClear();
   useStagedSandboxStore.setState({
     bySurface: {},
@@ -823,7 +827,7 @@ describe("<SandboxRowActions />", () => {
     } as const;
 
     function automationsRow(
-      state: "creating" | "awake" | "stopped" | "suspended" | "failed",
+      state: SandboxSummary["state"],
       environmentId: string | null,
     ): SandboxSummary {
       return sandboxSummaryFixture({
@@ -1318,6 +1322,126 @@ describe("<SandboxRowActions />", () => {
       });
     });
 
+    describe("a team pod's lifecycle actions", () => {
+      type PodProps = React.ComponentProps<typeof SandboxRowActions>;
+      const client = new QueryClient();
+      const OTHER = { ...TEAM, environmentId: "env-other" } as const;
+      const LIFECYCLE = ["Start", "Stop", "Destroy", "Suspend", "Resume"];
+
+      function pod(
+        summary: SandboxSummary,
+        configuration: PodProps["configuration"],
+        teamPodAuthorized: boolean | undefined,
+      ): ReactElement {
+        return (
+          <QueryClientProvider client={client}>
+            <SandboxRowActions
+              summary={summary}
+              configuration={configuration}
+              credits={configuration}
+              unreachable={false}
+              frozenOffersAddCredits={false}
+              settingsFailed={false}
+              teamPodAuthorized={teamPodAuthorized}
+            />
+          </QueryClientProvider>
+        );
+      }
+
+      /** Inline buttons plus, once opened, the More menu's items. */
+      async function offered(): Promise<readonly string[]> {
+        const labels = screen.getAllByRole("button").map((b) => b.textContent);
+        const more = screen.queryByRole("button", {
+          name: /^More actions for/,
+        });
+        if (more === null) return labels;
+        await userEvent.click(more);
+        const menu = await screen.findByTestId("sandbox-row-menu-content");
+        return [
+          ...labels,
+          ...within(menu)
+            .getAllByRole("menuitem")
+            .map((i) => i.textContent),
+        ];
+      }
+
+      it.each([
+        ["awake", ["awake", false], TEAM, ["Destroy", "Stop"]],
+        ["released", ["released", false], TEAM, ["Destroy", "Start"]],
+        ["failed", ["failed", false], TEAM, ["Destroy"]],
+        ["frozen", ["awake", true], TEAM, ["Destroy"]],
+        ["suspending", ["suspending", false], TEAM, ["Destroy"]],
+        ["stopping", ["stopping", false], TEAM, ["Destroy"]],
+        ["raw stopped", ["stopped", false], TEAM, ["Destroy"]],
+        ["raw suspended", ["suspended", false], TEAM, ["Destroy"]],
+        ["starting", ["starting", false], TEAM, []],
+        ["personal", ["awake", false], { kind: "personal" }, []],
+        ["a different environment", ["awake", false], OTHER, []],
+      ] as const)(
+        "offers a %s pod exactly these lifecycle actions",
+        async (_name, [state, frozen], configuration, expected) => {
+          render(
+            pod(
+              { ...automationsRow(state, "env-acme"), frozen },
+              configuration,
+              true,
+            ),
+          );
+
+          const labels = await offered();
+          expect(labels.filter((l) => LIFECYCLE.includes(l)).sort()).toEqual(
+            [...expected].sort(),
+          );
+          expect(labels).toContain("Rename");
+        },
+      );
+
+      it("keeps a pod's Destroy gated while its repair is pending", async () => {
+        settings.pending.value = true;
+        render(pod(automationsRow("awake", "env-acme"), TEAM, true));
+
+        await userEvent.click(
+          screen.getByRole("button", { name: /^More actions for/ }),
+        );
+        const destroy = await screen.findByTestId("sandbox-row-menu-destroy");
+        expect(destroy.hasAttribute("data-disabled")).toBe(true);
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+      });
+
+      it("starts a released pod through the verb", async () => {
+        render(pod(automationsRow("released", "env-acme"), TEAM, true));
+
+        await userEvent.click(screen.getByTestId("sandbox-row-menu"));
+        await userEvent.click(
+          await screen.findByRole("menuitem", { name: "Start" }),
+        );
+
+        expect(verbMutate).toHaveBeenCalledWith("start", expect.anything());
+      });
+
+      it("confirms Destroy before anything is mutated, and dismisses it when authorization is revoked", async () => {
+        const row = automationsRow("awake", "env-acme");
+        const view = render(pod(row, TEAM, true));
+        await userEvent.click(
+          screen.getByRole("button", { name: /^More actions for/ }),
+        );
+        await userEvent.click(
+          await screen.findByTestId("sandbox-row-menu-destroy"),
+        );
+        expect(screen.getByRole("alertdialog")).toBeTruthy();
+        expect(destroyMutate).not.toHaveBeenCalled();
+
+        view.rerender(pod(row, TEAM, undefined));
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+        const labels = await offered();
+        expect(labels).not.toContain("Stop");
+        expect(labels).not.toContain("Destroy");
+
+        view.rerender(pod(row, TEAM, true));
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+      });
+    });
+
     it("closes Settings onto the reserved pane while the start is still pending", async () => {
       let finishStart: (result: {
         kind: "ok";
@@ -1448,6 +1572,29 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1);
       }
       expect(await menuItems()).toEqual(["Rename", "Destroy"]);
+    });
+
+    it("still opens Destroy's confirmation from More while the repair is pending", async () => {
+      settings.pending.value = true;
+      renderFailed({ state: "awake" }, false);
+
+      await userEvent.click(
+        screen.getByRole("button", { name: /^More actions for/ }),
+      );
+      const destroy = await screen.findByTestId("sandbox-row-menu-destroy");
+      expect(destroy.hasAttribute("data-disabled")).toBe(false);
+      expect(
+        screen
+          .getByTestId("sandbox-row-menu-rename")
+          .hasAttribute("data-disabled"),
+      ).toBe(true);
+      await userEvent.click(destroy);
+
+      expect(
+        await screen.findByRole("alertdialog", {
+          name: "Destroy sandbox confirmation",
+        }),
+      ).toBeTruthy();
     });
 
     it("offers Retry applying for an environment-only failure on a configured sandbox", () => {

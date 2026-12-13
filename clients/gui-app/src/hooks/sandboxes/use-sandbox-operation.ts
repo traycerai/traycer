@@ -4,6 +4,7 @@ import {
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   sandboxSupportReference,
   type SandboxLifecycleVerb,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
@@ -110,17 +111,18 @@ export function useSandboxOperation(
 }
 
 /**
- * The operation a surface shows, by what it offers now. A transition refused
- * as a conflict only says the sandbox moved; once the surface no longer
- * offers that verb, its state line says where, and a Retry would ask the same
- * question again. Every other failure stays: its Retry can still succeed.
+ * Failures follow a sandbox across surfaces. A pod retry needs the same
+ * permission as the local menu. For other sandboxes, only a transition
+ * conflict becomes obsolete when the operation is no longer offered.
  */
 export function sandboxOperationShown(
+  kind: SandboxSummary["kind"],
   operation: SandboxRowOperation | null,
   offers: (verb: SandboxRowVerb) => boolean,
 ): SandboxRowOperation | null {
   return operation?.kind === "failed" &&
-    operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT &&
+    (kind === "automation" ||
+      operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT) &&
     !offers(operation.verb)
     ? null
     : operation;

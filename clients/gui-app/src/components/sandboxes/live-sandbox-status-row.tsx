@@ -101,7 +101,12 @@ export function LiveSandboxStatusRow(
     ? { open: listed.open, rest: null, wake: null, destroy: false }
     : listed;
   const operation = useSandboxOperation(summary.id);
-  const notice = props.readOnly ? null : cardNotice(operation, offer);
+  const notice =
+    props.readOnly || operation?.kind === "pending"
+      ? null
+      : sandboxOperationShown(summary.kind, operation, (verb) =>
+          cardOffers(offer, verb),
+        );
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -208,20 +213,6 @@ function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
   return verb === offer.rest || verb === offer.wake;
 }
 
-/**
- * What the card says of its last action: a Suspend, Stop, Resume, Start or
- * Destroy that failed, or a guarded Destroy the server skipped because the
- * sandbox woke.
- */
-function cardNotice(
-  operation: SandboxRowOperation | null,
-  offer: SandboxCardOffer,
-): SandboxRowOperation | null {
-  if (operation?.kind === "skipped") return operation;
-  if (operation?.kind !== "failed") return null;
-  return sandboxOperationShown(operation, (verb) => cardOffers(offer, verb));
-}
-
 function SandboxStatusRowButtons(props: {
   readonly summary: SandboxSummary;
   readonly offer: SandboxCardOffer;
@@ -300,6 +291,7 @@ function SandboxStatusRowButtons(props: {
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        hostAwake={undefined}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}

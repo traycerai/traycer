@@ -28,12 +28,16 @@ export interface SandboxConfigurations {
  * The configurations a Sandboxes page can show: Personal and each of the
  * person's teams, each team with the environment id its sandbox rows carry.
  */
-export function useSandboxConfigurations(): SandboxConfigurations {
+export function useSandboxConfigurations(): SandboxConfigurations & {
+  /** Only a successful membership read can authorize actions on team pods. */
+  readonly memberUserId: string | null;
+} {
   const userRead = useAuthUser();
   const user = userRead.data ?? null;
   // A pending or failed read, or data kept from before a failed refetch, says nothing about the
   // teams.
   const teamsKnown = !userRead.isPending && !userRead.isError && user !== null;
+  const memberUserId = teamsKnown ? user.user.id : null;
   const teams = useMemo(() => sandboxCreateTeams(user), [user]);
   const teamIds = useMemo(() => teams.map((team) => team.teamId), [teams]);
   const environments = useTeamEnvironmentIds(teamIds);
@@ -58,11 +62,12 @@ export function useSandboxConfigurations(): SandboxConfigurations {
     ];
     return {
       configurations,
+      memberUserId,
       teamEnvironmentIds: new Set(byTeamId.values()),
       complete,
       personalEnvironmentId,
     };
-  }, [teams, byTeamId, complete, personalEnvironmentId]);
+  }, [teams, byTeamId, complete, personalEnvironmentId, memberUserId]);
 }
 
 /**

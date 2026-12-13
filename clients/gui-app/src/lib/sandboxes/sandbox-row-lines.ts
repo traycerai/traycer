@@ -210,6 +210,11 @@ function rowStarter(
     : "others";
 }
 
+/** Whitespace in a plain text label collapses in the rendered row. */
+export function sandboxVisibleName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
 export function sandboxRowMatches(
   summary: SandboxSummary,
   filter: SandboxRowFilter,
@@ -227,7 +232,11 @@ export function sandboxRowMatches(
   ) {
     return false;
   }
-  const term = filter.search.trim().toLowerCase();
+  const search =
+    summary.kind === "automation"
+      ? sandboxVisibleName(filter.search)
+      : filter.search.trim();
+  const term = search.toLowerCase();
   if (term.length === 0) return true;
   return (
     summary.displayName.toLowerCase().includes(term) ||

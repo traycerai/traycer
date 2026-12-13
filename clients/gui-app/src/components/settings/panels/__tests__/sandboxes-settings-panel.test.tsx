@@ -52,6 +52,7 @@ import {
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
+  SandboxPod,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -149,6 +150,8 @@ const mocks = vi.hoisted(() => ({
   realAutomation: false,
   configurations: [{ kind: "personal" }] as SandboxPageConfiguration[],
   personalEnvironmentId: null as string | null,
+  /** The signed-in user's id while the team membership read is valid. */
+  memberUserId: null as string | null,
   catalogue: null as SandboxCatalogue | null,
   setupDataByOs: new Map<
     string,
@@ -223,6 +226,7 @@ vi.mock(
       ),
       complete: true,
       personalEnvironmentId: mocks.personalEnvironmentId,
+      memberUserId: mocks.memberUserId,
     }),
     useSandboxWakeString: () => null,
   }),
@@ -422,6 +426,7 @@ vi.mock(
   },
 );
 
+import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
@@ -617,6 +622,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.realActions = false;
     mocks.configurations = [{ kind: "personal" }];
     mocks.personalEnvironmentId = null;
+    mocks.memberUserId = null;
     mocks.catalogue = null;
     mocks.setupDataByOs.clear();
     mocks.report = { kind: "unknown" };
@@ -3273,7 +3279,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
   });
 
-  describe("a held team pod Retry belongs to its mounted row", () => {
+  describe("a team Automations pod", () => {
     const POD_ROW = "sbx-pod";
     const ACME: SandboxPageConfiguration = {
       kind: "team",
@@ -3453,6 +3459,365 @@ describe("<SandboxesSettingsPanel />", () => {
 
       expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
+    });
+
+    function mountPod(auth: {
+      readonly signedIn: boolean;
+      readonly memberUserId: string | null;
+    }): void {
+      mocks.realActions = true;
+      mocks.configurations = [{ kind: "personal" }, ACME];
+      mocks.memberUserId = auth.memberUserId;
+      useAuthStore.setState(
+        auth.signedIn
+          ? {
+              status: "signed-in",
+              contextMetadata: { userId: "u1", username: "ada" },
+            }
+          : { status: "signed-out", contextMetadata: null },
+      );
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: "env-acme" });
+      mocks.sandboxes = [
+        row(POD_ROW, {
+          kind: "automation",
+          state: "awake",
+          environmentId: "env-acme",
+          displayName: "Automations",
+        }),
+      ];
+      renderUi(<SandboxesSettingsPanel />);
+    }
+
+    it("offers Stop and Destroy to the member whose team read matches the signed-in user", async () => {
+      mountPod({ signedIn: true, memberUserId: "u1" });
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^More actions for/ }),
+      );
+      const menu = await screen.findByTestId("sandbox-row-menu-content");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual(expect.arrayContaining(["Stop", "Destroy"]));
+      expect(
+        within(menu).queryByRole("menuitem", { name: "Suspend" }),
+      ).toBeNull();
+    });
+
+    it.each([
+      ["another member's membership read", true, "u2"],
+      ["a membership that is not read", true, null],
+      ["a signed-out window", false, "u1"],
+    ] as const)(
+      "offers no lifecycle action on %s",
+      async (_name, signedIn, memberUserId) => {
+        mountPod({ signedIn, memberUserId });
+
+        expect(await screen.findByTestId("sandboxes-row")).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: /^More actions for/ }),
+        ).toBeNull();
+        for (const name of ["Stop", "Start", "Destroy"]) {
+          expect(screen.queryByRole("button", { name })).toBeNull();
+        }
+      },
+    );
+
+    describe("pod labels and Destroy confirmation", () => {
+      const podRow = (id: string): SandboxSummary =>
+        row(id, {
+          kind: "automation",
+          state: "released",
+          environmentId: "env-acme",
+          displayName: "Automations",
+        });
+      const podAt = (sandbox: SandboxSummary, ordinal: number): SandboxPod => ({
+        sandbox,
+        ordinal,
+        liveShells: 0,
+        headroom: 0,
+      });
+      const rowName = (id: string): string | null =>
+        within(rowOf(id)).getByTestId("sandboxes-row-name").textContent;
+
+      function mountPods(
+        rows: readonly SandboxSummary[],
+        pods: readonly SandboxPod[],
+      ) {
+        mocks.realActions = true;
+        mocks.configurations = [{ kind: "personal" }, ACME];
+        mocks.memberUserId = "u1";
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: "u1", username: "ada" },
+        });
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "team", environmentId: "env-acme" });
+        mocks.sandboxes = rows;
+        mocks.automation = { available: true, sandbox: null, pods };
+        return renderUi(<SandboxesSettingsPanel />);
+      }
+
+      async function openDestroy(
+        name: string,
+        id: string,
+      ): Promise<HTMLElement> {
+        await userEvent.click(
+          within(rowOf(id)).getByRole("button", {
+            name: `More actions for ${name}`,
+          }),
+        );
+        await userEvent.click(
+          within(
+            await screen.findByTestId("sandbox-row-menu-content"),
+          ).getByRole("menuitem", { name: "Destroy" }),
+        );
+        return screen.findByRole("dialog");
+      }
+
+      it("numbers each from the pod list by sandbox id, and confirms Destroy only by that name", async () => {
+        const first = podRow("pod-a");
+        const third = podRow("pod-c");
+        mountPods([first, third], [podAt(third, 2), podAt(first, 0)]);
+        expect(rowName("pod-a")).toBe("Automations (Pod 1)");
+        expect(rowName("pod-c")).toBe("Automations (Pod 3)");
+        const search = screen.getByRole("textbox", {
+          name: "Search by name or task",
+        });
+        for (const value of ["Pod 3", "Automations (Pod 3)"]) {
+          fireEvent.change(search, { target: { value } });
+          expect(
+            screen
+              .getAllByTestId("sandboxes-row")
+              .map((found) => found.getAttribute("data-sandbox-row")),
+          ).toEqual(["pod-c"]);
+        }
+
+        await userEvent.click(
+          within(rowOf("pod-c")).getByRole("button", {
+            name: "More actions for Automations (Pod 3)",
+          }),
+        );
+        const menu = within(
+          await screen.findByTestId("sandbox-row-menu-content"),
+        );
+        expect(menu.getByText("Automations (Pod 3)")).toBeTruthy();
+        await userEvent.click(menu.getByRole("menuitem", { name: "Destroy" }));
+        const dialog = await screen.findByRole("dialog");
+        expect(
+          within(dialog).getByText("Destroy Automations (Pod 3)?"),
+        ).toBeTruthy();
+        const typed = within(dialog).getByTestId(
+          "sandbox-confirm-destroy-typed",
+        );
+        const confirm = within(dialog).getByTestId("confirm-action");
+        for (const wrong of ["Automations", "Automations (Pod 1)"]) {
+          fireEvent.change(typed, { target: { value: wrong } });
+          expect(confirm.hasAttribute("disabled")).toBe(true);
+        }
+        fireEvent.change(typed, { target: { value: "Automations (Pod 3)" } });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+        await userEvent.click(confirm);
+
+        await waitFor(() => {
+          expect(
+            mocks.fallbackBinding?.auth.destroySandbox.mock.calls.map(
+              (call) => call[0],
+            ),
+          ).toEqual(["pod-c"]);
+        });
+      });
+
+      it("extends matching sandbox suffixes when the pod list has no numbers", () => {
+        const first = podRow("a123456");
+        const other = podRow("b123456");
+        mountPods([first, other], []);
+        expect(rowName(first.id)).toBe("Automations (Pod ending in a123456)");
+        const name = "Automations (Pod ending in b123456)";
+        fireEvent.change(
+          screen.getByRole("textbox", { name: "Search by name or task" }),
+          { target: { value: name } },
+        );
+        expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(1);
+        expect(rowName(other.id)).toBe(name);
+      });
+
+      it("disambiguates a custom name matching a numbered pod on a partial list", async () => {
+        const numbered = podRow("pod-a");
+        const numberedName = "Automations (Pod 1)";
+        const renamed = { ...podRow("pod-x"), displayName: numberedName };
+        mountPods([numbered, renamed], [podAt(numbered, 0)]);
+
+        const renamedName = "Automations (Pod 1) (Pod ending in pod-x)";
+        expect(rowName(numbered.id)).toBe(numberedName);
+        expect(rowName(renamed.id)).toBe(renamedName);
+
+        const dialog = await openDestroy(renamedName, renamed.id);
+        expect(
+          within(dialog).getByText(`Destroy ${renamedName}?`),
+        ).toBeTruthy();
+        const typed = within(dialog).getByTestId(
+          "sandbox-confirm-destroy-typed",
+        );
+        const confirm = within(dialog).getByTestId("confirm-action");
+        fireEvent.change(typed, { target: { value: numberedName } });
+        expect(confirm.hasAttribute("disabled")).toBe(true);
+        fireEvent.change(typed, { target: { value: renamedName } });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+      });
+
+      it("disambiguates a custom name that renders like a numbered pod and confirms the visible target", async () => {
+        const spaced = "Automations   (Pod  1)";
+        const numbered = podRow("pod-a");
+        const renamed = { ...podRow("pod-x"), displayName: spaced };
+        mountPods([numbered, renamed], [podAt(numbered, 0)]);
+        const numberedName = "Automations (Pod 1)";
+        const visible = "Automations (Pod 1) (Pod ending in pod-x)";
+
+        expect(rowName(numbered.id)).toBe(numberedName);
+        expect(rowName(renamed.id)).toBe(visible);
+        fireEvent.change(
+          screen.getByRole("textbox", { name: "Search by name or task" }),
+          { target: { value: visible.replace(" (Pod", "  (Pod") } },
+        );
+        expect(
+          screen
+            .getAllByTestId("sandboxes-row")
+            .map((found) => found.getAttribute("data-sandbox-row")),
+        ).toEqual([renamed.id]);
+
+        const dialog = await openDestroy(visible, renamed.id);
+        expect(within(dialog).getByText(`Destroy ${visible}?`)).toBeTruthy();
+        const typed = within(dialog).getByTestId(
+          "sandbox-confirm-destroy-typed",
+        );
+        const confirm = within(dialog).getByTestId("confirm-action");
+        fireEvent.change(typed, { target: { value: numberedName } });
+        expect(confirm.hasAttribute("disabled")).toBe(true);
+        fireEvent.change(typed, {
+          target: { value: visible.replace(" (Pod", "   (Pod") },
+        });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+        fireEvent.change(typed, { target: { value: visible } });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+        await userEvent.click(confirm);
+
+        await waitFor(() => {
+          expect(mocks.fallbackBinding?.auth.destroySandbox.mock.calls).toEqual(
+            [[renamed.id, false]],
+          );
+        });
+      });
+
+      it("keeps the fallback distinct from a custom name that includes the same suffix", () => {
+        const custom = {
+          ...podRow("pod-y"),
+          displayName: "Automations (Pod ending in pod-x)",
+        };
+        mountPods([podRow("pod-x"), podRow("pod-z"), custom], []);
+        expect(rowName(custom.id)).toBe(custom.displayName);
+        expect(new Set(names()).size).toBe(3);
+      });
+
+      async function failedPodDestroy() {
+        const binding = mocks.fallbackBinding;
+        if (binding === null) throw new Error("no fake sandbox binding");
+        binding.auth.destroySandbox.mockResolvedValueOnce(
+          refusal(503, "provider-error"),
+        );
+        mocks.report = liveSessionReport({ agents: [], terminals: [] }, true);
+        const released = podRow("pod-a");
+        const view = mountPods([released], []);
+
+        const first = await openDestroy("Automations", "pod-a");
+        await userEvent.type(
+          within(first).getByTestId("sandbox-confirm-destroy-typed"),
+          "Automations",
+        );
+        await userEvent.click(within(first).getByTestId("confirm-action"));
+        await within(rowOf("pod-a")).findByRole("button", { name: "Retry" });
+
+        return { binding, released, view };
+      }
+
+      function overview(summary: SandboxSummary, teamOwned: boolean) {
+        return (
+          <SandboxHeaderActions
+            hostName={summary.displayName}
+            sandbox={{
+              state: "awake",
+              frozen: false,
+              summary,
+              teamOwned,
+              ownerKind: teamOwned ? "team" : "user",
+            }}
+            onDestroyed={null}
+            renderActions={null}
+          />
+        );
+      }
+
+      it.each(["Settings", "Overview"])(
+        "asks for the current name and warns about shells before retrying Destroy in %s after a pod wakes",
+        async (surface) => {
+          const { binding, released, view } = await failedPodDestroy();
+          mocks.sandboxes = [{ ...released, state: "awake" }];
+          // Same viewer and mutation cache. Overview can still have the released summary.
+          view.rerender(
+            surface === "Settings" ? (
+              <SandboxesSettingsPanel />
+            ) : (
+              overview(released, true)
+            ),
+          );
+          await userEvent.click(
+            await screen.findByRole("button", { name: "Retry" }),
+          );
+
+          const reopened = await screen.findByRole("dialog");
+          expect(reopened.textContent).toContain(
+            "Destroying this pod ends any running shells.",
+          );
+          expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+          const confirm = within(reopened).getByTestId("confirm-action");
+          expect(confirm.hasAttribute("disabled")).toBe(true);
+          await userEvent.type(
+            within(reopened).getByTestId("sandbox-confirm-destroy-typed"),
+            "Automations",
+          );
+          await userEvent.click(confirm);
+          await waitFor(() => {
+            expect(binding.auth.destroySandbox.mock.calls).toEqual([
+              [released.id, false],
+              [released.id, false],
+            ]);
+          });
+        },
+      );
+
+      it("withdraws the retry and its confirmation when Overview stops offering Destroy", async () => {
+        const { binding, released, view } = await failedPodDestroy();
+        view.rerender(overview(released, true));
+        await userEvent.click(
+          await screen.findByRole("button", { name: "Retry" }),
+        );
+        await screen.findByRole("dialog");
+        view.rerender(overview(released, false));
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        view.rerender(overview(released, true));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+      });
+
+      it("leaves a lone pod's name bare", () => {
+        mountPods([podRow("pod-x")], []);
+        expect(rowName("pod-x")).toBe("Automations");
+      });
     });
   });
 
