@@ -1606,9 +1606,9 @@ describe("open-session durability status in the connection pill", () => {
       );
 
       vi.useRealTimers();
-      expect(screen.getByTestId("epic-connection-status").textContent).toContain(
-        STALE_AGENT_MESSAGE,
-      );
+      expect(
+        screen.getByTestId("epic-connection-status").textContent,
+      ).toContain(STALE_AGENT_MESSAGE);
     } finally {
       control.handle.dispose();
       artifactSync.handle.dispose();

@@ -109,11 +109,7 @@ function withText(query: string, text: string): string {
   return `${query === "" ? "?" : `${query}&`}text=${encodeURIComponent(text)}`;
 }
 
-async function open(
-  page: Page,
-  query: string,
-  shown: string,
-): Promise<void> {
+async function open(page: Page, query: string, shown: string): Promise<void> {
   await page.goto(`${fixture("courier-bubble-time")}${query}`);
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
   await page.evaluate(() => {
@@ -478,13 +474,11 @@ test.describe("the bar's motion", () => {
     test("is a still line, with no mask", async ({ page }) => {
       await open(page, "", SHORT_TEXT);
       await expect(bar(page)).toHaveAttribute("data-motion", "still");
-      expect(
-        await bar(page).evaluate((node) => node.style.maskImage),
-      ).toBe("");
+      expect(await bar(page).evaluate((node) => node.style.maskImage)).toBe("");
       await nextFrames(page, 10);
-      expect(
-        await bar(page).evaluate((node) => node.style.maskPosition),
-      ).toBe("");
+      expect(await bar(page).evaluate((node) => node.style.maskPosition)).toBe(
+        "",
+      );
     });
   });
 });

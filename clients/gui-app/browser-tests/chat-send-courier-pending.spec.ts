@@ -179,8 +179,9 @@ for (const { name, shot, use } of VIEWPORTS) {
         "a message to a bot with a long name",
       );
       await queueOnHost(page, id);
-      await expect(liveRegionOf(page, "a message to a bot with a long name"))
-        .toContainText("Sent · waiting for Quarterly");
+      await expect(
+        liveRegionOf(page, "a message to a bot with a long name"),
+      ).toContainText("Sent · waiting for Quarterly");
       await expect(statusText(page)).toHaveCount(0);
       await nextFrames(page, 3);
       await page.screenshot({
@@ -277,7 +278,9 @@ for (const { name, shot, use } of VIEWPORTS) {
           await page.goto(
             `${fixture("chat-send-follow")}?courier&bot=${encodeURIComponent(bot)}`,
           );
-          await page.waitForFunction(() => window.__followDriver?.ready === true);
+          await page.waitForFunction(
+            () => window.__followDriver?.ready === true,
+          );
           await page.evaluate(() => {
             document.documentElement.classList.add("dark");
             window.__followDriver?.open("running");
@@ -329,8 +332,9 @@ for (const { name, shot, use } of VIEWPORTS) {
             () => window.__followDriver?.lastMessageId() !== null,
           );
           const id =
-            (await page.evaluate(() => window.__followDriver?.lastMessageId())) ??
-            "";
+            (await page.evaluate(() =>
+              window.__followDriver?.lastMessageId(),
+            )) ?? "";
           let frameNumber = 0;
           const seq = async (): Promise<void> => {
             frameNumber += 1;
@@ -349,7 +353,9 @@ for (const { name, shot, use } of VIEWPORTS) {
           await nextFrames(page, 20);
           await seq();
           await queueOnHost(page, id);
-          await expect(liveRegionOf(page, text)).toContainText("Sent · waiting");
+          await expect(liveRegionOf(page, text)).toContainText(
+            "Sent · waiting",
+          );
           await seq();
           await nextFrames(page, 10);
           await seq();

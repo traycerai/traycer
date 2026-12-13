@@ -2397,13 +2397,13 @@ interface DelayedArrayBufferReadControl {
  */
 function installDelayedArrayBufferRead(): DelayedArrayBufferReadControl {
   const pending: Array<(value: ArrayBuffer) => void> = [];
-  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (
-    this: File,
-  ) {
-    return new Promise<ArrayBuffer>((resolve) => {
-      pending.push(resolve);
-    });
-  });
+  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(
+    function (this: File) {
+      return new Promise<ArrayBuffer>((resolve) => {
+        pending.push(resolve);
+      });
+    },
+  );
   return {
     resolveNext: (bytes) => {
       const resolve = pending.shift();
@@ -3135,7 +3135,11 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     it("is hidden by the Layout timestamps setting in every state of a send, with no room kept for it", () => {
       const text = plainUserMessage("Investigate this failure.");
       const view = render(
-        <Stamped bubbles hidden message={{ ...text, statusLabel: "Sending" }} />,
+        <Stamped
+          bubbles
+          hidden
+          message={{ ...text, statusLabel: "Sending" }}
+        />,
       );
       for (const message of [
         { ...text, statusLabel: "Sending" },
@@ -3686,7 +3690,9 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         );
         expect(visibleStatusTexts()).toEqual([]);
         const bubble = screen.getByText(TEXT).closest(".rounded-4xl");
-        expect(bubble?.textContent).toBe(`${TEXT}${courierClockLabel(SENT_AT)}`);
+        expect(bubble?.textContent).toBe(
+          `${TEXT}${courierClockLabel(SENT_AT)}`,
+        );
       },
     );
 

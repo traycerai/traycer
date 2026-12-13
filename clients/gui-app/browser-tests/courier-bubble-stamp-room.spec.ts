@@ -216,8 +216,9 @@ function measureOwnLine(node: Element): OwnLine {
     insideBubble:
       label.left >= bubble.left && label.right <= bubble.right - border + 0.5,
     inline:
-      node.querySelector("[data-courier-stamp-frame][data-courier-stamp-inline]") !==
-      null,
+      node.querySelector(
+        "[data-courier-stamp-frame][data-courier-stamp-inline]",
+      ) !== null,
     label: time.textContent ?? "",
   };
 }
@@ -335,10 +336,7 @@ test.describe("phone 390, a message that wraps near its column", () => {
 
   test("keeps its box across the font swap", async ({ page }, testInfo) => {
     const font = await holdFont(page);
-    await openHeld(
-      page,
-      `?text=${encodeURIComponent(REVIEW_TEXT)}`,
-    );
+    await openHeld(page, `?text=${encodeURIComponent(REVIEW_TEXT)}`);
     await expect.poll(() => font.requests()).toBeGreaterThan(0);
     await drawFrames(page, 10);
     const bubble = personBubble(page);
