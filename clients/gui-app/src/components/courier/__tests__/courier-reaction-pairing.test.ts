@@ -190,6 +190,19 @@ describe("pairCourierReactions: the people's reactions", () => {
     ]);
   });
 
+  it("lists people in the order of their latest reaction", () => {
+    const reactions = pairWithSends([
+      personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
+      personReacts(2, { ...ON_SEND, emoji: "😄" }, "grace"),
+      personReacts(3, { ...ON_SEND, emoji: "🎉" }, "ada"),
+    ]);
+
+    expect([...(reactions.personReactionsBySend.get(SEND_KEY) ?? [])]).toEqual([
+      ["grace", "😄"],
+      ["ada", "🎉"],
+    ]);
+  });
+
   it("removes a person's reaction when their last row clears it", () => {
     const reactions = pairWithSends([
       personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
@@ -601,7 +614,10 @@ describe("pairCourierReactions: pending, names and whose message", () => {
         ...personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
         senderLabel: "Ada",
       },
-      personReacts(2, { ...ON_SEND, emoji: "🎉" }, null),
+      {
+        ...personReacts(2, { ...ON_SEND, emoji: "🎉" }, null),
+        senderLabel: "Me",
+      },
       {
         ...personReacts(3, { ...ON_SEND, emoji: "😄" }, "grace"),
         senderLabel: "",
@@ -635,6 +651,24 @@ describe("pairCourierReactions: pending, names and whose message", () => {
       ]),
     );
     expect(reactions.personNames.get("ada")).toBe("Ada");
+  });
+
+  it("records no sender for a message an agent wrote", () => {
+    const reactions = pairCourierReactions([
+      {
+        ...makeMessage(1, "user"),
+        id: "from-agent",
+        agentSenderInfo: {
+          agentId: "agent-1",
+          senderTitle: "Another agent",
+          expectReply: false,
+          responseId: null,
+        },
+      },
+      botReacts(2, [["from-agent", "👍"]]),
+    ]);
+
+    expect(reactions.reactedMessageSenders.size).toBe(0);
   });
 });
 

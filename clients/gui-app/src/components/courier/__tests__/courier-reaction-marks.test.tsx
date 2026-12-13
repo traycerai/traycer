@@ -164,7 +164,9 @@ describe("CourierPersonReactionMarks", () => {
     });
 
     // Focus, not hover: Radix honours it at once, where hover waits out a delay.
-    fireEvent.focus(screen.getByTestId("courier-other-reaction"));
+    const mark = screen.getByTestId("courier-other-reaction");
+    expect(mark.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(mark);
 
     expect(screen.getByRole("tooltip").textContent).toBe(
       "Ada reacted with heart",
@@ -324,6 +326,14 @@ describe("the marks under a bot's bubble, from the chat's reactions", () => {
     expect(screen.queryByTestId("courier-person-reactions")).toBeNull();
   });
 
+  it("draws a row that names the signed-in person as their own", () => {
+    renderBubble([reactionRow(2, "🎉", "viewer", {})], "record-1");
+
+    expect(
+      screen.getByRole("img", { name: "You reacted with party popper" }),
+    ).not.toBeNull();
+  });
+
   it("draws nothing under a bubble of another record", () => {
     renderBubble([reactionRow(2, "❤️", null, {})], "record-2");
 
@@ -424,6 +434,7 @@ describe("CourierBotReactionCallLine: whose message", () => {
 
   const rows: ReadonlyArray<ChatMessage> = [
     user("viewer-message", null, "You"),
+    user("viewer-by-id-message", "viewer", "Me"),
     user("ada-message", "ada", "Ada"),
     user("nameless-message", "grace", null),
     user("blank-message", "bob", ""),
@@ -431,6 +442,7 @@ describe("CourierBotReactionCallLine: whose message", () => {
       ...makeMessage(9, "assistant"),
       segments: [
         "viewer-message",
+        "viewer-by-id-message",
         "ada-message",
         "nameless-message",
         "blank-message",
@@ -454,6 +466,7 @@ describe("CourierBotReactionCallLine: whose message", () => {
 
   it.each([
     ["viewer-message", "Reacted to your message with👍"],
+    ["viewer-by-id-message", "Reacted to your message with👍"],
     ["ada-message", "Reacted to Ada's message with👍"],
     ["nameless-message", "Reacted to a teammate's message with👍"],
     ["blank-message", "Reacted to a teammate's message with👍"],
