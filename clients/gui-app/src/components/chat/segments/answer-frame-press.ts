@@ -1,5 +1,8 @@
 import type { MouseEvent } from "react";
 
+// The rich editor's line carries the role; the "Other" row is a native textarea.
+const ANSWER_LINE = '[role="textbox"], textarea';
+
 /**
  * A mouse press on the bordered box around an answer, outside the typing line
  * itself, focuses the line: the box's padding is part of the field. A press
@@ -7,9 +10,13 @@ import type { MouseEvent } from "react";
  */
 export function focusAnswerOnFramePress(event: MouseEvent<HTMLElement>): void {
   if (event.button !== 0 || !(event.target instanceof Element)) return;
-  if (event.target.closest('[role="textbox"]') !== null) return;
-  const line = event.currentTarget.querySelector('[role="textbox"]');
-  if (!(line instanceof HTMLElement) || line.getAttribute("aria-disabled")) {
+  if (event.target.closest(ANSWER_LINE) !== null) return;
+  const line = event.currentTarget.querySelector(ANSWER_LINE);
+  if (
+    !(line instanceof HTMLElement) ||
+    line.getAttribute("aria-disabled") ||
+    line.matches(":disabled")
+  ) {
     return;
   }
   event.preventDefault();
