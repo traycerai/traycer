@@ -1,8 +1,4 @@
-import {
-  committedPinForRefresh,
-  protectPinForRefresh,
-  unansweredLoss,
-} from "@/lib/epics/open-task-pin-reading";
+import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
 import {
   TASK_CONTEXT_TITLE_STALE_TIME_MS,
   foundForTask,
@@ -18,7 +14,11 @@ import {
   OPEN_TASK_READ_TAG,
   singleTaskContextId,
 } from "@/lib/query-keys/host-query-keys";
-import type { Query, QueryClient } from "@tanstack/react-query";
+import {
+  notifyManager,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { IHostQueryInvalidator } from "@traycer-clients/shared/host-client/host-client";
 import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 import { appLogger } from "@/lib/logger";
@@ -270,21 +270,14 @@ export function createHostQueryInvalidator(
                   (options.recovery !== "unrelated-stream-reconnect" ||
                     !hasCurrentOpenTaskAnswer(query)))),
           );
-        const affectedQueries = new Set<Query>();
-        // Cancellation settles before recovery replaces a read in backoff.
-        // Carry the other computer's acknowledgment only for that read.
-        const pins = new Map<Query, boolean>();
-        for (const query of inScope) {
-          const replay =
+        const affectedQueries = new Set(
+          inScope.filter((query) =>
             options.ignoreWorktreeReplayCoverage === true &&
-            query.queryKey[2] === "worktree.listAllForHost";
-          if (!replay && !recoverySweepReaches(query, options.recovery))
-            continue;
-          affectedQueries.add(query);
-          if (query.queryKey[5] !== OPEN_TASK_READ_TAG) continue;
-          const pin = committedPinForRefresh(query.queryKey);
-          if (pin !== undefined) pins.set(query, pin);
-        }
+            query.queryKey[2] === "worktree.listAllForHost"
+              ? true
+              : recoverySweepReaches(query, options.recovery),
+          ),
+        );
         // The one line that counts SWEEPS. The per-stream-client recovery
         // wiring logs at debug, once per client, which over-reported the
         // sweep count by the number of live stream clients in the window -
@@ -311,12 +304,13 @@ export function createHostQueryInvalidator(
         // an immediate refetch instead of requiring a remount or waiting for
         // the old retry timer. The carve-outs remain excluded from BOTH passes,
         // preserving their cache-only refresh doctrine.
-        void (async (): Promise<void> => {
-          await client.cancelQueries({ queryKey, predicate });
-          const recovery = client.invalidateQueries({ queryKey, predicate });
-          for (const [query, pin] of pins) protectPinForRefresh(query, pin);
-          await recovery;
-        })();
+        // TanStack reverts cancelled queries synchronously. Publish the
+        // replacements in that same batch so observers of the cancelled
+        // promise can follow the new read and its acknowledged pin.
+        notifyManager.batch(() => {
+          void client.cancelQueries({ queryKey, predicate });
+          void client.invalidateQueries({ queryKey, predicate });
+        });
         return;
       }
       void client.cancelQueries({ queryKey });

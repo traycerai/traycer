@@ -2583,11 +2583,16 @@ describe("a menu retry after a chip withdrew a task the host has since granted a
       recordTaskLoss(scope, ["epic-a"], "gone");
     });
     await elapse(0);
+    expect(view.result.current.list?.tasks["epic-a"]).toEqual({
+      status: "confirmed-absent",
+    });
+    const sendsBeforeGoneRetry = [...transport.dispatched];
 
     act(() => {
       view.result.current.retry("epic-a");
     });
     await elapse(0);
+    expect(transport.dispatched).toEqual(sendsBeforeGoneRetry);
     act(() => {
       recordTaskLoss(scope, ["epic-a"], "denied");
     });

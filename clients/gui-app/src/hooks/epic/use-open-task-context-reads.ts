@@ -290,22 +290,26 @@ export function labelsLookup(
         client.getActiveHostId() === hostId &&
         client.getRequestContextUserId() === userId;
       if (!stillAddressed()) throw new CancelledError({ revert: true });
-      const live = activeLabelsRequest(
-        context.client,
-        { client, hostId, userId },
-        taskId,
-      );
-      if (live !== undefined) {
+      const current = () =>
+        activeLabelsRequest(context.client, { client, hostId, userId }, taskId);
+      let live = current();
+      while (live !== undefined) {
         try {
           const result = await live;
           if (isTaskContextsResponse(result)) return result;
+          break;
         } catch (error) {
-          // An independent Labels observer may outlive the strip read.
           if (!(error instanceof CancelledError)) throw error;
         }
+        // A recovery or field update may have replaced the joined read.
+        // Follow only a new request from the same authority. If the strip
+        // actually left, Labels still needs its own answer.
         context.signal.throwIfAborted();
         preflight();
         if (!stillAddressed()) throw new CancelledError({ revert: true });
+        const next = current();
+        if (next === live) break;
+        live = next;
       }
       return client.requestWithSignal(
         method,

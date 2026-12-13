@@ -81,6 +81,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { isWaitingForTaskRetry } from "@/lib/epics/open-task-read-backoff";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -828,7 +829,19 @@ interface SharedTaskContextFailureCase {
   readonly label: string;
   readonly expectedAttempts: number;
   readonly errorForAttempt: (attempt: number) => HostRpcError;
+  readonly recoverAtHalfway?: boolean;
 }
+
+interface FirstSharedTaskContextReplyCase {
+  readonly label: string;
+  readonly kind: "unknown" | "omitted";
+}
+
+const FIRST_SHARED_TASK_CONTEXT_REPLIES: ReadonlyArray<FirstSharedTaskContextReplyCase> =
+  [
+    { label: "unknown transport reply", kind: "unknown" },
+    { label: "omitted task", kind: "omitted" },
+  ];
 
 function rpcTaskContextError(attempt: number): HostRpcError {
   return new HostRpcError({
@@ -857,6 +870,12 @@ const SHARED_TASK_CONTEXT_FAILURES: ReadonlyArray<SharedTaskContextFailureCase> 
       label: "eligible RPC_ERROR",
       expectedAttempts: 2,
       errorForAttempt: rpcTaskContextError,
+    },
+    {
+      label: "eligible RPC_ERROR interrupted by reconnect",
+      expectedAttempts: 2,
+      errorForAttempt: rpcTaskContextError,
+      recoverAtHalfway: true,
     },
     {
       label: "exhausted RetryableTransportError",
@@ -1197,215 +1216,231 @@ describe("useTabStripController", () => {
     ).toEqual([]);
   });
 
-  it("retries an unknown computer pin with Labels through two menu openings", async () => {
-    pinStateHook.useRealHook = true;
-    const epicId = "personal-computer-shared-pin-label-context-read";
-    let contextAnswerNumber = 0;
-    const firstSharedRequest = Promise.withResolvers<void>();
-    const firstSharedReply = Promise.withResolvers<GetTaskContextsResponse>();
-    const secondSharedRequest = Promise.withResolvers<void>();
-    const openDialog = vi.fn<OrganizationContextValue["openDialog"]>();
-    const { messenger } = await mountPoolOnlyTaskMenu({
-      epicId,
-      listed: false,
-      livePoolSession: false,
-      windowPeer: "personal",
-      taskPeer: null,
-      poolConfigured: false,
-      bindingHostId: personalRemoteEntry.hostId,
-      useRealStripMenu: true,
-      organizationMenu: true,
-      onOpenOrganizationDialog: openDialog,
-      taskContextResponseBuilder: (taskIds) => {
-        contextAnswerNumber += 1;
-        if (contextAnswerNumber === 2) {
-          firstSharedRequest.resolve();
-          return firstSharedReply.promise;
-        }
-        if (contextAnswerNumber === 1) {
+  it.each(FIRST_SHARED_TASK_CONTEXT_REPLIES)(
+    "retries an unknown computer pin with Labels after the $label reply",
+    async ({ kind: firstSharedKind }) => {
+      pinStateHook.useRealHook = true;
+      const epicId = "personal-computer-shared-pin-label-context-read";
+      let contextAnswerNumber = 0;
+      const firstSharedRequest = Promise.withResolvers<void>();
+      const firstSharedReply = Promise.withResolvers<GetTaskContextsResponse>();
+      const secondSharedRequest = Promise.withResolvers<void>();
+      const openDialog = vi.fn<OrganizationContextValue["openDialog"]>();
+      const { messenger } = await mountPoolOnlyTaskMenu({
+        epicId,
+        listed: false,
+        livePoolSession: false,
+        windowPeer: "personal",
+        taskPeer: null,
+        poolConfigured: false,
+        bindingHostId: personalRemoteEntry.hostId,
+        useRealStripMenu: true,
+        organizationMenu: true,
+        onOpenOrganizationDialog: openDialog,
+        taskContextResponseBuilder: (taskIds) => {
+          contextAnswerNumber += 1;
+          if (contextAnswerNumber === 2) {
+            firstSharedRequest.resolve();
+            return firstSharedReply.promise;
+          }
+          if (contextAnswerNumber === 1) {
+            return taskContextsAt14(
+              taskIds,
+              taskIds.map((taskId): TaskContextScenarioAt14 => ({
+                kind: "unknown",
+                taskId,
+                reason: "transport",
+              })),
+            );
+          }
+          secondSharedRequest.resolve();
           return taskContextsAt14(
             taskIds,
             taskIds.map((taskId): TaskContextScenarioAt14 => ({
-              kind: "unknown",
+              kind: "cloud-found",
               taskId,
-              reason: "transport",
+              title: "Cloud-owned task for the serving computer",
+              grant: directHistoryGrant("owner", "synthetic-tab-viewer"),
+              recentAt: 10,
+              pinned: true,
             })),
           );
-        }
-        secondSharedRequest.resolve();
-        return taskContextsAt14(
-          taskIds,
-          taskIds.map((taskId): TaskContextScenarioAt14 => ({
-            kind: "cloud-found",
-            taskId,
-            title: "Cloud-owned task for the serving computer",
-            grant: directHistoryGrant("owner", "synthetic-tab-viewer"),
-            recentAt: 10,
-            pinned: true,
-          })),
-        );
-      },
-    });
-    const pinKey = openTaskContextReadKey(
-      personalRemoteEntry.hostId,
-      "synthetic-tab-viewer",
-      epicId,
-    );
-    const labelsKey = hostQueryKeys.epicTaskContexts(
-      personalRemoteEntry.hostId,
-      "synthetic-tab-viewer",
-      [epicId],
-    );
-    expect(labelsKey).not.toEqual(pinKey);
-
-    const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
-    const initialState = queryClient.getQueryState(pinKey);
-    expect(
-      initialState?.fetchStatus === "fetching" ||
-        initialState?.status === "success",
-    ).toBe(true);
-    const initialAnswer = await waitForQuerySuccess<GetTaskContextsResponse>(
-      pinKey,
-      false,
-    );
-    expect(initialAnswer.tasks[epicId]).toMatchObject({
-      status: "unknown",
-      reason: "transport",
-    });
-    const callsAfterInitialAnswer = messenger.calls.filter(
-      (call) => call.method === "epic.getTaskContexts",
-    );
-    expect(callsAfterInitialAnswer).toHaveLength(1);
-    expect(callsAfterInitialAnswer[0]).toMatchObject({
-      authority: { endpoint: { hostId: personalRemoteEntry.hostId } },
-      params: { taskIds: [epicId] },
-    });
-
-    const firstPinRetry = waitForQuerySuccess<GetTaskContextsResponse>(
-      pinKey,
-      true,
-    );
-    const firstLabelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
-      labelsKey,
-      true,
-    );
-    fireEvent.contextMenu(trigger);
-    expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
-    expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe("fetching");
-    await firstSharedRequest.promise;
-    const callsDuringFirstSharedRetry = messenger.calls.filter(
-      (call) => call.method === "epic.getTaskContexts",
-    );
-    expect(callsDuringFirstSharedRetry).toHaveLength(2);
-    firstSharedReply.resolve(
-      taskContextsAt14(
+        },
+      });
+      const pinKey = openTaskContextReadKey(
+        personalRemoteEntry.hostId,
+        "synthetic-tab-viewer",
+        epicId,
+      );
+      const labelsKey = hostQueryKeys.epicTaskContexts(
+        personalRemoteEntry.hostId,
+        "synthetic-tab-viewer",
         [epicId],
-        [
-          {
-            kind: "unknown",
-            taskId: epicId,
-            reason: "transport",
-          },
-        ],
-      ),
-    );
+      );
+      expect(labelsKey).not.toEqual(pinKey);
 
-    const [firstPinAnswer, firstLabelsAnswer] = await Promise.all([
-      firstPinRetry,
-      firstLabelsLookup,
-    ]);
-    expect(firstPinAnswer.tasks[epicId]).toMatchObject({
-      status: "unknown",
-      reason: "transport",
-    });
-    expect(firstLabelsAnswer.tasks[epicId]).toMatchObject({
-      status: "unknown",
-      reason: "transport",
-    });
-    expect(queryClient.getQueryData(labelsKey)).toEqual(firstPinAnswer);
-    await screen.findByText("Pin Task in History — pin state unknown");
-    await screen.findByRole("menuitem", { name: "Labels" });
-    expect(screen.getByTestId(`tab-pin-history-${epicId}`).textContent).toBe(
-      "Pin Task in History — pin state unknown",
-    );
-
-    const firstMenuCalls = messenger.calls.filter(
-      (call) => call.method === "epic.getTaskContexts",
-    );
-    expect(firstMenuCalls).toHaveLength(2);
-
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    expect(screen.queryByRole("menu")).toBeNull();
-    const nextPinRetry = waitForQuerySuccess<GetTaskContextsResponse>(
-      pinKey,
-      true,
-    );
-    const nextLabelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
-      labelsKey,
-      true,
-    );
-    fireEvent.contextMenu(trigger);
-    expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
-    expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe("fetching");
-    await secondSharedRequest.promise;
-
-    const [ownerPinAnswer, ownerLabelsAnswer] = await Promise.all([
-      nextPinRetry,
-      nextLabelsLookup,
-    ]);
-    expect(ownerPinAnswer.tasks[epicId]).toMatchObject({
-      status: "found",
-      task: { epic: { light: { id: epicId } }, pinned: true },
-    });
-    expect(ownerLabelsAnswer.tasks[epicId]).toMatchObject({
-      status: "found",
-      task: { epic: { light: { id: epicId } }, pinned: true },
-    });
-    expect(queryClient.getQueryData(labelsKey)).toEqual(ownerPinAnswer);
-    await screen.findByText("Unpin Task in History");
-    const pinItem = screen.getByTestId(`tab-pin-history-${epicId}`);
-    expect(pinItem.textContent).toBe("Unpin Task in History");
-    const labelsItem = await screen.findByRole("menuitem", { name: "Labels" });
-    expect(labelsItem.getAttribute("aria-disabled")).toBeNull();
-    fireEvent.click(labelsItem);
-    expect(openDialog).toHaveBeenCalledExactlyOnceWith({
-      kind: "labels",
-      taskId: epicId,
-      canEdit: true,
-      poolFallback: true,
-    });
-
-    const allContextCalls = messenger.calls.filter(
-      (call) => call.method === "epic.getTaskContexts",
-    );
-    expect(allContextCalls).toHaveLength(3);
-    expect(
-      allContextCalls.map((call) => ({
-        hostId: call.authority.endpoint.hostId,
-        params: call.params,
-      })),
-    ).toEqual([
-      {
-        hostId: personalRemoteEntry.hostId,
+      const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
+      const initialState = queryClient.getQueryState(pinKey);
+      expect(
+        initialState?.fetchStatus === "fetching" ||
+          initialState?.status === "success",
+      ).toBe(true);
+      const initialAnswer = await waitForQuerySuccess<GetTaskContextsResponse>(
+        pinKey,
+        false,
+      );
+      expect(initialAnswer.tasks[epicId]).toMatchObject({
+        status: "unknown",
+        reason: "transport",
+      });
+      const callsAfterInitialAnswer = messenger.calls.filter(
+        (call) => call.method === "epic.getTaskContexts",
+      );
+      expect(callsAfterInitialAnswer).toHaveLength(1);
+      expect(callsAfterInitialAnswer[0]).toMatchObject({
+        authority: { endpoint: { hostId: personalRemoteEntry.hostId } },
         params: { taskIds: [epicId] },
-      },
-      {
-        hostId: personalRemoteEntry.hostId,
-        params: { taskIds: [epicId] },
-      },
-      {
-        hostId: personalRemoteEntry.hostId,
-        params: { taskIds: [epicId] },
-      },
-    ]);
-    expect(
-      messenger.calls.filter((call) => call.method === "epic.listTasks"),
-    ).toEqual([]);
-  });
+      });
+
+      const firstPinRetry = waitForQuerySuccess<GetTaskContextsResponse>(
+        pinKey,
+        true,
+      );
+      const firstLabelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
+        labelsKey,
+        true,
+      );
+      fireEvent.contextMenu(trigger);
+      expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
+      expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe(
+        "fetching",
+      );
+      await firstSharedRequest.promise;
+      const callsDuringFirstSharedRetry = messenger.calls.filter(
+        (call) => call.method === "epic.getTaskContexts",
+      );
+      expect(callsDuringFirstSharedRetry).toHaveLength(2);
+      firstSharedReply.resolve(
+        firstSharedKind === "omitted"
+          ? taskContextsAt14([], [])
+          : taskContextsAt14(
+              [epicId],
+              [
+                {
+                  kind: "unknown",
+                  taskId: epicId,
+                  reason: "transport",
+                },
+              ],
+            ),
+      );
+
+      const [firstPinAnswer, firstLabelsAnswer] = await Promise.all([
+        firstPinRetry,
+        firstLabelsLookup,
+      ]);
+      if (firstSharedKind === "omitted") {
+        expect(firstPinAnswer.tasks).toEqual({});
+        expect(firstLabelsAnswer.tasks).toEqual({});
+      } else {
+        expect(firstPinAnswer.tasks[epicId]).toMatchObject({
+          status: "unknown",
+          reason: "transport",
+        });
+        expect(firstLabelsAnswer.tasks[epicId]).toMatchObject({
+          status: "unknown",
+          reason: "transport",
+        });
+      }
+      expect(queryClient.getQueryData(labelsKey)).toEqual(firstPinAnswer);
+      await screen.findByText("Pin Task in History — pin state unknown");
+      await screen.findByRole("menuitem", { name: "Labels" });
+      expect(screen.getByTestId(`tab-pin-history-${epicId}`).textContent).toBe(
+        "Pin Task in History — pin state unknown",
+      );
+
+      const firstMenuCalls = messenger.calls.filter(
+        (call) => call.method === "epic.getTaskContexts",
+      );
+      expect(firstMenuCalls).toHaveLength(2);
+
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      const nextPinRetry = waitForQuerySuccess<GetTaskContextsResponse>(
+        pinKey,
+        true,
+      );
+      const nextLabelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
+        labelsKey,
+        true,
+      );
+      fireEvent.contextMenu(trigger);
+      expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
+      expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe(
+        "fetching",
+      );
+      await secondSharedRequest.promise;
+
+      const [ownerPinAnswer, ownerLabelsAnswer] = await Promise.all([
+        nextPinRetry,
+        nextLabelsLookup,
+      ]);
+      expect(ownerPinAnswer.tasks[epicId]).toMatchObject({
+        status: "found",
+        task: { epic: { light: { id: epicId } }, pinned: true },
+      });
+      expect(ownerLabelsAnswer.tasks[epicId]).toMatchObject({
+        status: "found",
+        task: { epic: { light: { id: epicId } }, pinned: true },
+      });
+      expect(queryClient.getQueryData(labelsKey)).toEqual(ownerPinAnswer);
+      await screen.findByText("Unpin Task in History");
+      const pinItem = screen.getByTestId(`tab-pin-history-${epicId}`);
+      expect(pinItem.textContent).toBe("Unpin Task in History");
+      const labelsItem = await screen.findByRole("menuitem", {
+        name: "Labels",
+      });
+      expect(labelsItem.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(labelsItem);
+      expect(openDialog).toHaveBeenCalledExactlyOnceWith({
+        kind: "labels",
+        taskId: epicId,
+        canEdit: true,
+        poolFallback: true,
+      });
+
+      const allContextCalls = messenger.calls.filter(
+        (call) => call.method === "epic.getTaskContexts",
+      );
+      expect(allContextCalls).toHaveLength(3);
+      expect(
+        allContextCalls.map((call) => ({
+          hostId: call.authority.endpoint.hostId,
+          params: call.params,
+        })),
+      ).toEqual([
+        {
+          hostId: personalRemoteEntry.hostId,
+          params: { taskIds: [epicId] },
+        },
+        {
+          hostId: personalRemoteEntry.hostId,
+          params: { taskIds: [epicId] },
+        },
+        {
+          hostId: personalRemoteEntry.hostId,
+          params: { taskIds: [epicId] },
+        },
+      ]);
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.listTasks"),
+      ).toEqual([]);
+    },
+  );
 
   it.each(SHARED_TASK_CONTEXT_FAILURES)(
     "keeps one retry budget for a shared $label failure",
-    async ({ errorForAttempt, expectedAttempts }) => {
+    async ({ errorForAttempt, expectedAttempts, recoverAtHalfway }) => {
       queryClient = createAppQueryClient();
       pinStateHook.useRealHook = true;
       const epicId = `personal-computer-shared-query-${expectedAttempts}-attempts`;
@@ -1413,6 +1448,7 @@ describe("useTabStripController", () => {
       const secondRequest = Promise.withResolvers<void>();
       const firstReply = Promise.withResolvers<GetTaskContextsResponse>();
       const secondReply = Promise.withResolvers<GetTaskContextsResponse>();
+      const openDialog = vi.fn<OrganizationContextValue["openDialog"]>();
       let attempts = 0;
       const { messenger } = await mountPoolOnlyTaskMenu({
         epicId,
@@ -1424,6 +1460,7 @@ describe("useTabStripController", () => {
         bindingHostId: personalRemoteEntry.hostId,
         useRealStripMenu: true,
         organizationMenu: true,
+        onOpenOrganizationDialog: openDialog,
         taskContextResponseBuilder: () => {
           attempts += 1;
           if (attempts === 1) {
@@ -1466,8 +1503,12 @@ describe("useTabStripController", () => {
           (call) => call.method === "epic.getTaskContexts",
         ),
       ).toHaveLength(1);
-      const pinFailure = waitForQueryFailureCount(pinKey, 1);
-      const labelsFailure = waitForQueryFailureCount(labelsKey, 1);
+      const pinFailure = recoverAtHalfway
+        ? null
+        : waitForQueryFailureCount(pinKey, 1);
+      const labelsFailure = recoverAtHalfway
+        ? null
+        : waitForQueryFailureCount(labelsKey, 1);
 
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const advance = async (milliseconds: number) => {
@@ -1476,6 +1517,92 @@ describe("useTabStripController", () => {
         });
       };
       firstReply.reject(errorForAttempt(1));
+      if (recoverAtHalfway) {
+        await advance(0);
+        const pinQuery = queryClient
+          .getQueryCache()
+          .find({ queryKey: pinKey, exact: true });
+        if (pinQuery === undefined)
+          throw new Error("The shared pin query was not present during retry.");
+        expect(isWaitingForTaskRetry(pinQuery.queryKey)).toBe(true);
+        await advance(500);
+        expect(isWaitingForTaskRetry(pinQuery.queryKey)).toBe(true);
+        const pinRecovery = waitForQuerySuccess<GetTaskContextsResponse>(
+          pinKey,
+          false,
+        );
+        const labelsRecovery = waitForQuerySuccess<GetTaskContextsResponse>(
+          labelsKey,
+          false,
+        );
+        expect(attempts).toBe(1);
+        createHostQueryInvalidator(queryClient).invalidateHostScope(
+          personalRemoteEntry.hostId,
+          { refetchActive: true, recovery: "reconnect" },
+        );
+        await advance(0);
+        expect(attempts).toBe(2);
+        await secondRequest.promise;
+        expect(
+          messenger.calls.filter(
+            (call) => call.method === "epic.getTaskContexts",
+          ),
+        ).toHaveLength(2);
+        secondReply.resolve(
+          taskContextsAt14(
+            [epicId],
+            [
+              {
+                kind: "cloud-found",
+                taskId: epicId,
+                title: "Cloud-owned task after reconnect",
+                grant: directHistoryGrant("owner", "synthetic-tab-viewer"),
+                recentAt: 10,
+                pinned: true,
+              },
+            ],
+          ),
+        );
+        await advance(0);
+        expect(attempts).toBe(2);
+        expect(queryClient.getQueryState(pinKey)).toMatchObject({
+          status: "success",
+          fetchStatus: "idle",
+        });
+        expect(queryClient.getQueryState(labelsKey)).toMatchObject({
+          status: "success",
+          fetchStatus: "idle",
+        });
+        const [pinAnswer, labelsAnswer] = await Promise.all([
+          pinRecovery,
+          labelsRecovery,
+        ]);
+        for (const answer of [pinAnswer, labelsAnswer]) {
+          expect(answer.tasks[epicId]).toMatchObject({
+            status: "found",
+            task: { epic: { light: { id: epicId } }, pinned: true },
+          });
+        }
+        expect(queryClient.getQueryData(labelsKey)).toEqual(pinAnswer);
+        expect(screen.getByText("Unpin Task in History")).toBeTruthy();
+        const labelsItem = screen.getByRole("menuitem", { name: "Labels" });
+        expect(labelsItem.getAttribute("aria-disabled")).toBeNull();
+        fireEvent.click(labelsItem);
+        expect(openDialog).toHaveBeenCalledExactlyOnceWith({
+          kind: "labels",
+          taskId: epicId,
+          canEdit: true,
+          poolFallback: true,
+        });
+        await advance(500);
+        expect(attempts).toBe(2);
+        expect(
+          messenger.calls.filter(
+            (call) => call.method === "epic.getTaskContexts",
+          ),
+        ).toHaveLength(2);
+        return;
+      }
       if (expectedAttempts === 2) {
         await advance(999);
         expect(
@@ -1502,6 +1629,8 @@ describe("useTabStripController", () => {
         status: "error",
         fetchStatus: "idle",
       });
+      if (pinFailure === null || labelsFailure === null)
+        throw new Error("Expected the ordinary failure barriers.");
       await Promise.all([pinFailure, labelsFailure]);
       expect(attempts).toBe(expectedAttempts);
       expect(

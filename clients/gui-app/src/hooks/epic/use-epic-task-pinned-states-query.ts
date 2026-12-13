@@ -697,11 +697,13 @@ export function useRetryUnansweredTaskPinReading(
       const queryKey = openTaskContextReadKey(hostId, userId, epicId);
       const answer =
         queryClient.getQueryData<GetTaskContextsResponse>(queryKey);
+      const loss = unansweredLoss(
+        answer,
+        taskLossFor(useTaskLossRegister.getState(), userId, hostId, epicId),
+      );
+      if (loss?.loss === "gone") return;
       if (
-        unansweredLoss(
-          answer,
-          taskLossFor(useTaskLossRegister.getState(), userId, hostId, epicId),
-        ) === null &&
+        loss === null &&
         taskContextsResponseAnswers(pinContextReading(answer), epicId)
       )
         return;

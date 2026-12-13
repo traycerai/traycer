@@ -198,7 +198,7 @@ export function useEpicGetTaskContextsForClient(
         const row = data?.tasks[id];
         if (options.menu === "labels") {
           if (
-            isTransientTaskAnswer(row) &&
+            (row === undefined || isTransientTaskAnswer(row)) &&
             activeLabelsRequest(queryClient, { client, hostId, userId }, id) !==
               undefined
           )
