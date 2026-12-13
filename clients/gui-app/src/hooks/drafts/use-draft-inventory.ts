@@ -1,5 +1,8 @@
 import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { useMemo, useSyncExternalStore } from "react";
+import { usePoolDrafts } from "./use-pool-drafts";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
 
 import {
   draftInventoryOwnerHostIds,
@@ -67,6 +70,10 @@ export function useDraftInventory(
   // A `current` list is the start page's own drafts and reads neither of these
   // (`listDraftInventory`), so it does not re-list on a chat keystroke.
   const crossSurface = filter === "all";
+  const poolServes = useServingPeerHostId() === POOL_HOST_ID;
+  const pool = usePoolDrafts(crossSurface).data;
+  const poolDrafts = crossSurface || poolServes ? pool?.drafts : undefined;
+  const poolScopeId = pool?.scopeId;
   const composer = useComposerDraftStore((state) =>
     crossSurface ? state.drafts : NO_COMPOSER_DRAFTS,
   );
@@ -79,11 +86,12 @@ export function useDraftInventory(
     readSessionEpoch,
     readSessionEpoch,
   );
-  const liveSessionHostIds = useMemo(
-    () =>
-      hostIdsWithSession(draftInventoryOwnerHostIds(composer, newChat), epoch),
-    [composer, newChat, epoch],
-  );
+  const liveSessionHostIds = useMemo(() => {
+    const candidates = draftInventoryOwnerHostIds(composer, newChat);
+    // This device may never have held a local buffer for a published row.
+    const owners = poolDrafts?.map((draft) => draft.ownerHostId) ?? [];
+    return hostIdsWithSession([...candidates, ...owners], epoch);
+  }, [composer, newChat, poolDrafts, epoch]);
   // Keyed on the scope's FIELDS, not its identity: every call site builds the
   // scope inline, and an object that is new each render makes the memo a no-op.
   const activeDraftId = scope.activeDraftId;
@@ -96,6 +104,9 @@ export function useDraftInventory(
         landingRetirementView: retirementView,
         composer,
         newChat,
+        poolDrafts,
+        poolServes,
+        poolScopeId,
         openChatDraftKeys,
         liveSessionHostIds,
       }),
@@ -106,6 +117,9 @@ export function useDraftInventory(
       retirementView,
       composer,
       newChat,
+      poolDrafts,
+      poolServes,
+      poolScopeId,
       openChatDraftKeys,
       liveSessionHostIds,
     ],

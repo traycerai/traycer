@@ -423,6 +423,13 @@ export const RPC_ERROR_CODES = [
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   "CHAT_NOT_CHECKED",
+  // ─── A whole draft saved or deleted through the pool ───────────────────
+  //
+  // `drafts.mutateWhole`: the person's drafts scope moved on before the
+  // write landed, or the draft is no longer there. Nothing was written.
+  // Additive, as above.
+  "CHAT_PUBLICATION_STALE_AUTHORITY",
+  "NOT_FOUND",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];
