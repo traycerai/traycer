@@ -8,17 +8,17 @@ import type {
   ChatRequestSettlement,
   ChatRequestStamp,
   InterviewAnswer,
-  InterviewDeliveryProjection,
   InterviewQuestion,
   InterviewQuestionOption,
   InterviewSelectionEvidence,
-  InterviewSettlementAuthority,
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { approvalCardText } from "@traycer/protocol/host/agent/gui/approval-text";
+import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
@@ -450,35 +450,86 @@ function repositoryFields(repository: string | null): FieldsDetail | null {
 // Approvals, file edits, interviews
 // ---------------------------------------------------------------------------
 
+type ApprovalSubject = Pick<
+  ApprovalBlock,
+  "toolName" | "description" | "inputSummary" | "inputDetail"
+>;
+
 /**
- * A decided approval, and the permission an approval asked: the card shows
- * what was allowed or denied, input included. An approval that raised a
- * request is drawn as the request's permission card, which reads the
- * approval's call and the request's stamp but not the decision's reason, so
- * then only whether it was approved rides (it still marks the approval
- * decided).
+ * A decided approval, as the bots view draws it: what its card reads, by
+ * which card draws it (the field list is the spec in the cards' tests).
+ *
+ * - With no request, the decided line: the call's name, summary and input,
+ *   the verdict and its reason; the description only for a call with no name.
+ * - With a request, the request's permission card: its stamp
+ *   ({@link permissionStampCopy}) and, of the call, what its subject reads:
+ *   a command alone; a named call's name, summary and input, and its
+ *   description only when the card heads with it (`approvalCardText`); an
+ *   unnamed call's summary and description. The decision keeps only whether
+ *   it was approved, which still marks the approval decided.
  */
 export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
+  const request = block.request;
   const copy: Every<ApprovalBlock> = {
     blockId: block.blockId,
     status: block.status,
     timestamp: block.timestamp,
     parentBlockId: block.parentBlockId,
     type: "approval",
+    ...(request === null
+      ? decidedLineSubject(block)
+      : permissionSubject(block)),
+    decision:
+      block.decision === null
+        ? null
+        : decisionCopy(block.decision, request === null),
+    request: request === null ? null : permissionStampCopy(request),
+  };
+  return copy;
+}
+
+function decidedLineSubject(block: ApprovalBlock): ApprovalSubject {
+  return {
     toolName: block.toolName,
-    description: block.description,
+    description: block.toolName === null ? block.description : null,
     inputSummary: block.inputSummary,
     inputDetail:
       block.inputDetail === null
         ? null
         : toolInputDetailCopy(block.inputDetail),
-    decision:
-      block.decision === null
-        ? null
-        : decisionCopy(block.decision, block.request === null),
-    request: block.request === null ? null : requestStampCopy(block.request),
   };
-  return copy;
+}
+
+function permissionSubject(block: ApprovalBlock): ApprovalSubject {
+  const detail = block.inputDetail;
+  if (detail !== null && detail.kind === "command") {
+    return {
+      toolName: null,
+      description: null,
+      inputSummary: null,
+      inputDetail: toolInputDetailCopy(detail),
+    };
+  }
+  if (block.toolName === null) {
+    return {
+      toolName: null,
+      description: block.description,
+      inputSummary: block.inputSummary,
+      inputDetail: null,
+    };
+  }
+  const text = approvalCardText(
+    block.toolName,
+    block.inputSummary,
+    block.description ?? "",
+    detail,
+  );
+  return {
+    toolName: block.toolName,
+    description: text.headline === null ? null : block.description,
+    inputSummary: block.inputSummary,
+    inputDetail: detail === null ? null : toolInputDetailCopy(detail),
+  };
 }
 
 /**
@@ -504,7 +555,7 @@ export function openApprovalCopy(block: ApprovalBlock): ApprovalBlock {
 
 type CommandDetail = Extract<ToolInputDetail, { readonly kind: "command" }>;
 
-/** A call's input as a decided approval's card shows it, each kind rebuilt. */
+/** A call's input as a card shows it, each kind rebuilt. */
 function toolInputDetailCopy(detail: ToolInputDetail): ToolInputDetail {
   switch (detail.kind) {
     case "command": {
@@ -544,66 +595,164 @@ function decisionCopy(
 }
 
 /**
- * A file edit that asked permission, or one of the same approval's edits its
- * card lists: the path and the operation, never the change itself.
+ * A permission request's stamp, as its card and its answer read it: the
+ * request's id and how it settled, the person's note only on a denial. A
+ * permission card draws no form, secret or answers, so none ride.
+ */
+function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
+  const settlement = stamp.settlement;
+  let settled: ChatRequestSettlement | null = null;
+  if (settlement !== null) {
+    const settledCopy: Every<ChatRequestSettlement> = {
+      outcome: settlement.outcome,
+      at: settlement.at,
+      by: settlement.by,
+      answers: [],
+      note: settlement.outcome === "denied" ? settlement.note : null,
+    };
+    settled = settledCopy;
+  }
+  const copy: Every<ChatRequestStamp> = {
+    requestId: stamp.requestId,
+    input: null,
+    secret: null,
+    settlement: settled,
+  };
+  return copy;
+}
+
+/**
+ * A file edit that asked permission, as its permission card draws it: its
+ * path (also the subject of the person's answer), its operation and its
+ * stamp. Not the change itself, its capture or its counts.
  */
 export function fileEditCopy(block: FileChangeBlock): FileChangeBlock {
+  return fileEditStub(
+    block,
+    block.filePath,
+    block.operation,
+    block.request === null ? null : permissionStampCopy(block.request),
+  );
+}
+
+/**
+ * Another edit of the same approval, folded into its card: only the path
+ * the card lists for it. The card shows a path under a workspace folder
+ * relative to it and any other path by its file name, so a path outside
+ * every folder rides as its file name alone (rooted, so the card's own
+ * shortening reads it back as that name).
+ */
+export function foldedFileEditCopy(
+  block: FileChangeBlock,
+  workspaceRoots: readonly string[],
+): FileChangeBlock {
+  return fileEditStub(
+    block,
+    displayablePath(block.filePath, workspaceRoots),
+    "",
+    null,
+  );
+}
+
+function fileEditStub(
+  block: FileChangeBlock,
+  filePath: string,
+  operation: string,
+  request: ChatRequestStamp | null,
+): FileChangeBlock {
   const copy: Every<FileChangeBlock> = {
     blockId: block.blockId,
     status: block.status,
     timestamp: block.timestamp,
     parentBlockId: block.parentBlockId,
     type: "file_change",
-    filePath: block.filePath,
-    operation: block.operation,
-    diffSource: block.diffSource,
+    filePath,
+    operation,
+    diffSource: "none",
     beforeHash: null,
     afterHash: null,
-    additions: block.additions,
-    deletions: block.deletions,
-    reason: block.reason,
-    request: block.request === null ? null : requestStampCopy(block.request),
+    additions: 0,
+    deletions: 0,
+    reason: "not_intercepted",
+    request,
   };
   return copy;
 }
 
+/** A path as the card can show it without carrying more of it (see above). */
+function displayablePath(path: string, roots: readonly string[]): string {
+  for (const root of roots) {
+    const separator = root.includes("\\") && !root.startsWith("/") ? "\\" : "/";
+    const prefix = root.endsWith(separator) ? root : root + separator;
+    if (path.startsWith(prefix) && path.length > prefix.length) return path;
+  }
+  const leaf = path
+    .split(/[\\/]/)
+    .filter((part) => part !== "")
+    .at(-1);
+  return `/${leaf ?? ""}`;
+}
+
 /**
- * A question the agent asked: its questions, the person's answers and
- * drafts, and how it settled. Not its free-form metadata, diagnostics or
- * extensions; a fork's unanswered copy keeps only that it is one.
+ * A question the agent asked, as the bots view draws it in each state (the
+ * field lists are the spec in the cards' tests):
+ *
+ * - open: the composer's question card, which reads the questions whole
+ *   (headers, options with their descriptions and previews, and how they may
+ *   be answered); nothing of any answer or draft;
+ * - answered: the answered card, which draws each question, its option
+ *   labels, which were chosen and what was typed, as the review model
+ *   (`deriveInterviewReviewModel`) reads them. The copy sends exactly those
+ *   choices, rebuilt from the model, and nothing else of the answers;
+ * - skipped (or ended any other way): the questions and their option
+ *   labels, nothing chosen.
+ *
+ * Never notes, drafts, errors, settlement or delivery facts, headers or
+ * option details of a settled question, or the tool's name.
  */
 export function interviewCopy(block: InterviewBlock): InterviewBlock {
+  if (block.status === "streaming") {
+    return interviewStub(block, block.questions.map(openQuestionCopy), []);
+  }
+  if (block.outcome === "answered") {
+    return answeredInterviewCopy(block);
+  }
+  return interviewStub(block, block.questions.map(settledQuestionCopy), []);
+}
+
+function interviewStub(
+  block: InterviewBlock,
+  questions: InterviewQuestion[],
+  answers: InterviewAnswer[],
+): InterviewBlock {
   const copy: Every<InterviewBlock> = {
     blockId: block.blockId,
     status: block.status,
     timestamp: block.timestamp,
     parentBlockId: block.parentBlockId,
     type: "interview",
-    // The question card draws no tool's name.
     toolName: NEUTRAL_TOOL_NAME,
     title: null,
     description: null,
-    questions: block.questions.map(questionCopy),
-    answers: block.answers.map(answerCopy),
-    error: block.error,
+    questions,
+    answers,
+    error: null,
     metadata:
       block.metadata?.["forkedWithoutAnswer"] === true
         ? { forkedWithoutAnswer: true }
         : null,
     outcome: block.outcome,
-    draftAnswers: block.draftAnswers.map(answerCopy),
-    settlement:
-      block.settlement === null
-        ? null
-        : settlementAuthorityCopy(block.settlement),
+    draftAnswers: [],
+    settlement: null,
     diagnostics: [],
-    delivery: block.delivery === null ? null : deliveryCopy(block.delivery),
+    delivery: null,
     settlementExtensions: {},
   };
   return copy;
 }
 
-function questionCopy(question: InterviewQuestion): InterviewQuestion {
+/** An open question, whole: the composer's card can show all of it. */
+function openQuestionCopy(question: InterviewQuestion): InterviewQuestion {
   const copy: Every<InterviewQuestion> = {
     questionId: question.questionId,
     question: question.question,
@@ -622,50 +771,122 @@ function questionCopy(question: InterviewQuestion): InterviewQuestion {
   return copy;
 }
 
-function answerCopy(answer: InterviewAnswer): InterviewAnswer {
-  const copy: Every<InterviewAnswer> = {
-    questionId: answer.questionId,
-    question: answer.question,
-    values: [...answer.values],
-    notes: answer.notes,
-    selection:
-      answer.selection === null || answer.selection === undefined
-        ? answer.selection
-        : selectionCopy(answer.selection),
+/** A settled question: its text and option labels, and how it may be picked. */
+function settledQuestionCopy(question: InterviewQuestion): InterviewQuestion {
+  const copy: Every<InterviewQuestion> = {
+    questionId: question.questionId,
+    question: question.question,
+    header: null,
+    options: question.options.map((option) => {
+      const optionCopy: Every<InterviewQuestionOption> = {
+        label: option.label,
+        description: null,
+        preview: null,
+      };
+      return optionCopy;
+    }),
+    multiSelect: question.multiSelect,
+    allowsCustomAnswer: null,
   };
   return copy;
 }
 
-function selectionCopy(
-  selection: InterviewSelectionEvidence,
+/**
+ * An answered question: its questions, and one answer per question rebuilt
+ * from what the answered card draws of it (the review model's pages): the
+ * chosen options and typed text as exact selection evidence, or, where the
+ * model could only show the answer's text, that text, with an empty
+ * selection that keeps the model from inferring choices the card did not
+ * show. With no questions, the answers the card draws whole.
+ */
+function answeredInterviewCopy(block: InterviewBlock): InterviewBlock {
+  const model = deriveInterviewReviewModel({
+    blockId: block.blockId,
+    status: block.status,
+    questions: block.questions,
+    answers: block.answers,
+    draftAnswers: block.draftAnswers,
+    outcome: block.outcome,
+    settlement: block.settlement,
+    error: block.error,
+    delivery: block.delivery,
+    forkedWithoutAnswer: block.metadata?.["forkedWithoutAnswer"] === true,
+  });
+  const questions = block.questions.map(settledQuestionCopy);
+  if (block.questions.length === 0) {
+    return interviewStub(
+      block,
+      questions,
+      model.fallbackAnswers.flatMap((fallback) =>
+        fallback.draft
+          ? []
+          : [answerOf(null, null, [...fallback.values], null)],
+      ),
+    );
+  }
+  const answers = model.pages.flatMap((page, index): InterviewAnswer[] => {
+    const question = page.question;
+    const typed =
+      page.customText !== null && page.customText.trim().length > 0
+        ? page.customText
+        : null;
+    const chosen = page.selectedOptionIndices;
+    if (chosen.length > 0 || typed !== null) {
+      const labels = chosen.flatMap((optionIndex) => {
+        const option = question.options.at(optionIndex);
+        return option === undefined ? [] : [option.label];
+      });
+      return [
+        answerOf(
+          question.questionId,
+          question.question,
+          typed === null ? labels : [...labels, typed],
+          selectionOf(index, [...chosen], labels, typed),
+        ),
+      ];
+    }
+    if (page.fidelity === "neutral" && page.values.length > 0) {
+      return [
+        answerOf(
+          question.questionId,
+          question.question,
+          [...page.values],
+          selectionOf(index, [], [], null),
+        ),
+      ];
+    }
+    return [];
+  });
+  return interviewStub(block, questions, answers);
+}
+
+function answerOf(
+  questionId: string | null,
+  question: string | null,
+  values: string[],
+  selection: InterviewSelectionEvidence | null,
+): InterviewAnswer {
+  const copy: Every<InterviewAnswer> = {
+    questionId,
+    question,
+    values,
+    notes: null,
+    selection,
+  };
+  return copy;
+}
+
+function selectionOf(
+  questionIndex: number,
+  optionIndices: number[],
+  optionLabels: string[],
+  customText: string | null,
 ): InterviewSelectionEvidence {
   const copy: Every<InterviewSelectionEvidence> = {
-    questionIndex: selection.questionIndex,
-    optionIndices: [...selection.optionIndices],
-    optionLabels: [...selection.optionLabels],
-    customText: selection.customText,
-  };
-  return copy;
-}
-
-function settlementAuthorityCopy(
-  settlement: InterviewSettlementAuthority,
-): InterviewSettlementAuthority {
-  const copy: Every<InterviewSettlementAuthority> = {
-    settlementId: settlement.settlementId,
-    source: settlement.source,
-  };
-  return copy;
-}
-
-function deliveryCopy(
-  delivery: InterviewDeliveryProjection,
-): InterviewDeliveryProjection {
-  const copy: Every<InterviewDeliveryProjection> = {
-    deliveryId: delivery.deliveryId,
-    status: delivery.status,
-    retryable: delivery.retryable,
-    generation: delivery.generation,
+    questionIndex,
+    optionIndices,
+    optionLabels,
+    customText,
   };
   return copy;
 }
