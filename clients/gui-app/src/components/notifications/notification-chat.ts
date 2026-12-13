@@ -3,7 +3,8 @@ import {
   type TaskChatMarkKind,
   type TaskChatMarkState,
 } from "@/components/task-bots/task-chat-mark";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { NotificationPayload } from "@/lib/notifications/payload";
@@ -121,29 +122,48 @@ export function chatMarkKindIn(
 export function notificationChatMarkKind(
   chat: NotificationChat,
 ): TaskChatMarkKind | null {
-  const handle = getOpenEpicRegistry().peek(chat.epicId);
-  const live =
-    handle === null ? null : chatMarkKindIn(handle.store.getState(), chat);
-  return live ?? senderMarkOf(chat.sender)?.kind ?? null;
+  return notificationSenderMark(chat)?.kind ?? null;
 }
 
-/** The mark a row's sender draws without the chat's record. */
-export type SenderMark =
-  | {
-      readonly kind: "bot";
-      readonly botChatId: string;
-      readonly appearance: ChatAppearance | null;
+/**
+ * The mark a notification's chat wears, with what drawing it needs: the
+ * chat's live record where this window holds it, by the same decider as
+ * {@link notificationChatMarkKind}, else the sender its row carries. A
+ * system notification sends it to the shell, which draws its picture.
+ */
+export function notificationSenderMark(
+  chat: NotificationChat,
+): NotificationSenderMark | null {
+  const handle = getOpenEpicRegistry().peek(chat.epicId);
+  if (handle !== null) {
+    const state = handle.store.getState();
+    switch (chatMarkKindIn(state, chat)) {
+      case "bot":
+        return {
+          kind: "bot",
+          botChatId: chat.chatId,
+          appearance: chatRow(state.chats.byId, chat.chatId)?.appearance ?? null,
+        };
+      case "thread":
+        return { kind: "thread" };
+      case "agent":
+        return { kind: "agent" };
+      case null:
+        break;
     }
-  | { readonly kind: "thread" }
-  | { readonly kind: "agent" };
+  }
+  return senderMarkOf(chat.sender);
+}
 
 /**
+ * The mark a row's sender draws without the chat's record.
+ *
  * A bot is drawn only with its face known: a sender whose bot is `null` has
  * none to draw, and the chat id alone would draw a face it may not have.
  */
 export function senderMarkOf(
   sender: HostNotificationChatSender | null,
-): SenderMark | null {
+): NotificationSenderMark | null {
   if (sender === null) return null;
   switch (sender.chatKind) {
     case "bot":

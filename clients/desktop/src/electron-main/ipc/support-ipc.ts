@@ -1,5 +1,7 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { app, shell, systemPreferences } from "electron";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import { log } from "../app/logger";
 import {
   showNativeFeedNotification,
@@ -233,6 +235,7 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
       return showNativeNotification({
         title,
         body,
+        icon: null,
         replaceKey,
         deliveryKey,
         inboxOnly: parsedForegroundAppLocal?.inboxOnly === true,
@@ -397,6 +400,9 @@ function parseNotificationFeedOccurrences(
     ) {
       throw new Error("notifications.show requires valid feed occurrences");
     }
+    const senderMark = parseNotificationSenderMark(
+      "senderMark" in entry ? entry.senderMark : null,
+    );
     return {
       key: entry.key,
       userId: entry.userId,
@@ -409,8 +415,44 @@ function parseNotificationFeedOccurrences(
       originHostId: entry.originHostId,
       epicId: entry.epicId,
       chatId: entry.chatId,
+      senderMark,
     };
   });
+}
+
+/**
+ * An occurrence's chat mark. A renderer from before marks sends none, which
+ * reads as `null`: the notification shows no picture, as it did.
+ */
+function parseNotificationSenderMark(
+  value: unknown,
+): NotificationSenderMark | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || !("kind" in value)) {
+    throw new Error("notifications.show requires a valid sender mark");
+  }
+  switch (value.kind) {
+    case "thread":
+      return { kind: "thread" };
+    case "agent":
+      return { kind: "agent" };
+    case "bot": {
+      const botChatId = "botChatId" in value ? value.botChatId : undefined;
+      const appearance = chatAppearanceSchema
+        .nullable()
+        .safeParse("appearance" in value ? value.appearance : undefined);
+      if (
+        typeof botChatId !== "string" ||
+        botChatId.length === 0 ||
+        !appearance.success
+      ) {
+        throw new Error("notifications.show requires a valid sender mark");
+      }
+      return { kind: "bot", botChatId, appearance: appearance.data };
+    }
+    default:
+      throw new Error("notifications.show requires a valid sender mark");
+  }
 }
 
 function parseNotificationFeedSource(

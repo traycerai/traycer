@@ -4,6 +4,7 @@ import {
   projectNotificationFeedDisplay,
   type NotificationFeedDisplay,
   type NotificationFeedOccurrence,
+  type NotificationSenderMark,
 } from "@traycer-clients/shared/notifications/feed-delivery";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { NotificationShow } from "@/hooks/notifications/use-notifications";
@@ -18,6 +19,7 @@ import { NotificationChatMark } from "@/components/notifications/notification-ch
 import {
   notificationChatMarkKind,
   notificationChatOf,
+  notificationSenderMark,
 } from "@/components/notifications/notification-chat";
 import { toast } from "sonner";
 import {
@@ -428,6 +430,19 @@ function toastChatSender(
 }
 
 /**
+ * The mark a system notification about one chat is drawn with, decided as
+ * the toast's icon is; `null` for a batch, a notification about no chat and
+ * a chat neither its live record nor its row's sender gives a mark.
+ */
+function toastSenderMark(
+  content: NotificationToastContent,
+): NotificationSenderMark | null {
+  if (!content.single) return null;
+  const chat = notificationChatOf(content.payload, toastChatSender(content));
+  return chat === null ? null : notificationSenderMark(chat);
+}
+
+/**
  * A toast's icon for a notification about one chat whose mark is known: the
  * bot's mascot, the thread mark or the worker mark. `undefined` keeps the
  * toast as it was, with no icon: a chat neither its live record nor its
@@ -717,6 +732,7 @@ function feedOccurrenceDisplay({
     originHostId,
     epicId: entry.epicId,
     chatId: entry.chatId,
+    senderMark: toastSenderMark(content),
   };
 }
 

@@ -15,8 +15,8 @@ import {
   chatMarkKindIn,
   senderMarkOf,
   type NotificationChat,
-  type SenderMark,
 } from "@/components/notifications/notification-chat";
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 
 /**
  * The live session of task `epicId`, or `null`. The session itself is the
@@ -114,7 +114,7 @@ function SenderChatMark(props: {
 }
 
 function SenderMarkIcon(props: {
-  readonly mark: SenderMark;
+  readonly mark: NotificationSenderMark;
   readonly className: string;
 }): ReactNode {
   switch (props.mark.kind) {
