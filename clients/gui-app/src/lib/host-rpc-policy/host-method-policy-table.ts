@@ -1415,14 +1415,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // No caller in the app since bot settings lost its Memory field; the row
-  // stays while the protocol registry still lists the method, as this table
-  // covers every method.
-  "epic.setChatMemory": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Archiving a chat or terminal-agent record persists its archived flag
   // (optional host capability).
   "epic.setChatArchived": {
@@ -1704,13 +1696,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "epic.getChatRunSettingsBatch": {
-    ...LATEST_SCHEDULING,
-    poll: null,
-  },
-  // No caller in the app since bot settings lost its Memory field; the row
-  // stays while the protocol registry still lists the method, as this table
-  // covers every method.
-  "epic.getChatMemory": {
     ...LATEST_SCHEDULING,
     poll: null,
   },

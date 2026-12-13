@@ -747,7 +747,6 @@ import {
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
   botListChangedV10,
-  botMemorySubscribeV10,
   botSubscribeV10,
   botSubscribeV11,
   botSubscribeV12,
@@ -942,8 +941,6 @@ import {
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
   epicSetChatAppearanceV10,
-  epicGetChatMemoryV10,
-  epicSetChatMemoryV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -10532,34 +10529,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional (non-floor) capabilities: a chat's memory text, owner only. An
-  // old peer answers E_HOST_UNSUPPORTED for these calls alone.
-  "epic.getChatMemory": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicGetChatMemoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.setChatMemory": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicSetChatMemoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   // Optional (non-floor) capability: durable host-backed archive toggle for a
   // chat OR terminal-agent record (single method keyed by id). The
   // `degrade: unsupported` strategy EXCLUDES it from the released floor and the
@@ -17268,7 +17237,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe`, `bot.listChanged` and `bot.memory.subscribe` stay
+  // `bot.subscribe` and `bot.listChanged` stay
   // registered because released hosts advertise them on `/stream`. No client
   // in this tree opens them. See `bot/contracts.ts`.
   "bot.subscribe": {
@@ -17320,16 +17289,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       versions: {
         0: {
           contract: botListChangedV10,
-        },
-      },
-    },
-  },
-  "bot.memory.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botMemorySubscribeV10,
         },
       },
     },

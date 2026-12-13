@@ -1163,6 +1163,10 @@ export type ChatQueuedTaskOverdueItem = z.infer<
  * host-authored arms. A peer below `1.35` is never sent one: the host's
  * per-minor frame projection OMITS it, from the queue and from the queue
  * events alike, as it omits the task-overdue item below `1.27`.
+ *
+ * No host queues one any more, and bots keep no memory. The arm stays because
+ * hosts on `1.35` and later may still send one, and a saved `queue.*` event
+ * that holds one fails to read as a whole if this arm is missing.
  */
 export const chatQueuedMemoryCurationItemSchema = lazySchema(() =>
   z.object({
