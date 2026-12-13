@@ -12,6 +12,19 @@ export type MarksFit = "full" | "no-time" | "glyphs";
  * say change size. Where nothing is laid out (no ResizeObserver, or a width of
  * zero), everything is drawn.
  */
+/**
+ * How the marks fit: which way they are drawn, the least width they hold
+ * (the word and the glyphs), and the width they take drawn in full; both
+ * widths `null` until they are laid out.
+ */
+export interface MarksRead {
+  readonly fit: MarksFit;
+  readonly minWidth: number | null;
+  readonly fullWidth: number | null;
+}
+
+const UNREAD: MarksRead = { fit: "full", minWidth: null, fullWidth: null };
+
 export function useMarksFit(
   boxRef: RefObject<HTMLSpanElement | null>,
   measureRef: RefObject<HTMLSpanElement | null>,
@@ -22,11 +35,8 @@ export function useMarksFit(
    * hold everything.
    */
   leadRef: RefObject<HTMLSpanElement | null> | null,
-): { readonly fit: MarksFit; readonly minWidth: number | null } {
-  const [read, setRead] = useState<{
-    readonly fit: MarksFit;
-    readonly minWidth: number | null;
-  }>({ fit: "full", minWidth: null });
+): MarksRead {
+  const [read, setRead] = useState<MarksRead>(UNREAD);
   useLayoutEffect(() => {
     const box = boxRef.current;
     const measure = measureRef.current;
@@ -49,9 +59,11 @@ export function useMarksFit(
       const fit = marksFitFor(box.clientWidth, full, widths.at(1) ?? 0);
       const minWidth = widths.at(2) ?? null;
       setRead((previous) =>
-        previous.fit === fit && previous.minWidth === minWidth
+        previous.fit === fit &&
+        previous.minWidth === minWidth &&
+        previous.fullWidth === full
           ? previous
-          : { fit, minWidth },
+          : { fit, minWidth, fullWidth: full },
       );
     };
     update();

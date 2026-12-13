@@ -679,7 +679,7 @@ function TaskRowMarks(props: {
     needsYou ?? "",
     String(failed),
   ].join("\n");
-  const { fit, minWidth } = useMarksFit(
+  const { fit, minWidth, fullWidth } = useMarksFit(
     boxRef,
     measureRef,
     contentKey,
@@ -704,7 +704,7 @@ function TaskRowMarks(props: {
         "relative flex items-center gap-1.5 text-ui-xs",
         labels ? "min-w-0 overflow-hidden" : "shrink-0",
       )}
-      style={labels && minWidth !== null ? { minWidth } : undefined}
+      style={labels ? marksBoxStyle(minWidth, fullWidth) : undefined}
     >
       {meter ? (
         <span ref={leadRef} className="flex shrink-0">
@@ -731,6 +731,19 @@ function TaskRowMarks(props: {
       ) : null}
     </span>
   );
+}
+
+/**
+ * The marks' box: as wide as the marks drawn in full, folded or not, so the
+ * room it is given (and so whether the labels fold) does not follow how they
+ * are drawn now, and never narrower than their least width.
+ */
+function marksBoxStyle(
+  minWidth: number | null,
+  fullWidth: number | null,
+): CSSProperties | undefined {
+  if (minWidth === null || fullWidth === null) return undefined;
+  return { width: fullWidth, minWidth };
 }
 
 /**
