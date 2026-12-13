@@ -1,5 +1,4 @@
 import { useRef, type ReactNode, type RefObject } from "react";
-import { SideTabFailedChip } from "@/components/layout/tabs/side-strip/side-tab-failed-chip";
 import { Badge } from "@/components/ui/badge";
 import {
   FailedIcon,
