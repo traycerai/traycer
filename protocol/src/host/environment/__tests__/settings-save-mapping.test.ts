@@ -46,8 +46,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   providersSetEnabledDowngradeV22ToV10,
+  providersSetEnabledDowngradeV23ToV10,
   providersSetEnabledUpgradeV21ToV22,
   providersSetEnabledV22,
+  providersSetEnabledV23,
   providersSetPackPolicyUpgradeV10ToV11,
   providersSetPackPolicyV11,
   providersUsePackVersionUpgradeV11ToV12,
@@ -1879,10 +1881,11 @@ describe("stated-item contracts", () => {
     expect(setPolicy.versions[1].contract).toBe(providersSetPackPolicyV11);
 
     const setEnabled = hostRpcRegistry["providers.setEnabled"][2];
-    expect(setEnabled.latestMinor).toEqual(2);
+    expect(setEnabled.latestMinor).toEqual(3);
     expect(setEnabled.versions[2].contract).toBe(providersSetEnabledV22);
+    expect(setEnabled.versions[3].contract).toBe(providersSetEnabledV23);
     expect(setEnabled.downgradePathsFromLatest[1]).toBe(
-      providersSetEnabledDowngradeV22ToV10,
+      providersSetEnabledDowngradeV23ToV10,
     );
 
     const proposals = hostRpcRegistry["environment.proposals"];

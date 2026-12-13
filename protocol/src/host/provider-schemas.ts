@@ -1832,6 +1832,24 @@ export type ProvidersSetProfileEnabledRequest = z.infer<
   typeof providersSetProfileEnabledRequestSchema
 >;
 
+/**
+ * The admitted local credential binding seen in providers.list. A guarded write
+ * must stay local and compare this version at the write, even after a prompt.
+ * Callers sending it must require the minor that carries it.
+ */
+const expectedLocalBindingVersionSchema = lazySchema(() =>
+  z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+);
+
+export const providersSetProfileEnabledRequestSchemaV11 = lazySchema(() =>
+  providersSetProfileEnabledRequestSchema.extend({
+    expectedLocalBindingVersion: expectedLocalBindingVersionSchema.optional(),
+  }),
+);
+export type ProvidersSetProfileEnabledRequestV11 = z.infer<
+  typeof providersSetProfileEnabledRequestSchemaV11
+>;
+
 export const providersSetProfileEnabledResponseSchema = lazySchema(() =>
   z.object({
     profileId: z.string(),
@@ -4002,6 +4020,16 @@ export const providersSetEnabledRequestSchemaV22 = lazySchema(() =>
 );
 export type ProvidersSetEnabledRequestV22 = z.infer<
   typeof providersSetEnabledRequestSchemaV22
+>;
+
+/** Only a local rename or remove can carry a binding guard. */
+export const providersSetEnabledRequestSchemaV23 = lazySchema(() =>
+  providersSetEnabledRequestSchemaV22.extend({
+    expectedLocalBindingVersion: expectedLocalBindingVersionSchema.optional(),
+  }),
+);
+export type ProvidersSetEnabledRequestV23 = z.infer<
+  typeof providersSetEnabledRequestSchemaV23
 >;
 
 // No released `providers.setEnabled@2.2` carries a `mode`. One was opened to

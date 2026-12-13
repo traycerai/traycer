@@ -1797,6 +1797,7 @@ import {
   providersSetEnabledRequestSchemaV20,
   providersSetEnabledRequestSchemaV21,
   providersSetEnabledRequestSchemaV22,
+  providersSetEnabledRequestSchemaV23,
   type ProviderProfileAction,
   type ProviderProfileActionV22,
   providersSetEnabledResponseSchema,
@@ -1807,6 +1808,7 @@ import {
   providersSetProfileApiKeyRequestSchema,
   providersSetProfileApiKeyResponseSchema,
   providersSetProfileEnabledRequestSchema,
+  providersSetProfileEnabledRequestSchemaV11,
   providersSignOutProfileRequestSchema,
   providersSignOutProfileResponseSchema,
   providersAnswerProfileNameRequestSchema,
@@ -6387,6 +6389,23 @@ export const providersSetProfileEnabledV10 = defineRpcContract({
   responseSchema: providersSetProfileEnabledResponseSchema,
 });
 
+export const providersSetProfileEnabledV11 = defineRpcContract({
+  method: "providers.setProfileEnabled",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: providersSetProfileEnabledRequestSchemaV11,
+  responseSchema: providersSetProfileEnabledResponseSchema,
+});
+
+export const providersSetProfileEnabledUpgradeV10ToV11 = defineUpgradePath<
+  typeof providersSetProfileEnabledV10,
+  typeof providersSetProfileEnabledV11
+>({
+  from: { major: 1, minor: 0 },
+  to: { major: 1, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /**
  * Brand-new v1.0 methods, registered like `providers.submitLoginCode` below:
  * outside `RELEASED_FLOOR_METHOD_NAMES` with `degrade: { kind: "unsupported" }`,
@@ -6447,6 +6466,23 @@ export const providersSetEnabledV22 = defineRpcContract({
   responseSchema: providersSetEnabledResponseSchema,
 });
 
+export const providersSetEnabledV23 = defineRpcContract({
+  method: "providers.setEnabled",
+  schemaVersion: { major: 2, minor: 3 } as const,
+  requestSchema: providersSetEnabledRequestSchemaV23,
+  responseSchema: providersSetEnabledResponseSchema,
+});
+
+export const providersSetEnabledUpgradeV22ToV23 = defineUpgradePath<
+  typeof providersSetEnabledV22,
+  typeof providersSetEnabledV23
+>({
+  from: { major: 2, minor: 2 },
+  to: { major: 2, minor: 3 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 function profileActionV22(
   action: ProviderProfileAction,
 ): ProviderProfileActionV22 {
@@ -6479,7 +6515,7 @@ export const providersSetEnabledUpgradeV21ToV22 = defineUpgradePath<
 // Used directly by
 // `provider-profiles-compat.test.ts` to assert `profileAction` never reaches a
 // v1.0 caller; the registered `downgradePathsFromLatest` bridge is
-// `providersSetEnabledDowngradeV22ToV10` below.
+// `providersSetEnabledDowngradeV23ToV10` below.
 export const providersSetEnabledDowngradeV2ToV1 = defineDowngradePath<
   typeof providersSetEnabledV21,
   typeof providersSetEnabledV10
@@ -6554,8 +6590,26 @@ export const providersSetEnabledDowngradeV22ToV10 = defineDowngradePath<
   },
 });
 
-// An earlier 2.2 with a `mode` was withdrawn before release, so no peer negotiates
-// another 2.2. A new minor of major 2 brings its own bridge down to v1.0.
+export const providersSetEnabledDowngradeV23ToV10 = defineDowngradePath<
+  typeof providersSetEnabledV23,
+  typeof providersSetEnabledV10
+>({
+  from: { major: 2, minor: 3 },
+  to: { major: 1, minor: 0 },
+  downgradeRequest: (request) => {
+    if (request.expectedLocalBindingVersion !== undefined) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: "The host cannot verify the local profile binding.",
+        },
+      };
+    }
+    return providersSetEnabledDowngradeV22ToV10.downgradeRequest(request);
+  },
+  downgradeResponse: providersSetEnabledDowngradeV22ToV10.downgradeResponse,
+});
 
 export const providersBeginApiKeyChangeV10 = defineRpcContract({
   method: "providers.beginApiKeyChange",
@@ -13678,11 +13732,15 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.setProfileEnabled": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: providersSetProfileEnabledV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: providersSetProfileEnabledV11,
+          upgradeFromPreviousVersion: providersSetProfileEnabledUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -14316,7 +14374,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: providersSetEnabledV20,
@@ -14330,9 +14388,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersSetEnabledV22,
           upgradeFromPreviousVersion: providersSetEnabledUpgradeV21ToV22,
         },
+        3: {
+          contract: providersSetEnabledV23,
+          upgradeFromPreviousVersion: providersSetEnabledUpgradeV22ToV23,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersSetEnabledDowngradeV22ToV10,
+        1: providersSetEnabledDowngradeV23ToV10,
       },
     },
   },
