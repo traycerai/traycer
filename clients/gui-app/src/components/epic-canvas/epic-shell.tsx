@@ -242,8 +242,8 @@ function EpicShellSessionBody(
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
       {props.active ? <ChatMigrationProgressWindow /> : null}
-      {/* The task's one Usage dialog for a sandbox's request: the status row
-          that held it on its own is in the task panel's menu here. */}
+      {/* The task's one Usage dialog for a sandbox's request; the task's
+          own Usage opens from its menu. */}
       {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
