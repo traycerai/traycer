@@ -354,33 +354,30 @@ const SESSION = openStoreForTest({
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
+const BOT_KIND = { chatKind: "bot" } as const;
+
 function applyBotRecord(): void {
-  SESSION.store.getState().applyChatRecords(
-    [
-      {
-        chatId: CHAT_ID,
-        ownerUserId: OWNER_ID,
-        originHostId: HOST_ID,
-        title: "Release bot",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        createdAt: CREATED_AT,
-        updatedAt: CREATED_AT,
-        archived: false,
-        archivedAt: null,
-        runSettingsSummary: null,
-        revision: 1,
-        visibility: "private",
-        origin: "own",
-        docResident: false,
-        head: null,
-        evicted: false,
-        pendingMove: false,
-        chatKind: "bot",
-      },
-    ],
-    null,
-  );
+  const record = {
+    chatId: CHAT_ID,
+    ownerUserId: OWNER_ID,
+    originHostId: HOST_ID,
+    title: "Release bot",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: CREATED_AT,
+    updatedAt: CREATED_AT,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private" as const,
+    origin: "own" as const,
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+  };
+  SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }
 
 if (ORDER === "record-first") {
