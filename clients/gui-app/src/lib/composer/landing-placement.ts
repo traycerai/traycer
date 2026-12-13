@@ -138,7 +138,7 @@ export function createWithoutCloudVerdictMessage(hostLabel: string): string {
  *    host before the directory row that makes it dialable arrives).
  */
 export function resolveLandingPlacement(
-  target: LandingPlacementTarget,
+  target: LandingPlacementTarget & { readonly taskOnly?: boolean },
 ): LandingPlacement {
   if (target.resolvedHostId === null) {
     return {
@@ -202,7 +202,9 @@ export function resolveLandingPlacement(
       message: `${target.hostLabel} isn't connected yet. Wait for it to come up and send again.`,
     };
   }
-  if (!canCreateAgent(target.resolvedHostId, activeHost)) {
+  // A staged sandbox's task record can be placed on a different host.
+  // Its agent is admitted separately on the sandbox after the handoff.
+  if (!target.taskOnly && !canCreateAgent(target.resolvedHostId, activeHost)) {
     return {
       kind: "refused",
       message: `${target.hostLabel} can't start an agent right now. Try again or pick another device.`,

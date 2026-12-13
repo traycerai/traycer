@@ -1,3 +1,4 @@
+import type { StagePrice } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 
 type SandboxWakeRate = Pick<
@@ -31,5 +32,17 @@ export function sameWakeRate(
     a?.awakeMc === b?.awakeMc &&
     a?.offer?.startAwakeMc === b?.offer?.startAwakeMc &&
     a?.offer?.ceilingAwakeMc === b?.offer?.ceilingAwakeMc
+  );
+}
+
+export function sameStageRate(
+  a: StagePrice | undefined | null,
+  b: StagePrice | null,
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.awakeMcPerHour === b.awakeMcPerHour &&
+    a.offer?.startAwakeMc === b.offer?.startAwakeMc &&
+    a.offer?.ceilingAwakeMc === b.offer?.ceilingAwakeMc
   );
 }

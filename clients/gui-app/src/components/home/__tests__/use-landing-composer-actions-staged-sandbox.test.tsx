@@ -291,6 +291,9 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => [],
+}));
 vi.mock("@/lib/host/runtime", () => ({
   useHostBinding: () => null,
   activeHostIdOrNull: () => landingMocks.getActiveHostId(),

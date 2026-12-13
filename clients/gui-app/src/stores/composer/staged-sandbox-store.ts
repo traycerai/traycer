@@ -17,6 +17,7 @@ import {
 import type {
   StageConfiguration,
   StageShape,
+  StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -47,6 +48,8 @@ export type StagedSandboxTarget =
       readonly kind: "new";
       readonly configuration: StageConfiguration;
       readonly shape: StageShape;
+      /** Terms displayed before creating a sandbox that may later need a wake. */
+      readonly approvedPrice?: StagePrice | null;
       readonly name: string;
       /** The class's wake string, or `null` for a class this build does not know. */
       readonly wakeString: string | null;
@@ -171,6 +174,8 @@ export interface StagedSandbox {
   /** The created (or woken) sandbox, once the server named it. */
   readonly createdSandboxId: string | null;
   readonly createdHostId: string | null;
+  /** The accepted create binds its payer and quote to the assigned sandbox. */
+  readonly createdWakeQuote?: SandboxWakeQuote | null;
   /** When the first action ran (epoch ms); `null` while staged. */
   readonly startedAt: number | null;
   readonly step: StagedSandboxStep;
@@ -332,6 +337,7 @@ interface StagedSandboxStoreState {
         | "ownerId"
         | "createdSandboxId"
         | "createdHostId"
+        | "createdWakeQuote"
         | "startedAt"
         | "step"
         | "stepAt"
@@ -542,6 +548,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               clientRequestId,
               createdSandboxId: fresh ? null : current.createdSandboxId,
               createdHostId: fresh ? null : current.createdHostId,
+              createdWakeQuote: fresh ? null : current.createdWakeQuote,
               createAttempt: fresh ? null : current.createAttempt,
               rateLimit: fresh ? null : current.rateLimit,
               startedAt: resumed ? current.startedAt : now,

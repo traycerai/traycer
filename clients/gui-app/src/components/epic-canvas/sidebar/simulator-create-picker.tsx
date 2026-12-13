@@ -33,6 +33,7 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { SimulatorAgentBadge } from "@/components/simulator-tile/simulator-agent-badge";
 import {
   sandboxPickerLine,
+  eligibleForNewWork,
   hostForNewWork,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
@@ -239,11 +240,7 @@ export function SimulatorCreatePickerBody(props: {
   const requestedHostId = chosenHostId ?? suggestedHostId;
   const [query, setQuery] = useState("");
   const hosts = useMemo(
-    () =>
-      pickableHostOptions(options.hosts).filter(
-        (host) =>
-          host.health.state !== "removed" && host.sandbox?.frozen !== true,
-      ),
+    () => pickableHostOptions(options.hosts).filter(eligibleForNewWork),
     [options.hosts],
   );
   const host = hosts.find((item) => item.hostId === requestedHostId);

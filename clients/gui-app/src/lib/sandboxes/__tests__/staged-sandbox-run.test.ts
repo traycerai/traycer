@@ -784,6 +784,13 @@ describe("runStagedSandbox creating", () => {
     });
     expect(request.clientRequestId).not.toBeNull();
     expect(request.clientRequestId).toBe(stageOf().clientRequestId);
+    expect(stageOf().createdWakeQuote).toEqual({
+      id: created.accepted.sandboxId,
+      hostId: created.accepted.hostId,
+      environmentId: created.accepted.sandbox.environmentId,
+      priceMcPerHour: created.accepted.sandbox.priceMcPerHour,
+      teamId: null,
+    });
     expect(auth.environmentReads).toEqual([]);
   });
 

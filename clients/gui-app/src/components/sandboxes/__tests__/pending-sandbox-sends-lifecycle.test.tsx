@@ -2723,6 +2723,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
             : { kind: "chat", parentId: null, placement: null },
         dispatch: {
           input,
+          wakeQuote: RESUME_TARGET.wakeQuote,
           status,
           delivery: {
             chatId: input.chatId,
@@ -4648,11 +4649,29 @@ describe("an owner that takes up each kind of retry request", () => {
     return { id, handled };
   }
 
-  it("runs a wake Retry as one wake of the same sandbox, acknowledges it and settles to one delivery", async () => {
-    seed({ ...SEEDED, phase: "creating", created: true });
+  function seedFailedWake(): void {
+    seed({
+      ...SEEDED,
+      phase: "creating",
+      target: {
+        ...NEW_TARGET,
+        approvedPrice: {
+          awakeMcPerHour: 120,
+          suspendedMcPerHour: 4,
+          stoppedMcPerHour: 2,
+          exact: true,
+          offer: null,
+        },
+      },
+    });
     useStagedSandboxStore.getState().report(SURFACE, {
+      createdWakeQuote: RESUME_TARGET.wakeQuote,
       failure: { kind: "failed", code: "wake", step: "booting" },
     });
+  }
+
+  it("runs a wake Retry as one wake of the same sandbox, acknowledges it and settles to one delivery", async () => {
+    seedFailedWake();
     mocks.listSandboxes.mockResolvedValue(
       listAnswers([
         sandboxSummaryFixture({
@@ -4801,10 +4820,7 @@ describe("an owner that takes up each kind of retry request", () => {
   });
 
   it("persists the observation boundary before the owner's direct wake Retry wakes the sandbox", async () => {
-    seed({ ...SEEDED, phase: "creating", created: true });
-    useStagedSandboxStore.getState().report(SURFACE, {
-      failure: { kind: "failed", code: "wake", step: "booting" },
-    });
+    seedFailedWake();
     const before = recordedBoundary();
     const atWake: number[] = [];
     mocks.wake.mockImplementation(() => {

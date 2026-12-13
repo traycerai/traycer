@@ -116,7 +116,7 @@ export interface PendingSandboxSendDelivery {
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
   /** A replay may outlive the stage that approved an existing sandbox's wake. */
-  readonly wakeQuote?: SandboxWakeQuote;
+  readonly wakeQuote?: SandboxWakeQuote | null;
   readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */

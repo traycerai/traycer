@@ -1,3 +1,4 @@
+import { sandboxWakeQuote } from "@/lib/sandboxes/sandbox-wake-quote";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -26,6 +27,7 @@ import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  type SandboxCreateAccepted,
   type SandboxCreateRequest,
   type SandboxListResponse,
   type SandboxSummary,
@@ -660,6 +662,10 @@ async function startTarget(
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
+    createdWakeQuote: sandboxWakeQuote(
+      result.accepted.sandbox,
+      target.configuration.kind === "team" ? target.configuration.teamId : null,
+    ),
     rateLimit: result.accepted.sandbox.rateLimit ?? null,
     step: "booting",
     stepAt: deps.now(),
@@ -892,7 +898,7 @@ interface SandboxSettlement {
  */
 function keepCancelledCreate(
   run: StagedRun,
-  accepted: { readonly sandboxId: string; readonly hostId: string },
+  accepted: SandboxCreateAccepted,
 ): void {
   const stage = readStagedSandbox(run.surfaceKey);
   if (
@@ -904,6 +910,12 @@ function keepCancelledCreate(
   useStagedSandboxStore.getState().report(run.surfaceKey, {
     createdSandboxId: accepted.sandboxId,
     createdHostId: accepted.hostId,
+    createdWakeQuote: sandboxWakeQuote(
+      accepted.sandbox,
+      stage.target.configuration.kind === "team"
+        ? stage.target.configuration.teamId
+        : null,
+    ),
   });
 }
 

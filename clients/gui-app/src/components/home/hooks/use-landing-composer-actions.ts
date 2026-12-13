@@ -1981,20 +1981,26 @@ export function useLandingComposerActions(
   // locally, which `epic.create@1.1` now states directly (it used to be read
   // off the `epic.listTasks` line, because `epic.create` had only `@1.0` and
   // could not answer for itself). See `refuseCreateWithoutCloudVerdict`.
-  const resolveAdmittedPlacement = useCallback((): LandingPlacement => {
-    const placement = resolveLandingPlacement(target);
-    if (placement.kind === "refused") return placement;
-    return (
-      refuseCreateWithoutCloudVerdict({
-        status: useAuthStore.getState().status,
-        negotiatedCreate: getNegotiatedHostMethodVersion(
-          placement.hostId,
-          "epic.create",
-        ),
-        hostLabel: target.hostLabel,
-      }) ?? placement
-    );
-  }, [target]);
+  const resolveAdmittedPlacement = useCallback(
+    (intent: "task" | "agent"): LandingPlacement => {
+      const placement = resolveLandingPlacement({
+        ...target,
+        taskOnly: intent === "task",
+      });
+      if (placement.kind === "refused") return placement;
+      return (
+        refuseCreateWithoutCloudVerdict({
+          status: useAuthStore.getState().status,
+          negotiatedCreate: getNegotiatedHostMethodVersion(
+            placement.hostId,
+            "epic.create",
+          ),
+          hostLabel: target.hostLabel,
+        }) ?? placement
+      );
+    },
+    [target],
+  );
 
   const admitIntroDraft = useCallback(
     (
@@ -2005,7 +2011,9 @@ export function useLandingComposerActions(
       | null
       | Promise<LandingPlacementRefusal | null> => {
       if (!isIntroDraft(draftId)) return null;
-      const placement = resolveAdmittedPlacement();
+      const placement = resolveAdmittedPlacement(
+        sandbox === null ? "agent" : "task",
+      );
       const decide = (owner: IntroHostOwner | null) => {
         const message = introDraftAdmission({
           draftId,
@@ -2034,7 +2042,7 @@ export function useLandingComposerActions(
 
   const submit = useCallback(
     (args: LandingComposerSubmitArgs): LandingPlacementRefusal | null => {
-      const placement = resolveAdmittedPlacement();
+      const placement = resolveAdmittedPlacement("agent");
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
@@ -2058,7 +2066,7 @@ export function useLandingComposerActions(
 
   const startTaskOnStagedSandbox = useCallback(
     (args: LandingStagedSandboxTaskArgs): LandingPlacementRefusal | null => {
-      const placement = resolveAdmittedPlacement();
+      const placement = resolveAdmittedPlacement("task");
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
@@ -2233,7 +2241,7 @@ export function useLandingComposerActions(
   );
 
   const placementAdmitsTask = useCallback(
-    (): boolean => resolveAdmittedPlacement().kind !== "refused",
+    (): boolean => resolveAdmittedPlacement("task").kind !== "refused",
     [resolveAdmittedPlacement],
   );
 

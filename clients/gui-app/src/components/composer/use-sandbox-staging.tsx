@@ -1,3 +1,4 @@
+import { sameStageRate } from "@/lib/sandboxes/sandbox-wake-quote";
 import { existingStagePrice } from "@/lib/sandboxes/sandbox-stage-model";
 import { useCallback, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
@@ -275,17 +276,22 @@ export function useSandboxStaging(input: {
     (s) => s.lastConfigurationByHost,
   );
   const stage = useStagedSandbox(surfaceKey);
-  // A returned, unsent draft has a destination but no approval. Bind the
-  // price shown here only while the draft is still in the composer.
+  // Only an unsent draft follows the displayed catalogue. Replacing its
+  // stage invalidates a press still waiting on sign-in or attachments.
   useLayoutEffect(() => {
-    if (
-      stage?.phase !== "staged" ||
-      stage.target.kind !== "existing" ||
-      stage.target.wakeQuote ||
-      readStagedSandbox(surfaceKey) !== stage
-    )
+    if (stage?.phase !== "staged" || readStagedSandbox(surfaceKey) !== stage)
       return;
     const target = stage.target;
+    if (target.kind === "new") {
+      if (stage.clientRequestId !== null || catalogue === null) return;
+      const approvedPrice = stagePrice(catalogue, target.shape);
+      if (!sameStageRate(target.approvedPrice, approvedPrice))
+        useStagedSandboxStore
+          .getState()
+          .setTarget(surfaceKey, { ...target, approvedPrice });
+      return;
+    }
+    if (target.wakeQuote) return;
     const host = input.hosts.find((row) => row.hostId === target.hostId);
     if (!host) return;
     const quote = pickerWakeQuote(host);
@@ -295,7 +301,7 @@ export function useSandboxStaging(input: {
       useStagedSandboxStore
         .getState()
         .setTarget(surfaceKey, { ...target, wakeQuote: quote });
-  }, [input.hosts, stage, surfaceKey]);
+  }, [catalogue, input.hosts, stage, surfaceKey]);
   const { openSettings } = useSystemTabModalActions();
   const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
   const setSheetKey = useCallback(
@@ -421,6 +427,7 @@ export function useSandboxStaging(input: {
       placeNew({
         kind: "new",
         configuration: facts.configuration,
+        approvedPrice: facts.price,
         shape: facts.shape,
         name: "",
         wakeString:
@@ -638,6 +645,8 @@ export function useSandboxStaging(input: {
           placeNew({
             kind: "new",
             configuration: sheetFacts.configuration,
+            approvedPrice:
+              catalogue === null ? null : stagePrice(catalogue, shape),
             shape,
             name,
             wakeString: wake,
@@ -696,7 +705,10 @@ function stagedNewFacts(
   catalogue: SandboxCatalogue,
   target: Extract<StagedSandboxTarget, { kind: "new" }>,
 ): NewRowFacts {
-  const price = stagePrice(catalogue, target.shape);
+  const price =
+    target.approvedPrice === undefined
+      ? stagePrice(catalogue, target.shape)
+      : target.approvedPrice;
   return {
     configuration: target.configuration,
     shape: target.shape,
@@ -909,7 +921,9 @@ function stagedTargetPrice(
     const host = hosts.find((row) => row.hostId === target.hostId);
     return existingStagePrice(target.wakeQuote ?? host?.sandbox?.summary);
   }
-  return stagedFacts === null ? null : stagedFacts.price;
+  return stagedFacts === null
+    ? (target.approvedPrice ?? null)
+    : stagedFacts.price;
 }
 
 /** Current lifecycle facts override a stage's last proof that it was awake. */

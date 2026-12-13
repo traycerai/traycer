@@ -166,6 +166,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   },
 }));
 
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => [],
+}));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => ({

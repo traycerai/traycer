@@ -99,7 +99,7 @@ export interface HostOptions {
    * (`sandboxSummariesUnread`).
    */
   readonly listsFailed: boolean;
-  /** Re-request the host lists and the sandbox list after a failure. */
+  /** Re-request host and sandbox rows and recover failed ownership reads. */
   readonly retryLists: () => void;
   /** Reference "now" for relative timestamps; ticks once a minute. */
   readonly nowMs: number;
@@ -185,9 +185,31 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
   }
 }
 
-function useCachedEnvironments() {
-  const list = useEnvironmentListQuery(false);
-  return list.isError ? undefined : list.data?.environments;
+function useSandboxPickerLists() {
+  // A failed refetch keeps the last confirmed sandbox kinds.
+  const sandboxListQuery = useSandboxList();
+  const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
+  const environmentList = useEnvironmentListQuery(false);
+  const environments = environmentList.isError
+    ? undefined
+    : environmentList.data?.environments;
+
+  const ownershipReadFailed = (hosts: readonly HostScopeOption[]) =>
+    environmentList.isError &&
+    hosts.some(
+      ({ sandbox }) =>
+        sandbox?.ownerKind === "unknown" && !!sandbox.summary?.environmentId,
+    );
+  return {
+    sandboxListQuery,
+    sandboxes,
+    environments,
+    ownershipReadFailed,
+    retrySandboxLists: () => {
+      void sandboxListQuery.refetch();
+      if (environmentList.isError) void environmentList.refetch();
+    },
+  };
 }
 
 export function useHostOptions(): HostOptions {
@@ -320,10 +342,13 @@ export function useHostOptions(): HostOptions {
   const authorityAttached = useSelectionAuthorityAttached();
   const fleetMembership = useSelectionAuthorityStore((s) => s.fleetMembership);
   const accountId = useAuthStore((s) => s.profile?.userId ?? null);
-  // A failed refetch keeps the last confirmed sandbox kinds.
-  const sandboxListQuery = useSandboxList();
-  const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
-  const environments = useCachedEnvironments();
+  const {
+    sandboxListQuery,
+    sandboxes,
+    environments,
+    retrySandboxLists,
+    ownershipReadFailed,
+  } = useSandboxPickerLists();
 
   const hosts = useMemo(
     () =>
@@ -415,11 +440,11 @@ export function useHostOptions(): HostOptions {
     directoryResolved: directory !== undefined || directoryQuery.isError,
     directoryFailed: directoryQuery.isError,
     listsResolved: lists.resolved && !sandboxesPending,
-    listsFailed: lists.failed || sandboxesUnread,
+    listsFailed: lists.failed || sandboxesUnread || ownershipReadFailed(hosts),
     retryLists: () => {
       void directoryQuery.refetch();
       void registryQuery.refetch();
-      void sandboxListQuery.refetch();
+      retrySandboxLists();
     },
     nowMs,
     localHost: localHostReading(

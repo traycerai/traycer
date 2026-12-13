@@ -1,3 +1,4 @@
+import { approvedWakeQuote } from "@/lib/sandboxes/staged-sandbox-wake";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
@@ -1836,9 +1837,7 @@ function claimPendingDispatch(
   const now = Date.now();
   const claimed = usePendingSandboxSendStore.getState().beginDispatch(send.id, {
     input,
-    ...(stage.target.kind === "existing" && stage.target.wakeQuote
-      ? { wakeQuote: stage.target.wakeQuote }
-      : {}),
+    wakeQuote: approvedWakeQuote(stage),
     status: "sending",
     delivery: {
       chatId: input.chatId,
@@ -2331,14 +2330,15 @@ function usePendingDispatchLifecycle(
       .holdObservation(send.id, decision);
     if (wakeBoundary === null) return;
     wakeRequested.current = true;
-    void startSandboxWake(
-      queryClient,
-      binding,
-      dispatch.wakeQuote
-        ? { hostId: dispatch.input.hostId, quote: dispatch.wakeQuote }
-        : dispatch.input.hostId,
-      "send",
-    ).then((outcome) => {
+    const waking = dispatch.wakeQuote
+      ? startSandboxWake(
+          queryClient,
+          binding,
+          { hostId: dispatch.input.hostId, quote: dispatch.wakeQuote },
+          "send",
+        )
+      : Promise.resolve(null);
+    void waking.then((outcome) => {
       const settled = usePendingSandboxSendStore
         .getState()
         .dispatchEvent(

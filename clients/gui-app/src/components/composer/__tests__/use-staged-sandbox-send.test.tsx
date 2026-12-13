@@ -327,26 +327,28 @@ const NEW_HOST = "sbx-host";
 // A stable callback, as the surfaces pass one.
 const noPrepare = (): void => undefined;
 
+const NEW_STAGE = {
+  kind: "new",
+  configuration: { kind: "personal" },
+  shape: {
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: null,
+    region: "us-east",
+    idleMinutes: 30,
+    destroyAfterRestingMinutes: 10_080,
+  },
+  name: "api-refactor",
+  wakeString: null,
+} as const;
+
 function stageCreated(
   step: StagedSandboxStep,
   failure: StagedSandboxFailure | null,
 ): void {
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, {
-    kind: "new",
-    configuration: { kind: "personal" },
-    shape: {
-      os: "linux",
-      cpus: 2,
-      memoryMb: 4096,
-      diskMb: null,
-      region: "us-east",
-      idleMinutes: 30,
-      destroyAfterRestingMinutes: 10_080,
-    },
-    name: "api-refactor",
-    wakeString: null,
-  });
+  store.stage(SURFACE, NEW_STAGE);
   store.begin(SURFACE, false, Date.now(), false);
   store.report(SURFACE, {
     createdSandboxId: "sbx-1",
@@ -519,6 +521,40 @@ function quoteOf(summary: SandboxSummary, teamId: string | null) {
     teamId,
   };
 }
+
+/** The same sandbox, paid by another payer than the personal quote. */
+const teamRow = (summary: SandboxSummary): HostScopeOption =>
+  hostScopeOptionFixture({
+    hostId: NEW_HOST,
+    isLocalMachine: false,
+    connectable: false,
+    kind: "sandbox",
+    item: {
+      hostId: NEW_HOST,
+      displayName: NEW_HOST,
+      platform: "linux",
+      kind: "sandbox",
+      publicKey: "pk",
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatePolicy: "manual",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.5.0",
+        lastSeenAt: null,
+      },
+      owner: { kind: "team", id: "team-b", name: "Bravo" },
+    },
+    sandbox: {
+      state: "suspended",
+      frozen: false,
+      summary,
+      ownerKind: "team",
+      teamOwned: true,
+    },
+  });
 
 describe("useStagedSandboxSend's setup line", () => {
   it("opens a folderless terminal on the new host from the Booting step", () => {
@@ -766,6 +802,98 @@ describe("useStagedSandboxSend's setup line", () => {
       false,
       expect.objectContaining({ taskId: "epic-1" }),
       expect.any(Object),
+    );
+  });
+
+  describe("retrying a retained New sandbox's failed wake", () => {
+    const shownAt = (
+      awakeMc: number,
+      offer: { startAwakeMc: number; ceilingAwakeMc: number } | undefined,
+    ) =>
+      sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state: "suspended",
+        priceMcPerHour: {
+          awakeMc,
+          suspendedMc: 4,
+          stoppedMc: 2,
+          ...(offer === undefined ? {} : { offer }),
+        },
+      });
+    const OFFER = { startAwakeMc: 100, ceilingAwakeMc: 500 };
+
+    const original = shownAt(120, undefined);
+    function stageRetained(accepted: SandboxSummary): void {
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, {
+        ...NEW_STAGE,
+        approvedPrice: {
+          awakeMcPerHour: 120,
+          suspendedMcPerHour: 4,
+          stoppedMcPerHour: 2,
+          exact: true,
+          offer: null,
+        },
+      });
+      store.begin(SURFACE, false, Date.now(), false);
+      store.report(SURFACE, {
+        createdSandboxId: "sbx-1",
+        createdHostId: NEW_HOST,
+        createdWakeQuote: quoteOf(accepted, null),
+        step: "booting",
+        stepAt: Date.now(),
+        failure: { kind: "failed", code: "wake", step: "booting" },
+      });
+    }
+
+    it.each([
+      ["the approved quote", original, stagedHost, true],
+      ["a repriced row", shownAt(240, undefined), stagedHost, false],
+      ["another payer", original, teamRow, false],
+      [
+        "a changed offer against the approved price",
+        shownAt(120, OFFER),
+        stagedHost,
+        false,
+      ],
+    ] as const)(
+      "wakes once only for %s",
+      async (_name, current, rowOf, wakes) => {
+        const actual = await vi.importActual<
+          typeof import("@/lib/sandboxes/staged-sandbox-run")
+        >("@/lib/sandboxes/staged-sandbox-run");
+        mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+        mocks.sandboxes = [current];
+        mocks.sandboxesAt = Date.now();
+        mocks.currentHosts = [rowOf(current)];
+        stageRetained(current.priceMcPerHour?.offer ? current : original);
+        const priorFailure = readStagedSandbox(SURFACE)?.failure;
+        mount(vi.fn());
+
+        fireEvent.click(screen.getByTestId("sandbox-setup-retry"));
+
+        if (wakes) {
+          await waitFor(() => {
+            expect(mocks.startSandboxWake).toHaveBeenCalledTimes(1);
+          });
+          expect(mocks.startSandboxWake.mock.calls[0]?.[2]).toEqual({
+            hostId: NEW_HOST,
+            quote: quoteOf(original, null),
+          });
+        } else {
+          await waitFor(() => {
+            const failure = readStagedSandbox(SURFACE)?.failure;
+            expect(failure).not.toBe(priorFailure);
+            expect(failure).toMatchObject({
+              kind: "failed",
+              code: "wake",
+            });
+          });
+          expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+        }
+        expect(readStagedSandbox(SURFACE)).not.toBeNull();
+      },
     );
   });
 
@@ -2289,39 +2417,6 @@ describe("openLandingStagedTerminal's wake at dispatch", () => {
       state: "suspended",
       priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
     });
-  const teamRow = (summary: SandboxSummary): HostScopeOption =>
-    hostScopeOptionFixture({
-      hostId: NEW_HOST,
-      isLocalMachine: false,
-      connectable: false,
-      kind: "sandbox",
-      item: {
-        hostId: NEW_HOST,
-        displayName: NEW_HOST,
-        platform: "linux",
-        kind: "sandbox",
-        publicKey: "pk",
-        createdAt: "2026-10-01T00:00:00.000Z",
-        updatePolicy: "manual",
-        status: {
-          connectivity: "connectable",
-          viewerReachability: "unknown",
-          clientCloud: "ok",
-          updateState: "current",
-          appVersion: "1.5.0",
-          lastSeenAt: null,
-        },
-        owner: { kind: "team", id: "team-b", name: "Bravo" },
-      },
-      sandbox: {
-        state: "suspended",
-        frozen: false,
-        summary,
-        ownerKind: "team",
-        teamOwned: true,
-      },
-    });
-
   /** The quote staged is the shown 120 mc/h one, whatever the rows now say. */
   it.each([
     [

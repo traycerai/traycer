@@ -67,13 +67,18 @@ const queries = vi.hoisted<{
   readonly directoryRefetch: Mock;
   readonly registryRefetch: Mock;
   readonly sandboxRefetch: Mock;
+  readonly environmentRefetch: Mock;
   sandboxList: QueryStub<SandboxListResponse> | null;
+  /** The cached environment list a legacy team sandbox's payer is read from. */
+  environmentFailed: boolean;
   registryHosts: readonly HostListItem[];
 }>(() => ({
   directoryRefetch: vi.fn(),
   registryRefetch: vi.fn(),
   sandboxRefetch: vi.fn(),
+  environmentRefetch: vi.fn(),
   sandboxList: null,
+  environmentFailed: false,
   registryHosts: [],
 }));
 
@@ -101,6 +106,26 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => queries.sandboxList,
+}));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    data: queries.environmentFailed
+      ? undefined
+      : {
+          environments: [
+            {
+              environmentId: "legacy-env",
+              ownerKind: "organization",
+              ownerId: "test-group",
+              label: "Group",
+              roomId: "test-room",
+            },
+          ],
+        },
+    isError: queries.environmentFailed,
+    isLoading: false,
+    refetch: queries.environmentRefetch,
+  }),
 }));
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
@@ -159,6 +184,8 @@ beforeEach(() => {
   queries.directoryRefetch.mockClear();
   queries.registryRefetch.mockClear();
   queries.sandboxRefetch.mockClear();
+  queries.environmentRefetch.mockClear();
+  queries.environmentFailed = false;
 });
 afterEach(() => {
   cleanup();
@@ -179,6 +206,43 @@ describe("useHostOptions with a failed sandbox list", () => {
       result.current.retryLists();
     });
 
+    expect(queries.sandboxRefetch).toHaveBeenCalled();
+    expect(queries.directoryRefetch).toHaveBeenCalled();
+    expect(queries.registryRefetch).toHaveBeenCalled();
+  });
+
+  it("reports the lists failed when the environment list failed, and retryLists reads it again", () => {
+    queries.sandboxList = sandboxList(
+      {
+        sandboxes: [
+          sandboxSummaryFixture({
+            hostId: SANDBOX_HOST_ID,
+            environmentId: "legacy-env",
+          }),
+        ],
+      },
+      false,
+      false,
+    );
+    queries.environmentFailed = true;
+    queries.environmentRefetch.mockImplementationOnce(() => {
+      queries.environmentFailed = false;
+    });
+    const { result, rerender } = renderOptions();
+
+    expect(result.current.listsFailed).toBe(true);
+
+    act(() => {
+      result.current.retryLists();
+    });
+
+    rerender();
+    expect(result.current.listsFailed).toBe(false);
+    expect(
+      result.current.hosts.find((host) => host.hostId === SANDBOX_HOST_ID)
+        ?.sandbox?.ownerKind,
+    ).toBe("team");
+    expect(queries.environmentRefetch).toHaveBeenCalledTimes(1);
     expect(queries.sandboxRefetch).toHaveBeenCalled();
     expect(queries.directoryRefetch).toHaveBeenCalled();
     expect(queries.registryRefetch).toHaveBeenCalled();

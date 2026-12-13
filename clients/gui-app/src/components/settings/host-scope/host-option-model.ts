@@ -513,20 +513,21 @@ export function hostConfigurationLabel(host: HostScopeOption): string {
   return isTeamSandbox(host) ? "Team credits" : "Payer unavailable";
 }
 
+export function eligibleForNewWork(host: HostScopeOption): boolean {
+  return (
+    host.sandbox?.frozen !== true &&
+    !(isSleepingSandboxPick(host) && sandboxPayerUnknown(host)) &&
+    hostOptionPickerGroup(host, false, null) !== "hidden"
+  );
+}
+
 /** Existing pins can outlive the evidence needed to start new work. */
 export function hostForNewWork(
   hosts: readonly HostScopeOption[],
   hostId: string | null,
 ): HostScopeOption | null {
   const row = hosts.find((candidate) => candidate.hostId === hostId);
-  if (
-    row === undefined ||
-    row.sandbox?.frozen === true ||
-    (isSleepingSandboxPick(row) && sandboxPayerUnknown(row)) ||
-    hostOptionPickerGroup(row, false, null) === "hidden"
-  )
-    return null;
-  return row;
+  return row && eligibleForNewWork(row) ? row : null;
 }
 
 /** A staged launch belongs to its sandbox, even when another machine is dialable. */

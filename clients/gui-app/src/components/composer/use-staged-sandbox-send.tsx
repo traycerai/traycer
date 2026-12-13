@@ -132,11 +132,15 @@ export function useStagedSandboxRunner(): StagedSandboxRunner {
   return useCallback(
     (surfaceKey, fresh, request) => {
       if (deps === null) return;
-      const target = readStagedSandbox(surfaceKey)?.target;
       void runStagedSandbox(surfaceKey, fresh, request, {
         ...deps,
         wake: (hostId, gesture) =>
-          wakeStagedSandbox(deps, target, hostId, gesture),
+          wakeStagedSandbox(
+            deps,
+            readStagedSandbox(surfaceKey),
+            hostId,
+            gesture,
+          ),
       });
     },
     [deps],
@@ -565,8 +569,9 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
-  const existingPrice = useMemo<StagePrice | null>(() => {
-    if (stage?.target.kind !== "existing") return null;
+  const capturedPrice = useMemo<StagePrice | null>(() => {
+    if (stage?.target.kind !== "existing")
+      return stage?.target.approvedPrice ?? null;
     return existingStagePrice(stage.target.wakeQuote ?? stageRow);
   }, [stageRow, stage]);
   return useMemo(() => {
@@ -575,7 +580,7 @@ export function useSetupLineFacts(
       return {
         costLine: priceClause({
           configuration: stage.target.configuration,
-          price: existingPrice,
+          price: capturedPrice,
           needsCredits: false,
           billingStarted: false,
           audience: "private",
@@ -592,7 +597,10 @@ export function useSetupLineFacts(
       };
     }
     const { shape, configuration } = stage.target;
-    const price = stagePrice(catalogue, shape);
+    const price =
+      stage.target.approvedPrice === undefined
+        ? stagePrice(catalogue, shape)
+        : stage.target.approvedPrice;
     const smallest = stageSmallestShape(catalogue, shape);
     const region =
       stageProviderForShape(catalogue, shape)?.regions.find(
@@ -629,7 +637,7 @@ export function useSetupLineFacts(
   }, [
     catalogue,
     readinessLine,
-    existingPrice,
+    capturedPrice,
     sandboxAwake,
     sandboxResting,
     sandboxStoppable,

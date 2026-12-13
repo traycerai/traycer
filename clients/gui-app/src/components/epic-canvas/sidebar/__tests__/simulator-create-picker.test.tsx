@@ -268,7 +268,7 @@ const instancesFail = { on: false };
 /** Whether it never answers at all, which is its own first frame. */
 const instancesOwed = { on: false };
 /** Whether the picker reached the host at all: the read that handshakes it. */
-const reads = { list: 0 };
+const reads = { list: 0, status: 0, instances: 0 };
 
 function answer(): SimulatorOpenResponse {
   return {
@@ -420,6 +420,8 @@ describe("SimulatorCreatePicker", () => {
     instancesFail.on = false;
     instancesOwed.on = false;
     reads.list = 0;
+    reads.status = 0;
+    reads.instances = 0;
     resetBootState();
     pack.state = READY_PACK;
     world.support = true;
@@ -437,8 +439,12 @@ describe("SimulatorCreatePicker", () => {
           reads.list += 1;
           return listNow();
         },
-        "simulator.status": () => statusNow(),
+        "simulator.status": () => {
+          reads.status += 1;
+          return statusNow();
+        },
         "simulator.instances": () => {
+          reads.instances += 1;
           if (instancesFail.on) throw new Error("dial refused");
           if (instancesOwed.on)
             return new Promise<SimulatorInstancesResponse>(() => {});
@@ -822,11 +828,27 @@ describe("SimulatorCreatePicker", () => {
     expect(reads.list).toBe(0);
   });
 
+  const sleeping = remoteRow(
+    sandboxSummaryFixture({ hostId: REMOTE_HOST, state: "suspended" }),
+    false,
+    "online",
+  );
   it.each([
     ["loses its sandbox summary", remoteRow(null, false, "online")],
     [
       "is frozen",
       remoteRow(sandboxSummaryFixture({ hostId: REMOTE_HOST }), true, "online"),
+    ],
+    [
+      "is asleep with no owner proof",
+      {
+        ...sleeping,
+        sandbox: {
+          ...sleeping.sandbox,
+          state: "suspended",
+          ownerKind: "unknown",
+        },
+      },
     ],
     [
       "reads as removed",
@@ -865,12 +887,14 @@ describe("SimulatorCreatePicker", () => {
       expect(opens).toEqual([]);
       expect(world.openTile).not.toHaveBeenCalled();
 
+      const readsBefore = { ...reads };
       view.rerender(wrap(picker()));
-      const readsBefore = reads.list;
+      expect(screen.getByText("No machine to run simulators on.")).toBeTruthy();
       await tickDeviceRead();
+      await tickInstancePoll();
       await tickPackPoll();
 
-      expect(reads.list).toBe(readsBefore);
+      expect(reads).toEqual(readsBefore);
       expect(
         screen.queryByTestId("simulator-picker-cold-udid-cold"),
       ).toBeNull();
@@ -912,6 +936,8 @@ describe("useSimulatorInstanceOpen toward a 1.0 host", () => {
     instancesFail.on = false;
     instancesOwed.on = false;
     reads.list = 0;
+    reads.status = 0;
+    reads.instances = 0;
     resetBootState();
     pack.state = READY_PACK;
     world.support = true;
