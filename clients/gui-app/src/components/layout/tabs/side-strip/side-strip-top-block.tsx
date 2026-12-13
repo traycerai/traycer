@@ -68,13 +68,14 @@ export interface SideStripTopBlockProps {
 /**
  * What leads the task list.
  *
- * Expanded: one row of the environment switcher, the notifications bell and
- * History, a gap, then back, forward and the collapse toggle last. When the
- * list is too narrow for both groups, the second wraps onto a row of its own,
- * at the end. On macOS with the strip at the left the row is the title bar: a
+ * Expanded: one row of the environment switcher, a gap, then back, forward,
+ * the notifications bell, History and the collapse toggle last. When the list
+ * is too narrow for both groups, the second wraps onto a row of its own, at
+ * the end. On macOS with the strip at the left the row is the title bar: a
  * fixed-height drag row that reserves the traffic lights. It holds both
  * groups while they fit with room left to drag, measured; otherwise it holds
- * back, forward and the toggle, and the first group is the row below it.
+ * back, forward, the bell, History and the toggle, and the switcher is the
+ * row below it.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History.
  * Task titles are not drawn here. The arrows are not drawn either; their
@@ -200,7 +201,7 @@ function TaskListControls(props: {
   }
   if (props.ownsTitleBar) {
     // While the band holds both groups nothing is below it; otherwise the
-    // band keeps back, forward and the toggle and the first group is here.
+    // band keeps the end group and the switcher is here.
     return props.bandHoldsBoth ? null : (
       <div className={SIDE_STRIP_INSET_CLASS}>
         <BelowBandRow place={props.placeBelowBand} />
@@ -299,10 +300,10 @@ function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
 }
 
 /**
- * The list's controls in one row: the environment filter, the bell and
- * History, then back, forward and the collapse toggle at the end. The second
- * group wraps onto a row of its own, at the end, when the list is too narrow
- * for both. The row is what the filter's menu spans.
+ * The list's controls in one row: the environment filter, then back, forward,
+ * the bell, History and the collapse toggle at the end. The second group
+ * wraps onto a row of its own, at the end, when the list is too narrow for
+ * both. The row is what the filter's menu spans.
  */
 function ListControls(props: { readonly toggle: ReactNode }): ReactNode {
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -338,10 +339,8 @@ function BelowBandRow({
 }
 
 /**
- * The environment filter, then the bell and History close together, as back
- * and forward are: 2px apart, which the bell's badge reaches into and no
- * further, so the badge never sits over History. Alone on its row, the group
- * gives way before it spills out of the list: the filter's label truncates.
+ * The environment filter. Alone on its row, the group gives way before it
+ * spills out of the list: the filter's label truncates.
  */
 function ListStartControls(props: {
   readonly rowRef: RefObject<HTMLDivElement | null>;
@@ -354,15 +353,11 @@ function ListStartControls(props: {
       className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]"
     >
       <TaskListEnvironmentSwitcher rowRef={props.rowRef} />
-      <div className="flex shrink-0 items-center gap-0.5">
-        <HeaderNotificationsBell />
-        <HistoryButton />
-      </div>
     </div>
   );
 }
 
-/** Back, forward and the collapse toggle, last, at the row's end. */
+/** Back, forward, the bell, History and the collapse toggle, last, at the row's end. */
 function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
   return (
     <div
@@ -370,7 +365,22 @@ function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
       className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
     >
       <HistoryNavButtons />
+      <BellAndHistory />
       {props.toggle}
+    </div>
+  );
+}
+
+/**
+ * The bell and History close together, as back and forward are: 2px apart,
+ * which the bell's badge reaches into and no further, so the badge never sits
+ * over History.
+ */
+function BellAndHistory(): ReactNode {
+  return (
+    <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+      <HeaderNotificationsBell />
+      <HistoryButton />
     </div>
   );
 }
@@ -379,11 +389,11 @@ function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
  * The list's controls in the title band, which keeps its height, so nothing
  * wraps in it. While both groups fit with room left to drag it holds them,
  * either side of the gap the window is dragged by; otherwise it holds back
- * and forward, the gap and the toggle, and the first group is the row below.
- * The gap, the arrows and the toggle are the same elements either way, in
- * the same document order; only `order` moves the arrows after the gap, so
- * the tab order stays the order on screen. The first group is placed in its
- * slot here ({@link useBandFirstGroup}).
+ * and forward, the gap, the bell, History and the toggle, and the first group
+ * is the row below. The gap and the end group's controls are the same
+ * elements either way, in the same document order; only `order` moves the
+ * arrows after the gap, so the tab order stays the order on screen. The first
+ * group is placed in its slot here ({@link useBandFirstGroup}).
  */
 function TitleBandListControls({
   toggle,
@@ -414,6 +424,9 @@ function TitleBandListControls({
         data-testid="side-strip-title-band-gap"
         className="min-w-0 flex-1"
       />
+      <div className={cn("flex shrink-0", fits && "order-last")}>
+        <BellAndHistory />
+      </div>
       <div
         className={cn(
           "flex shrink-0 items-center [-webkit-app-region:no-drag]",
@@ -443,12 +456,12 @@ interface BandFirstGroup {
 }
 
 /**
- * The title band's first group (the filter, the bell and History) as one
- * element for the band's whole life, moved between the band and the row below
- * it as the band stops or starts holding both groups. Its controls are never
- * re-created, so the filter's open menu stays open. Taking the element out of
- * the document drops its focus, so the control that had focus as it left a row
- * is focused again where it lands.
+ * The title band's first group (the environment filter) as one element for
+ * the band's whole life, moved between the band and the row below it as the
+ * band stops or starts holding both groups. It is never re-created, so the
+ * filter's open menu stays open. Taking the element out of the document drops
+ * its focus, so the filter, focused as it left a row, is focused again where
+ * it lands.
  */
 function useBandFirstGroup(): BandFirstGroup {
   const [host] = useState(() => {
@@ -514,7 +527,7 @@ interface TitleBandControls {
  * resize, whether the band holds both groups. Holding both, it keeps them
  * while the gap is at least the room to drag by: a first group that had to
  * give way leaves no gap, so a truncated label never counts as fitting.
- * Holding back, forward and the toggle, it takes the first group once the gap
+ * Holding the end group alone, it takes the first group once the gap
  * has room for it, the flex gap beside it and the room to drag by.
  *
  * Both tests measure the same width (the band's, less both groups, its gaps
