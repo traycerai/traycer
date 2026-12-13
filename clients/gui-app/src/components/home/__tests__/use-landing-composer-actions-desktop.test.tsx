@@ -36,6 +36,7 @@ import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import {
   useLandingComposerActions,
   type LandingComposerActions,
+  type LandingStagedSandboxResult,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -1275,119 +1276,71 @@ describe("useLandingComposerActions", () => {
       });
     });
 
-    it.each(["refused", "confirmed"])(
-      "keeps an unconsumed pick after a sandbox task's optimistic create receives a %s answer",
-      async (mode) => {
-        const { desktop } = await openDesktopWindow("user-landing", null);
-        const draftId = "sandbox-task";
-        openDraftTab(draftId);
-        const accountId = "user-landing";
-        const slot = worktreeStagingKeyString({
-          surface: "landing",
-          hostId: TEST_HOST_ID,
-          draftId,
-        });
-        await desktop.service.setItem({
-          requestId: "stage-sandbox-task",
-          id: { key: "traycer-gui-app:worktree-intent-staging", accountId },
-          edit: {
-            version: 2,
-            fields: [],
-            operation: {
-              kind: "staging-merge",
-              slot,
-              onlyMissing: false,
-              entries: [
-                {
-                  kind: "local",
-                  workspacePath: WORKSPACE_PATH,
-                  repoIdentifier: null,
-                  isPrimary: true,
-                },
-              ],
-            },
+    it("creates nothing and keeps the draft and its unconsumed pick when a sandbox task's Send carries no desktop handoff", async () => {
+      const { desktop } = await openDesktopWindow("user-landing", null);
+      const draftId = "sandbox-task";
+      openDraftTab(draftId);
+      await flushLandingDraftProjection();
+      const accountId = "user-landing";
+      const slot = worktreeStagingKeyString({
+        surface: "landing",
+        hostId: TEST_HOST_ID,
+        draftId,
+      });
+      await desktop.service.setItem({
+        requestId: "stage-sandbox-task",
+        id: { key: "traycer-gui-app:worktree-intent-staging", accountId },
+        edit: {
+          version: 2,
+          fields: [],
+          operation: {
+            kind: "staging-merge",
+            slot,
+            onlyMissing: false,
+            entries: [
+              {
+                kind: "local",
+                workspacePath: WORKSPACE_PATH,
+                repoIdentifier: null,
+                isPrimary: true,
+              },
+            ],
           },
+        },
+      });
+      await desktop.service.flush();
+      const path = join(
+        desktop.directory,
+        `worktree-intent-staging.${credentialAccountHash(accountId)}.json`,
+      );
+      expect(desktop.draftIds("w1")).toEqual([draftId]);
+      const { result } = renderActions();
+      const hand = vi.fn(() => ({
+        isCurrent: () => true,
+        confirm: () => undefined,
+        giveBack: () => null,
+      }));
+      let placement: LandingStagedSandboxResult = null;
+      // A desktop window retires its draft only through the handoff main
+      // proves. Without one, the Send must not fall back to the browser path.
+      act(() => {
+        placement = result.current.startTaskOnStagedSandbox({
+          draftId,
+          owner: null,
+          sandboxTeamId: null,
+          text: SUBMITTED_PROMPT,
+          hand,
         });
-        await desktop.service.flush();
-        const path = join(
-          desktop.directory,
-          `worktree-intent-staging.${credentialAccountHash(accountId)}.json`,
-        );
-        const reply = deferred<unknown>();
-        landingMocks.request.mockImplementation((method) =>
-          method === "epic.create" ? reply.promise : Promise.resolve({}),
-        );
-        const queryClient = new QueryClient({
-          defaultOptions: { queries: { retry: false, gcTime: 0 } },
-        });
-        const { result } = renderHook(
-          () => useLandingComposerActions(useTestPlacementTarget()),
-          { wrapper: queryClientWrapper(queryClient) },
-        );
-        try {
-          act(() => {
-            result.current.startTaskOnStagedSandbox({
-              draftId,
-              owner: null,
-              sandboxTeamId: null,
-              text: SUBMITTED_PROMPT,
-              hand: () => ({
-                isCurrent: () => true,
-                confirm: () => undefined,
-                giveBack: () => null,
-              }),
-            });
-          });
-          await waitFor(() => {
-            expect(createCalls()).toHaveLength(1);
-            expect(desktop.draftIds("w1")).toEqual([]);
-          });
-          expect(desktop.store.retiredState(draftId)).toBe("live");
-          expect(await readFile(path, "utf8")).toContain(slot);
-          if (mode === "confirmed") {
-            desktop.fs.failNext = "rename";
-            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          }
-          await act(async () => {
-            reply.resolve(
-              mode === "confirmed"
-                ? { roomInfo: null }
-                : {
-                    roomInfo: null,
-                    refusal: {
-                      kind: "local-store-unavailable",
-                      message: "Unable to create epic.",
-                      remedy: "Retry.",
-                    },
-                  },
-            );
-            await reply.promise;
-          });
-
-          if (mode === "refused") {
-            await waitFor(() => expect(toast.error).toHaveBeenCalled());
-            expect(desktop.store.retiredState(draftId)).toBe("live");
-            expect(await readFile(path, "utf8")).toContain(slot);
-          } else {
-            await vi.waitFor(() => expect(desktop.fs.failNext).toBeNull());
-            expect(await readFile(path, "utf8")).toContain(slot);
-            await act(async () => {
-              await vi.advanceTimersByTimeAsync(1_000);
-            });
-            await vi.waitFor(() =>
-              expect(desktop.store.retiredState(draftId)).toBe("retired"),
-            );
-            await desktop.service.flush();
-            expect(await readFile(path, "utf8")).toContain(slot);
-          }
-        } finally {
-          reply.resolve({ roomInfo: null });
-          if (vi.isFakeTimers()) vi.useRealTimers();
-          await drainMutations(queryClient);
-          queryClient.clear();
-        }
-      },
-    );
+      });
+      expect(placement).toBeNull();
+      expect(hand).not.toHaveBeenCalled();
+      expect(createCalls()).toEqual([]);
+      await flushLandingDraftProjection();
+      expect(desktop.draftIds("w1")).toEqual([draftId]);
+      expect(desktop.store.retiredState(draftId)).toBe("live");
+      await desktop.service.flush();
+      expect(await readFile(path, "utf8")).toContain(slot);
+    });
 
     it.each([
       { label: "consumes the captured pick", siblingChange: "none" },
