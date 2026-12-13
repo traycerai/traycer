@@ -1,4 +1,6 @@
 import { renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -80,8 +82,14 @@ function row(overrides: Partial<SandboxSummary>): SandboxSummary {
 }
 
 function stateOf(reachable: boolean) {
-  return renderHook(() => useChatSandboxState("epic-1", HOST, reachable)).result
-    .current;
+  // No press is in flight: the mutation cache is empty.
+  const client = new QueryClient();
+  const wrapper = (props: { readonly children: ReactNode }) => (
+    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+  );
+  return renderHook(() => useChatSandboxState("epic-1", HOST, reachable), {
+    wrapper,
+  }).result.current;
 }
 
 beforeEach(() => {

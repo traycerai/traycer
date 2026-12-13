@@ -9,6 +9,10 @@ import {
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  pressedSandboxRow,
+  useSandboxPresses,
+} from "@/hooks/sandboxes/use-sandbox-presses";
+import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
@@ -16,8 +20,8 @@ import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 
 /**
  * Sandbox state precedes generic transport reachability on every chat copy:
- * the task's end record, then a listed row's state, then a sandbox something
- * names. A host nothing names as a sandbox is not one: the surface takes its
+ * the task's end record, then a listed row's state (as this window's
+ * unanswered press on it moved it), then a sandbox something names. A host nothing names as a sandbox is not one: the surface takes its
  * own path.
  */
 export function useChatSandboxState(
@@ -27,12 +31,14 @@ export function useChatSandboxState(
 ): ChatSandboxState {
   const task = useTaskSandboxHost(epicId, hostId);
   const list = useSandboxList();
+  const presses = useSandboxPresses();
   const configurations = useSandboxConfigurations();
   const entry = useHostDirectoryEntry(hostId);
   if (hostId === null) return { kind: "none" };
   if (task.kind === "ended") return { kind: "destroyed", ended: task.ended };
-  const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
-  if (sandbox === undefined) return unlistedHostState(task, entry);
+  const listed = list.data?.sandboxes.find((row) => row.hostId === hostId);
+  if (listed === undefined) return unlistedHostState(task, entry);
+  const sandbox = pressedSandboxRow(listed, presses);
   if (
     sandbox.state === "suspended" ||
     sandbox.state === "stopped" ||
