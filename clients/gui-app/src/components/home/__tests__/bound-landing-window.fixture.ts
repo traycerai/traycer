@@ -91,9 +91,14 @@ export function openBoundLandingWindow(
   request: BoundLandingWindowRequest,
 ): Promise<BoundLandingWindow> {
   // The test owns acquisition even if a timeout wins before the caller resumes.
-  const opening = acquireBoundLandingWindow(signal, request);
+  let acquired: BoundLandingWindow | null = null;
+  const opening = acquireBoundLandingWindow(signal, request).then((bound) => {
+    acquired = bound;
+    return bound;
+  });
+  // An acquired window closes even after the test signal aborts.
   onTestFinished(async () => {
-    const bound = await untilAborted(opening, signal);
+    const bound = acquired ?? (await untilAborted(opening, signal));
     await bound.close(false);
   });
   return opening;

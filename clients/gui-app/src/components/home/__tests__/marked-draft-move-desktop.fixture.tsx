@@ -188,7 +188,13 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
   };
   const port: Pick<RunnerIpcBridge, "perWindowState" | "disposeFns" | "beginMarkedDraftMove"> = shell;
   const runner = port as RunnerIpcBridge;
-  bound.beforeClose(() => {
+  // A handler suspended at a test gate must settle before its handlers go.
+  bound.beforeClose(async () => {
+    for (const control of controls) {
+      control.created.resolve();
+      control.gate.resolve();
+    }
+    await Promise.all([...byAttemptId.values()].map((control) => control.replied.promise));
     for (const dispose of disposers.splice(0).reverse()) dispose();
   });
   runner.beginMarkedDraftMove = registerMarkedDraftMoves(

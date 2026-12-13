@@ -1810,6 +1810,8 @@ describe("useLandingComposerActions", () => {
     }
     const cloudRequestsByHash = new Map<string, number>();
     const cloudRequestsStarted = deferred<void>();
+    // The first three hashes are read from the cloud once each; the fourth never is.
+    const oneCloudRequestEach = new Map(hashes.slice(0, 3).map((hash) => [hash, 1]));
     const cloudRequest = ((
       method: string,
       params: { readonly ref: { readonly sha256: string } },
@@ -1905,7 +1907,7 @@ describe("useLandingComposerActions", () => {
         }),
         signal,
       );
-      expect(cloudRequestsByHash.size).toBe(3);
+      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
 
       await untilAborted(
         act(async () => {
@@ -1939,7 +1941,7 @@ describe("useLandingComposerActions", () => {
       }
       expect(previewSignal.aborted).toBe(false);
       expect(sendSignal.aborted).toBe(false);
-      expect(cloudRequestsByHash.size).toBe(3);
+      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
 
       await untilAborted(
         act(async () => {
@@ -1966,7 +1968,7 @@ describe("useLandingComposerActions", () => {
       expect(sendWaitResults).toEqual([null, null, null]);
       await untilAborted(fallbackResolution, signal);
       expect(localReadCounts.get(hashes[3] ?? "")).toBeUndefined();
-      expect(cloudRequestsByHash.size).toBe(3);
+      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
       expect(
         landingMocks.request.mock.calls.filter(
           ([method]) => method === "epic.create",
@@ -1992,7 +1994,7 @@ describe("useLandingComposerActions", () => {
       const previewBytes = await untilAborted(previewCloudWait, signal);
       expect(previewBytes).toEqual(images[0]?.bytes);
 
-      expect(cloudRequestsByHash.size).toBe(3);
+      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
       expect(
         landingMocks.request.mock.calls.filter(
           ([method]) => method === "epic.create",
