@@ -64,9 +64,16 @@ export function pendingLandingReturnRecord(
        typeof raw.createdSandbox.rowSeen !== "boolean")) return null;
   if (Object.hasOwn(raw, "observationRequestedAt") &&
       (typeof raw.observationRequestedAt !== "number" || !Number.isFinite(raw.observationRequestedAt))) return null;
-  if (destination === null)
-    return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
-      target: null, clientRequestId: null, ...(landingSource === undefined ? {} : { landingSource }), raw };
+  const returned = destination === null ? { target: null, clientRequestId: null } : returnDestination(destination);
+  if (returned === null) return null;
+  return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
+    ...returned, ...(landingSource === undefined ? {} : { landingSource }), raw };
+}
+
+/** The sandbox a returned draft keeps, exactly as the GUI reader would read it back. */
+function returnDestination(
+  destination: PreferenceFieldValue,
+): { readonly target: StagedSandboxTarget; readonly clientRequestId: string | null } | null {
   if (!isFieldRecord(destination)) return null;
   const clientRequestId = destination.clientRequestId;
   if (clientRequestId !== null && (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0))
@@ -74,8 +81,7 @@ export function pendingLandingReturnRecord(
   const target = parseStagedTarget(destination.target);
   if (target === null || !jsonValuesEqual(target, destination.target) ||
       !pendingLandingTargetValid(target) || (target.kind === "existing" && clientRequestId !== null)) return null;
-  return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
-    target, clientRequestId, ...(landingSource === undefined ? {} : { landingSource }), raw };
+  return { target, clientRequestId };
 }
 
 /**
@@ -86,18 +92,24 @@ export function pendingLandingReturnRecord(
 function markedReturnFieldsAdmitted(raw: PreferenceFieldRecord, destination: PreferenceFieldValue): boolean {
   const marked = Object.hasOwn(raw, "landingSource");
   if (raw.epicConfirmed !== false && !(raw.epicConfirmed === true && marked)) return false;
+  // Past the check above, a confirmed record is a marked one.
   const confirmedMarked = raw.epicConfirmed;
   if (destination === null) {
     if (!marked) return false;
   } else if (!isFieldRecord(destination) || !exactKeys(destination, ["target", "clientRequestId"])) {
     return false;
   }
-  const stopped = Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") ||
-    Object.hasOwn(raw, "stopStage");
-  if (stopped && (!confirmedMarked || raw.stopRequested !== true || typeof raw.stopRequestedAt !== "number" ||
-      !Number.isFinite(raw.stopRequestedAt) || !isFieldRecord(raw.stopStage))) return false;
+  if (!stopFieldsAdmitted(raw, confirmedMarked)) return false;
   return !Object.hasOwn(raw, "retryHandledId") ||
     (confirmedMarked && typeof raw.retryHandledId === "string" && raw.retryHandledId.trim().length > 0);
+}
+
+/** A Stop's intent: all three fields, on a confirmed marked record only. */
+function stopFieldsAdmitted(raw: PreferenceFieldRecord, confirmedMarked: boolean): boolean {
+  const stopped = Object.hasOwn(raw, "stopRequested") || Object.hasOwn(raw, "stopRequestedAt") ||
+    Object.hasOwn(raw, "stopStage");
+  return !stopped || (confirmedMarked && raw.stopRequested === true && typeof raw.stopRequestedAt === "number" &&
+    Number.isFinite(raw.stopRequestedAt) && isFieldRecord(raw.stopStage));
 }
 
 /** Reject identities and numeric values that the permissive GUI reader can normalize. */

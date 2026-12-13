@@ -1629,10 +1629,12 @@ function returnBoundMessageOnce(
   const giveBack = () => {
     const send = readPendingSandboxSend(id);
     const marked = send !== null && Object.hasOwn(send, "landingSource");
+    // A marked record goes back only through main; it is never captured here.
+    const none = Promise.resolve({ kind: "none" } as const);
     if (send?.request.kind !== "chat")
-      return marked ? { kind: "none" } as const : returnBoundMessage(id, saveInDrafts, destination);
+      return marked ? none : returnBoundMessage(id, saveInDrafts, destination);
     if (!desktopUndeliveredSends() || !landingGiveBackShape(send))
-      return marked ? { kind: "none" } as const : returnCapturedChat(id);
+      return marked ? none : returnCapturedChat(id);
     return waitPendingSandboxSendReservation(id).then(async (current) => {
       if (current === null) return { kind: "none" } as const;
       let storedMarked = false;
