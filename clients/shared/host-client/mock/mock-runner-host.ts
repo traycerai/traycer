@@ -5,6 +5,11 @@ import {
 import { readSandboxCostsForAccount } from "../sandbox-cost-list";
 import { fetchEnvironmentTransport } from "../../environment/environment-cloud";
 import {
+  botConnectorSettingsViaHttp,
+  type BotConnectorSettingsRequest,
+  type BotConnectorSettingsResult,
+} from "../bot-connector-settings";
+import {
   saveAutoPolicyViaHttp,
   type AutoPolicySaveResult,
 } from "../auto-policy-save";
@@ -843,6 +848,19 @@ export class MockRunnerHost implements IRunnerHost {
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult> {
     return attachTaskEnvironmentViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      request,
+    );
+  }
+
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return botConnectorSettingsViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,

@@ -104,6 +104,8 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { externalSenderName } from "@/components/chat/external-sender-label";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
@@ -262,6 +264,15 @@ export function UserMessageBody({
     );
   }
 
+  if (message.externalMessage !== undefined) {
+    return (
+      <ExternalMessageDisplayView
+        message={message}
+        external={message.externalMessage}
+      />
+    );
+  }
+
   if (editing !== null) {
     return courierSkin ? (
       <CourierUserMessageEditor editing={editing} />
@@ -324,6 +335,33 @@ export function UserMessageBody({
   }
 
   return <UserMessageDisplayView message={message} actions={actions} />;
+}
+
+function ExternalMessageDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}): ReactNode {
+  const { message, external } = props;
+  // A bot's conversation draws the time inside the bubble instead.
+  const courierSkin = useCourierSkin();
+  return (
+    <div className="flex min-w-0 w-full flex-col gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+        <ExternalProviderMark provider={external.sender.provider} />
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+          {externalSenderName(external.sender)}
+        </span>
+        {courierSkin ? null : (
+          <ChatMessageTimestamp
+            timestamp={userMessageShownSentAt(message)}
+            separated={false}
+            instanceId={message.id}
+          />
+        )}
+      </div>
+      <UserMessageDisplayView message={message} actions={null} />
+    </div>
+  );
 }
 
 /**
@@ -756,6 +794,22 @@ function useCourierReplyQuote(
   );
 }
 
+/**
+ * The send time the row shows. An external message shows the vendor's
+ * `occurredAt`; `at` stays the admission-ordered anchor.
+ */
+function userMessageShownSentAt(message: ChatMessageModel): number {
+  return (
+    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
+  );
+}
+
+function userMessageReplyAuthor(message: ChatMessageModel): string {
+  return message.externalMessage === undefined
+    ? courierBubbleAuthor(message)
+    : externalSenderName(message.externalMessage.sender);
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -839,7 +893,8 @@ function UserMessageDisplayView({
     copyText,
     structuredContent: message.structuredContent,
     onEdit: courierEditAction(actions),
-    author: courierBubbleAuthor(message),
+    author: userMessageReplyAuthor(message),
+    shownSentAt: userMessageShownSentAt(message),
     bubble,
     column,
   };
@@ -1053,6 +1108,8 @@ interface UserMessageCourierInput {
   readonly onEdit: (() => void) | null;
   /** Who a reply to it names: "You" for the viewer's own, else the writer. */
   readonly author: string;
+  /** The send time Message details names; differs from `at` only for an external message. */
+  readonly shownSentAt: number;
   /** The bubble's frame, beside which its actions stand. */
   readonly bubble: HTMLElement | null;
   /** The column the bubble stands in, where the room beside it is measured. */
@@ -1164,7 +1221,7 @@ function userMessageCourierLineActions(
       details={
         <CourierMessageDetailsButton
           details={{
-            sentAt: props.at,
+            sentAt: props.shownSentAt,
             steered: props.steered,
             sentByStartedAgent: false,
             turn: null,

@@ -79,6 +79,11 @@ import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
+import {
+  ExternalReplyStatus,
+  NotDeliveredBadge,
+} from "./external-reply-status";
+import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 
 interface ToolSegmentProps {
   id: string;
@@ -92,6 +97,7 @@ interface ToolSegmentProps {
   inputDetail: ToolInputDetail | null;
   error: string | null;
   agentMessageSend: AgentMessageSend | null;
+  externalReply?: ExternalReplyStamp;
   // Where that send landed in the receiver's transcript, stamped at
   // completion. Non-null lets the receiver link jump to the exact row.
   agentMessageReceipt: AgentMessageReceipt | null;
@@ -907,7 +913,11 @@ function A2ASendToolSegment(
     props.agentMessageDelivery,
     showsFault,
   );
-  const destructive = showsFault || delivery.undelivered;
+  const destructive = sendSegmentIsDestructive(
+    showsFault,
+    delivery.undelivered,
+    props.externalReply,
+  );
 
   // The header is one row and the receiver name is the only element allowed
   // to shrink, so every fixed-width neighbour costs name characters on a
@@ -917,7 +927,9 @@ function A2ASendToolSegment(
   // is not addressed to an agent, so it names no receiver.
   const header = (
     <>
-      <span className="sr-only">{delivery.srLabel}</span>
+      <span className="sr-only">
+        {externalReplySrLabel(props.externalReply, delivery.srLabel)}
+      </span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         {send.receiverAgentId === COURIER_PERSON_RECIPIENT ? (
           <span className="min-w-0 truncate">Message to you</span>
@@ -933,7 +945,7 @@ function A2ASendToolSegment(
         )}
         {send.expectReply ? <ReplyExpectedIcon /> : null}
       </span>
-      {delivery.badge}
+      {externalReplyBadge(props.externalReply, delivery.badge, showsFault)}
       <ToolBadge state={badgeState} endState={endState} />
       <ChatMessageTimestamp
         timestamp={props.startedAt}
@@ -1063,11 +1075,15 @@ function PersonMessageSegment(
       bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
       isStreaming={isStreaming}
       expectReply={send.expectReply}
-      srLabel={delivery.srLabel}
+      srLabel={externalReplySrLabel(props.externalReply, delivery.srLabel)}
       status={
         settled ? null : <ToolBadge state={badgeState} endState={endState} />
       }
-      deliveryBadge={delivery.badge}
+      deliveryBadge={externalReplyBadge(
+        props.externalReply,
+        delivery.badge,
+        showsFault,
+      )}
       deliveryNote={delivery.note}
       refusalLine={
         refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
@@ -1081,6 +1097,37 @@ function PersonMessageSegment(
       }
     />
   );
+}
+
+function isRefusedExternalReply(
+  stamp: ExternalReplyStamp | undefined,
+): boolean {
+  return stamp !== undefined && stamp.status === "refused";
+}
+
+function sendSegmentIsDestructive(
+  showsFault: boolean,
+  undelivered: boolean,
+  stamp: ExternalReplyStamp | undefined,
+): boolean {
+  return showsFault || undelivered || isRefusedExternalReply(stamp);
+}
+
+function externalReplySrLabel(
+  stamp: ExternalReplyStamp | undefined,
+  deliveryLabel: string,
+): string {
+  return isRefusedExternalReply(stamp) ? "Undelivered message" : deliveryLabel;
+}
+
+function externalReplyBadge(
+  stamp: ExternalReplyStamp | undefined,
+  existing: ReactNode,
+  showsFault: boolean,
+): ReactNode {
+  if (stamp === undefined || showsFault) return existing;
+  if (stamp.status !== "refused") return null;
+  return <ExternalReplyStatus status={stamp.status} />;
 }
 
 /**
@@ -1195,14 +1242,9 @@ function deliveryIconClassName(
   return "text-primary";
 }
 
-// The one tag a send carries is "not delivered": a tinted destructive fill
-// rather than `bg-muted`, which collapses into the raised card surface.
+// The one tag a send carries is "not delivered".
 function A2ADeliveryBadge(props: { readonly label: string }) {
-  return (
-    <span className="shrink-0 rounded border border-destructive/40 bg-destructive/10 px-1 text-overline font-medium uppercase text-destructive">
-      {props.label}
-    </span>
-  );
+  return <NotDeliveredBadge label={props.label} />;
 }
 
 // `data-find-skip`: the note names the receiving device from the host

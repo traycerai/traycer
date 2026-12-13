@@ -328,7 +328,11 @@ function ChatMessageImpl(props: ChatMessageProps) {
         otherPerson ? "items-start" : messageAlignmentClass(message),
       )}
     >
-      {message.agentSenderInfo === null && !courierSkin ? overline : null}
+      {message.agentSenderInfo === null &&
+      message.externalMessage === undefined &&
+      !courierSkin
+        ? overline
+        : null}
       <UserMessageBody message={message} actions={userActions} />
       {/* Keep the live region mounted without announcing clock changes. */}
       <span className="sr-only" role="status">

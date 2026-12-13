@@ -12,6 +12,7 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
+import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -796,6 +797,11 @@ function CourierTextItem({
             column={column}
           />
         </div>
+        {segment.externalReply === undefined ? null : (
+          <div className="self-start">
+            <ExternalReplyStatus status={segment.externalReply.status} />
+          </div>
+        )}
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
@@ -1918,13 +1924,18 @@ export function AssistantSegment({
         );
       }
       return (
-        <TextSegment
-          findUnitId={findUnitId}
-          markdown={segment.markdown}
-          isStreaming={segment.isStreaming}
-          nextStepActions={nextStepActions}
-          imageContext={segment.assistantImageContext}
-        />
+        <>
+          <TextSegment
+            findUnitId={findUnitId}
+            markdown={segment.markdown}
+            isStreaming={segment.isStreaming}
+            nextStepActions={nextStepActions}
+            imageContext={segment.assistantImageContext}
+          />
+          {segment.externalReply === undefined ? null : (
+            <ExternalReplyStatus status={segment.externalReply.status} />
+          )}
+        </>
       );
     case "reasoning":
       // Unreachable from the timeline - `isActivitySegment` admits reasoning
@@ -1983,6 +1994,7 @@ export function AssistantSegment({
           inputDetail={segment.inputDetail}
           error={segment.error}
           agentMessageSend={segment.agentMessageSend}
+          externalReply={segment.externalReply}
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}

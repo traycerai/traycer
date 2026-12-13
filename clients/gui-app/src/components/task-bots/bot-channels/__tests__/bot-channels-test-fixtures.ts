@@ -1,0 +1,766 @@
+import { act, render, screen } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { createElement } from "react";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
+import type {
+  BotChannelWrite,
+  ConnectorBindingWrite,
+  ConnectorBotKey,
+  BotChannel,
+  SlackConnectedChannel,
+  ConnectedBotChannel,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import {
+  sameSignIn,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+export const BOT = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "chat-1",
+} as const;
+export const STAMP = "2026-12-12T08:30:00.000Z";
+export const LATER = "2026-12-12T10:00:00.000Z";
+
+export const DISABLED_SLACK: SlackConnectedChannel = {
+  provider: "slack",
+  state: "connected",
+  installKey: "T1",
+  enabled: false,
+  handle: null,
+  groupId: null,
+  refusal: null,
+};
+export const ENABLED_SLACK: SlackConnectedChannel = {
+  ...DISABLED_SLACK,
+  enabled: true,
+  handle: "triage-bot",
+  groupId: "S1",
+};
+export const NOT_CONNECTED_SLACK: BotChannel = {
+  provider: "slack",
+  state: "not_connected",
+};
+
+export function binding(
+  id: string,
+  scopeKey: string,
+  triggers: ConnectorBindingWrite["triggers"],
+): ConnectorBindingWrite {
+  return {
+    id,
+    provider: "slack",
+    installKey: "T1",
+    ...BOT,
+    scopeKey,
+    triggers,
+    createdByUserId: "user-1",
+    createdAt: STAMP,
+    updatedAt: STAMP,
+  };
+}
+
+export const MENTION_ONLY = binding("b1", "channel:C1", [
+  { kind: "thread_reply", parameters: {} },
+  { kind: "mention", parameters: {} },
+]);
+/** A channel the install's list does not name, with a kind this build does not know. */
+export const BUSY = binding("b2", "channel:C9", [
+  { kind: "thread_reply", parameters: {} },
+  { kind: "every_message", parameters: {} },
+  { kind: "reaction", parameters: { emoji: "eyes" } },
+  { kind: "future_kind", parameters: { depth: 3 } },
+]);
+
+/** A picture the bot's settings already name, drawn from the saved look `source` names. */
+export function storedPicture(
+  source: string | null,
+): ConnectorBotPictureResponse {
+  return {
+    pictureId: "picture-stored",
+    pictureUrl: "https://pictures.example.test/picture-stored",
+    source,
+    updatedAt: STAMP,
+  };
+}
+
+interface ServerState {
+  channels: BotChannel[];
+  bindings: ConnectorBindingWrite[];
+  options: Array<{ key: string; label: string }>;
+  audience: ConnectorBotAudienceResponse;
+  channelsFailure: BotConnectorSettingsFailure | null;
+  channelUpdateFailure: BotConnectorSettingsFailure | null;
+  bindingsFailure: BotConnectorSettingsFailure | null;
+  bindingUpdateFailure: BotConnectorSettingsFailure | null;
+  audienceFailure: BotConnectorSettingsFailure | null;
+  audienceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Holds the bindings read until it settles. */
+  bindingsGate: Promise<void> | null;
+  /** Holds each options read until it settles. */
+  optionsGate: Promise<void> | null;
+  /** When set, the options list has a second page holding these. */
+  moreOptions: Array<{ key: string; label: string }> | null;
+  /** Teams options keyed by the cursor the server received; null cursor is "root". */
+  optionsByCursor: Record<string, Array<{ key: string; label: string }>> | null;
+  /** Failures keyed by cursor, so one Teams team can fail without its siblings. */
+  optionsFailureByCursor: Record<
+    string,
+    BotConnectorSettingsFailure | undefined
+  > | null;
+  /** URL returned by the Telegram claim operation. */
+  claimUrl: string;
+  /** Holds a Telegram claim answer until the test releases it. */
+  claimGate: Promise<void> | null;
+  /** Holds each channels.update until it settles. */
+  channelUpdateGate: Promise<void> | null;
+  /** Holds each bindings.update until its answer is released. */
+  bindingUpdateGate: Promise<void> | null;
+  /** Holds the next audience reads, one gate each, in turn. */
+  audienceGates: Array<Promise<void>>;
+  /** When set, the bindings read lists only the rows of this install. */
+  listedInstall: string | null;
+  /** Runs just before a binding update is answered with its failure. */
+  onBindingUpdateFailure: (() => void) | null;
+  /** Holds each removal until it settles. */
+  removeGate: Promise<void> | null;
+  /** How many requests had been received when a removal was answered. */
+  removalAnsweredAt: number | null;
+  /** The picture the bot's settings name; `updatedAt` is the settings version. */
+  picture: ConnectorBotPictureResponse;
+  /** Fails each picture.get with this. */
+  pictureFailure: BotConnectorSettingsFailure | null;
+  /** Holds the next picture reads, one gate each, in turn. */
+  pictureGates: Array<Promise<void>>;
+  /** Runs just after a picture.get is answered. */
+  onPictureRead: (() => void) | null;
+  /** Holds each picture.stage's answer until it settles; it answers what it was asked. */
+  pictureStageGate: Promise<void> | null;
+  /** Fails each picture.stage with this. */
+  pictureStageFailure: BotConnectorSettingsFailure | null;
+  /** A picture.update stores the picture, then answers unavailable. */
+  pictureUpdateLost: boolean;
+  /** Runs just after a picture.stage is answered. */
+  onPictureStaged: (() => void) | null;
+}
+
+/**
+ * The sign-in the fake clients answer for: the session moves on every change
+ * of who is signed in, so the same person signing out and in is a new one.
+ */
+let signInSession = 0;
+let liveIdentity: string | null = null;
+
+/** Every client's listeners: any of them may be asked about a moved sign-in. */
+const signInListeners = new Set<() => void>();
+
+function notifySignInMoved(): void {
+  for (const listener of [...signInListeners]) listener();
+}
+
+function moveIdentity(next: string | null): void {
+  if (liveIdentity === next) return;
+  liveIdentity = next;
+  signInSession += 1;
+  notifySignInMoved();
+}
+
+/**
+ * A class instance, as the session's client is: the app keys a query by an
+ * instance's identity, where a plain object would be hashed by its fields.
+ * It refuses a write whose sign-in is no longer the live one, as the app's
+ * client does.
+ */
+class FakeClient implements BotConnectorSettingsClient {
+  readonly #respond: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult>;
+  #credential = 0;
+  #identityOverride: string | null = null;
+
+  /** The token the client holds; a new one is the same sign-in, refreshed. */
+  get credential(): number {
+    return this.#credential;
+  }
+
+  set credential(next: number) {
+    this.#credential = next;
+    notifySignInMoved();
+  }
+
+  /** The identity the client lives under, when it is not the store's. */
+  get identityOverride(): string | null {
+    return this.#identityOverride;
+  }
+
+  set identityOverride(next: string | null) {
+    this.#identityOverride = next;
+    notifySignInMoved();
+  }
+
+  subscribe(listener: () => void): () => void {
+    signInListeners.add(listener);
+    return () => {
+      signInListeners.delete(listener);
+    };
+  }
+
+  constructor(
+    respond: (
+      request: BotConnectorSettingsRequest,
+    ) => Promise<BotConnectorSettingsResult>,
+  ) {
+    this.#respond = respond;
+  }
+
+  signIn(): BotConnectorSignIn | null {
+    const { status, contextMetadata } = useAuthStore.getState();
+    const identity = this.identityOverride ?? contextMetadata?.userId ?? null;
+    if (status !== "signed-in" || identity === null) return null;
+    return { identity, session: signInSession, credential: this.credential };
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+    origin: BotConnectorSignIn,
+  ): Promise<BotConnectorSettingsResult> {
+    if (!sameSignIn(this.signIn(), origin)) {
+      return Promise.resolve({ kind: "unauthorized" });
+    }
+    return this.#respond(request);
+  }
+}
+
+export interface Server {
+  readonly state: ServerState;
+  readonly requests: BotConnectorSettingsRequest[];
+  readonly client: BotConnectorSettingsClient;
+  /** Another client instance for this same server, as a replaced session has. */
+  readonly newClient: () => BotConnectorSettingsClient;
+  /** Moves `client`'s live sign-in to another account ahead of the auth store. */
+  readonly moveClientIdentity: (identity: string | null) => void;
+}
+
+/** Slack holds (or retires) the handle the write names, unless told to fail. */
+function answerChannelUpdate(
+  state: ServerState,
+  write: BotChannelWrite,
+): BotConnectorSettingsResult {
+  if (state.channelUpdateFailure !== null) return state.channelUpdateFailure;
+  let channel: ConnectedBotChannel;
+  if (write.provider === "slack") {
+    channel = {
+      provider: "slack",
+      state: "connected",
+      installKey: write.installKey,
+      enabled: write.enabled,
+      handle: write.handle,
+      groupId: write.enabled ? "S1" : null,
+      refusal: null,
+    };
+  } else if (write.provider === "telegram") {
+    channel = {
+      provider: "telegram",
+      state: "connected",
+      installKey: write.installKey,
+      enabled: write.enabled,
+      handle: "triage_bot",
+    };
+  } else {
+    channel = {
+      provider: write.provider,
+      state: "connected",
+      installKey: write.installKey,
+      enabled: write.enabled,
+    };
+  }
+  state.channels = state.channels.map((current) =>
+    current.provider === channel.provider ? channel : current,
+  );
+  return { kind: "ok", answer: { op: "channels.update", channel } };
+}
+
+/** The first page, which points at a second while `moreOptions` holds one. */
+function answerOptions(
+  state: ServerState,
+  request: Extract<BotConnectorSettingsRequest, { op: "options.list" }>,
+): BotConnectorSettingsResult {
+  const secondPage = request.query.cursor !== undefined;
+  let options = state.options;
+  if (state.optionsByCursor !== null) {
+    options = state.optionsByCursor[request.query.cursor ?? "root"] ?? [];
+  } else if (secondPage) {
+    options = state.moreOptions ?? [];
+  }
+  return {
+    kind: "ok",
+    answer: {
+      op: "options.list",
+      page: {
+        options,
+        nextCursor:
+          state.optionsByCursor === null &&
+          !secondPage &&
+          state.moreOptions !== null
+            ? "page-2"
+            : null,
+      },
+    },
+  };
+}
+
+/** What the bindings read lists: every row, or one install's. */
+function listedBindings(
+  state: ServerState,
+  bot: ConnectorBotKey,
+): ReadonlyArray<ConnectorBindingWrite> {
+  const install = state.listedInstall;
+  return state.bindings.filter(
+    (row) =>
+      row.taskId === bot.taskId &&
+      row.botOwnerKey === bot.botOwnerKey &&
+      row.botChatId === bot.botChatId &&
+      (install === null || row.installKey === install),
+  );
+}
+
+/** Stores the row at a newer version, unless told to fail. */
+function answerBindingUpdate(
+  state: ServerState,
+  binding: ConnectorBindingWrite,
+): BotConnectorSettingsResult {
+  if (state.bindingUpdateFailure !== null) {
+    if (state.onBindingUpdateFailure !== null) state.onBindingUpdateFailure();
+    return state.bindingUpdateFailure;
+  }
+  const updated = { ...binding, updatedAt: LATER };
+  state.bindings = state.bindings.map((stored) =>
+    stored.id === updated.id ? updated : stored,
+  );
+  return { kind: "ok", answer: { op: "bindings.update", binding: updated } };
+}
+
+type ReadRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: "channels.list" | "bindings.list" | "options.list" | "audience.get" }
+>;
+
+/** The reads of the bot's settings, as the server holds them, unless told to fail. */
+function answerRead(
+  state: ServerState,
+  request: ReadRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "channels.list":
+      return (
+        state.channelsFailure ?? {
+          kind: "ok",
+          answer: { op: "channels.list", channels: state.channels },
+        }
+      );
+    case "bindings.list":
+      return (
+        state.bindingsFailure ?? {
+          kind: "ok",
+          answer: {
+            op: "bindings.list",
+            bindings: listedBindings(state, request.bot),
+          },
+        }
+      );
+    case "options.list":
+      if (state.optionsFailureByCursor !== null) {
+        const failure =
+          state.optionsFailureByCursor[request.query.cursor ?? "root"];
+        if (failure !== undefined) return failure;
+      }
+      return answerOptions(state, request);
+    case "audience.get":
+      return (
+        state.audienceFailure ?? {
+          kind: "ok",
+          answer: { op: "audience.get", audience: state.audience },
+        }
+      );
+  }
+}
+
+type PictureRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: "picture.get" | "picture.stage" | "picture.update" }
+>;
+
+/** The picture ops: a stage mints an id, an update names it under the version it was staged against. */
+function pictureAnswers(
+  state: ServerState,
+): (request: PictureRequest) => BotConnectorSettingsResult {
+  let stagedPictures = 0;
+  let pictureWrites = 0;
+  // What each staged picture was drawn from, as the upload named it.
+  const sources = new Map<string, string>();
+  return (request) => {
+    switch (request.op) {
+      case "picture.get":
+        return (
+          state.pictureFailure ?? {
+            kind: "ok",
+            answer: { op: "picture.get", picture: state.picture },
+          }
+        );
+      case "picture.stage": {
+        if (state.pictureStageFailure !== null) {
+          return state.pictureStageFailure;
+        }
+        stagedPictures += 1;
+        const stagedId = `picture-${String(stagedPictures)}`;
+        sources.set(stagedId, request.upload.source);
+        // The server binds exactly the version the upload named.
+        const staged: BotConnectorSettingsResult = {
+          kind: "ok",
+          answer: {
+            op: "picture.stage",
+            pending: {
+              pictureId: stagedId,
+              expectedUpdatedAt: request.upload.expectedUpdatedAt,
+            },
+          },
+        };
+        if (state.onPictureStaged !== null) state.onPictureStaged();
+        return staged;
+      }
+      case "picture.update": {
+        const { pictureId, expectedUpdatedAt } = request.write;
+        const named = state.picture.pictureId === pictureId;
+        if (!named && expectedUpdatedAt !== state.picture.updatedAt) {
+          return { kind: "stale" };
+        }
+        if (!named) {
+          // The picture shares the settings version with the audience.
+          pictureWrites += 1;
+          const updatedAt = new Date(
+            Date.parse(LATER) + pictureWrites * 1_000,
+          ).toISOString();
+          state.picture = {
+            pictureId,
+            pictureUrl: `https://pictures.example.test/${String(pictureId)}`,
+            source:
+              pictureId === null ? null : (sources.get(pictureId) ?? null),
+            updatedAt,
+          };
+          state.audience = { ...state.audience, updatedAt };
+        }
+        if (state.pictureUpdateLost) return { kind: "unavailable" };
+        return {
+          kind: "ok",
+          answer: { op: "picture.update", picture: state.picture },
+        };
+      }
+    }
+  };
+}
+
+export function createServer(init: Partial<ServerState>): Server {
+  const state: ServerState = {
+    channels: [DISABLED_SLACK],
+    bindings: [],
+    options: [
+      { key: "channel:C1", label: "general" },
+      { key: "channel:C2", label: "random" },
+    ],
+    audience: { audience: "bot_access", updatedAt: STAMP },
+    channelsFailure: null,
+    channelUpdateFailure: null,
+    bindingsFailure: null,
+    bindingUpdateFailure: null,
+    audienceFailure: null,
+    audienceUpdateFailure: null,
+    bindingsGate: null,
+    optionsGate: null,
+    moreOptions: null,
+    optionsByCursor: null,
+    optionsFailureByCursor: null,
+    claimUrl: "https://t.me/claim?start=abc",
+    claimGate: null,
+    channelUpdateGate: null,
+    bindingUpdateGate: null,
+    audienceGates: [],
+    listedInstall: null,
+    onBindingUpdateFailure: null,
+    removeGate: null,
+    removalAnsweredAt: null,
+    picture: {
+      pictureId: null,
+      pictureUrl: null,
+      source: null,
+      updatedAt: STAMP,
+    },
+    pictureFailure: null,
+    pictureGates: [],
+    onPictureRead: null,
+    pictureStageGate: null,
+    pictureStageFailure: null,
+    pictureUpdateLost: false,
+    onPictureStaged: null,
+    ...init,
+  };
+  const requests: BotConnectorSettingsRequest[] = [];
+  const answerPicture = pictureAnswers(state);
+  const answer = (
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult => {
+    switch (request.op) {
+      case "channels.list":
+      case "bindings.list":
+      case "options.list":
+      case "audience.get":
+        return answerRead(state, request);
+      case "audience.update":
+        if (state.audienceUpdateFailure !== null) {
+          return state.audienceUpdateFailure;
+        }
+        state.audience = {
+          audience: request.write.audience,
+          updatedAt: LATER,
+        };
+        return {
+          kind: "ok",
+          answer: { op: "audience.update", audience: state.audience },
+        };
+      case "channels.update":
+        return answerChannelUpdate(state, request.write);
+      case "channels.claim":
+        return {
+          kind: "ok",
+          answer: { op: "channels.claim", url: state.claimUrl },
+        };
+      case "bindings.create":
+        state.bindings = [...state.bindings, request.binding];
+        return {
+          kind: "ok",
+          answer: { op: "bindings.create", binding: request.binding },
+        };
+      case "bindings.update":
+        return answerBindingUpdate(state, request.binding);
+      case "bindings.remove":
+        state.bindings = state.bindings.filter(
+          (stored) => stored.id !== request.query.bindingId,
+        );
+        return { kind: "ok", answer: { op: "bindings.remove" } };
+      case "picture.get":
+      case "picture.stage":
+      case "picture.update":
+        return answerPicture(request);
+    }
+  };
+  const respond = async (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
+    requests.push(request);
+    if (request.op === "bindings.list") {
+      // The answer is what the server held when the read was asked.
+      const asked = answer(request);
+      if (state.bindingsGate !== null) await state.bindingsGate;
+      return asked;
+    }
+    if (request.op === "audience.get") {
+      // As asked, like the bindings: a held read answers what it was asked.
+      const asked = answer(request);
+      const gate = state.audienceGates.shift();
+      if (gate !== undefined) await gate;
+      return asked;
+    }
+    if (request.op === "picture.get") {
+      // As asked, like the audience: a held read answers what it was asked.
+      const asked = answer(request);
+      const gate = state.pictureGates.shift();
+      if (gate !== undefined) await gate;
+      if (state.onPictureRead !== null) state.onPictureRead();
+      return asked;
+    }
+    if (request.op === "picture.stage") {
+      // As asked, like the reads: a held stage answers what it was asked.
+      const asked = answer(request);
+      if (state.pictureStageGate !== null) await state.pictureStageGate;
+      return asked;
+    }
+    const gate = gateFor(state, request);
+    if (gate !== null) await gate;
+    if (request.op === "bindings.remove") {
+      state.removalAnsweredAt = requests.length;
+    }
+    return answer(request);
+  };
+  const client = new FakeClient(respond);
+  return {
+    state,
+    requests,
+    client,
+    newClient: () => new FakeClient(respond),
+    moveClientIdentity: (identity) => {
+      act(() => {
+        client.identityOverride = identity;
+      });
+    },
+  };
+}
+
+function gateFor(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): Promise<void> | null {
+  switch (request.op) {
+    case "options.list":
+      return state.optionsGate;
+    case "channels.claim":
+      return state.claimGate;
+    case "channels.update":
+      return state.channelUpdateGate;
+    case "bindings.update":
+      return state.bindingUpdateGate;
+    case "bindings.remove":
+      return state.removeGate;
+    default:
+      return null;
+  }
+}
+
+export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {
+  return server.requests.filter((request) => request.op === op);
+}
+
+export interface HarnessOptions {
+  /** Whether the server serves the bot picture routes. */
+  readonly pictureRoutes: boolean;
+  readonly bot: ConnectorBotKey;
+  readonly botName: string;
+  readonly canEdit: boolean;
+  readonly saving: boolean;
+}
+
+interface Mounted {
+  readonly queryClient: QueryClient;
+  readonly runnerHost: MockRunnerHost;
+  /** Renders again under another bot, options or server, in the same app. */
+  readonly rerender: (options: HarnessOptions, server: Server) => void;
+  /** Unmounts the dialog surface while a press is still in flight. */
+  readonly unmount: () => void;
+}
+
+export function mount(server: Server, options: HarnessOptions): Mounted {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
+    },
+  });
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.example/sign-in",
+    authnBaseUrl: "https://auth.example",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  const view = render(
+    createElement(HarnessTree, { queryClient, server, options, runnerHost }),
+  );
+  return {
+    queryClient,
+    runnerHost,
+    rerender: (next, nextServer) => {
+      view.rerender(
+        createElement(HarnessTree, {
+          queryClient,
+          server: nextServer,
+          options: next,
+          runnerHost,
+        }),
+      );
+    },
+    unmount: () => view.unmount(),
+  };
+}
+
+export const EDITABLE: HarnessOptions = {
+  pictureRoutes: false,
+  bot: BOT,
+  botName: "Triage Bot",
+  canEdit: true,
+  saving: false,
+};
+
+/** The Channels section once the channels read has answered, not while it spins. */
+export async function sectionLoaded(): Promise<HTMLElement> {
+  await screen.findByText("channels loaded");
+  return screen.getByRole("region", { name: "Channels" });
+}
+
+export function pendingFields(): string | null {
+  return screen
+    .getByRole("status", { name: "Pending writes" })
+    .getAttribute("data-fields");
+}
+
+export function buttonNamed(name: string): HTMLButtonElement {
+  const element = screen.getByRole("button", { name });
+  if (!(element instanceof HTMLButtonElement)) throw new Error(name);
+  return element;
+}
+
+export function inputNamed(name: string): HTMLInputElement {
+  const element = screen.getByRole("textbox", { name });
+  if (!(element instanceof HTMLInputElement)) throw new Error(name);
+  return element;
+}
+
+export function handleInput(): HTMLInputElement {
+  return inputNamed("Handle");
+}
+
+export function nth(
+  list: ReadonlyArray<HTMLElement>,
+  index: number,
+): HTMLElement {
+  const element = list.at(index);
+  if (element === undefined) throw new Error(`no element at ${index}`);
+  return element;
+}
+
+export function checkboxes(name: string): HTMLElement[] {
+  return screen.getAllByRole("checkbox", { name });
+}
+
+export function isChecked(element: HTMLElement): boolean {
+  return element.getAttribute("aria-checked") === "true";
+}
+
+export function signIn(userId: string): void {
+  act(() => {
+    moveIdentity(userId);
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
+      contextMetadata: { userId, username: userId },
+      subscriptionStatus: "FREE",
+    });
+  });
+}
+
+export function signOut(): void {
+  act(() => {
+    moveIdentity(null);
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+}
