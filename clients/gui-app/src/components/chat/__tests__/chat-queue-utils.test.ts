@@ -3,6 +3,8 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/rol
 import type {
   ChatQueuedItem,
   ChatQueueState,
+  OpenChatQueuedItem,
+  OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { drainingQueuePrompt } from "@/lib/chat/draining-queue-item";
 import {
@@ -81,7 +83,7 @@ function commandWith(
   return { ...commandItem(), delivery, status };
 }
 
-function queue(items: ReadonlyArray<ChatQueuedItem>): ChatQueueState {
+function queue(items: ReadonlyArray<OpenChatQueuedItem>): OpenChatQueueState {
   return { status: "running", items: [...items] };
 }
 
@@ -631,38 +633,41 @@ describe("splitWaitingPersonSends", () => {
     "injected",
     "fallback",
   ] as const;
-  const NON_PAUSED_ITEMS: ReadonlyArray<readonly [string, ChatQueuedItem]> = [
-    ...PROMPT_STATUSES.flatMap((status): Array<[string, ChatQueuedItem]> => [
-      [`a person's ${status} message`, promptWith("m", { status })],
-      [
-        `a Slack ${status} message`,
-        promptWith("m", { status, message: SLACK_MESSAGE }),
-      ],
-      [
-        `an agent-payload ${status} message from a person`,
-        promptWith("m", { status, message: AGENT_PAYLOAD_MESSAGE }),
-      ],
-      [
-        `an agent's ${status} message`,
-        promptWith("m", { status, sender: AGENT_SENDER }),
-      ],
-      [
-        `Traycer's ${status} notice`,
-        promptWith("m", { status, sender: NOTICE_SENDER }),
-      ],
-    ]),
-    ...SYSTEM_DELIVERIES,
+  const NON_PAUSED_ITEMS: ReadonlyArray<readonly [string, OpenChatQueuedItem]> =
     [
-      "a person's draining message, last paused",
-      drainingQueuePrompt(promptWith("m", { status: "paused" })),
-    ],
-  ];
+      ...PROMPT_STATUSES.flatMap(
+        (status): Array<[string, OpenChatQueuedItem]> => [
+          [`a person's ${status} message`, promptWith("m", { status })],
+          [
+            `a Slack ${status} message`,
+            promptWith("m", { status, message: SLACK_MESSAGE }),
+          ],
+          [
+            `an agent-payload ${status} message from a person`,
+            promptWith("m", { status, message: AGENT_PAYLOAD_MESSAGE }),
+          ],
+          [
+            `an agent's ${status} message`,
+            promptWith("m", { status, sender: AGENT_SENDER }),
+          ],
+          [
+            `Traycer's ${status} notice`,
+            promptWith("m", { status, sender: NOTICE_SENDER }),
+          ],
+        ],
+      ),
+      ...SYSTEM_DELIVERIES,
+      [
+        "a person's draining message, last paused",
+        drainingQueuePrompt(promptWith("m", { status: "paused" })),
+      ],
+    ];
 
   it.each(["running", "idle"] as const)(
     "puts nothing that merely waits, whatever its kind or status, in the panel of a %s queue",
     (status) => {
       for (const [, item] of NON_PAUSED_ITEMS) {
-        const input: ChatQueueState = { status, items: [item] };
+        const input: OpenChatQueueState = { status, items: [item] };
 
         expect(splitWaitingPersonSends(input, true).panel.items).toEqual([]);
       }
@@ -703,7 +708,7 @@ describe("splitWaitingPersonSends", () => {
       promptWith("m-draining", { status: "paused" }),
     );
     const pending = waitingItem("m-pending", "pending");
-    const input: ChatQueueState = {
+    const input: OpenChatQueueState = {
       status: "paused",
       pausedReason: "stopped",
       items: [pending, AGENT_ITEM, draining],
