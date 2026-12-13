@@ -262,8 +262,8 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
   it("creates a generic webhook with POST, the bot key and preset as the body, and reads its key", async () => {
     const issued = {
-      installKey: "7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5",
-      url: "https://server.example.test/api/connector-events/vendor/webhook/7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5",
+      installKey: "00000000-0000-4000-8000-000000000001",
+      url: "https://server.example.test/api/connector-events/vendor/webhook/00000000-0000-4000-8000-000000000001",
       key: "k".repeat(43),
     };
     const { transport, sent } = transportAnswering(json(200, issued));
@@ -280,8 +280,8 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
   it("reads and removes a webhook by the bot's key, reading an absent one as null", async () => {
     const location = {
-      installKey: "7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5",
-      url: "https://server.example.test/api/connector-events/vendor/webhook/7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5",
+      installKey: "00000000-0000-4000-8000-000000000001",
+      url: "https://server.example.test/api/connector-events/vendor/webhook/00000000-0000-4000-8000-000000000001",
     };
     const present = transportAnswering(json(200, location));
     const absent = transportAnswering(
