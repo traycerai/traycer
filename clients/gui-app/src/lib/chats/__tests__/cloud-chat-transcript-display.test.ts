@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { chatSyncMessageSchema } from "@traycer/protocol/persistence/chat-sync/entries";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { readCloudChat } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
@@ -572,4 +573,57 @@ describe("a person's reaction to a bot's message", () => {
 
     expect(buildCloudChatTranscript(chat).messages).toHaveLength(before + 1);
   });
+
+  it.each([
+    ["an emoji", "👍"],
+    ["a clear", null],
+  ] as const)(
+    "still shows an agent's record that holds %s, under the agent's title",
+    async (_name, emoji) => {
+      const presented = await present({ resolvable: null });
+      const user = presented.messages.find(
+        (message) => message.known?.role === "user",
+      );
+      if (user?.known?.role !== "user")
+        throw new Error("Fixture has no user row");
+      const fromAgent = chatSyncMessageSchema.parse({
+        role: "user",
+        messageId: "agent-record",
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "agent-1",
+          displayName: "Reviewer",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        message: {
+          kind: "agent",
+          content: personReactionContent({
+            onMessageId: "record-2",
+            onBlockId: "block-1",
+            emoji,
+          }),
+          fromAgentId: "agent-1",
+          senderTitle: "Reviewer",
+          senderHarnessId: null,
+          reply: { expectsReply: false },
+        },
+        timestamp: 5,
+      });
+      const chat: PresentedChat = {
+        ...presented,
+        messages: [
+          ...presented.messages,
+          { ...user, known: fromAgent },
+        ],
+      };
+      const before = buildCloudChatTranscript(presented).messages.length;
+
+      const shown = buildCloudChatTranscript(chat).messages;
+
+      expect(shown).toHaveLength(before + 1);
+      expect(shown.at(-1)?.author).toBe("Reviewer");
+    },
+  );
 });
