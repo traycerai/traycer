@@ -318,7 +318,10 @@ function TouchLine(props: {
             place === null ? undefined : { left: place.left, top: place.top }
           }
           className={cn(
-            "absolute flex h-11 items-center px-0.75 [&_svg]:size-4",
+            // Only its opacity moves: the duration below times the fade, and
+            // with no transition of its own the strip would also glide from
+            // where it was measured to where it stands.
+            "absolute flex h-11 items-center px-0.75 transition-none [&_svg]:size-4",
             // Measured before it paints, then placed.
             place === null && "invisible top-0 left-0",
             selected
