@@ -4,31 +4,38 @@ import { once } from "node:events";
 import {
   createServer as createProxy,
   type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+  type Server as HttpServer,
 } from "node:http";
-import { createServer as createOrigin } from "node:https";
-import { connect, type Server } from "node:net";
+import {
+  createServer as createOrigin,
+  type Server as HttpsServer,
+} from "node:https";
+import { connect } from "node:net";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
+  Agent,
   EnvHttpProxyAgent,
   getGlobalDispatcher,
   setGlobalDispatcher,
 } from "undici";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { listEnvironmentsViaHttp } from "@traycer-clients/shared/host-client/environment-directory";
-import { listSandboxesViaHttp } from "@traycer-clients/shared/host-client/sandbox-control";
-import { installEnvProxyDispatcher } from "../env-proxy";
-import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
+import type { EnvironmentTransportRequest } from "@traycer-clients/shared/environment/environment-cloud";
+import { SANDBOX_CONTROL_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const savedDispatcher = getGlobalDispatcher();
 const savedCAs = getCACertificates("default");
-const servers: Server[] = [];
+const servers: (HttpServer | HttpsServer)[] = [];
 const tunnels: Array<() => void> = [];
+const tunnelsClosed: Array<Promise<void>> = [];
+let handle: (req: IncomingMessage, res: ServerResponse) => void;
 const originRequests: IncomingHttpHeaders[] = [];
 const connectRequests: IncomingHttpHeaders[] = [];
 let originUrl: string;
 let proxyUrl: string;
 
-async function listen(server: Server): Promise<number> {
+async function listen(server: HttpServer | HttpsServer): Promise<number> {
   servers.push(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -61,13 +68,13 @@ beforeEach(async () => {
   );
   const cert = new X509Certificate(key).toString();
   setDefaultCACertificates([...savedCAs, cert]);
+  handle = (_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ environments: [], sandboxes: [] }));
+  };
   const origin = createOrigin({ key, cert }, (req, res) => {
     originRequests.push(req.headers);
-    res.writeHead(200, {
-      "content-type": "application/json",
-      connection: "close",
-    });
-    res.end(JSON.stringify({ environments: [], sandboxes: [] }));
+    handle(req, res);
   });
   const port = await listen(origin);
   originUrl = `https://127.0.0.1:${port}`;
@@ -86,43 +93,92 @@ beforeEach(async () => {
       client.destroy();
     };
     tunnels.push(end);
+    tunnelsClosed.push(
+      new Promise((resolve) => client.once("close", () => resolve())),
+    );
     upstream.on("error", end);
     client.on("error", end);
     client.on("close", end);
   });
   proxyUrl = `http://127.0.0.1:${await listen(proxy)}`;
-  vi.stubEnv("https_proxy", undefined);
-  vi.stubEnv("no_proxy", undefined);
+  for (const name of [
+    "https_proxy",
+    "http_proxy",
+    "HTTP_PROXY",
+    "no_proxy",
+    "NODE_USE_ENV_PROXY",
+  ])
+    vi.stubEnv(name, undefined);
   vi.stubEnv("HTTPS_PROXY", proxyUrl);
   vi.stubEnv("NO_PROXY", "");
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   const dispatcher = getGlobalDispatcher();
   setGlobalDispatcher(savedDispatcher);
   setDefaultCACertificates(savedCAs);
+  // Both sides close whatever the test did: tunnels first, then every socket.
   for (const close of tunnels.splice(0)) close();
+  tunnelsClosed.length = 0;
   if (dispatcher !== savedDispatcher) await dispatcher.close();
   await Promise.all(
-    servers
-      .splice(0)
-      .map(
-        (server) =>
-          new Promise<void>((resolve) => server.close(() => resolve())),
-      ),
+    servers.splice(0).map((server) => {
+      const closed = new Promise<void>((resolve) =>
+        server.close(() => resolve()),
+      );
+      server.closeAllConnections();
+      return closed;
+    }),
   );
   originRequests.length = 0;
   connectRequests.length = 0;
 });
+
+// Fresh module state per case: the CLI registers a persistent proxy source.
+async function load(cli: { readonly noProxy: string } | null) {
+  vi.resetModules();
+  const { installEnvProxyDispatcher } = await import("../env-proxy");
+  if (cli !== null) {
+    installEnvProxyDispatcher({ HTTPS_PROXY: proxyUrl, NO_PROXY: cli.noProxy });
+  }
+  const { fetchEnvironmentTransport } =
+    await import("@traycer-clients/shared/environment/environment-cloud");
+  const { listEnvironmentsViaHttp } =
+    await import("@traycer-clients/shared/host-client/environment-directory");
+  const { listSandboxesViaHttp } =
+    await import("@traycer-clients/shared/host-client/sandbox-control");
+  return {
+    installEnvProxyDispatcher,
+    fetchEnvironmentTransport,
+    listEnvironmentsViaHttp,
+    listSandboxesViaHttp,
+  };
+}
 
 const expectedHeaders = {
   "proxy-authorization": "Bearer iap",
   authorization: "Bearer application",
 };
 
-it("sends both bearers inside HTTPS and neither on the environment proxy's CONNECT", async () => {
-  setGlobalDispatcher(new EnvHttpProxyAgent());
+function transportRequest(): EnvironmentTransportRequest {
+  return {
+    url: `${originUrl}/api/environments`,
+    method: "GET",
+    headers: {
+      "Proxy-Authorization": "Bearer iap",
+      Authorization: "Bearer application",
+    },
+    body: null,
+    signal: new AbortController().signal,
+  };
+}
+
+it("sends both bearers inside HTTPS and neither on the CLI proxy's CONNECT", async () => {
+  const { listEnvironmentsViaHttp, fetchEnvironmentTransport } = await load({
+    noProxy: "",
+  });
   const result = await listEnvironmentsViaHttp(
     originUrl,
     "application",
@@ -137,9 +193,10 @@ it("sends both bearers inside HTTPS and neither on the environment proxy's CONNE
   expect(originRequests).toMatchObject([expectedHeaders]);
 });
 
-it("carries both headers directly when NO_PROXY excludes the origin", async () => {
-  vi.stubEnv("NO_PROXY", "127.0.0.1");
-  setGlobalDispatcher(new EnvHttpProxyAgent());
+it("goes direct when NO_PROXY lists the origin among whitespace-separated entries", async () => {
+  const { listEnvironmentsViaHttp, fetchEnvironmentTransport } = await load({
+    noProxy: "example.invalid 127.0.0.1",
+  });
   await listEnvironmentsViaHttp(
     originUrl,
     "application",
@@ -151,8 +208,54 @@ it("carries both headers directly when NO_PROXY excludes the origin", async () =
   expect(originRequests).toMatchObject([expectedHeaders]);
 });
 
+it("uses the proxy under NODE_USE_ENV_PROXY=1 without a CLI source, and skips it per NO_PROXY", async () => {
+  vi.stubEnv("NODE_USE_ENV_PROXY", "1");
+  // Node reads this flag at startup, before the test can set it.
+  setGlobalDispatcher(new EnvHttpProxyAgent());
+  const { listEnvironmentsViaHttp, fetchEnvironmentTransport } =
+    await load(null);
+  const call = () =>
+    listEnvironmentsViaHttp(
+      originUrl,
+      "application",
+      "iap",
+      fetchEnvironmentTransport,
+    );
+  await call();
+  expect(connectRequests).toHaveLength(1);
+  expect(connectRequests[0]).not.toHaveProperty("proxy-authorization");
+
+  vi.stubEnv("NO_PROXY", "127.0.0.1");
+  await call();
+  expect(connectRequests).toHaveLength(1);
+  expect(originRequests).toMatchObject([expectedHeaders, expectedHeaders]);
+});
+
+it.each([
+  { scenario: "no flag", replaced: false },
+  { scenario: "a replaced CLI dispatcher", replaced: true },
+])("goes direct with proxy variables but $scenario", async ({ replaced }) => {
+  const { listEnvironmentsViaHttp, fetchEnvironmentTransport } = await load(
+    replaced ? { noProxy: "" } : null,
+  );
+  if (replaced) vi.stubEnv("NODE_USE_ENV_PROXY", "1");
+  const previous = getGlobalDispatcher();
+  setGlobalDispatcher(new Agent());
+  if (previous !== savedDispatcher) await previous.close();
+  const result = await listEnvironmentsViaHttp(
+    originUrl,
+    "application",
+    "iap",
+    fetchEnvironmentTransport,
+  );
+
+  expect(result.kind).toBe("ok");
+  expect(connectRequests).toEqual([]);
+  expect(originRequests).toMatchObject([expectedHeaders]);
+});
+
 it("uses the CLI's injected proxy for sandbox fetches, including its own CONNECT credentials", async () => {
-  vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:1");
+  const { installEnvProxyDispatcher, listSandboxesViaHttp } = await load(null);
   const proxy = new URL(proxyUrl);
   proxy.username = "local";
   proxy.password = "fixture";
@@ -166,4 +269,43 @@ it("uses the CLI's injected proxy for sandbox fetches, including its own CONNECT
     },
   ]);
   expect(originRequests).toMatchObject([expectedHeaders]);
+});
+
+it("reuses one CONNECT for two successive calls", async () => {
+  const { listSandboxesViaHttp } = await load({ noProxy: "" });
+  await listSandboxesViaHttp(originUrl, "application", "iap");
+  await listSandboxesViaHttp(originUrl, "application", "iap");
+
+  expect(connectRequests).toHaveLength(1);
+  expect(originRequests).toHaveLength(2);
+});
+
+it("answers null for a stalled oversized failure body and closes the tunnel", async () => {
+  handle = (_req, res) => {
+    res.writeHead(500, { "content-type": "text/plain" });
+    // Past the failure-body bound, and never finished.
+    res.write("x".repeat(300 * 1024));
+  };
+  const { fetchEnvironmentTransport } = await load({ noProxy: "" });
+
+  const answer = await fetchEnvironmentTransport(transportRequest());
+
+  expect(answer).toEqual({ status: 500, text: null });
+  expect(tunnelsClosed).toHaveLength(1);
+  await Promise.all(tunnelsClosed);
+});
+
+it("reports a network error at the deadline for an origin that never answers", async () => {
+  const received = Promise.withResolvers<void>();
+  handle = () => received.resolve();
+  const { listSandboxesViaHttp } = await load({ noProxy: "" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  const pending = listSandboxesViaHttp(originUrl, "application", "iap");
+  await received.promise;
+  vi.advanceTimersByTime(SANDBOX_CONTROL_FETCH_TIMEOUT_MS);
+
+  await expect(pending).resolves.toMatchObject({ kind: "network-error" });
+  expect(tunnelsClosed).toHaveLength(1);
+  await Promise.all(tunnelsClosed);
 });

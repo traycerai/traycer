@@ -18,33 +18,72 @@ export function readProxySettings(
 }
 
 // The CLI can install a dispatcher from settings distinct from process.env.
-let installedProxy: (() => ProxySettings | null) | undefined;
+let readActiveProxy: () => ProxySettings | null = () => {
+  const { env } = process;
+  if (env.NODE_USE_ENV_PROXY !== "1") return null;
+  // Undici treats even an empty lowercase variable as an explicit setting.
+  return {
+    httpProxy: env.http_proxy ?? env.HTTP_PROXY ?? "",
+    httpsProxy: env.https_proxy ?? env.HTTPS_PROXY ?? "",
+    noProxy: env.no_proxy ?? env.NO_PROXY ?? "",
+  };
+};
+
 export function setServerProxySource(source: () => ProxySettings | null): void {
-  installedProxy = source;
+  readActiveProxy = source;
 }
 
-export const fetchServer: ServerFetch = async (url, init) => {
-  if (
-    !init.headers["Proxy-Authorization"] ||
-    new URL(url).protocol !== "https:"
-  ) {
-    return fetch(url, init);
-  }
+// Match EnvHttpProxyAgent: a bare domain also excludes its subdomains, and
+// whitespace separates entries. Node's HTTPS agent interprets both differently.
+function bypassesProxy(url: URL, noProxy: string): boolean {
+  if (noProxy === "*") return true;
+  const port = Number(url.port) || 443;
+  return noProxy.split(/[,\s]+/).some((entry) => {
+    if (!entry) return false;
+    const match = /^(.+):(\d+)$/.exec(entry);
+    const restrictedPort = Number(match?.[2] ?? 0);
+    if (restrictedPort !== 0 && restrictedPort !== port) return false;
+    const host = (match?.[1] ?? entry).replace(/^\*?\./, "").toLowerCase();
+    return url.hostname === host || url.hostname.endsWith(`.${host}`);
+  });
+}
 
-  const settings = installedProxy?.() ?? readProxySettings(process.env);
-  // Match EnvHttpProxyAgent's HTTPS fallback when only HTTP_PROXY is set.
+let cached:
+  | {
+      readonly proxy: string;
+      readonly noProxy: string;
+      readonly agent: Agent;
+    }
+  | undefined;
+
+function serverAgent(url: URL): Agent | null {
+  const settings = readActiveProxy();
+  if (!settings) return null;
   const proxy = settings.httpsProxy || settings.httpProxy;
-  if (!proxy) return fetch(url, init);
+  const { noProxy } = settings;
+  if (!proxy || bypassesProxy(url, noProxy)) return null;
+  if (cached?.proxy === proxy && cached.noProxy === noProxy)
+    return cached.agent;
 
   // Node silently dials direct for an unsupported proxy scheme.
   if (!/^https?:\/\//.test(proxy)) throw new Error("Unsupported HTTPS proxy");
+  const agent = new Agent({
+    keepAlive: true,
+    proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: "" },
+  });
+  cached = { proxy, noProxy, agent };
+  return agent;
+}
+
+export const fetchServer: ServerFetch = async (url, init) => {
+  if (!init.headers["Proxy-Authorization"]) return fetch(url, init);
+  const target = new URL(url);
+  const agent = target.protocol === "https:" ? serverAgent(target) : null;
+  if (agent === null) return fetch(url, init);
 
   // IAP authenticates the origin request. Undici rejects this header there,
   // and its proxy token would go to CONNECT. Node's HTTPS agent keeps the
-  // two requests separate and honors NO_PROXY without following redirects.
-  const agent = new Agent({
-    proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: settings.noProxy },
-  });
+  // two requests separate without following redirects.
   return new Promise<Response>((resolve, reject) => {
     const req = request(
       url,
@@ -61,6 +100,12 @@ export const fetchServer: ServerFetch = async (url, init) => {
           reject(new Error("Invalid server response"));
           return;
         }
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) headers.append(name, item);
+          } else if (value !== undefined) headers.set(name, value);
+        }
         if (
           init.method === "HEAD" ||
           status === 204 ||
@@ -68,7 +113,7 @@ export const fetchServer: ServerFetch = async (url, init) => {
           status === 304
         ) {
           res.resume();
-          resolve(new Response(null, { status }));
+          resolve(new Response(null, { status, headers }));
           return;
         }
         // Let the caller bound and cancel a failure body before it all arrives.
@@ -83,7 +128,7 @@ export const fetchServer: ServerFetch = async (url, init) => {
             res.destroy();
           },
         });
-        resolve(new Response(body, { status }));
+        resolve(new Response(body, { status, headers }));
       },
     );
     req.on("error", reject);
