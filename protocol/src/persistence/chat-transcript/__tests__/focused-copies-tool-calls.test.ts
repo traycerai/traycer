@@ -6,6 +6,11 @@ import {
   toolCallCopy,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import {
+  focusedTurnSlices,
+  type FocusedSliceModel,
+} from "@traycer/protocol/persistence/chat-transcript/focused-turn";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import {
   ARTIFACT_STAMP,
   commandBlock,
   INPUT_REQUEST_STAMP,
@@ -14,6 +19,23 @@ import {
   resetBlockSeq,
   toolCall,
 } from "./support/focused-records";
+
+function singleSliceModel(block: OpenContentBlock): FocusedSliceModel {
+  const result = focusedTurnSlices({
+    slices: [{ chunkIndex: 0, split: false, blockIds: [block.blockId] }],
+    blocksById: new Map([[block.blockId, block]]),
+    harnessId: "claude",
+    events: [],
+  });
+  if (result === "unknown") {
+    throw new Error(`expected classified slice for ${block.blockId}`);
+  }
+  const slice = result.get(0);
+  if (slice === undefined) {
+    throw new Error(`missing chunk 0 for ${block.blockId}`);
+  }
+  return slice;
+}
 
 function sortedJsonKeys(value: unknown): readonly string[] {
   const parsed: unknown = JSON.parse(JSON.stringify(value));
@@ -152,7 +174,7 @@ describe("focused-copies tool calls", () => {
     expect(JSON.stringify(copy)).not.toContain("PRIVATE-MARKER-ERR");
   });
 
-  it("preserves multiple stamps together on a single tool call", () => {
+  it("keeps reaction marks alongside a card payload and enforces request > send > artifact precedence", () => {
     const artifactAndReaction = toolCallCopy(
       parseTool({
         blockId: "t-art-react",
@@ -161,7 +183,10 @@ describe("focused-copies tool calls", () => {
         personReaction: REACTION_STAMP,
       }),
     );
-    expect(artifactAndReaction.artifact).toEqual(ARTIFACT_STAMP);
+    expect(artifactAndReaction.artifact).toEqual({
+      ...ARTIFACT_STAMP,
+      originChatId: "-",
+    });
     expect(artifactAndReaction.personReaction).toEqual(REACTION_STAMP);
 
     const requestAndReaction = toolCallCopy(
@@ -174,6 +199,25 @@ describe("focused-copies tool calls", () => {
     );
     expect(requestAndReaction.request).toEqual(INPUT_REQUEST_STAMP);
     expect(requestAndReaction.personReaction).toEqual(REACTION_STAMP);
+
+    const requestAndSend = toolCallCopy(
+      parseTool({
+        blockId: "t-req-send",
+        toolName: "Ask",
+        request: INPUT_REQUEST_STAMP,
+        agentMessageSend: {
+          receiverAgentId: "person",
+          message: "MARKER-PRECEDENCE-SEND",
+          responseId: null,
+          expectReply: false,
+        },
+      }),
+    );
+    expect(requestAndSend.request).toEqual(INPUT_REQUEST_STAMP);
+    expect(requestAndSend.agentMessageSend).toBeNull();
+    expect(JSON.stringify(requestAndSend)).not.toContain(
+      "MARKER-PRECEDENCE-SEND",
+    );
 
     const sendAndArtifact = toolCallCopy(
       parseTool({
@@ -189,7 +233,333 @@ describe("focused-copies tool calls", () => {
       }),
     );
     expect(sendAndArtifact.agentMessageSend?.message).toBe("attached");
-    expect(sendAndArtifact.artifact).toEqual(ARTIFACT_STAMP);
+    expect(sendAndArtifact.artifact).toBeNull();
+
+    const requestAndArtifact = toolCallCopy(
+      parseTool({
+        blockId: "t-req-art",
+        toolName: "Ask",
+        request: INPUT_REQUEST_STAMP,
+        artifact: ARTIFACT_STAMP,
+      }),
+    );
+    expect(requestAndArtifact.request).toEqual(INPUT_REQUEST_STAMP);
+    expect(requestAndArtifact.artifact).toBeNull();
+  });
+
+  it("rebuilds request field pick and settlement answer value by value with fresh optionIds arrays", () => {
+    const call = parseTool({
+      blockId: "t-req-deep",
+      toolName: "Ask",
+      request: {
+        requestId: "req-deep",
+        input: {
+          title: "Pick one",
+          fields: [
+            {
+              fieldId: "f-1",
+              label: "Choice",
+              details: null,
+              type: "choice",
+              options: [
+                {
+                  id: "opt-1",
+                  label: "First",
+                  description: null,
+                  preview: null,
+                },
+              ],
+              allowsCustomAnswer: false,
+              pick: { optionIds: ["opt-1"], text: "picked" },
+            },
+          ],
+        },
+        secret: null,
+        settlement: {
+          outcome: "answered",
+          at: 2,
+          by: "owner",
+          answers: [
+            {
+              fieldId: "f-1",
+              value: { optionIds: ["opt-1"], text: "answered" },
+            },
+          ],
+          note: null,
+        },
+      },
+    });
+
+    const originalPick = call.request?.input?.fields[0]?.pick;
+    const originalAnswerValue = call.request?.settlement?.answers[0]?.value;
+    if (
+      originalPick === null ||
+      originalPick === undefined ||
+      originalAnswerValue === undefined
+    ) {
+      throw new Error("expected pick and answer value in fixture");
+    }
+
+    const copy = toolCallCopy(call);
+    const copiedPick = copy.request?.input?.fields[0]?.pick;
+    const copiedAnswerValue = copy.request?.settlement?.answers[0]?.value;
+    if (
+      copiedPick === null ||
+      copiedPick === undefined ||
+      copiedAnswerValue === undefined
+    ) {
+      throw new Error("expected copied pick and answer value");
+    }
+
+    expect(copiedPick).not.toBe(originalPick);
+    expect(copiedPick.optionIds).not.toBe(originalPick.optionIds);
+    expect(copiedAnswerValue).not.toBe(originalAnswerValue);
+    expect(copiedAnswerValue.optionIds).not.toBe(originalAnswerValue.optionIds);
+    expect(sortedJsonKeys(copiedPick)).toEqual(["optionIds", "text"]);
+    expect(sortedJsonKeys(copiedAnswerValue)).toEqual(["optionIds", "text"]);
+
+    originalPick.optionIds.push("mutated-pick");
+    originalAnswerValue.optionIds.push("mutated-answer");
+    expect(copiedPick.optionIds).toEqual(["opt-1"]);
+    expect(copiedAnswerValue.optionIds).toEqual(["opt-1"]);
+  });
+
+  it("neutralizes arbitrary tool names while keeping image_generation and create_pull_request", () => {
+    const pathNamed = toolCallCopy(
+      parseTool({
+        blockId: "t-path-name",
+        toolName: "read: src/editor.ts",
+      }),
+    );
+    expect(pathNamed.toolName).toBe("tool");
+    expect(JSON.stringify(pathNamed)).not.toContain("src/editor.ts");
+
+    const imageGen = toolCallCopy(
+      parseTool({
+        blockId: "t-img-gen",
+        toolName: "image_generation",
+      }),
+    );
+    expect(imageGen.toolName).toBe("image_generation");
+
+    const prTool = toolCallCopy(
+      parseTool({
+        blockId: "t-gh-pr",
+        toolName: "github/create_pull_request",
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "owner", label: "Owner", value: "Acme" },
+            { key: "repo", label: "Repo", value: "A" },
+          ],
+        },
+      }),
+    );
+    expect(prTool.toolName).toBe("create_pull_request");
+  });
+
+  it("drops displaced stamps and private text on mixed-stamp tool calls, and replaces artifact originChatId", () => {
+    const erroredSendWithReaction = parseTool({
+      blockId: "t-err-send-react",
+      toolName: "traycer_send_message",
+      status: "errored",
+      error: "MARKER-ERR-REASON",
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "MARKER-FAILED-SEND-TEXT",
+        responseId: "MARKER-FAILED-RESP",
+        expectReply: true,
+      },
+      quotedPersonMessage: {
+        messageId: "m-q1",
+        text: "MARKER-FAILED-QUOTE",
+        senderUserId: "u-1",
+      },
+      personReaction: REACTION_STAMP,
+    });
+    const erroredSendCopy = toolCallCopy(erroredSendWithReaction);
+    expect(erroredSendCopy.personReaction).toEqual(REACTION_STAMP);
+    expect(erroredSendCopy.agentMessageSend).toEqual({
+      receiverAgentId: "person",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
+    expect(erroredSendCopy.quotedPersonMessage).toBeUndefined();
+    expect(erroredSendCopy.error).toBe("The message was not sent.");
+    const erroredJson = JSON.stringify(erroredSendCopy);
+    expect(erroredJson).not.toContain("MARKER-ERR-REASON");
+    expect(erroredJson).not.toContain("MARKER-FAILED-SEND-TEXT");
+    expect(erroredJson).not.toContain("MARKER-FAILED-QUOTE");
+    expect(erroredJson).not.toContain("MARKER-FAILED-RESP");
+
+    const streamingSend = parseTool({
+      blockId: "t-stream-send",
+      toolName: "traycer_send_message",
+      status: "streaming",
+      error: null,
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "MARKER-STREAMING-SEND",
+        responseId: null,
+        expectReply: false,
+      },
+    });
+    const streamingCopy = toolCallCopy(streamingSend);
+    expect(streamingCopy.agentMessageSend).toEqual({
+      receiverAgentId: "person",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
+    expect(streamingCopy.error).toBeNull();
+    expect(JSON.stringify(streamingCopy)).not.toContain(
+      "MARKER-STREAMING-SEND",
+    );
+
+    const requestAndSend = parseTool({
+      blockId: "t-mixed-req-send",
+      toolName: "Ask",
+      request: INPUT_REQUEST_STAMP,
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "MARKER-DISPLACED-SEND-TEXT",
+        responseId: null,
+        expectReply: false,
+      },
+    });
+    const requestAndSendCopy = toolCallCopy(requestAndSend);
+    expect(requestAndSendCopy.request).toEqual(INPUT_REQUEST_STAMP);
+    expect(requestAndSendCopy.agentMessageSend).toBeNull();
+    expect(JSON.stringify(requestAndSendCopy)).not.toContain(
+      "MARKER-DISPLACED-SEND-TEXT",
+    );
+
+    const cleanSendAndArtifact = parseTool({
+      blockId: "t-mixed-send-art",
+      toolName: "traycer_send_message",
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "visible send",
+        responseId: null,
+        expectReply: false,
+      },
+      artifact: {
+        artifactId: "a-disp-1",
+        title: "MARKER-ART-TITLE-1",
+        manifest: {
+          files: {
+            "MARKER-ART-PATH-1.md": {
+              sha256: "a".repeat(64),
+              byteLength: 10,
+              mediaType: "text/markdown",
+            },
+          },
+          capturedAt: 1,
+        },
+        originChatId: "MARKER-ART-ORIGIN-1",
+      },
+    });
+    const cleanSendAndArtifactCopy = toolCallCopy(cleanSendAndArtifact);
+    expect(cleanSendAndArtifactCopy.agentMessageSend?.message).toBe(
+      "visible send",
+    );
+    expect(cleanSendAndArtifactCopy.artifact).toBeNull();
+    const cleanSendArtJson = JSON.stringify(cleanSendAndArtifactCopy);
+    expect(cleanSendArtJson).not.toContain("MARKER-ART-TITLE-1");
+    expect(cleanSendArtJson).not.toContain("MARKER-ART-PATH-1.md");
+    expect(cleanSendArtJson).not.toContain("MARKER-ART-ORIGIN-1");
+
+    const requestAndArtifact = parseTool({
+      blockId: "t-mixed-req-art",
+      toolName: "Ask",
+      request: INPUT_REQUEST_STAMP,
+      artifact: {
+        artifactId: "a-disp-2",
+        title: "MARKER-ART-TITLE-2",
+        manifest: {
+          files: {
+            "MARKER-ART-PATH-2.md": {
+              sha256: "b".repeat(64),
+              byteLength: 12,
+              mediaType: "text/markdown",
+            },
+          },
+          capturedAt: 1,
+        },
+        originChatId: "MARKER-ART-ORIGIN-2",
+      },
+    });
+    const requestAndArtifactCopy = toolCallCopy(requestAndArtifact);
+    expect(requestAndArtifactCopy.request).toEqual(INPUT_REQUEST_STAMP);
+    expect(requestAndArtifactCopy.artifact).toBeNull();
+    const reqArtJson = JSON.stringify(requestAndArtifactCopy);
+    expect(reqArtJson).not.toContain("MARKER-ART-TITLE-2");
+    expect(reqArtJson).not.toContain("MARKER-ART-PATH-2.md");
+
+    const erroredSendAndArtifact = parseTool({
+      blockId: "t-mixed-err-art",
+      toolName: "traycer_send_message",
+      status: "errored",
+      error: "MARKER-ERR-ART",
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "MARKER-ERR-ART-MSG",
+        responseId: null,
+        expectReply: false,
+      },
+      artifact: {
+        artifactId: "a-disp-3",
+        title: "MARKER-ART-TITLE-3",
+        manifest: {
+          files: {
+            "MARKER-ART-PATH-3.md": {
+              sha256: "c".repeat(64),
+              byteLength: 14,
+              mediaType: "text/markdown",
+            },
+          },
+          capturedAt: 1,
+        },
+        originChatId: "MARKER-ART-ORIGIN-3",
+      },
+    });
+    const erroredSendAndArtifactCopy = toolCallCopy(erroredSendAndArtifact);
+    expect(erroredSendAndArtifactCopy.artifact).toBeNull();
+    expect(erroredSendAndArtifactCopy.agentMessageSend?.message).toBe("");
+    expect(erroredSendAndArtifactCopy.error).toBe("The message was not sent.");
+    const errArtJson = JSON.stringify(erroredSendAndArtifactCopy);
+    expect(errArtJson).not.toContain("MARKER-ERR-ART");
+    expect(errArtJson).not.toContain("MARKER-ERR-ART-MSG");
+    expect(errArtJson).not.toContain("MARKER-ART-TITLE-3");
+    expect(errArtJson).not.toContain("MARKER-ART-PATH-3.md");
+
+    const artifactOnly = toolCallCopy(
+      parseTool({
+        blockId: "t-art-origin",
+        toolName: "WriteArtifact",
+        artifact: {
+          ...ARTIFACT_STAMP,
+          originChatId: "MARKER-ORIGIN-CHAT-ID",
+        },
+      }),
+    );
+    expect(artifactOnly.artifact?.originChatId).toBe("-");
+    expect(JSON.stringify(artifactOnly)).not.toContain("MARKER-ORIGIN-CHAT-ID");
+
+    for (const [original, copy] of [
+      [erroredSendWithReaction, erroredSendCopy],
+      [streamingSend, streamingCopy],
+      [requestAndSend, requestAndSendCopy],
+      [cleanSendAndArtifact, cleanSendAndArtifactCopy],
+      [requestAndArtifact, requestAndArtifactCopy],
+      [erroredSendAndArtifact, erroredSendAndArtifactCopy],
+    ] as const) {
+      const originalSlice = singleSliceModel(original);
+      const copySlice = singleSliceModel(copy);
+      expect(copySlice.drawnIds).toEqual(originalSlice.drawnIds);
+      expect(copySlice.decorationIds).toEqual(originalSlice.decorationIds);
+    }
   });
 
   it("produces repository-only stand-ins for PR tool calls and command blocks, and null for non-PR commands", () => {
