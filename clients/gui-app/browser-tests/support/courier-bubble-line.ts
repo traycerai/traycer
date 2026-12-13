@@ -12,6 +12,8 @@ declare global {
       readonly replyText: () => string | null;
       readonly setEditable: (editable: boolean) => void;
       readonly finishStream: () => void;
+      readonly setOwnActions: (mode: "copy-only" | "four" | "five") => void;
+      readonly setComposerInset: (px: number) => void;
     };
   }
 }

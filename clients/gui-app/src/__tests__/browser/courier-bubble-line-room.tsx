@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
@@ -64,6 +65,11 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * rows, by the opening words of their bubble: see `conversation()`.
  */
 
+type OwnActions = "copy-only" | "four" | "five";
+
+/** The record id the person's twelve-line message is stored under once the host has it. */
+const OWN_TWELVE_RECORD = "own-twelve-record";
+
 declare global {
   interface Window {
     __courierBubbleLineRoom?: {
@@ -77,6 +83,13 @@ declare global {
       readonly setEditable: (editable: boolean) => void;
       /** Completes the tall send of `?stream=1`, which draws its bubble. */
       readonly finishStream: () => void;
+      /**
+       * What the person's twelve-line message ("Own twelve") offers: only to
+       * copy (the host has not stored it), the four actions, or those and Edit.
+       */
+      readonly setOwnActions: (mode: OwnActions) => void;
+      /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
+      readonly setComposerInset: (px: number) => void;
     };
   }
 }
@@ -435,7 +448,10 @@ function sideConversation(): ChatMessage[] {
           ]),
         ]
       : []),
-    personRow(2, at(2), lines("Own twelve", 12)),
+    {
+      ...personRow(2, at(2), lines("Own twelve", 12)),
+      persistentMessageId: OWN_TWELVE_RECORD,
+    },
     botRow(3, at(3), [bubble("bot-twelve", at(3), lines("Bot twelve", 12))]),
     botRow(4, at(4), [
       bubble("threaded", at(4), "Threaded: the notes match the changelog."),
@@ -657,6 +673,8 @@ const messengerFactory = createFixtureMessengerFactory({
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(conversation);
   const [editable, setEditable] = useState(false);
+  const [ownActions, setOwnActions] = useState<OwnActions>("four");
+  const [inset, setInset] = useState(0);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
@@ -679,6 +697,20 @@ function Conversation(): ReactNode {
           ),
         );
       },
+      setOwnActions: (mode) => {
+        setOwnActions(mode);
+        setMessages((before) =>
+          before.map((message) =>
+            message.persistentMessageId === OWN_TWELVE_RECORD
+              ? {
+                  ...message,
+                  statusLabel: mode === "copy-only" ? "Sent" : null,
+                }
+              : message,
+          ),
+        );
+      },
+      setComposerInset: setInset,
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -691,9 +723,11 @@ function Conversation(): ReactNode {
     };
   }, []);
   const noop = useCallback(() => undefined, []);
+  // Edit is offered on a message the host has stored and the person may edit.
   const getMessageActions = useCallback(
     (message: ChatMessage): ChatMessageActions | null =>
-      editable && message.role === "user"
+      (editable && message.role === "user") ||
+      (ownActions === "five" && message.persistentMessageId === OWN_TWELVE_RECORD)
         ? {
             type: "user",
             deliveryPhase: null,
@@ -706,7 +740,7 @@ function Conversation(): ReactNode {
             onDeleteCancel: noop,
           }
         : null,
-    [editable, noop],
+    [editable, noop, ownActions],
   );
   const list = (
     <ChatMessages
@@ -732,7 +766,7 @@ function Conversation(): ReactNode {
       onScrollRequestSettled={null}
       onReaderMoved={null}
       layoutHandleRef={null}
-      composerOverlayHeight={0}
+      composerOverlayHeight={inset}
       subagentDrillIn={subagentDrillIn}
     />
   );

@@ -22,6 +22,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __touchClicks?: string[];
+    __mostStrips?: { most: number };
   }
 }
 
@@ -520,6 +521,503 @@ for (const phone of PHONES) {
       const strip = strips(page);
       await expect(strip).toHaveCount(1);
       expect(await animation(strip)).not.toBe("none");
+    });
+  });
+}
+
+/** Every button of the strip is what a touch at its centre reaches. */
+async function expectTargetsHit(strip: Locator): Promise<void> {
+  const buttons = strip.getByRole("button");
+  const count = await buttons.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i += 1) {
+    expect(
+      await buttons.nth(i).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(
+          document.elementFromPoint(
+            (r.left + r.right) / 2,
+            (r.top + r.bottom) / 2,
+          ),
+        );
+      }),
+      `button ${String(i)} at its centre`,
+    ).toBe(true);
+  }
+}
+
+async function scrollTopOf(page: Page): Promise<number> {
+  return page.locator(SCROLLER).evaluate((el) => el.scrollTop);
+}
+
+/** The element that has focus: its aria-label and whether it is inside the strip layer. */
+async function focusedNow(page: Page): Promise<{
+  readonly label: string | null;
+  readonly inLayer: boolean;
+}> {
+  return page.evaluate((layer) => {
+    const active = document.activeElement;
+    return {
+      label: active?.getAttribute("aria-label") ?? null,
+      inLayer:
+        active !== null &&
+        (document.querySelector(layer)?.contains(active) ?? false),
+    };
+  }, LAYER);
+}
+
+for (const phone of PHONES) {
+  test.describe(`${phone.name}: by key`, () => {
+    test.use({
+      viewport: { width: phone.width, height: phone.height },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 1,
+    });
+
+    test("Tab from a focused message shows its actions and lands on Reply, and Shift+Tab goes back to the message", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+
+      await page.keyboard.press("Tab");
+
+      await expect(strips(page)).toHaveCount(1);
+      await expect(
+        strips(page).getByRole("button", { name: "Reply" }),
+      ).toBeFocused();
+
+      await page.keyboard.press("Shift+Tab");
+
+      await expect(subject.bubble).toBeFocused();
+    });
+
+    test("Tab from the last action goes on to what follows the message and takes the strip away", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Tab");
+      for (let press = 1; press < NAMES.length; press += 1) {
+        await page.keyboard.press("Tab");
+      }
+      await expect(
+        strips(page).getByRole("button", { name: "Copy text" }),
+      ).toBeFocused();
+
+      await page.keyboard.press("Tab");
+
+      await expectNoStrip(page);
+      const after = await subject.group.evaluate((group) => {
+        const active = document.activeElement;
+        return (
+          active !== null &&
+          !group.contains(active) &&
+          (group.compareDocumentPosition(active) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0
+        );
+      });
+      expect(after).toBe(true);
+      expect((await focusedNow(page)).inLayer).toBe(false);
+    });
+
+    test("Escape in the strip takes it away, returns to the message and leaves the list where it is", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Tab");
+      await expect(strips(page)).toHaveCount(1);
+      const before = await scrollTopOf(page);
+
+      await page.keyboard.press("Escape");
+
+      await expectNoStrip(page);
+      await expect(subject.bubble).toBeFocused();
+      expect(Math.abs((await scrollTopOf(page)) - before)).toBeLessThanOrEqual(
+        1,
+      );
+    });
+
+    test("Enter and Space on a focused message show and hide its actions", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+
+      for (const key of ["Enter", "Space"]) {
+        await page.keyboard.press(key);
+        await expect(strips(page)).toHaveCount(1);
+        await page.keyboard.press(key);
+        await expectNoStrip(page);
+      }
+    });
+
+    test("a person's own message is reached the same way", async ({ page }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Own one:");
+      await subject.bubble.focus();
+
+      await page.keyboard.press("Tab");
+
+      await expect(
+        strips(page).getByRole("button", { name: "Reply" }),
+      ).toBeFocused();
+    });
+  });
+}
+
+test.describe("a narrow window with a mouse", () => {
+  // The width alone makes it the touch line: a keyboard and a mouse there
+  // reach the actions as they do on a phone.
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("a click shows the strip over the list, and a key from the message reaches Reply", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=side&extra=1`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    await nextFrames(page, 10);
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    ).toBe(false);
+    const subject = await subjectOf(page, "Bot one:");
+
+    await subject.bubble.click({ position: WORDS });
+    await expect(strips(page)).toHaveCount(1);
+    await page.getByTestId("fixture-header-control").click();
+    await expectNoStrip(page);
+
+    await subject.bubble.focus();
+    await page.keyboard.press("Tab");
+
+    await expect(
+      strips(page).getByRole("button", { name: "Reply" }),
+    ).toBeFocused();
+  });
+});
+
+/** Scrolls the list so that the message's bubble has `slice` px showing at the list's top (`top`) or foot. */
+async function scrollToSlice(
+  page: Page,
+  subject: Subject,
+  where: "top" | "foot",
+  slice: number,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const view = await visibleTranscript(page);
+  const bubble = await boxOf(subject.bubble);
+  const delta =
+    where === "top"
+      ? bubble.bottom - (view.top + slice)
+      : bubble.top - (view.bottom - slice);
+  await page.locator(SCROLLER).evaluate((el, by) => {
+    el.scrollBy({ top: by });
+  }, delta);
+  await nextFrames(page, 12);
+  const now = await boxOf(subject.bubble);
+  return {
+    x: now.left + 24,
+    y: where === "top" ? view.top + slice / 2 : view.bottom - slice / 2,
+  };
+}
+
+for (const phone of PHONES) {
+  test.describe(`${phone.name}: in view`, () => {
+    test.use({
+      viewport: { width: phone.width, height: phone.height },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 1,
+    });
+
+    for (const where of ["top", "foot"] as const) {
+      test(`a message with under 44px of it showing at the list's ${where}: the whole strip is in view and every target is reachable`, async ({
+        page,
+      }) => {
+        await openTouch(page);
+        const subject = await subjectOf(page, "Bot twelve line 1");
+        const point = await scrollToSlice(page, subject, where, 20);
+
+        await page.touchscreen.tap(point.x, point.y);
+
+        const strip = strips(page);
+        await expect(strip).toHaveCount(1);
+        await expect
+          .poll(() => strip.evaluate((el) => getComputedStyle(el).opacity))
+          .toBe("1");
+        await expectStripSafe(page, strip);
+        await expectTargetsHit(strip);
+      });
+    }
+
+    test("a real tap at a control under a clipped stack reaches the control, not the strip", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Threaded:");
+      const chip = subject.group.getByTestId("courier-thread-chip");
+      await page.evaluate(() => {
+        window.__touchClicks = [];
+        document.addEventListener(
+          "click",
+          (event) => {
+            const target =
+              event.target instanceof Element ? event.target : null;
+            window.__touchClicks?.push(
+              target?.closest("button")?.getAttribute("aria-label") ??
+                target
+                  ?.closest('[data-testid="courier-thread-chip"]')
+                  ?.getAttribute("data-testid") ??
+                "elsewhere",
+            );
+          },
+          true,
+        );
+      });
+      await tapBubble(subject);
+      await expect(strips(page)).toHaveCount(1);
+      const box = await boxOf(chip);
+
+      await page.touchscreen.tap(box.left + 30, box.top + 2);
+
+      expect(await page.evaluate(() => window.__touchClicks)).toEqual([
+        "courier-thread-chip",
+      ]);
+    });
+
+    test("the strip stays clear of the 'Jump to latest' pill", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Wide:");
+      const pill = page.getByRole("button", { name: /Jump to latest/ });
+      await expect(pill).toBeVisible();
+      // The message's foot where the pill stands, so the strip's usual place
+      // below it is the pill's.
+      const pillBox = await boxOf(pill);
+      const bubble = await boxOf(subject.bubble);
+      await page.locator(SCROLLER).evaluate(
+        (el, by) => {
+          el.scrollBy({ top: by });
+        },
+        bubble.bottom - (pillBox.top + 6),
+      );
+      await nextFrames(page, 12);
+
+      const strip = await showStrip(page, subject);
+
+      await expectStripSafe(page, strip);
+      const line = await boxOf(strip);
+      const pillNow = await boxOf(pill);
+      expect(
+        line.left >= pillNow.right ||
+          line.right <= pillNow.left ||
+          line.top >= pillNow.bottom ||
+          line.bottom <= pillNow.top,
+      ).toBe(true);
+    });
+
+    test("a tap on 'Show more' inside a message selects nothing", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Cap own:");
+      const more = subject.group.getByRole("button", { name: /Show more/ });
+      await expect(more).toHaveCount(1);
+
+      await more.tap();
+
+      await expectNoStrip(page);
+    });
+
+    test("one strip shows through a rapid deselect and reselect", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await page.evaluate((layer) => {
+        const target = document.querySelector(layer);
+        if (target === null) throw new Error("no layer");
+        const seen = { most: 0 };
+        window.__mostStrips = seen;
+        new MutationObserver(() => {
+          seen.most = Math.max(
+            seen.most,
+            target.querySelectorAll('[data-testid="courier-bubble-line"]')
+              .length,
+          );
+        }).observe(target, { childList: true, subtree: true });
+      }, LAYER);
+      const box = await boxOf(subject.bubble);
+      const x = box.left + WORDS.x;
+      const y = box.top + WORDS.y;
+
+      await page.touchscreen.tap(x, y);
+      await expect(strips(page)).toHaveCount(1);
+      await page.touchscreen.tap(x, y);
+      await page.touchscreen.tap(x, y);
+
+      await expect(strips(page)).toHaveCount(1);
+      await nextFrames(page, 30);
+      expect(await page.evaluate(() => window.__mostStrips?.most)).toBe(1);
+    });
+
+    test("no message draws listeners of its own for the tap and the key", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const client = await page.context().newCDPSession(page);
+      const bubbles = await page.evaluate(
+        () =>
+          document.querySelectorAll(
+            "[data-courier-bubble], [data-user-message-display] > [tabindex]",
+          ).length,
+      );
+      expect(bubbles).toBeGreaterThan(3);
+      const types = new Set(["click", "pointerdown", "keydown"]);
+      const own: string[] = [];
+      for (let i = 0; i < bubbles; i += 1) {
+        const { result } = await client.send("Runtime.evaluate", {
+          expression: `document.querySelectorAll('[data-courier-bubble], [data-user-message-display] > [tabindex]')[${String(i)}]`,
+        });
+        if (result.objectId === undefined) continue;
+        const { listeners } = await client.send(
+          "DOMDebugger.getEventListeners",
+          { objectId: result.objectId },
+        );
+        for (const listener of listeners) {
+          if (types.has(listener.type))
+            own.push(`${String(i)}:${listener.type}`);
+        }
+      }
+      expect(own).toEqual([]);
+    });
+
+    test("an own message's strip stays in the pane as its actions change, with the same message selected", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Own twelve line 1");
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("copy-only"),
+      );
+      await nextFrames(page, 10);
+      const bubbleBefore = await boxOf(subject.bubble);
+      await showStrip(page, subject);
+      const strip = strips(page);
+      await expect(strip.getByRole("button")).toHaveCount(1);
+      await expectStripSafe(page, strip);
+      await expectTargetsHit(strip);
+
+      for (const [mode, count] of [
+        ["four", 4],
+        ["five", 5],
+      ] as const) {
+        await page.evaluate(
+          (next) => window.__courierBubbleLineRoom?.setOwnActions(next),
+          mode,
+        );
+        await expect(strip.getByRole("button")).toHaveCount(count);
+        await nextFrames(page, 10);
+        await expect(subject.group).toHaveAttribute(
+          "data-courier-selected",
+          "",
+        );
+        await expect(strip).toHaveCount(1);
+        expect(await boxOf(subject.bubble)).toEqual(bubbleBefore);
+        await expectStripSafe(page, strip);
+        await expectTargetsHit(strip);
+      }
+    });
+
+    test("a message box that grows over the list's foot moves an open strip clear of it", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Wide:");
+      const view = await visibleTranscript(page);
+      const bubble = await boxOf(subject.bubble);
+      await page.locator(SCROLLER).evaluate(
+        (el, by) => {
+          el.scrollBy({ top: by });
+        },
+        bubble.bottom - (view.bottom - 60),
+      );
+      await nextFrames(page, 12);
+      const strip = await showStrip(page, subject);
+      await expectStripSafe(page, strip);
+
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setComposerInset(150),
+      );
+      await nextFrames(page, 12);
+
+      await expect(strip).toHaveCount(1);
+      const grown = await visibleTranscript(page);
+      expect(grown.bottom).toBeLessThan(view.bottom - 100);
+      await expectStripSafe(page, strip);
+      await expectTargetsHit(strip);
+    });
+
+    test("a shorter window moves an open strip into the part still in view", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Wide:");
+      const view = await visibleTranscript(page);
+      const bubble = await boxOf(subject.bubble);
+      await page.locator(SCROLLER).evaluate(
+        (el, by) => {
+          el.scrollBy({ top: by });
+        },
+        bubble.bottom - (view.bottom - 60),
+      );
+      await nextFrames(page, 12);
+      const strip = await showStrip(page, subject);
+
+      await page.setViewportSize({
+        width: phone.width,
+        height: phone.height - 100,
+      });
+      await nextFrames(page, 12);
+
+      await expect(strip).toHaveCount(1);
+      await expectStripSafe(page, strip);
+      await expectTargetsHit(strip);
+    });
+
+    test("a 20px root font keeps every target in view", async ({ page }) => {
+      await openTouch(page);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "20px";
+      });
+      await nextFrames(page, 10);
+      const subject = await subjectOf(page, "Tail:");
+      await page
+        .locator(SCROLLER)
+        .evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+      await nextFrames(page, 10);
+
+      const strip = await showStrip(page, subject);
+
+      await expectStripSafe(page, strip);
+      const view = await visibleTranscript(page);
+      const buttons = strip.getByRole("button");
+      for (let i = 0; i < (await buttons.count()); i += 1) {
+        const box = await boxOf(buttons.nth(i));
+        expect(box.bottom).toBeLessThanOrEqual(view.bottom + 0.5);
+        expect(box.top).toBeGreaterThanOrEqual(view.top - 0.5);
+      }
     });
   });
 }
