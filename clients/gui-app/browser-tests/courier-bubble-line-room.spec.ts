@@ -1099,12 +1099,7 @@ test.describe("phone 390x844", () => {
   });
 
   for (const bubbleCase of ALL_CASES.filter((c) => c.next !== null)) {
-    // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
     test(`tap: ${bubbleCase.name}`, async ({ page }) => {
-      test.fixme(
-        bubbleCase === APPROVAL_CASE,
-        "waits on the coordinator's choice of fallback for a message with no clear spot for its strip",
-      );
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
       const rowsBefore = await rowBoxes(page);
@@ -1120,8 +1115,7 @@ test.describe("phone 390x844", () => {
       expect(await rowBoxes(page)).toEqual(rowsBefore);
     });
   }
-  // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
-  test.fixme("a tap on the decided approval under an opened line opens the approval", async ({
+  test("a tap on the decided approval under an opened line opens the approval", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1188,19 +1182,19 @@ test.describe("phone 390x844, a clipped tight stack", () => {
   });
 });
 
-test.describe("phone 390x844, a message with no clear spot for its actions", () => {
+test.describe("phone 390x844, a message with a card right under it", () => {
   test.use({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
     isMobile: true,
   });
 
-  // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
-  test.fixme("a tight stack with the bubble's upper edge clipped: the tap reaches the bubble and no strip shows", async ({
+  test("with the bubble's upper edge clipped, a tap shows the docked strip, and a tap at the approval's top edge fires the approval", async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, APPROVAL_CASE);
+    const trigger = nextOf(subject).getByRole("button").first();
     const list = await boxOf(page.locator(SCROLLER));
     const bubble = await boxOf(subject.bubble);
     await page
@@ -1211,29 +1205,23 @@ test.describe("phone 390x844, a message with no clear spot for its actions", () 
       );
     await nextFrames(page, 12);
     const now = await boxOf(subject.bubble);
-    await page.evaluate(() => {
-      window.__events = [];
-      document.addEventListener(
-        "click",
-        (event) => {
-          const target = event.target instanceof Element ? event.target : null;
-          window.__events?.push(
-            target?.closest("[data-courier-bubble-box]") === null
-              ? "elsewhere"
-              : "bubble",
-          );
-        },
-        true,
-      );
-    });
 
     await page.touchscreen.tap(now.left + 24, list.top + 40);
     await nextFrames(page, 12);
 
-    // The tap was a tap on the bubble: the message let go because nowhere in
-    // view is clear of the cards above and below it and of their words.
-    expect(await page.evaluate(() => window.__events)).toEqual(["bubble"]);
-    await expect(touchStrip(page)).toHaveCount(0);
+    const strip = touchStrip(page);
+    await expect(strip).toHaveCount(1);
+    await expect(strip).toHaveAttribute("data-placement", "docked");
+    const box = await boxOf(trigger);
+    const x = box.left + 30;
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
+    expect(events).toEqual([
+      "pointerdown:BUTTON:Approved 1 request",
+      "mousedown:BUTTON:Approved 1 request",
+      "mouseup:BUTTON:Approved 1 request",
+      "click:BUTTON:Approved 1 request",
+    ]);
   });
 });
 
@@ -1260,9 +1248,7 @@ test.describe("tablet 820x1180, touch", () => {
     await expect(touchStrip(page)).toHaveCSS("position", "absolute");
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
-
-  // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
-  test.fixme("a tap on the decided approval under an opened line opens the approval, not the details", async ({
+  test("a tap on the decided approval under an opened line opens the approval, not the details", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1354,14 +1340,9 @@ test.describe("tablet 820x1180, touch", () => {
     ["answered question", ANSWERED_CASE],
     ["decided approval", APPROVAL_CASE],
   ] as const) {
-    // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
     test(`opened, its buttons keep 44px of height and leave what follows its own: ${label}`, async ({
       page,
     }) => {
-      test.fixme(
-        bubbleCase === APPROVAL_CASE,
-        "waits on the coordinator's choice of fallback for a message with no clear spot",
-      );
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
       const next = nextOf(subject);
@@ -1394,50 +1375,6 @@ test.describe("tablet 820x1180, touch", () => {
           ),
         ).toBe(true);
       }
-    });
-  }
-  for (const bubbleCase of GROUP_CASES) {
-    test(`group chat: the strip a tap shows stays clear of its author: ${bubbleCase.name}`, async ({
-      page,
-    }) => {
-      await openGroupFixture(page);
-      const subject = await subjectOf(page, bubbleCase);
-      await openLine(page, subject);
-
-      // The strip never reaches the face column or the name above the bubble.
-      const line = await boxOf(touchStrip(page));
-      const authors = await subject.group.evaluate((group, box) => {
-        const row = group.closest("[data-row-key]");
-        const rects: Array<{
-          left: number;
-          right: number;
-          top: number;
-          bottom: number;
-        }> = [];
-        for (const el of row?.querySelectorAll(
-          '[data-testid^="bot-mascot-"], [data-testid="person-avatar"], [data-courier-author] span.truncate',
-        ) ?? []) {
-          const r = el.getBoundingClientRect();
-          rects.push({
-            left: r.left,
-            right: r.right,
-            top: r.top,
-            bottom: r.bottom,
-          });
-        }
-        return {
-          count: rects.length,
-          hits: rects.filter(
-            (r) =>
-              r.right > box.left &&
-              r.left < box.right &&
-              r.bottom > box.top &&
-              r.top < box.bottom,
-          ).length,
-        };
-      }, line);
-      expect(authors.count).toBeGreaterThan(0);
-      expect(authors.hits).toBe(0);
     });
   }
 });

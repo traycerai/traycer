@@ -446,6 +446,14 @@ function sideConversation(): ChatMessage[] {
               "Linked: read [the notes](https://example.com/notes) first.\n\nThen the next part of the answer.\n\nAnd the last part.",
             ),
           ]),
+          // A link on the only line of a message.
+          botRow(12, at(1), [
+            bubble(
+              "bot-linkline",
+              at(1),
+              "Linkline: see [the page](https://example.com/page)",
+            ),
+          ]),
         ]
       : []),
     {
