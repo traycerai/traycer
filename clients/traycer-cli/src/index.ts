@@ -36,7 +36,7 @@ import {
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
 import {
   forceInsideHostTreeError,
-  insideHostTree,
+  posixHostAncestry,
 } from "./host/host-process-tree";
 import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
@@ -540,16 +540,16 @@ function withRunner(
       );
       return;
     }
-    // Check the original caller before Windows can hand off to a worker or
-    // Linux can relocate it. Detached updaters carry a dispatch option on
-    // argv. A terminal would inherit the same environment as those updaters.
+    // Check the original caller before Linux can relocate it. Windows hands
+    // in-tree commands to a worker outside the host's process tree below.
     if (
+      process.platform !== "win32" &&
       optsBag.force === true &&
       ((commandPath === "host restart" && optsBag.ifIdle !== true) ||
         (commandPath === "host update" &&
           typeof optsBag.ackNonce !== "string" &&
           typeof optsBag.intent !== "string")) &&
-      (await insideHostTree(config.environment))
+      (await posixHostAncestry(config.environment)) !== null
     ) {
       await runCommand(
         () => Promise.reject(forceInsideHostTreeError(commandPath)),

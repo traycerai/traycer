@@ -16,7 +16,7 @@ import {
   type CliPendingUpgrade,
 } from "../manifest/cli-manifest";
 import { assertHostNotBusy } from "../host/busy-check";
-import { insideHostTree } from "../host/host-process-tree";
+import { posixHostAncestry } from "../host/host-process-tree";
 import { isWindowsHostStopWorker } from "../host/windows-host-stop-handoff";
 import {
   attestInstallRuntime,
@@ -378,8 +378,9 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
         if (
           error instanceof CliError &&
           error.code === CLI_ERROR_CODES.HOST_BUSY &&
-          (isWindowsHostStopWorker() ||
-            (await insideHostTree(ctx.runtime.environment)))
+          (process.platform === "win32"
+            ? isWindowsHostStopWorker()
+            : (await posixHostAncestry(ctx.runtime.environment)) !== null)
         ) {
           throw cliError({
             code: error.code,

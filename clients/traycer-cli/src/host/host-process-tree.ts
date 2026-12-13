@@ -1,9 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
-import { serviceLabelFor } from "../service/label";
 import { readParentPidWithPs } from "../service/platforms/macos";
-import { windowsHostIsAncestor } from "../service/platforms/windows";
 import { runCommand } from "../service/process-runner";
 import {
   publishedHostProcessGoneAsync,
@@ -22,42 +20,33 @@ async function linuxParentPid(pid: number): Promise<number | null> {
   return parent === null ? null : Number(parent[1]);
 }
 
-async function posixHostIsAncestor(hostPid: number): Promise<boolean> {
-  let pid = process.pid;
-  const seen = new Set<number>();
-  while (pid > 1 && seen.size < MAX_ANCESTORS && !seen.has(pid)) {
-    seen.add(pid);
-    const parent =
-      process.platform === "linux"
-        ? await linuxParentPid(pid)
-        : await readParentPidWithPs(pid, runCommand);
-    if (parent === null || !Number.isSafeInteger(parent) || parent <= 0) break;
-    if (parent === hostPid) return true;
-    pid = parent;
-  }
-  return false;
-}
-
-export async function insideHostTree(
+export async function posixHostAncestry(
   environment: Environment,
-): Promise<boolean> {
+): Promise<"direct" | "indirect" | null> {
   // Fail open. This guard only prevents the host from killing the CLI that
   // still has to finish the restart. An unknown chain keeps the existing path.
   try {
     const host = await readHostPidMetadata(environment);
-    if (host === null || host.pid === process.pid) return false;
-    const ancestor =
-      process.platform === "win32"
-        ? await windowsHostIsAncestor(
-            serviceLabelFor(environment),
-            host.pid,
-            MAX_ANCESTORS,
-            runCommand,
-          )
-        : await posixHostIsAncestor(host.pid);
-    return ancestor && !(await publishedHostProcessGoneAsync(host));
+    if (host === null || host.pid === process.pid) return null;
+    let pid = process.pid;
+    const seen = new Set<number>();
+    while (pid > 1 && seen.size < MAX_ANCESTORS && !seen.has(pid)) {
+      seen.add(pid);
+      const parent =
+        process.platform === "linux"
+          ? await linuxParentPid(pid)
+          : await readParentPidWithPs(pid, runCommand);
+      if (parent === null || !Number.isSafeInteger(parent) || parent <= 0)
+        break;
+      if (parent === host.pid) {
+        if (await publishedHostProcessGoneAsync(host)) return null;
+        return pid === process.pid ? "direct" : "indirect";
+      }
+      pid = parent;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 

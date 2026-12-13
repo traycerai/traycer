@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { insideHostTree } from "../host-process-tree";
+import { posixHostAncestry } from "../host-process-tree";
 import * as pidMetadataModule from "../pid-metadata";
-import * as processes from "../../service/process-runner";
 
 const reads = vi.hoisted(() => [] as number[]);
 const processParents = vi.hoisted(
@@ -34,7 +33,7 @@ vi.mock("../pid-metadata", async (importOriginal) => {
   };
 });
 
-describe("insideHostTree", () => {
+describe("posixHostAncestry", () => {
   let originalPlatform: PropertyDescriptor | undefined;
   let originalPid: PropertyDescriptor | undefined;
 
@@ -76,7 +75,12 @@ describe("insideHostTree", () => {
     processParents.set(300, 200);
     processParents.set(200, 100);
 
-    await expect(insideHostTree("production")).resolves.toBe(true);
+    await expect(posixHostAncestry("production")).resolves.toBe("indirect");
+  });
+
+  it("distinguishes the host as the direct parent", async () => {
+    processParents.set(300, 100);
+    await expect(posixHostAncestry("production")).resolves.toBe("direct");
   });
 
   it("fails open for stale host metadata and unreadable or malformed parent records", async () => {
@@ -85,72 +89,34 @@ describe("insideHostTree", () => {
     vi.mocked(
       pidMetadataModule.publishedHostProcessGoneAsync,
     ).mockResolvedValue(true);
-    await expect(insideHostTree("production")).resolves.toBe(false);
+    await expect(posixHostAncestry("production")).resolves.toBeNull();
 
     vi.mocked(
       pidMetadataModule.publishedHostProcessGoneAsync,
     ).mockResolvedValue(false);
     processParents.set(300, new Error("permission denied"));
-    await expect(insideHostTree("production")).resolves.toBe(false);
+    await expect(posixHostAncestry("production")).resolves.toBeNull();
     processParents.set(300, "malformed stat");
-    await expect(insideHostTree("production")).resolves.toBe(false);
+    await expect(posixHostAncestry("production")).resolves.toBeNull();
   });
 
   it("stops before a host 65 parents up", async () => {
     for (let pid = 300; pid > 236; pid -= 1) processParents.set(pid, pid - 1);
     processParents.set(236, 100);
-    await expect(insideHostTree("production")).resolves.toBe(false);
+    await expect(posixHostAncestry("production")).resolves.toBeNull();
     expect(reads).toHaveLength(64);
   });
 
   it("stops at a cycle without reading the same process twice", async () => {
     processParents.set(300, 200);
     processParents.set(200, 300);
-    await expect(insideHostTree("production")).resolves.toBe(false);
+    await expect(posixHostAncestry("production")).resolves.toBeNull();
     expect(reads).toEqual([300, 200]);
   });
 
   it("never follows a parent link above pid 1", async () => {
     processParents.set(300, 1);
     processParents.set(1, 100);
-    await expect(insideHostTree("production")).resolves.toBe(false);
-  });
-
-  it.each([
-    ["accepts an older parent", 2, true],
-    ["discards a reused parent pid", 4, false],
-  ] as const)("the Windows scan %s", async (_case, created, expected) => {
-    Object.defineProperty(process, "platform", {
-      ...originalPlatform,
-      value: "win32",
-    });
-    vi.spyOn(processes, "runCommand").mockResolvedValue({
-      stdout: JSON.stringify([
-        {
-          ProcessId: 100,
-          ParentProcessId: 0,
-          ClaimedParentProcessId: 0,
-          Created: 1,
-          Slot: true,
-        },
-        {
-          ProcessId: 200,
-          ParentProcessId: 100,
-          ClaimedParentProcessId: 100,
-          Created: created,
-          Slot: false,
-        },
-        {
-          ProcessId: 300,
-          ParentProcessId: 200,
-          ClaimedParentProcessId: 200,
-          Created: 3,
-          Slot: false,
-        },
-      ]),
-      stderr: "",
-      exitCode: 0,
-    });
-    await expect(insideHostTree("production")).resolves.toBe(expected);
+    await expect(posixHostAncestry("production")).resolves.toBeNull();
   });
 });
