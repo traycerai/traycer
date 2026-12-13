@@ -656,14 +656,13 @@ async function mountVerifiedPendingStart(options: {
     const newRoute = createRoute({
       path: "/draft/new",
       getParentRoute: () => rootRoute,
-      ...(options.holdStartupRouteSettlement === true
-        ? {
-            loader: async () => {
+      loader:
+        options.holdStartupRouteSettlement === true
+          ? async () => {
               startupRouteIsPending = true;
               await startupRouteGate;
-            },
-          }
-        : {}),
+            }
+          : undefined,
       component: DraftNewRoute,
     });
     const openedDraftRoute = createRoute({
