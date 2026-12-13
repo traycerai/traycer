@@ -16015,7 +16015,7 @@ describe("<ChatTile />", () => {
           access: "owner",
           queueItems: [],
           settings: QUEUED_SETTINGS,
-          messages: [hostUserMessage(), proseAssistantMessage()],
+          messages: [hostUserMessage(), sendToPersonAssistantMessage()],
           activeTurn: null,
         });
       });
@@ -16023,7 +16023,7 @@ describe("<ChatTile />", () => {
 
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryByText("Message queue")).toBeNull();
-      expect(screen.queryByText(AGENT_PROSE)).not.toBeNull();
+      expect(screen.queryByText("All done.")).not.toBeNull();
     });
   });
 

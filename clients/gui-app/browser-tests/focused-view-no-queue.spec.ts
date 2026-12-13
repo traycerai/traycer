@@ -19,9 +19,7 @@ test.use({
 
 async function open(page: Page, search: string): Promise<void> {
   await page.goto(`${fixture("focused-view-no-queue")}${search}`);
-  await page.waitForFunction(
-    () => (window as { __probeReady?: boolean }).__probeReady === true,
-  );
+  await page.waitForFunction("window.__probeReady === true");
   await expect(
     page.getByText("Which of these should the bot work on first?"),
   ).toBeVisible();

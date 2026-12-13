@@ -107,6 +107,7 @@ function FocusedViewNoQueueFixture(): ReactElement {
       : { status: "running", items: [...WAITING_ITEMS] },
   );
   const restore = { ...SAMPLE_RESTORE, accumulatedFileChanges: [] };
+  const split = splitWaitingPersonSends(queue, FOCUSED);
   const chrome = useChatDockChrome({
     snapshotLoaded: true,
     epicId: SAMPLE_EPIC_ID,
@@ -122,10 +123,9 @@ function FocusedViewNoQueueFixture(): ReactElement {
     backgroundFailureToken: null,
     portForwardCount: 0,
     sandboxes: [],
-    queue,
+    queue: split.panel,
     todo: null,
   });
-  const split = splitWaitingPersonSends(queue, FOCUSED);
   const frame = lowerSurfaceFrame({
     folded: chrome.folded,
     openSection: chrome.openSection,
@@ -183,7 +183,10 @@ function FocusedViewNoQueueFixture(): ReactElement {
                   return null;
                 }}
                 onQueueResume={() => {
-                  setQueue({ status: "running", items: queue.items });
+                  setQueue((current) => ({
+                    status: "running",
+                    items: current.items,
+                  }));
                   return null;
                 }}
                 onQueueEdit={sampleNoop}
