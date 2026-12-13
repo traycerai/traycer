@@ -174,4 +174,184 @@ describe("sliceSegmentsOf", () => {
       ["edit-2", "tool"],
     ]);
   });
+
+  describe("edit-call filter per list", () => {
+    it("drops a nested Edit call whose file_change sibling sits in the same subagent card", () => {
+      const blocks = [
+        parseBlock(subagent({ blockId: "card" })),
+        parseBlock(
+          toolCall({
+            blockId: "edit",
+            toolName: "Edit",
+            parentBlockId: "card",
+          }),
+        ),
+        parseBlock(
+          fileChange({
+            blockId: "edit:file-change:0",
+            parentBlockId: "card",
+          }),
+        ),
+      ];
+      const segments = sliceSegmentsOf(blocks, "claude", true);
+      expect(segments.map((segment) => [segment.id, segment.kind])).toEqual([
+        ["card", "card"],
+      ]);
+      expect(
+        segments[0]?.children.map((child) => [child.id, child.kind]),
+      ).toEqual([["edit:file-change:0", "file_change"]]);
+    });
+
+    it("keeps an Edit call and a matching file_change when they sit under different cards", () => {
+      const blocks = [
+        parseBlock(subagent({ blockId: "card-a" })),
+        parseBlock(
+          toolCall({
+            blockId: "edit",
+            toolName: "Edit",
+            parentBlockId: "card-a",
+          }),
+        ),
+        parseBlock(subagent({ blockId: "card-b" })),
+        parseBlock(
+          fileChange({
+            blockId: "edit:file-change:0",
+            parentBlockId: "card-b",
+          }),
+        ),
+      ];
+      const segments = sliceSegmentsOf(blocks, "claude", true);
+      expect(segments.map((segment) => [segment.id, segment.kind])).toEqual([
+        ["card-a", "card"],
+        ["card-b", "card"],
+      ]);
+      expect(
+        segments[0]?.children.map((child) => [child.id, child.kind]),
+      ).toEqual([["edit", "tool"]]);
+      expect(
+        segments[1]?.children.map((child) => [child.id, child.kind]),
+      ).toEqual([["edit:file-change:0", "file_change"]]);
+    });
+
+    it("drops every nested tool whose id is a colon-prefix of a sibling file_change", () => {
+      const blocks = [
+        parseBlock(subagent({ blockId: "card" })),
+        parseBlock(
+          toolCall({
+            blockId: "op",
+            toolName: "traycer_send_message",
+            parentBlockId: "card",
+            agentMessageSend: {
+              receiverAgentId: "person",
+              message: "done",
+              responseId: null,
+              expectReply: false,
+            },
+          }),
+        ),
+        parseBlock(
+          toolCall({
+            blockId: "op:2",
+            toolName: "Edit",
+            parentBlockId: "card",
+          }),
+        ),
+        parseBlock(
+          fileChange({
+            blockId: "op:2:file-change:0",
+            parentBlockId: "card",
+          }),
+        ),
+      ];
+      const segments = sliceSegmentsOf(blocks, "claude", true);
+      expect(segments.map((segment) => [segment.id, segment.kind])).toEqual([
+        ["card", "card"],
+      ]);
+      expect(
+        segments[0]?.children.map((child) => [child.id, child.kind]),
+      ).toEqual([["op:2:file-change:0", "file_change"]]);
+    });
+
+    it("drops a nested Edit call under a promoted tool card", () => {
+      const blocks = [
+        parseBlock(toolCall({ blockId: "tool-card", toolName: "Custom" })),
+        parseBlock(
+          toolCall({
+            blockId: "edit",
+            toolName: "Edit",
+            parentBlockId: "tool-card",
+          }),
+        ),
+        parseBlock(
+          fileChange({
+            blockId: "edit:file-change:0",
+            parentBlockId: "tool-card",
+          }),
+        ),
+      ];
+      const segments = sliceSegmentsOf(blocks, "claude", true);
+      expect(segments.map((segment) => [segment.id, segment.kind])).toEqual([
+        ["tool-card", "card"],
+      ]);
+      expect(
+        segments[0]?.children.map((child) => [child.id, child.kind]),
+      ).toEqual([["edit:file-change:0", "file_change"]]);
+    });
+
+    it("drops a nested Edit call inside a grandchild card", () => {
+      const blocks = [
+        parseBlock(subagent({ blockId: "outer" })),
+        parseBlock(subagent({ blockId: "inner", parentBlockId: "outer" })),
+        parseBlock(
+          toolCall({
+            blockId: "edit",
+            toolName: "Edit",
+            parentBlockId: "inner",
+          }),
+        ),
+        parseBlock(
+          fileChange({
+            blockId: "edit:file-change:0",
+            parentBlockId: "inner",
+          }),
+        ),
+      ];
+      const segments = sliceSegmentsOf(blocks, "claude", true);
+      expect(segments.map((segment) => [segment.id, segment.kind])).toEqual([
+        ["outer", "card"],
+      ]);
+      expect(
+        segments[0]?.children.map((child) => [child.id, child.kind]),
+      ).toEqual([["inner", "card"]]);
+      expect(
+        segments[0]?.children[0]?.children.map((child) => [
+          child.id,
+          child.kind,
+        ]),
+      ).toEqual([["edit:file-change:0", "file_change"]]);
+    });
+
+    it("drops every top-level tool whose id is a colon-prefix of a top-level file_change", () => {
+      const blocks = [
+        parseBlock(
+          toolCall({
+            blockId: "op",
+            toolName: "traycer_send_message",
+            agentMessageSend: {
+              receiverAgentId: "person",
+              message: "done",
+              responseId: null,
+              expectReply: false,
+            },
+          }),
+        ),
+        parseBlock(toolCall({ blockId: "op:2", toolName: "Edit" })),
+        parseBlock(fileChange({ blockId: "op:2:file-change:0" })),
+      ];
+      const segments = sliceSegmentsOf(blocks, "claude", true);
+      expect(segments.map((segment) => [segment.id, segment.kind])).toEqual([
+        ["op:2:file-change:0", "file_change"],
+      ]);
+    });
+  });
 });
