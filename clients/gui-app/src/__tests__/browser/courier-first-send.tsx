@@ -101,7 +101,7 @@ const HOST_ID = "host-courier-first-send";
 const TILE_INSTANCE_ID = "inst-courier-first-send";
 
 const PROMPT_ID = "message-prompt";
-const PROMPT_TEXT = "Check the status of the release branch.";
+const PROMPT_FIRST_LINE = "Check the status of the release branch.";
 const REPLY_ID = "message-reply";
 const CREATED_AT = Date.now() + 60_000;
 const BASE_AT = CREATED_AT + 1_000;
@@ -116,6 +116,22 @@ const START_RAW = PARAMS.get("start");
 const START: StartParam =
   START_RAW === "reopen" || START_RAW === "full" ? START_RAW : "send";
 
+const LONG_PROMPT = PARAMS.get("prompt") === "long";
+const PROMPT_TEXT = LONG_PROMPT
+  ? [
+      PROMPT_FIRST_LINE,
+      "Verify that every pending migration has landed cleanly.",
+      "Confirm the changelog entries match the tagged commits.",
+      "Review the desktop and mobile packaging steps for regressions.",
+      "Check the signing certificates and notarization queue status.",
+      "Ensure the rollback notes are up to date for the current tag.",
+      "Inspect the nightly benchmark summary for memory spikes.",
+      "Confirm the protocol compatibility matrix passes on all peers.",
+      "List any open blockers that still need sign-off before tagging.",
+      "Summarize the release readiness in a short checklist.",
+    ].join("\n")
+  : PROMPT_FIRST_LINE;
+
 function userMessage(
   messageId: string,
   text: string,
@@ -129,7 +145,10 @@ function userMessage(
       kind: "user",
       content: {
         type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        content: text.split("\n").map((line) => ({
+          type: "paragraph",
+          content: [{ type: "text", text: line }],
+        })),
       },
       browserAnnotations: [],
     },

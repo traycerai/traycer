@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
@@ -30,6 +31,8 @@ declare global {
 const PROMPT_TEXT = "Check the status of the release branch.";
 const POSITION_EPSILON_PX = 0.5;
 const BOTTOM_EPSILON_PX = 1;
+// Matches `DISPLAY_MAX_HEIGHT_PX` in `src/components/chat/chat-message-user-body.tsx`.
+const USER_PROMPT_COLLAPSE_CAP_PX = 120;
 
 interface ViewportSpec {
   readonly name: "desktop" | "phone";
@@ -57,14 +60,28 @@ async function openFixture(
   page: Page,
   order: "record-first" | "chat-first",
   start: "send" | "reopen" | "full",
+  prompt: "short" | "long",
 ): Promise<void> {
+  const promptQuery = prompt === "long" ? "&prompt=long" : "";
   await page.goto(
-    `${fixture("courier-first-send")}?order=${order}&start=${start}`,
+    `${fixture("courier-first-send")}?order=${order}&start=${start}${promptQuery}`,
   );
   await expect(page.getByTestId("chat-tile")).toBeVisible();
   await page.waitForFunction(
     () => window.__firstSendProbe?.streamConnected() === true,
   );
+}
+
+async function saveFrames(
+  testInfo: TestInfo,
+  frames: ReadonlyArray<FirstSendFrameSample>,
+): Promise<void> {
+  const json = JSON.stringify(frames, null, 2);
+  await writeFile(testInfo.outputPath("frames.json"), json, "utf8");
+  await testInfo.attach("frames.json", {
+    body: json,
+    contentType: "application/json",
+  });
 }
 
 async function shot(
@@ -100,7 +117,7 @@ for (const vp of VIEWPORTS) {
       test(`${order}: sent bubble stays fixed at the top from its first visible frame through reply lines`, async ({
         page,
       }, testInfo) => {
-        await openFixture(page, order, "send");
+        await openFixture(page, order, "send", "short");
         await page.evaluate(() => window.__firstSendProbe?.startRecording());
 
         await page.evaluate(() =>
@@ -146,10 +163,7 @@ for (const vp of VIEWPORTS) {
           return probe.stopRecording();
         });
 
-        await testInfo.attach("frames.json", {
-          body: JSON.stringify(frames, null, 2),
-          contentType: "application/json",
-        });
+        await saveFrames(testInfo, frames);
 
         const presentFrames = frames.filter(
           (
@@ -209,7 +223,7 @@ for (const vp of VIEWPORTS) {
     test("reopen: sent bubble sits at the same top as a fresh send", async ({
       page,
     }, testInfo) => {
-      await openFixture(page, "record-first", "send");
+      await openFixture(page, "record-first", "send", "short");
       await page.evaluate(() =>
         window.__firstSendProbe?.deliverFirstSnapshot(),
       );
@@ -221,7 +235,7 @@ for (const vp of VIEWPORTS) {
         throw new Error("fresh send bubbleTop missing");
       }
 
-      await openFixture(page, "record-first", "reopen");
+      await openFixture(page, "record-first", "reopen", "short");
       await expect(page.getByText(PROMPT_TEXT, { exact: true })).toBeVisible();
       await expect(
         page.getByText("Release branch is clean.", { exact: true }),
@@ -243,7 +257,7 @@ for (const vp of VIEWPORTS) {
     test("full pane: starts at the bottom and follows an appended exchange", async ({
       page,
     }, testInfo) => {
-      await openFixture(page, "record-first", "full");
+      await openFixture(page, "record-first", "full", "short");
       await expect(
         page.getByText("Answer 18: item 18 is ready.", { exact: true }),
       ).toBeVisible();
@@ -279,6 +293,98 @@ for (const vp of VIEWPORTS) {
           );
         })
         .toBe(true);
+    });
+
+    test("long prompt: the collapsed sent bubble stays at the top with Show more through reply lines", async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, "record-first", "send", "long");
+      await page.evaluate(() => window.__firstSendProbe?.startRecording());
+
+      await page.evaluate(() =>
+        window.__firstSendProbe?.deliverFirstSnapshot(),
+      );
+      await expect(page.getByText(PROMPT_TEXT, { exact: true })).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Show more" }),
+      ).toBeVisible();
+      await nextFrames(page, 6);
+      await shot(page, testInfo, "01-first-snapshot");
+
+      const clamp = await page
+        .locator('[data-message-id="message-prompt"] [data-chat-find-unit]')
+        .evaluate((element) => {
+          const bubbleBox = element.closest<HTMLElement>(
+            "[data-courier-bubble-box]",
+          );
+          const bubbleStyle =
+            bubbleBox === null ? null : getComputedStyle(bubbleBox);
+          const bubblePaddingY =
+            bubbleStyle === null
+              ? 0
+              : Number.parseFloat(bubbleStyle.paddingTop) +
+                Number.parseFloat(bubbleStyle.paddingBottom);
+          return {
+            maxHeightPx: Number.parseFloat(getComputedStyle(element).maxHeight),
+            contentHeightPx: element.getBoundingClientRect().height,
+            scrollHeightPx: element.scrollHeight,
+            bubbleHeightPx: bubbleBox?.getBoundingClientRect().height ?? 0,
+            bubblePaddingY,
+          };
+        });
+      expect(clamp.maxHeightPx).toBe(USER_PROMPT_COLLAPSE_CAP_PX);
+      expect(clamp.scrollHeightPx).toBeGreaterThan(USER_PROMPT_COLLAPSE_CAP_PX);
+      expect(clamp.contentHeightPx).toBeLessThanOrEqual(
+        USER_PROMPT_COLLAPSE_CAP_PX + POSITION_EPSILON_PX,
+      );
+      expect(clamp.bubbleHeightPx).toBeLessThan(
+        clamp.scrollHeightPx + clamp.bubblePaddingY,
+      );
+
+      for (const lineCount of [1, 2]) {
+        await page.evaluate(
+          (n) => window.__firstSendProbe?.replyLines(n),
+          lineCount,
+        );
+        await expect(
+          page.getByText(`Reply line ${String(lineCount)}`),
+        ).toBeVisible();
+        await nextFrames(page, 6);
+        await shot(
+          page,
+          testInfo,
+          `0${String(lineCount + 1)}-reply-${String(lineCount)}`,
+        );
+      }
+
+      const frames = await page.evaluate(() => {
+        const probe = window.__firstSendProbe;
+        if (probe === undefined) throw new Error("first-send probe missing");
+        return probe.stopRecording();
+      });
+      await saveFrames(testInfo, frames);
+
+      const presentFrames = frames.filter(
+        (
+          frame,
+        ): frame is FirstSendFrameSample & {
+          readonly rowTop: number;
+          readonly bubbleTop: number;
+        } => frame.present && frame.rowTop !== null && frame.bubbleTop !== null,
+      );
+      expect(presentFrames.length).toBeGreaterThan(0);
+
+      const firstFrame = presentFrames[0];
+      if (firstFrame === undefined) {
+        throw new Error("no present frames recorded");
+      }
+      expect(firstFrame.bubbleTop).toBeLessThan(firstFrame.clientHeight / 3);
+      for (const frame of presentFrames) {
+        expect(
+          Math.abs(frame.bubbleTop - firstFrame.bubbleTop),
+        ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
+      }
+      expect(frames[frames.length - 1]?.courier).toBe(true);
     });
   });
 }
