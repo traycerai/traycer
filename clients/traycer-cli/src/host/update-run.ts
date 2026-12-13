@@ -4146,6 +4146,16 @@ async function activationArm(
 // Parks and the evidence loop
 // ---------------------------------------------------------------------------
 
+function queuedUpdateMessage(
+  target: string,
+  staged: string | null,
+  action: "Force update…" | "Restart",
+): string {
+  const stage =
+    staged === null || staged === target ? "" : ` Host ${staged} stays staged.`;
+  return `The update to ${target} is queued until the host finishes its work.${stage} To view it or choose ${action}, open Settings → this host → Updates in the Traycer app.`;
+}
+
 async function parkForWork(
   input: RunArmInput,
   writer: AttemptRecordWriter,
@@ -4159,10 +4169,11 @@ async function parkForWork(
   const staged = refresh.stagedVersion;
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
-    message:
-      staged === null
-        ? `${busy.message} Host ${input.claim.record.targetVersion} downloads again on the next update once the host is idle, or now with --force.`
-        : `${busy.message} Host ${staged} stays staged; it installs on the next update once the host is idle, or now with --force.`,
+    message: queuedUpdateMessage(
+      input.claim.record.targetVersion,
+      staged,
+      "Force update…",
+    ),
     details: { stagedVersion: staged },
     exitCode: busy.exitCode,
   });
@@ -4184,11 +4195,14 @@ async function parkForActivation(
   // very read the PARK write recorded, under the same lock span the busy
   // decision was made in (#1752 round 14).
   const staged = refresh.stagedVersion;
-  if (staged === null) return busy;
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
-    message: `${busy.message} Host ${staged} stays staged; it installs on the next update once the host is idle, or now with --force.`,
-    details: { stagedVersion: staged },
+    message: queuedUpdateMessage(
+      input.claim.record.targetVersion,
+      staged,
+      "Restart",
+    ),
+    details: staged === null ? busy.details : { stagedVersion: staged },
     exitCode: busy.exitCode,
   });
 }

@@ -1538,7 +1538,25 @@ function slotProcessIsAncestorOf(
     parents.set(row.processId, row.parentProcessId);
     if (row.slot) slot.add(row.processId);
   }
-  return ancestorsOf(pid, parents).some((ancestor) => slot.has(ancestor));
+  return [...ancestorsOf(pid, parents)].some((ancestor) => slot.has(ancestor));
+}
+
+export async function windowsHostIsAncestor(
+  label: ServiceLabel,
+  hostPid: number,
+  maxDepth: number,
+  run: ProcessRunner,
+): Promise<boolean> {
+  const table = await scanSlotProcessTable(label, run, null);
+  if (table === null) return false;
+  const rows = new Map(table.map((row) => [row.processId, row]));
+  let depth = 0;
+  for (const ancestor of ancestorsOf(process.pid, verifiedParents(rows))) {
+    if (ancestor === hostPid) return true;
+    depth += 1;
+    if (ancestor === 1 || depth >= maxDepth) break;
+  }
+  return false;
 }
 
 export async function windowsHostStopTarget(
@@ -1569,13 +1587,8 @@ export async function windowsHostStopTarget(
       slotObserved: metadata !== null && !publishedHostProcessGone(metadata),
     };
   const rows = new Map(table.map((row) => [row.processId, row]));
-  const parents = new Map(
-    table.map((row) => [
-      row.processId,
-      olderScannedParent(row, rows)?.processId ?? 0,
-    ]),
-  );
-  const ancestors = ancestorsOf(pid, parents);
+  const parents = verifiedParents(rows);
+  const ancestors = [...ancestorsOf(pid, parents)];
   const parent =
     ancestors[0] === undefined ? undefined : rows.get(ancestors[0]);
   const caller = rows.get(pid);
@@ -1607,7 +1620,7 @@ export async function windowsHostStopTarget(
     (row) =>
       row.slot &&
       row.processId !== pid &&
-      !ancestorsOf(row.processId, parents).includes(pid),
+      ![...ancestorsOf(row.processId, parents)].includes(pid),
   );
   if (slot.length === 0) {
     return metadata === null || publishedHostProcessGone(metadata)
@@ -1636,6 +1649,16 @@ export async function windowsHostStopTarget(
     callerStartIdentity,
     slotObserved: true,
   };
+}
+
+function verifiedParents(
+  rows: ReadonlyMap<number, WindowsProcessTableRow>,
+): ReadonlyMap<number, number> {
+  const parents = new Map<number, number>();
+  for (const row of rows.values()) {
+    parents.set(row.processId, olderScannedParent(row, rows)?.processId ?? 0);
+  }
+  return parents;
 }
 
 function olderScannedParent(
@@ -1735,10 +1758,13 @@ function handoffSlotAncestry(
   );
   // The scan subprocess mentions slot paths but is under the caller.
   const slot = table.filter(
-    (row) => row.slot && !ancestorsOf(row.processId, parents).includes(pid),
+    (row) =>
+      row.slot && ![...ancestorsOf(row.processId, parents)].includes(pid),
   );
   if (slot.length === 0) return "no-live-slot";
-  if (ancestorsOf(pid, parents).some((ancestor) => rows.get(ancestor)?.slot))
+  if (
+    [...ancestorsOf(pid, parents)].some((ancestor) => rows.get(ancestor)?.slot)
+  )
     return "inside-slot";
   const oldestSlot = slot.reduce(
     (oldest, row) => Math.min(oldest, row.created),
@@ -4216,18 +4242,17 @@ function withDescendants(
 // The chain above `pid`, nearest first. Stops at 0 - which the scan emits for
 // any parent it could not vouch for, so an unverified edge ends the walk rather
 // than extending it - and at any pid already on the chain.
-function ancestorsOf(
+function* ancestorsOf(
   pid: number,
   parents: ReadonlyMap<number, number>,
-): readonly number[] {
-  const chain: number[] = [];
+): Generator<number> {
   const seen = new Set<number>([pid]);
   let cursor = pid;
   for (;;) {
     const parent = parents.get(cursor);
-    if (parent === undefined || parent <= 0 || seen.has(parent)) return chain;
+    if (parent === undefined || parent <= 0 || seen.has(parent)) return;
     seen.add(parent);
-    chain.push(parent);
+    yield parent;
     cursor = parent;
   }
 }

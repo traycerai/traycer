@@ -34,6 +34,10 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
+import {
+  forceInsideHostTreeError,
+  insideHostTree,
+} from "./host/host-process-tree";
 import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
   clearWindowsHostHandoffFailure,
@@ -533,6 +537,23 @@ function withRunner(
             );
           }
         },
+      );
+      return;
+    }
+    // Check the original caller before Windows can hand off to a worker or
+    // Linux can relocate it. Detached updaters carry a dispatch option on
+    // argv. A terminal would inherit the same environment as those updaters.
+    if (
+      optsBag.force === true &&
+      ((commandPath === "host restart" && optsBag.ifIdle !== true) ||
+        (commandPath === "host update" &&
+          typeof optsBag.ackNonce !== "string" &&
+          typeof optsBag.intent !== "string")) &&
+      (await insideHostTree(config.environment))
+    ) {
+      await runCommand(
+        () => Promise.reject(forceInsideHostTreeError(commandPath)),
+        flags,
       );
       return;
     }
