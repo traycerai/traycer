@@ -2463,7 +2463,6 @@ describe("desktop landing receipts and imported handoffs", () => {
       expect(sibling.port.useLandingSendStamps.getState().view).toBeNull();
       expect(presented()).toEqual({ tabs: [], draftRows: [] });
       expect(textOf(sibling, healthyId)).toEqual(doc("keep it"));
-      expect(sibling.mirror.captureLocalOrdinaryDraft(healthyId)).toBeNull();
     } finally {
       fault.mockRestore();
     }

@@ -123,12 +123,9 @@ function AnsweredQuestion(props: {
             key={option.label}
             label={option.label}
             chosen={chosen.includes(index)}
-            pick={false}
           />
         ))}
-        {typed === null ? null : (
-          <AnswerChoice label={typed} chosen pick={false} />
-        )}
+        {typed === null ? null : <AnswerChoice label={typed} chosen />}
       </ul>
     </div>
   );

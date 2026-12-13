@@ -343,6 +343,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.awaitingTextFocusReadiness = true;
   }
 
+  fieldReaderFailed(): void {
+    this.sink?.failed("source_unavailable");
+  }
+
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void {
     if (this.stopped || this.sink !== null) return;
     this.params = params;

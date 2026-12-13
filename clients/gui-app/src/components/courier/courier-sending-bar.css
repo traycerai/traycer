@@ -1,0 +1,4 @@
+/* The bar follows the bubble's corners, whatever radius the bubble has. */
+[data-courier-sending-bar] {
+  border-radius: inherit;
+}

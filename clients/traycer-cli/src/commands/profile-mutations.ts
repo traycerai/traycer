@@ -4,7 +4,6 @@ import type {
   ProviderProfileActionV22,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  isSyncedProviderProfile,
   nameProfileRecordViaHttp,
   PROFILE_RECORD_FAILURE_COPY,
   removeProfileRecordViaHttp,
@@ -15,20 +14,19 @@ import { GUI_HARNESS_BY_PROVIDER_ID } from "@traycer-clients/shared/providers/pr
 import { profilePersonActionCopy } from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
-  olderHostCliError,
   signedOutCliError,
   storedCredentialRejectedCliError,
 } from "../internal/host-door-words";
 import { handSaveToRunningHost } from "../internal/config-host-write";
 import {
-  callHostRpcWithDispatch,
+  type callHostRpcWithDispatch,
   PLAIN_DISPATCH,
   toAgentCliError,
-  type HostRpcDispatch,
 } from "../internal/host-rpc";
 import {
   describeProvider,
   isAmbientProfileId,
+  type LocalProfileBinding,
   parseProfileArgument,
   parseProviderArgument,
   printable,
@@ -42,41 +40,30 @@ import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
 
 /**
- * Rename and remove ride `providers.setEnabled` as its `profileAction`, a
- * field the 2.1 minor added. Below 2.1 the field is stripped and what is left
- * is a plain "enable this provider" - so these calls name the floor, and an
- * older host refuses them before anything is sent.
+ * Earlier minors strip unknown fields. The action requires 2.1 to avoid
+ * enabling the provider by mistake, and a local binding guard requires 2.3.
  */
-const PROFILE_ACTION_DISPATCH: HostRpcDispatch = {
-  responseTimeoutMs: null,
-  requiredHostMethodVersion: {
-    method: "providers.setEnabled",
-    version: { major: 2, minor: 1 },
-  },
-  signal: null,
-  failFast: false,
-  reauthenticate: "always",
-  idempotencyKey: null,
-};
-
 async function applyProfileAction(
+  request: typeof callHostRpcWithDispatch,
+  binding: LocalProfileBinding | null,
   providerId: ProviderId,
   profileAction: ProviderProfileActionV22,
 ): Promise<void> {
   await toAgentCliError(
-    callHostRpcWithDispatch(
+    request(
       "providers.setEnabled",
       // `enabled` is the carrier method's own field and is not read when a
       // profile action is present; `true` matches what the GUI sends.
-      { providerId, enabled: true, profileAction },
-      PROFILE_ACTION_DISPATCH,
+      { providerId, enabled: true, profileAction, ...binding },
+      {
+        ...PLAIN_DISPATCH,
+        requiredHostMethodVersion: {
+          method: "providers.setEnabled",
+          version: { major: 2, minor: binding === null ? 1 : 3 },
+        },
+      },
     ),
   );
-}
-
-function requireRecordEnvironment(environmentId: string | undefined): string {
-  if (environmentId === undefined) throw olderHostCliError();
-  return environmentId;
 }
 
 /**
@@ -142,24 +129,23 @@ export function buildProfileRenameCommand(opts: {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
     const label = parseProfileLabel(opts.label);
-    const { row, environmentId, auth } = await readListedProfile(
+    const { row, request, record, binding } = await readListedProfile(
       providerId,
       typed,
     );
     let profileId = row?.profileId ?? typed;
     let savedLabel = label;
-    if (isSyncedProviderProfile(row)) {
-      const recordEnvironmentId = requireRecordEnvironment(environmentId);
+    if (record !== null) {
       const named = await withRecordSignIn(
-        auth,
-        recordEnvironmentId,
+        record.auth,
+        record.environmentId,
         (baseUrl, token) =>
           nameProfileRecordViaHttp(
             baseUrl,
             token,
             // A CLI command runs on the one sign-in it read.
             () => true,
-            recordEnvironmentId,
+            record.environmentId,
             providerId,
             profileId,
             label,
@@ -172,7 +158,7 @@ export function buildProfileRenameCommand(opts: {
       profileId = named.profileId;
     } else if ((row?.otherNames?.length ?? 0) > 0) {
       const named = await toAgentCliError(
-        callHostRpcWithDispatch(
+        request(
           "providers.answerProfileName",
           { providerId, profileId, label },
           PLAIN_DISPATCH,
@@ -180,7 +166,7 @@ export function buildProfileRenameCommand(opts: {
       );
       savedLabel = named.label;
     } else {
-      await applyProfileAction(providerId, {
+      await applyProfileAction(request, binding, providerId, {
         type: "rename",
         profileId,
         label,
@@ -228,26 +214,35 @@ export function buildProfileSetEnabledCommand(opts: {
   return async () => {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
-    const { row, environmentId, auth } = await readListedProfile(
+    const { row, request, record, binding } = await readListedProfile(
       providerId,
       typed,
     );
     const profileId = row?.profileId ?? typed;
-    const response = isSyncedProviderProfile(row)
-      ? await setRecordEnabled(
-          auth,
-          requireRecordEnvironment(environmentId),
-          providerId,
-          profileId,
-          opts.enabled,
-        )
-      : await toAgentCliError(
-          callHostRpcWithDispatch(
-            "providers.setProfileEnabled",
-            { providerId, profileId, enabled: opts.enabled },
-            PLAIN_DISPATCH,
-          ),
-        );
+    const response =
+      record !== null
+        ? await setRecordEnabled(
+            record.auth,
+            record.environmentId,
+            providerId,
+            profileId,
+            opts.enabled,
+          )
+        : await toAgentCliError(
+            request(
+              "providers.setProfileEnabled",
+              { providerId, profileId, enabled: opts.enabled, ...binding },
+              binding === null
+                ? PLAIN_DISPATCH
+                : {
+                    ...PLAIN_DISPATCH,
+                    requiredHostMethodVersion: {
+                      method: "providers.setProfileEnabled",
+                      version: { major: 1, minor: 1 },
+                    },
+                  },
+            ),
+          );
     return {
       data: { providerId, profileId, enabled: response.enabled },
       human: `${response.enabled ? "Enabled" : "Disabled"} ${describeProvider(providerId)} profile ${printable(profileId)}.`,
@@ -311,18 +306,12 @@ export function buildProfileRemoveCommand(opts: {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
     if (isAmbientProfileId(typed)) throw ambientNotRemovable();
-    const { row, environmentId, auth } = await readListedProfile(
+    const { row, request, record, binding } = await readListedProfile(
       providerId,
       typed,
     );
     let profileId = row?.profileId ?? typed;
     if (isAmbientProfileId(profileId)) throw ambientNotRemovable();
-    const target = isSyncedProviderProfile(row)
-      ? {
-          label: row.label,
-          environmentId: requireRecordEnvironment(environmentId),
-        }
-      : null;
     if (
       !opts.yes &&
       (ctx.runtime.json ||
@@ -332,7 +321,7 @@ export function buildProfileRemoveCommand(opts: {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
         message:
-          target !== null
+          record !== null
             ? "traycer: removing this profile removes it from every list in the environment - pass --yes to confirm."
             : "traycer: removing a profile deletes its stored sign-in - pass --yes to confirm.",
         details: null,
@@ -343,36 +332,40 @@ export function buildProfileRemoveCommand(opts: {
     // is sent until the person confirms or passes --yes.
     if (!opts.yes) {
       const environmentLabel =
-        target === null
+        record === null
           ? null
-          : await readSignInEnvironmentLabel(auth, target.environmentId).catch(
-              () => null,
-            );
+          : await readSignInEnvironmentLabel(
+              record.auth,
+              record.environmentId,
+            ).catch(() => null);
       const question =
-        target === null
-          ? `Remove ${describeProvider(providerId)} profile ${printable(typed)} and its stored sign-in?`
+        record === null
+          ? `Remove ${describeProvider(providerId)} profile ${printable(binding === null ? typed : profileId)} and its stored sign-in?`
           : profilePersonActionCopy(
               "remove",
-              printable(target.label),
+              printable(record.label),
               environmentLabel === null || environmentLabel.trim().length === 0
                 ? null
                 : printable(environmentLabel),
             ).description;
       await confirmRemoval(question);
     }
-    if (target === null) {
-      await applyProfileAction(providerId, { type: "remove", profileId });
+    if (record === null) {
+      await applyProfileAction(request, binding, providerId, {
+        type: "remove",
+        profileId,
+      });
     } else {
       const removed = await withRecordSignIn(
-        auth,
-        target.environmentId,
+        record.auth,
+        record.environmentId,
         (baseUrl, token) =>
           removeProfileRecordViaHttp(
             baseUrl,
             token,
             // A CLI command runs on the one sign-in it read.
             () => true,
-            target.environmentId,
+            record.environmentId,
             providerId,
             profileId,
             null,

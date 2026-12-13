@@ -580,6 +580,7 @@ describe("buildFocusModel", () => {
                       status: "ready",
                       title: "Checkout",
                       viewed: false,
+                      agentDriven: false,
                       drivenBy: [],
                       boundWindowId: null,
                       nativePlacement: null,

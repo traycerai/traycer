@@ -443,9 +443,9 @@ different answers:
   stream and a negotiated import capability; host Diagnostics' Log detail and
   both Shell cards, Terminal shell · New terminals and Host environment ·
   After restart, which a host too old for the config RPC replaces with a
-  notice; the bodies of Permissions' Judge, Rules and Activity tabs, which a
-  host that predates `autoJudge.get` / `autoPolicy.get` /
-  `autoJudge.listRecent` has no notion of at all; and
+  notice; the bodies of Permissions' Judge, Rules, Activity and Allowed tabs,
+  which a host that predates `autoJudge.get` / `autoPolicy.get` /
+  `autoJudge.listRecent` / `permissionAllows.list` has no notion of at all; and
   every card inside the Overview's tab bodies - Installation and Danger zone
   among them - which come and go with the host's state and which the page
   drops for an unresolved or vanished host) — not indexed. A
@@ -4460,8 +4460,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   search metadata makes no scope claim. Its own page, not rows on Agent selection: that
   page is about which agent gets CHOSEN for a task, and permissions are a
   different question, asked at a different time (a user decision, 2026-09-12).
-  Five tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
-  **Activity** (`panels/permissions/*-tab.tsx`) and **Browser**
+  Six tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
+  **Activity**, **Allowed** (`panels/permissions/*-tab.tsx`) and **Browser**
   (`panels/browser-agent-access-group.tsx`). The definitions live in
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
@@ -4469,7 +4469,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment. Local retains the computer's account Rules and Activity; a
+  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -4520,8 +4520,15 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       policy belongs to the account, not the machine.
     - A tab whose host lacks the method says so in one line: "This machine's
       host predates Auto mode. Update it to choose a judge and write a policy."
-      for Judge and Rules, and "This machine's host doesn't record Auto mode
-      decisions yet. Update it to see them." for Activity.
+      for Judge and Rules, "This machine's host doesn't record Auto mode
+      decisions yet. Update it to see them." for Activity, and "This host
+      doesn't list allowed actions yet. Update it to see and remove them." for
+      Allowed.
+    - A write inside a mounted body is its own optional method and is gated
+      on it too: Rules' Save on `autoPolicy.set`, Allowed's Remove on
+      `permissionAllows.remove`. A host that lists allows but lacks remove
+      keeps the rows, disables every Remove, and says "This host can't remove
+      allowed actions. Update it to remove them."
   - **The open intent** (`stores/tabs/settings-open-intent-store.ts`) carries
     `tab`, `draft` and `hostId`. The panel applies it during render, so the
     first frame shows the requested tab. A `draft` always means Rules. The
@@ -5101,6 +5108,40 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     - A conversation is named by its LIVE title when this window has it open
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
+  - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
+    on the picked host, newest first as the host returns them, from
+    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    `hooks/auto-mode/use-permission-allows.ts`.
+    - **Reads:** on every mount, on window focus, and every few seconds only
+      while the response says `complete: false` (the host is still reading
+      chats nobody opened since it started); then "Still checking this host's
+      conversations…" shows above the rows known so far. A failed first read
+      shows "Couldn't read what's allowed on this host. Reopen Settings to try
+      again."; nothing allowed shows "Nothing is allowed without asking on this
+      host."
+    - **Columns** Action / Conversation / Allowed / Remove; the last two are
+      fixed widths so they line up from row to row. On a phone the header is
+      hidden, the cells stack, and "Allowed {time}" shares the last line with
+      Remove.
+    - **Action** names the kind (Command, Edit, or the tool's name) over the
+      command, the edited paths ("a, b and c", as the card words them), or the
+      tool's input. An `always` row carries the "Always allowed" badge and
+      "Removing it here doesn't change your saved rules."
+    - **Conversation** is the chat's title ("Untitled conversation" when it
+      has none), a link that closes Settings and opens the chat through
+      `openChatSearchResult`, with the task's name under it from
+      `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
+      `taskId` is a bot id) is plain text with no task line. When the allow
+      also covers other chats of its family: "Also covers the agent it
+      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
+      started this agent and its other agents."
+    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      with a spinner until the list has been re-read, then the line above the
+      table (`role="status"`) says "Removed. The agent asks you next time.",
+      or for an `always` row "Removed from this conversation. A rule you saved
+      may still allow it." The line is for the last removal and goes when the
+      tab is left. A failed remove keeps the row and toasts through
+      `toastFromHostError`, as the other Permissions writes do.
   - **What the card says when the judge does not decide** is the other end of
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by
@@ -6718,15 +6759,40 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  Tabs follow immediately: **Installation · Updates · Data · Ports**, then **Secrets** and **Costs** only when the host is a
-  sandbox, then **Mobile simulators**. A sandbox
-  host's Installation opens with a titled **Sandbox** group (size, region
+  **Installation · Updates · Data · Ports** come first. **Secrets** appears
+  for sandboxes and for connected computers with a confirmed environment.
+  **Costs** appears only for sandboxes. **Mobile simulators** comes last.
+  A sandbox host's Installation opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
   and, on a team sandbox, created by, plus the team pod's
-  room line). Secrets holds the grants, readiness and network events, and
-  **Manage** opens that environment's Secrets page. Costs holds the awake
-  rate and the storage rate, and, for a personal sandbox, today's charge
+  room line). On a sandbox, Secrets keeps grants, readiness and network
+  events, and **Manage** opens that environment's Secrets page.
+  Only a registry-confirmed computer starts the additional inventory reads.
+  A sandbox keeps its own panel even while its summary is pending. An unknown
+  kind starts no inventory reads. On first visit to Secrets, the signed-in
+  viewer's environment host list must also identify the selected host as a
+  computer in the environment reported by its status and binding.
+  Changing the selected configuration, viewer, owner or generation hides
+  the old inventory. The selected team must match the bound environment.
+  This computer's independent ownership read must also agree, including
+  its environment and sharing generation when present. A fresh binding and
+  membership answer must agree before a new names read. The tab joins the
+  host list and names requests started for this visit. Its names query is
+  scoped to this computer and checks membership at dispatch, even when a
+  revision invalidates both lists together. Losing membership confirmation
+  unmounts the reader and stops its queued retry. A cancelled binding read
+  gets one automatic retry and cannot restore access from the cache.
+  When the local computer's binding reports a newer sharing generation,
+  Overview refreshes ownership once. If ownership advances first, Overview
+  reads the binding again. Secrets stays hidden while the two disagree.
+  If either read fails or stays behind, **Retry environment read** repeats
+  that read without leaving Overview.
+  The read-only list shows live secret names and their declared variables,
+  excluding provider keys and removals. Applied variables come from that
+  host's report in the same environment. Neither list shows values or grants
+  access. Costs holds the awake rate and the storage rate and, for a
+  personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
@@ -6737,8 +6803,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     changes or the page closes; unvisited bodies do not mount.
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
-    stopped, not installed, update required. Secrets and Costs are drawn
-    only for a sandbox host. The header, the strip and
+    stopped, not installed, update required. Sandboxes keep Secrets and
+    Costs in every state. A computer needs a current environment binding
+    to show Secrets. The header, the strip and
     the bar sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
@@ -6752,8 +6819,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     host but Traycer installed (`LocalRecoveryDangerZone`).
   - **Tab state.** Every host opens on Installation
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes, except Secrets and Costs fall back to Installation for a
-    non-sandbox host.
+    changes. While the selected tab is unavailable, the page shows Installation.
     `OpenSettingsModalOpts.tab` opens the named tab (read through
     `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the

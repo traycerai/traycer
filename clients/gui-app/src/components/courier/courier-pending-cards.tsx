@@ -159,6 +159,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
               disabled={disabled}
               choiceKind="single"
               badge={null}
+              badgeDescribesRow={false}
               onToggle={() => {
                 pick(option, index);
               }}

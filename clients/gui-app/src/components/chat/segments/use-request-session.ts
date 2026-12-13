@@ -228,8 +228,6 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
    * shows it in the transcript this client holds; `null` until then.
    */
   readonly toldAt: number | null;
-  /** The transcript rows this client holds, read when asked. */
-  readonly readMessages: () => ChatSessionState["messages"];
   readonly draft: RequestDraft | null;
 }
 
@@ -349,7 +347,6 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     interruptRequestNow,
     worktreeBinding,
     toldAt,
-    readMessages: () => store.getState().messages,
     draft,
   };
 }

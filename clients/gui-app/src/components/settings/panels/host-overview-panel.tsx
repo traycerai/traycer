@@ -78,6 +78,7 @@ import { HostOverviewSimulatorsCount } from "@/components/settings/panels/host-o
 import { HostOverviewDataTab } from "@/components/settings/panels/host-overview-data-tab";
 import { HostOverviewCostsTab } from "@/components/settings/panels/host-overview-costs-tab";
 import { HostOverviewInstallationTab } from "@/components/settings/panels/host-overview-installation-tab";
+import { useOverviewInventoryBinding } from "@/components/settings/panels/use-overview-inventory";
 import { HostOverviewSecretsTab } from "@/components/settings/panels/host-overview-secrets-tab";
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
 import { useHostOverviewUpdates } from "@/components/settings/panels/host-overview-updates-state";
@@ -306,6 +307,8 @@ export function HostOverviewPanel(props: {
   // fires against the ambient host and caches the answer under this page's key,
   // however well a gate hides the result.
   const usable = isHostScopeUsable(scope.status) && client !== null;
+  const { binding: inventoryBinding, retry: retryInventory } =
+    useOverviewInventoryBinding(scope, usable && !props.shownFromRow);
   // THIS machine's host, affirmatively down, with the bridge right here.
   // `unreachable` only — while `connecting` the route may still resolve. What
   // this state gets is NOT a Start verb: this machine's host is brought back
@@ -1792,8 +1795,8 @@ export function HostOverviewPanel(props: {
       resetNameDegrade={renameDegrade}
       onRestart={() => openRestartConfirm()}
       onOpenDoctor={() => setDoctorOpen(true)}
-      // None on a management-only row (the Automations pod, a burst or
-      // unconfirmed sandbox): the list shows it, no picker offers it.
+      // A management-only row (the Automations pod or an unconfirmed
+      // sandbox) appears in the list but cannot be activated.
       onMakeActive={
         hostOptionCanActivate(host)
           ? () => {
@@ -2153,13 +2156,17 @@ export function HostOverviewPanel(props: {
       scope={scope}
     />
   );
-  const secretsTab =
-    host.sandbox === null ? null : (
+  let secretsTab: ReactNode = null;
+  if (host.sandbox !== null) {
+    secretsTab = (
       <HostOverviewSecretsTab
         hostState={host.health.state}
         sandbox={host.sandbox}
       />
     );
+  } else if (inventoryBinding !== null) {
+    secretsTab = <HostOverviewSecretsTab binding={inventoryBinding} />;
+  }
   const costsTab =
     host.sandbox === null ? null : (
       <HostOverviewCostsTab sandbox={host.sandbox} />
@@ -2256,10 +2263,25 @@ export function HostOverviewPanel(props: {
           hostName={displayName}
           shownFromRow={props.shownFromRow}
         />
+        {retryInventory === null ? null : (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-2 text-ui-sm"
+          >
+            Couldn’t confirm this computer’s environment.
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={retryInventory}
+            >
+              Retry environment read
+            </Button>
+          </div>
+        )}
         {/* The tab bar and the one body showing, pinned under the header.
             The Ports count and the Installation dot hang on `badges`. */}
         <HostOverviewTabs
-          sandbox={host.sandbox !== null}
           tab={props.tab}
           onSelectTab={props.onSelectTab}
           isMobile={isMobile}

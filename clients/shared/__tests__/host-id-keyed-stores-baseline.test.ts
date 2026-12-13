@@ -588,6 +588,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The owner registry itself: a local observation of the process, not a host answer",
   },
+  "shared/host-transport/released-sign-on.ts::listeners": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Callbacks waiting to hear that a host id's observed process changed, so they must outlive any one process; holds no answer, and an entry goes with its last listener",
+  },
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
