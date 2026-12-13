@@ -331,9 +331,7 @@ describe("the hover card's links to the task's column panels", () => {
     startedBy("thread-1", OWNER);
   }
 
-  function switchOff(
-    ...regions: ReadonlyArray<"railBots" | "railThreads">
-  ) {
+  function switchOff(...regions: ReadonlyArray<"railBots" | "railThreads">) {
     for (const region of regions) {
       useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
     }

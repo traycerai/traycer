@@ -162,7 +162,9 @@ describe("<EpicConnectionStatusReader />", () => {
     expect(status.announcement).toBeNull();
     expect(screen.getByTestId("status-dot").className).toContain("bg-success");
     expect(
-      screen.getByTestId("epic-connection-status").getAttribute("data-severity"),
+      screen
+        .getByTestId("epic-connection-status")
+        .getAttribute("data-severity"),
     ).toBe("steady");
     expect(screen.getByTestId("epic-connection-status").textContent).toBe(
       "All changes synced",
@@ -274,7 +276,9 @@ describe("<EpicConnectionStatusReader />", () => {
       });
       expect(readStatus().text).toBe("Reconnecting…");
       expect(readStatus().severity).toBe("warning");
-      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-warning",
+      );
     });
   });
 
@@ -619,7 +623,9 @@ describe("<EpicConnectionStatusReader />", () => {
     expect(status.sentences).toEqual([sentence]);
     expect(status.announcement).toBe(sentence);
     expect(sentence).not.toMatch(/\bcloud\b|\blocally\b|this device/i);
-    expect(screen.getByTestId("status-dot").className).toContain("rounded-full");
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "rounded-full",
+    );
     expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
   });
 
@@ -735,7 +741,9 @@ describe("<EpicConnectionStatusReader />", () => {
       expect(status.severity).toBe("warning");
       expect(status.sentences).toEqual([PRESENCE_DEGRADED_ARIA]);
       expect(status.announcement).toBe(PRESENCE_DEGRADED_ARIA);
-      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-warning",
+      );
     });
 
     it("loses to an artifact-sync warning like reconnecting", () => {
@@ -778,7 +786,9 @@ describe("<EpicConnectionStatusReader />", () => {
       expect(status.severity).toBe("warning");
       expect(status.sentences).toEqual([CLOUD_DOWN_ARIA]);
       expect(status.announcement).toBe(CLOUD_DOWN_ARIA);
-      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-warning",
+      );
     });
   });
 
@@ -814,7 +824,9 @@ describe("<EpicConnectionStatusReader />", () => {
       expect(status.severity).toBe("warning");
       expect(status.sentences).toEqual([SUPERSEDED_MESSAGE]);
       expect(status.announcement).toBe(SUPERSEDED_MESSAGE);
-      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-warning",
+      );
     });
 
     it("an outcomeUnknown write outranks a busy artifact syncing state", () => {
