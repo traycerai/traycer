@@ -138,6 +138,20 @@ describe("withRunner - forced commands from the host process tree", () => {
     },
   );
 
+  it.each(["outside the host tree", "unreadable ancestry"])(
+    "keeps the forced update path when ancestry says %s",
+    async () => {
+      treeSpy.mockResolvedValue(false);
+
+      await run(["host", "update", "--force"]);
+
+      expect(treeSpy).toHaveBeenCalledTimes(1);
+      expect(relocationSpy).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(stderr.join("")).not.toContain("E_HOST_FORCE_INSIDE_HOST_TREE");
+    },
+  );
+
   it("keeps a forced stop inside the host tree allowed", async () => {
     await run(["host", "stop", "--force"]);
 
