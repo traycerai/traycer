@@ -200,10 +200,10 @@ While an agent works, panels stack above the composer:
 | Panel             | What it shows                                                                                                                                                                                   |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Files changed** | Every file the agent changed, with **Review all** and **Undo all**. See [Undo a turn](/panels/agents/undo-a-turn#undo-all-of-an-agents-changes).                                              |
-| **Active agents** | The sub-agents this agent started that are still running, with **Stop all**.                                                                                                                   |
+| **Active agents** | The workers this agent started that are still running, with **Stop all**.                                                                                                                      |
 | **Background**    | Work running in the background: sub-agents, commands, monitors, wakes, workflows, MCP tools, and waits. **Stop all** stops them. A scheduled wake reads "Waiting until 14:30" and has **Cancel wake**. |
 
-Stopping an agent that has sub-agents running asks **Also stop N sub-agents?**. Choose **Only this agent**, or **Stop all** to stop everything it delegated to.
+Stopping an agent that has workers running asks **Also stop N sub-agents?**. Choose **Only this agent**, or **Stop all** to stop everything it delegated to.
 
 To fold any of these panels into a small chip, use [Layout](/settings/layout) › **Composer**.
 
@@ -234,7 +234,7 @@ Agent: feature planning
 └─ Agent: update release notes
 ```
 
-These nested entries are often the sub-agents of the original work. They are separate agents with their own history, but the tree shows which agent created them. The delegation model is covered in [Agent-to-Agent](/concepts/agent-to-agent).
+These nested entries are often workers doing parts of the original work. They are separate agents with their own history, but the tree shows which agent created them. The delegation model is covered in [Agent-to-Agent](/concepts/agent-to-agent).
 
 Agents nest only under other agents, either because one agent started another or because you moved it there. To move an agent yourself:
 
