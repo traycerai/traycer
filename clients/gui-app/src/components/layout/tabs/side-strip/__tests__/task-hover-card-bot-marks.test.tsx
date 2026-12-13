@@ -245,7 +245,7 @@ describe("a bot's marks on the hover card of an open task", () => {
   it("says Idle for a bot nobody has looked at, and Replied with its time once it moved after being seen", () => {
     warmBots(2);
     useThreadReadStore.setState({
-      byChatId: { "bot-2": { following: undefined, lastSeenAt: 0.5 } },
+      byChatId: { "bot-2": { lastSeenAt: 0.5 } },
     });
     renderCard(OPEN_TASK);
 

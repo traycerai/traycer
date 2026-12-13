@@ -25,6 +25,7 @@ function summary(
     chat: {
       ...taskChatRowOf(
         chatProjection(id, { title: id, chatKind: "bot", hostId: "host-a" }),
+        {},
       ),
       ownedByViewer,
     },

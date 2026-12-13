@@ -228,7 +228,7 @@ describe("the selected row's line for the bot that moved last", () => {
     cleanup();
 
     useThreadReadStore.setState({
-      byChatId: { bot: { following: undefined, lastSeenAt: 1 } },
+      byChatId: { bot: { lastSeenAt: 1 } },
     });
     expect(line()).toMatch(/^Replied · \S+/);
   });

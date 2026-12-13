@@ -64,16 +64,17 @@ const BOT_ROW = taskChatRowOf(
     chatKind: "bot",
     updatedAt: NOW - 60_000,
   }),
+  {},
 );
 const NEVER_SEEN = { byChatId: {} };
 const SEEN_BEFORE = {
   byChatId: {
-    "bot-1": { following: undefined, lastSeenAt: BOT_ROW.updatedAt - 1 },
+    "bot-1": { lastSeenAt: BOT_ROW.updatedAt - 1 },
   },
 };
 const SEEN_SINCE = {
   byChatId: {
-    "bot-1": { following: undefined, lastSeenAt: BOT_ROW.updatedAt },
+    "bot-1": { lastSeenAt: BOT_ROW.updatedAt },
   },
 };
 

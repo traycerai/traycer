@@ -247,7 +247,7 @@ describe("a bot's resting words", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
-          [BOT_ID]: { following: undefined, lastSeenAt: SEEN_AT },
+          [BOT_ID]: { lastSeenAt: SEEN_AT },
         },
       });
     });
@@ -267,7 +267,7 @@ describe("a bot's resting words", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
-          [BOT_ID]: { following: undefined, lastSeenAt: SEEN_AT },
+          [BOT_ID]: { lastSeenAt: SEEN_AT },
         },
       });
     });
@@ -282,7 +282,7 @@ describe("a bot's resting words", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
-          [BOT_ID]: { following: undefined, lastSeenAt: UPDATED_AT },
+          [BOT_ID]: { lastSeenAt: UPDATED_AT },
         },
       });
     });

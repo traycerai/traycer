@@ -348,7 +348,7 @@ if (STATES) {
   });
   // The person last saw this bot before it replied.
   useThreadReadStore.setState({
-    byChatId: { [STATE_REPLIED_ID]: { following: undefined, lastSeenAt: 1 } },
+    byChatId: { [STATE_REPLIED_ID]: { lastSeenAt: 1 } },
   });
 } else {
   SESSION.store.setState({
