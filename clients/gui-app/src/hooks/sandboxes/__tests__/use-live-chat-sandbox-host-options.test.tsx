@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -57,6 +57,8 @@ vi.mock(
 );
 
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
@@ -66,7 +68,15 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import type {
+  SandboxLifecycleVerb,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxLifecycleVerbFetchResult,
+  SandboxVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 
 function registry(state: "awake" | "stopped"): HostListResponse {
   return {
@@ -142,8 +152,28 @@ function ChatHostStatus(): ReactNode {
         environmentLabelForHost={null}
       />
       <ChatSandboxFooter line={view.line} />
+      {/* The slot line takes the composer's place in the chat tile. */}
+      {view.line?.place === "slot" ? <p>{view.line.text}</p> : null}
     </>
   );
+}
+
+/** Settings' row actions for the listed sandbox, pressed by the test. */
+const presses = vi.hoisted<{
+  destroy: (() => void) | null;
+  verb: ((verb: SandboxLifecycleVerb) => void) | null;
+}>(() => ({ destroy: null, verb: null }));
+
+function SettingsRowPresses(props: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  const destroy = useSandboxDestroy(props.summary);
+  const verb = useSandboxVerb(props.summary.id);
+  useEffect(() => {
+    presses.destroy = () => destroy.mutate();
+    presses.verb = (name) => verb.mutate(name);
+  }, [destroy, verb]);
+  return null;
 }
 
 function setup() {
@@ -184,10 +214,16 @@ function setup() {
       queries: { staleTime: Infinity, retry: false, gcTime: 0 },
     },
   });
+  const row = sandboxSummaryFixture({
+    hostId: HOST,
+    displayName: "test-box",
+    environmentId: PERSONAL_ENVIRONMENT_ID,
+  });
   const tree = () => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext value={runner}>
         <ChatHostStatus />
+        <SettingsRowPresses summary={row} />
       </RunnerHostContext>
     </QueryClientProvider>
   );
@@ -200,6 +236,100 @@ afterEach(() => {
   sources.serving = null;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useEndedSandboxHostsStore.setState({ byHostId: {} });
+  presses.destroy = null;
+  presses.verb = null;
+});
+
+/** A server answer the test releases once the card and chip are checked. */
+function heldAnswer<T>(): {
+  readonly promise: Promise<T>;
+  readonly answer: (value: T) => void;
+} {
+  let answer: (value: T) => void = () => {
+    throw new Error("the request has not been sent");
+  };
+  const promise = new Promise<T>((resolve) => {
+    answer = resolve;
+  });
+  return { promise, answer };
+}
+
+function chipWord(): string | null {
+  return screen.getByTestId("settings-host-switcher-status").textContent;
+}
+
+describe("a sandbox verb pressed in Settings while the chat is open", () => {
+  it("moves the chip and the card to Destroying while the destroy is unanswered, without another read", async () => {
+    const { binding, fetchRegisteredHosts, tree } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    render(tree());
+    await waitFor(() => expect(chipWord()).toBe("Awake"));
+    const reads = binding.auth.listSandboxes.mock.calls.length;
+    const destroy = heldAnswer<SandboxVerbFetchResult>();
+    binding.auth.destroySandbox.mockReturnValueOnce(destroy.promise);
+
+    act(() => presses.destroy?.());
+
+    await waitFor(() => {
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+      expect(chipWord()).toBe("Destroying");
+      expect(screen.getByText("Destroying test-box · pending")).toBeTruthy();
+    });
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads);
+
+    // The answer's refresh is the server's word from here on.
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    fetchRegisteredHosts.mockResolvedValue({ hosts: [] });
+    await act(async () => {
+      destroy.answer({ kind: "ok", settled: true });
+      await destroy.promise;
+    });
+    await waitFor(() => {
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads + 1);
+      expect(screen.queryByText("Destroying test-box · pending")).toBeNull();
+    });
+  });
+
+  it.each([
+    { verb: "suspend", from: "awake", word: "Suspending" },
+    { verb: "stop", from: "awake", word: "Stopping" },
+    { verb: "resume", from: "stopped", word: "Resuming" },
+    { verb: "start", from: "stopped", word: "Starting" },
+  ] as const)(
+    "moves the chip and the card on $verb while it is unanswered",
+    async ({ verb, from, word }) => {
+      const { binding, fetchRegisteredHosts, tree } = setup();
+      fetchRegisteredHosts.mockResolvedValue(registry(from));
+      binding.auth.listSandboxes.mockResolvedValue(listed(from));
+      if (from === "stopped") {
+        sources.serving = {
+          ownerHostId: HOST,
+          state: "at-rest",
+          catchingUp: null,
+        };
+      }
+      render(tree());
+      await waitFor(() =>
+        expect(chipWord()).toBe(from === "awake" ? "Awake" : "Stopped"),
+      );
+      const answer = heldAnswer<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockReturnValueOnce(answer.promise);
+
+      act(() => presses.verb?.(verb));
+
+      await waitFor(() => {
+        expect(chipWord()).toBe(word);
+        expect(screen.getByText(`${word} test-box · pending`)).toBeTruthy();
+      });
+      await act(async () => {
+        answer.answer({ kind: "ok", settled: true, state: null });
+        await answer.promise;
+      });
+    },
+  );
 });
 
 describe("a live chat's host chip after another client stops its sandbox", () => {
