@@ -178,6 +178,44 @@ describe("which messages offer Edit, as the chat's message actions give them", (
   });
 });
 
+function onDeleteRequestOf(
+  input: ChatMessageActionsInput,
+  messageId: string,
+): (() => void) | null | "no actions" {
+  const { result } = renderHook(() => useChatMessageActions(input), {
+    wrapper,
+  });
+  const actions = result.current.messageActionsFor(rowFor(messageId));
+  if (actions === null || actions.type !== "user") return "no actions";
+  return actions.onDeleteRequest;
+}
+
+describe("which messages offer Delete from here, as the chat's message actions give them", () => {
+  it("gives the viewer's message after a teammate's a Delete that asks to confirm", () => {
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const onDeleteRequest = onDeleteRequestOf(
+      inputWith({ dispatchUi }),
+      "mine-after",
+    );
+    if (onDeleteRequest === null || onDeleteRequest === "no actions") {
+      throw new Error("Expected a Delete");
+    }
+    onDeleteRequest();
+    expect(dispatchUi).toHaveBeenCalledWith({
+      type: "setConfirmingDeleteMessageId",
+      confirmingDeleteMessageId: "mine-after",
+    });
+  });
+
+  it("gives the viewer's message above a teammate's no Delete", () => {
+    expect(onDeleteRequestOf(inputWith({}), "mine-before")).toBeNull();
+  });
+
+  it("gives a teammate's own message no Delete", () => {
+    expect(onDeleteRequestOf(inputWith({}), "theirs")).toBeNull();
+  });
+});
+
 function editOf(messageId: string): InlineEditState {
   return {
     sessionId: "edit-session-1",
