@@ -263,10 +263,12 @@ async function settleForwardMove(
   return saved && exactRecovery();
 }
 
+/** `rolledBack` receives the restored epoch only on main's affirmative rollback. */
 export async function requestMarkedDraftMove(
   scope: MarkedDraftMoveScope,
   requestMove: RequestMove,
   finish: FinishMove,
+  rolledBack: ((ownershipEpoch: string) => void) | null,
 ): Promise<"moved" | "refused" | "held" | "rolled-back"> {
   const { request, runtime } = scope;
   const resolved = Promise.withResolvers<boolean>();
@@ -327,6 +329,7 @@ export async function requestMarkedDraftMove(
       const restored = uniqueDraft(runtime.draftId);
       if (restored !== null && restored.ownershipEpoch !== answer.ownershipEpoch) return "held";
       if (!await untilAborted(resolved.promise, scope.signal) || !scope.accountCurrent()) return "held";
+      rolledBack?.(answer.ownershipEpoch);
       return "rolled-back";
     }
     if (answer.landingDraftMove !== undefined) receive(answer.landingDraftMove);

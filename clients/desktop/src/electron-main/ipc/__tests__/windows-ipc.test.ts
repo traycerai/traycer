@@ -18,7 +18,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -1159,6 +1159,12 @@ function draftOpenHandler(): InvokeHandler {
   return handler;
 }
 
+// `buildBridgeWithState` loads the runner IPC graph on first use. Loading it
+// once here keeps that cold load out of whichever case builds a bridge first.
+beforeAll(async () => {
+  await import("../register-runner-ipc");
+}, 60_000);
+
 beforeEach(() => {
   ipcMainState.handlers.clear();
   ipcMainState.syncListeners.clear();
@@ -1172,6 +1178,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
   it.each([
     "move",
     "rollback",
+    "rollback after finish",
+    "rollback then edit",
+    "rollback then reload",
     "reload",
     "revoked admission",
     "stale epoch",
@@ -1305,9 +1314,36 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         registry.duringCreate = () => {
           beforeReply = ownershipMessages();
         };
-        if (outcome === "rollback")
+        if (outcome.startsWith("rollback"))
           registry.createFailure = new Error("destination load failed");
         const admission = windows.accounts.current();
+        const changed: Promise<unknown>[] = [];
+        if (
+          outcome === "rollback then edit" ||
+          outcome === "rollback then reload"
+        ) {
+          registry.duringForceClose = () => {
+            if (outcome === "rollback then reload") {
+              contents.emit("did-start-navigation", {}, "app://index", false, true);
+              return;
+            }
+            const restored = perWindowState.get("window-a").landingDrafts[0];
+            if (restored?.ownershipEpoch === undefined)
+              throw new Error("Missing rollback owner");
+            const edit = perWindowState.update("window-a", {
+              landingAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
+              landingDraftEdits: [{
+                kind: "set",
+                draftId,
+                ownershipEpoch: restored.ownershipEpoch,
+                fields: { selection: { from: 1, to: 1 } },
+                clearRevision: 0,
+              }],
+            });
+            void edit.catch(() => undefined);
+            changed.push(edit);
+          };
+        }
         const invoke = () =>
           draftOpenHandler()(
             { sender: contents, senderFrame },
@@ -1315,6 +1351,41 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             admission.writeAdmissionId ?? admission.admissionId,
             request,
           );
+        if (outcome === "rollback after finish") {
+          const published = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          registry.holdReturnFromCreate = release.promise;
+          registry.duringCreate = published.resolve;
+          const reply = Promise.resolve(invoke());
+          try {
+            await Promise.race([published.promise, reply]);
+            const evidence = forwardWitness(ownershipMessages()[0]);
+            await checkMoveDisposition(
+              windows,
+              { sender: contents, senderFrame },
+              request,
+              evidence.witnessId,
+              "move",
+              null,
+            );
+            release.resolve();
+            const result = await reply;
+            const restored = perWindowState.get("window-a").landingDrafts
+              .find((row) => row.id === draftId);
+            expect(restored?.ownershipEpoch).toEqual(expect.any(String));
+            expect(result).toEqual({
+              result: "rolled-back",
+              windowId: "window-a",
+              landingDraftMove: evidence,
+              ownershipEpoch: restored?.ownershipEpoch,
+            });
+            expect(contents.eventNames()).toEqual([]);
+          } finally {
+            release.resolve();
+            await reply;
+          }
+          return;
+        }
         if (outcome === "finish before reply") {
           const published = Promise.withResolvers<void>();
           const release = Promise.withResolvers<void>();
@@ -1365,6 +1436,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           return;
         }
         const result = await invoke();
+        await Promise.all(changed);
         if (outcome === "different Clear revision") {
           expect(result).toEqual({ result: "not-found", windowId: "" });
           expect(registry.createCount).toBe(0);
@@ -1429,16 +1501,44 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           };
           expect(evidence).toEqual(witness);
           expect(witnessId).not.toEqual(request.attemptId);
-          if (outcome === "rollback") {
-            expect(result).toMatchObject({
-              runnerHostFault: { name: "Error" },
-            });
-            expect(result).not.toHaveProperty("notTransferredAttemptId");
+          if (outcome.startsWith("rollback")) {
+            const restored = perWindowState.get("window-a").landingDrafts[0];
+            const epoch = restored?.ownershipEpoch;
+            expect(epoch).toEqual(expect.any(String));
+            expect(epoch).not.toBe(destination[0]?.landingDrafts[0]?.ownershipEpoch);
             const rollback = ownershipMessages()[1];
             expect(rollback).toMatchObject({
-              landingDrafts: [{ id: draftId, ...accepted }],
+              landingDrafts: [{ id: draftId, ...accepted, ownershipEpoch: epoch }],
             });
             expect(rollback).not.toHaveProperty("landingDraftMove");
+            if (
+              outcome === "rollback then edit" ||
+              outcome === "rollback then reload"
+            ) {
+              expect(registry.forceCloseRequests).toContain("created-1");
+              if (outcome === "rollback then edit") {
+                expect(restored?.selection).toEqual({ from: 1, to: 1 });
+                await checkMoveDisposition(
+                  windows,
+                  { sender: contents, senderFrame },
+                  request,
+                  witnessId,
+                  "no edit",
+                  null,
+                );
+              }
+              expect(result).toMatchObject({ runnerHostFault: { name: "Error" } });
+              expect(result).not.toHaveProperty("landingDraftMove");
+              expect(result).not.toHaveProperty("ownershipEpoch");
+              expect(contents.eventNames()).toEqual([]);
+              return;
+            }
+            expect(result).toEqual({
+              result: "rolled-back",
+              windowId: "window-a",
+              landingDraftMove: witness,
+              ownershipEpoch: epoch,
+            });
           } else {
             expect(result).toEqual({
               result: "moved",

@@ -175,6 +175,17 @@ export function useDraftOpenInNewWindowFlow(
       let moveConfirmed = false;
       let uncertain = false;
       let sandboxMove: LandingDraftSandboxMove | null = null;
+      // An unmarked move releases its stage on every exit. A marked one does
+      // so only on a normal exit before the transfer, never from a throw.
+      const settle = (threw: boolean): void => {
+        try {
+          if (!moveConfirmed && !uncertain &&
+              (marked === null || (!threw && marked.sourceCurrent())))
+            sandboxMove?.finish(false);
+        } finally {
+          marked?.end();
+        }
+      };
       void (async () => {
         // Step 1: drain the live editor's debounced writer so the content the
         // projection carries includes the last keystrokes.
@@ -247,7 +258,12 @@ export function useDraftOpenInNewWindowFlow(
           // A lost reply can follow an accepted transfer. Only an explicit
           // pre-transfer refusal makes these resources ours to discard.
           uncertain = true;
-          const outcome = await requestMarkedDraftMove(marked, requestMove, finishMove);
+          // The restored source is a new incarnation. It keeps its stage and
+          // restored choice; only the old move hold is released.
+          const outcome = await requestMarkedDraftMove(
+            marked, requestMove, finishMove,
+            (ownershipEpoch) => { sandboxMove?.releaseRollback(ownershipEpoch); },
+          );
           if (outcome === "refused") {
             if (!sourceCurrent()) return;
             uncertain = false;
@@ -255,12 +271,8 @@ export function useDraftOpenInNewWindowFlow(
             return;
           }
           if (outcome === "rolled-back") {
-            if (marked.accountCurrent()) {
-              // The source copy is a new incarnation. Leave its stage and
-              // restored choice intact and release only the old move hold.
-              sandboxMove?.releaseRollback();
+            if (marked.accountCurrent())
               toast.error("Couldn't open a new window. The draft was returned.");
-            }
             return;
           }
           if (outcome === "held") {
@@ -313,14 +325,13 @@ export function useDraftOpenInNewWindowFlow(
           void navigate(LANDING_ROUTE);
         }
       })()
-        .finally(() => {
-          try {
-            if (!moveConfirmed && !uncertain && (marked === null || marked.sourceCurrent()))
-              sandboxMove?.finish(false);
-          } finally {
-            marked?.end();
-          }
-        })
+        .then(
+          () => settle(false),
+          (error: unknown) => {
+            settle(true);
+            throw error;
+          },
+        )
         .catch((error: unknown) => {
           appLogger.warn("[windows] open draft in new window failed", {
             draftId,

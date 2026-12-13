@@ -370,6 +370,13 @@ export type OpenDraftInNewWindowResult =
       readonly landingDraftMove?: MarkedDraftMove;
     }
   | {
+      /** The original forward transfer was undone under a fresh source epoch. */
+      readonly result: "rolled-back";
+      readonly windowId: string;
+      readonly landingDraftMove: MarkedDraftMove;
+      readonly ownershipEpoch: string;
+    }
+  | {
       readonly result: "not-found";
       readonly windowId: string;
       /** Only a positive refusal before transfer, scoped to this request. */

@@ -269,8 +269,13 @@ export function registerMarkedDraftMoves(
       current: () =>
         current() && (attempt.finish === "open" || attempt.witnessId !== null),
       witness: (source) => {
-        if (attempt.finish !== "open" || !current()) return null;
-        if (source === "notice") attempt.witnessId ??= randomUUID();
+        if (!current()) return null;
+        // A finish can claim the notice before create returns. The reply may
+        // repeat that witness, but must never issue a new one or reopen it.
+        if (source === "notice") {
+          if (attempt.finish !== "open") return null;
+          attempt.witnessId ??= randomUUID();
+        }
         return attempt.witnessId;
       },
       returned: () => {

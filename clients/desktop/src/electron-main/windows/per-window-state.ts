@@ -2480,6 +2480,14 @@ export class PerWindowState {
   rollbackLandingDraftMove(
     transfer: LandingDraftTransfer,
   ): Promise<void> | null {
+    return this.beginLandingDraftRollback(transfer)?.accepted ?? null;
+  }
+
+  /** Keep the exact restored row local to the call, across destination close. */
+  beginLandingDraftRollback(transfer: LandingDraftTransfer): {
+    readonly accepted: Promise<void>;
+    readonly currentEpoch: (clearRevision: number) => string | null;
+  } | null {
     const { sourceWindowId, destinationWindowId, draft } = transfer;
     if (this.accounts !== null) {
       const current = this.accounts.current();
@@ -2512,7 +2520,7 @@ export class PerWindowState {
       epoch: restored.ownershipEpoch,
     };
     this.transferredDrafts.set(draft.id, restoredOwner);
-    return this.commitSnapshots(
+    const accepted = this.commitSnapshots(
       {
         [destinationWindowId]: withoutDraft(destination, draft.id),
         [sourceWindowId]: {
@@ -2544,6 +2552,23 @@ export class PerWindowState {
       },
       { draftId: draft.id, owner: restoredOwner },
     );
+    return {
+      accepted,
+      currentEpoch: (clearRevision) => {
+        if (
+          this.landingClearRevision !== clearRevision ||
+          this.readAcceptedClear() !== clearRevision ||
+          (this.accounts?.current().clearRevision ?? 0) !== clearRevision ||
+          this.landingDraftMoveAdmission(sourceWindowId, draft.id) !== "live" ||
+          this.transferredDrafts.get(draft.id) !== restoredOwner ||
+          this.storedSnapshot(sourceWindowId).landingDrafts.find(
+            (row) => row.id === draft.id,
+          ) !== restored
+        )
+          return null;
+        return restored.ownershipEpoch;
+      },
+    };
   }
 
   private async commitSnapshots(
