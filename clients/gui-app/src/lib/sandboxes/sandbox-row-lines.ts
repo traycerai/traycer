@@ -122,8 +122,7 @@ export type SandboxPublicState =
 
 /**
  * The public state a row reads as. A move in flight reads as where it is
- * going, since the page offers nothing until it lands; the Automations row's
- * `released` is its rest.
+ * going. The Automations row's `released` is its rest.
  */
 export function sandboxPublicState(
   summary: SandboxSummary,
@@ -147,21 +146,6 @@ const PUBLIC_STATE: Record<HostSandboxState, SandboxPublicState> = {
   destroyed: "stopped",
   failed: "failed",
 };
-
-/** Whether the row is between two states, which offers no action but Details. */
-export function sandboxRowMoving(summary: SandboxSummary): boolean {
-  switch (summary.state) {
-    case "creating":
-    case "resuming":
-    case "starting":
-    case "suspending":
-    case "stopping":
-    case "destroying":
-      return true;
-    default:
-      return false;
-  }
-}
 
 export type SandboxKindFilter = "all" | SandboxRowKind;
 export type SandboxStateFilter = "all" | HostSandboxState;
@@ -1114,32 +1098,44 @@ const NO_ROW_ACTIONS: SandboxRowActions = { primary: null, menu: [] };
 
 /**
  * One matrix; a cell not listed is hidden. `Details` is on every row and is
- * not part of it. A row between two states offers only Details (and Destroy
- * from a stuck suspend or stop, as the card always did). A failed agent's
- * sandbox offers no Retry: the row's create makes a kept sandbox, so
- * retrying it would turn the agent's into one that never destroys itself.
+ * not part of it. Destroy is available throughout creation and during a
+ * stuck suspend or stop. A failed agent's sandbox offers no Retry because
+ * retrying would create a kept sandbox that never destroys itself.
  */
-export function sandboxRowActions(input: {
-  readonly summary: SandboxSummary;
-  readonly unreachable: boolean;
-  readonly frozenOffersAddCredits: boolean;
-  readonly settingsFailed: boolean;
-}): SandboxRowActions {
+export function sandboxRowActions(
+  input: SandboxRowActionInput,
+): SandboxRowActions {
   const actions = matrixRowActions(input);
   if (!input.summary.burst || actions.primary !== "retry") return actions;
   return { primary: null, menu: actions.menu };
 }
 
-function matrixRowActions(input: {
+interface SandboxRowActionInput {
   readonly summary: SandboxSummary;
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
-}): SandboxRowActions {
+}
+
+function movingRowActions(state: HostSandboxState): SandboxRowActions | null {
+  switch (state) {
+    case "creating":
+    case "suspending":
+    case "stopping":
+      return { primary: null, menu: ["destroy"] };
+    case "resuming":
+    case "starting":
+    case "destroying":
+      return NO_ROW_ACTIONS;
+    default:
+      return null;
+  }
+}
+
+function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
   const { summary } = input;
   // Open terminal starts a released Automations host first, in every state
-  // but a failed start, whose primary is Retry; Rename is the only other
-  // thing a person does to it.
+  // but a failed start, whose primary is Retry.
   if (summary.kind === "automation") {
     return {
       primary: summary.state === "failed" ? "retry" : "open-terminal",
@@ -1153,11 +1149,8 @@ function matrixRowActions(input: {
       menu: ["rename", "destroy"],
     };
   }
-  if (sandboxRowMoving(summary)) {
-    return summary.state === "suspending" || summary.state === "stopping"
-      ? { primary: null, menu: ["destroy"] }
-      : NO_ROW_ACTIONS;
-  }
+  const moving = movingRowActions(summary.state);
+  if (moving !== null) return moving;
   switch (state) {
     case "failed":
       return { primary: "retry", menu: ["destroy"] };

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { CREATE_RACE_WINDOW_MS } from "@/lib/epics/session-created-epics";
 import {
   NO_HOST_TASK_READS,
   type HostTaskReads,
@@ -12,6 +13,19 @@ export type TaskIdSet = Readonly<Record<string, true>>;
 
 export const NO_HOST_TASK_READS_BY_HOST: HostTaskReadsByHost = {};
 export const NO_TASK_IDS: TaskIdSet = {};
+
+export interface TaskSyncTarget {
+  /** The team chosen at Send, or Personal. This says nothing about durability. */
+  readonly teamId: string | null;
+  /** The team directory id confirmed by the draft or the host binding. */
+  readonly environmentId: string | null;
+}
+
+interface SyncingTask {
+  readonly hostId: string;
+  readonly teamId: string | null;
+  readonly expiresAt: number;
+}
 
 interface HostLocalTasksState {
   /** The account everything below is for; anything said to another is dropped. */
@@ -32,6 +46,19 @@ interface HostLocalTasksState {
    * whose upsert keeps `home = 'cloud'` and whose only update sets it).
    */
   readonly cloudTaskIds: TaskIdSet;
+  /** Where a new task should be displayed until its first cloud sync. */
+  readonly syncingTasks: ReadonlyMap<string, SyncingTask>;
+  /** A background tab can stay unbound even after its first sync settles. */
+  readonly unboundTaskHosts: ReadonlyMap<string, string>;
+  /** A cloud answer can precede the directory. Keep confirmed ids by team. */
+  readonly teamEnvironmentIds: ReadonlyMap<string, string>;
+  readonly beginTaskSync: (
+    userId: string,
+    taskId: string,
+    hostId: string,
+    target: TaskSyncTarget,
+  ) => void;
+  readonly endTaskSync: (userId: string, taskId: string) => void;
   /** What each mounted task list files computer-only tasks under, by list. */
   readonly localGroupHostIdsByList: Readonly<
     Record<string, ReadonlyArray<string>>
@@ -65,12 +92,23 @@ interface HostLocalTasksState {
 function forAccount(
   state: HostLocalTasksState,
   userId: string,
-): Pick<HostLocalTasksState, "accountId" | "byHost" | "cloudTaskIds"> {
+): Pick<
+  HostLocalTasksState,
+  | "accountId"
+  | "byHost"
+  | "cloudTaskIds"
+  | "syncingTasks"
+  | "unboundTaskHosts"
+  | "teamEnvironmentIds"
+> {
   if (state.accountId === userId) return state;
   return {
     accountId: userId,
     byHost: NO_HOST_TASK_READS_BY_HOST,
     cloudTaskIds: NO_TASK_IDS,
+    syncingTasks: new Map(),
+    unboundTaskHosts: new Map(),
+    teamEnvironmentIds: new Map(),
   };
 }
 
@@ -78,6 +116,49 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
   accountId: null,
   byHost: NO_HOST_TASK_READS_BY_HOST,
   cloudTaskIds: NO_TASK_IDS,
+  syncingTasks: new Map(),
+  unboundTaskHosts: new Map(),
+  teamEnvironmentIds: new Map(),
+  beginTaskSync: (userId, taskId, hostId, target) => {
+    set((state) => {
+      const account = forAccount(state, userId);
+      const { teamId, environmentId } = target;
+      let teamEnvironmentIds = account.teamEnvironmentIds;
+      if (
+        teamId !== null &&
+        environmentId !== null &&
+        teamEnvironmentIds.get(teamId) !== environmentId
+      ) {
+        teamEnvironmentIds = new Map(teamEnvironmentIds).set(
+          teamId,
+          environmentId,
+        );
+      }
+      const unboundTaskHosts = new Map(account.unboundTaskHosts).set(
+        taskId,
+        hostId,
+      );
+      if (Object.hasOwn(account.cloudTaskIds, taskId))
+        return { teamEnvironmentIds, unboundTaskHosts };
+      const syncingTasks = new Map(account.syncingTasks);
+      syncingTasks.set(taskId, {
+        hostId,
+        teamId,
+        expiresAt: Date.now() + CREATE_RACE_WINDOW_MS,
+      });
+      return { ...account, syncingTasks, teamEnvironmentIds, unboundTaskHosts };
+    });
+  },
+  endTaskSync: (userId, taskId) => {
+    set((state) => {
+      if (state.accountId !== userId || !state.syncingTasks.has(taskId)) {
+        return state;
+      }
+      const syncingTasks = new Map(state.syncingTasks);
+      syncingTasks.delete(taskId);
+      return { syncingTasks };
+    });
+  },
   localGroupHostIdsByList: {},
   localGroupHostIds: [],
   report: (userId, hostId, reads) => {
@@ -108,7 +189,16 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
       if (account === state && cloudTaskIds === state.cloudTaskIds) {
         return state;
       }
-      return { ...account, cloudTaskIds };
+      const { syncingTasks } = account;
+      if (
+        syncingTasks.size === 0 ||
+        !taskIds.some((id) => syncingTasks.has(id))
+      ) {
+        return { ...account, cloudTaskIds };
+      }
+      const remaining = new Map(syncingTasks);
+      for (const id of taskIds) remaining.delete(id);
+      return { ...account, cloudTaskIds, syncingTasks: remaining };
     });
   },
   reportLocalGroupHosts: (listId, hostIds) => {
@@ -134,6 +224,31 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
     );
   },
 }));
+
+// A host can stop trying to upload without sending a terminal status.
+// One deadline for the window, cancelled as soon as the last create settles.
+let cancelExpiry: (() => void) | undefined;
+useHostLocalTasksStore.subscribe(({ syncingTasks }, previous) => {
+  if (syncingTasks === previous.syncingTasks) return;
+  cancelExpiry?.();
+  cancelExpiry = undefined;
+  if (syncingTasks.size === 0) return;
+  let next = Infinity;
+  for (const task of syncingTasks.values())
+    next = Math.min(next, task.expiresAt);
+  const timer = setTimeout(
+    () => {
+      const now = Date.now();
+      const remaining = new Map(syncingTasks);
+      for (const [id, task] of syncingTasks) {
+        if (task.expiresAt <= now) remaining.delete(id);
+      }
+      useHostLocalTasksStore.setState({ syncingTasks: remaining });
+    },
+    Math.max(0, next - Date.now()),
+  );
+  cancelExpiry = () => clearTimeout(timer);
+});
 
 /** What each host said to `userId`; nothing while the store is another account's. */
 export function readsForAccount(

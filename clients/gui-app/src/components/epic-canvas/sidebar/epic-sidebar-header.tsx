@@ -28,6 +28,8 @@ import { type LeftPanelDefinition } from "@/components/epic-canvas/sidebar/epic-
 import { type LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { useCallback, useMemo, useRef, type ComponentType } from "react";
 import { cn } from "@/lib/utils";
+import { SectionHeaderTitle } from "@/components/layout/section-header-title";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeSidebarBulkSelection } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import {
   usePanelHeaderSearchOpen,
@@ -93,29 +95,35 @@ function PanelHeaderSearchRow(props: {
 }
 
 /**
- * The icon, the name and the panel's own subtitle - the part of the row that
- * reads the same whether the row is a plain box or a collapse button.
+ * The icon, the name with the panel's count after it, and the panel's own
+ * subtitle - the part of the row that reads the same whether the row is a
+ * plain box or a collapse button.
  */
 function LeftPanelSectionTitle(props: {
   readonly icon: LucideIcon;
   readonly title: string;
   readonly epicId: string;
   readonly tabId: string;
+  readonly Count: ComponentType<LeftPanelSlotProps> | null;
   readonly Subtitle: ComponentType<LeftPanelSlotProps> | null;
 }) {
-  const { icon: Icon, Subtitle } = props;
+  const { Count, Subtitle } = props;
   return (
-    <>
-      <Icon className="size-4 shrink-0 text-muted-foreground/80 @max-[14rem]:hidden" />
-      <div className="min-w-0">
-        <p className="truncate text-ui-xs font-normal uppercase tracking-wide text-muted-foreground">
-          {props.title}
-        </p>
-        {Subtitle === null ? null : (
+    <SectionHeaderTitle
+      icon={props.icon}
+      title={props.title}
+      count={
+        Count === null ? null : (
+          <Count epicId={props.epicId} tabId={props.tabId} />
+        )
+      }
+      subtitle={
+        Subtitle === null ? null : (
           <Subtitle epicId={props.epicId} tabId={props.tabId} />
-        )}
-      </div>
-    </>
+        )
+      }
+      iconGivesWay
+    />
   );
 }
 
@@ -125,7 +133,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
   const toggleCollapsed = useEpicLeftPanelStore(
     (s) => s.togglePanelSectionCollapsed,
   );
-  const { Add, Actions } = props.panel;
+  const { Add, Actions, Count } = props.panel;
   const Subtitle = props.panel.Subtitle;
   const dragData = useMemo<EpicCanvasLeftPanelRailDragData>(
     () => ({
@@ -193,7 +201,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
           size="icon-xs"
           aria-expanded={!collapsed}
           aria-label={`${collapsed ? "Expand" : "Collapse"} ${props.panel.title}`}
-          className="-ml-1 size-5 aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+          className="-ml-1 size-5 aria-expanded:bg-transparent aria-expanded:text-muted-foreground dark:aria-expanded:bg-transparent"
           onClick={(event) => {
             event.stopPropagation();
             toggleCollapsed(props.panel.id);
@@ -231,6 +239,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
             title={props.panel.title}
             epicId={props.epicId}
             tabId={props.tabId}
+            Count={Count}
             Subtitle={collapsed ? null : Subtitle}
           />
         </button>
@@ -244,12 +253,15 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
             title={props.panel.title}
             epicId={props.epicId}
             tabId={props.tabId}
+            Count={Count}
             Subtitle={Subtitle}
           />
         </div>
       )}
       {Add === null ? null : (
-        <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
+        <PanelSectionFoldedContext value={collapsed}>
+          <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
+        </PanelSectionFoldedContext>
       )}
       {Actions === null ? null : (
         <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />

@@ -480,7 +480,7 @@ describe("prompt notifications for a chat already open on another host", () => {
       expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
         id: "chat-C",
         type: "chat",
-        name: displayTitle("", "agent"),
+        name: displayTitle("", "chat"),
         hostId: "host-B",
       });
       const intent: unknown = navigate.mock.calls.at(-1)?.[0];

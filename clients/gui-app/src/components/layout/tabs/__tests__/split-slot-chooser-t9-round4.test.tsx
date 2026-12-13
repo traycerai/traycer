@@ -69,8 +69,9 @@ import type { TabRef } from "@/stores/tabs/types";
 const PARTNER: TabRef = { kind: "epic", id: "partner" };
 const REUSABLE: TabRef = { kind: "epic", id: "reusable" };
 const SPLIT_START_PAGE: TabRef = { kind: "draft", id: "split-start-page" };
+const SPLIT_TASK: TabRef = { kind: "epic", id: "split-task" };
 const OPEN_START_PAGE_A: TabRef = { kind: "draft", id: "open-start-page-a" };
-const OPEN_START_PAGE_B: TabRef = { kind: "draft", id: "open-start-page-b" };
+const OPEN_TASK: TabRef = { kind: "epic", id: "open-task" };
 
 async function renderChooser(
   props: SplitSlotChooserProps & { readonly historyAvailable: boolean },
@@ -120,9 +121,13 @@ function seedSplitLayout(includeReusable: boolean) {
 }
 
 function seedStartPageLayoutWithStaleLegacyOrder() {
-  [SPLIT_START_PAGE, OPEN_START_PAGE_A, OPEN_START_PAGE_B].forEach((ref) => {
-    useLandingDraftStore.getState().createDraftWithId(ref.id, null);
-  });
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(SPLIT_TASK.id, "split-task-epic", "Split task");
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(OPEN_TASK.id, "open-task-epic", "Open task");
+  useLandingDraftStore.getState().createDraftWithId(OPEN_START_PAGE_A.id, null);
   useTabsStore.setState({
     version: 2,
     items: [
@@ -135,15 +140,15 @@ function seedStartPageLayoutWithStaleLegacyOrder() {
         kind: "split",
         id: "split-a",
         left: { kind: "empty" },
-        right: { kind: "tab", ref: SPLIT_START_PAGE },
+        right: { kind: "tab", ref: SPLIT_TASK },
         focusedSide: "right",
         routeBackingSide: "right",
         leftRatio: 0.5,
       },
       {
         kind: "tab",
-        id: "tab:draft:open-start-page-b",
-        ref: OPEN_START_PAGE_B,
+        id: "tab:epic:open-task",
+        ref: OPEN_TASK,
       },
     ],
     activeItemId: "split-a",
@@ -269,7 +274,8 @@ describe("SplitSlotChooserContent grouped destinations", () => {
     const startPageButtons = within(
       screen.getByTestId("split-open-tabs"),
     ).getAllByRole("button", { name: "New task" });
-    expect(startPageButtons).toHaveLength(2);
+    expect(startPageButtons).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Open task" })).toBeDefined();
     expect(screen.getByRole("button", { name: "New Task" })).toBeDefined();
 
     fireEvent.click(startPageButtons[0]);

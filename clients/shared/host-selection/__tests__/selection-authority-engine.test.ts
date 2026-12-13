@@ -4211,9 +4211,7 @@ describe("SelectionAuthorityEngineImpl - P3.2 D13: incompatible is never a candi
   it("a PREFERRED host that goes incompatible after an app update falls over, with the switch cause the toast reads", async () => {
     // C4 hole 2, arm one. The app updates, the running host is suddenly a
     // version behind, and its verdict arrives while it is the preferred and
-    // effective host. Derivation must move - and the move is what the surface
-    // chip and the one-line "Switched to X" toast narrate (D11), which is why
-    // the cause is asserted and not just the destination.
+    // effective host. Track the cause as well as the new destination.
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {

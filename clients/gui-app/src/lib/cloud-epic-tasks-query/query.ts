@@ -41,6 +41,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { beginLocalFirstRevalidationEpisode } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
+import {
+  trackHistoryRead,
+  historyReadSequence,
+} from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { negotiatedOrganizationHistorySortsByCreated } from "@/lib/cloud-epic-tasks-query/created-sort-admission";
@@ -258,6 +262,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   userId: string,
   options: FetchCloudEpicTasksFirstPageOptions,
 ): Promise<ListTasksResponse> {
+  const readSequence = historyReadSequence(options.queryClient);
   const observedAt = Date.now();
   const localTarget = historyLocalTarget(hostId);
   const contribution = readHistoryContributionForPage(localTarget, userId, {
@@ -275,6 +280,8 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   });
   return Promise.allSettled([pool, contribution]).then(
     ([poolResult, contributionResult]) => {
+      // Other callers can cancel a read; a late transport must not write its replica.
+      options.abortSignal?.throwIfAborted();
       if (contributionResult.status === "rejected") {
         throw contributionResult.reason;
       }
@@ -303,13 +310,21 @@ export function fetchCloudEpicTasksFirstPageByHostId(
           throw poolResult.reason;
         }
         if (hostId === POOL_HOST_ID) return UNAVAILABLE_POOL_HISTORY_PAGE;
-        return admitCloudEpicTasksFirstPage(local, { hostId, userId });
+        return trackHistoryRead(
+          options.queryClient,
+          readSequence,
+          admitCloudEpicTasksFirstPage(local, { hostId, userId }),
+        );
       }
       const { response, answeringHostId } = poolResult.value;
-      const page = admitCloudEpicTasksFirstPage(response, {
-        hostId,
-        userId,
-      });
+      const page = trackHistoryRead(
+        options.queryClient,
+        readSequence,
+        admitCloudEpicTasksFirstPage(response, {
+          hostId,
+          userId,
+        }),
+      );
       fenceDeletionsAfterPoolPage(hostId, userId, {
         localTarget,
         filters: options.request.filters,
@@ -327,12 +342,16 @@ export function fetchCloudEpicTasksFirstPageByHostId(
       // The pool key can stay current while the computer supplying local
       // History changes. Keep the account page independent of that computer.
       if (hostId === POOL_HOST_ID) return page;
-      return admitCloudEpicTasksFirstPage(
-        composeHistoryPage({
-          ...composition,
-          page: historyPageFromAddress(page, hostId),
-        }),
-        { hostId, userId },
+      return trackHistoryRead(
+        options.queryClient,
+        readSequence,
+        admitCloudEpicTasksFirstPage(
+          composeHistoryPage({
+            ...composition,
+            page: historyPageFromAddress(page, hostId),
+          }),
+          { hostId, userId },
+        ),
       );
     },
   );
@@ -679,7 +698,10 @@ export function cloudEpicTasksFirstPageQueryOptions(
       replaceEqualDeep(
         previous,
         isListTasksResponse(incoming)
-          ? admitCloudEpicTasksFirstPage(incoming, { hostId, userId })
+          ? admitCloudEpicTasksFirstPage(incoming, {
+              hostId,
+              userId,
+            })
           : incoming,
       ),
     staleTime: Infinity,

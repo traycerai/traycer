@@ -2631,19 +2631,11 @@ type RetiredCliHost =
   | { readonly kind: "published"; readonly host: PublishedProcess }
   | { readonly kind: "unidentified" };
 
-async function readRetiredCliHost(
-  label: ServiceLabel,
-  ownership: LaunchdOwnership,
+export function readParentPidWithPs(
+  pid: number,
   run: ProcessRunner,
-): Promise<RetiredCliHost> {
-  if (ownership.kind !== "cli-or-other" || ownership.pid === null) {
-    return { kind: "none" };
-  }
-  const evidence = await readHostPidMetadataEvidence(label.environment);
-  if (evidence.kind === "absent") return { kind: "none" };
-  if (evidence.kind === "unreadable") return { kind: "unidentified" };
-  const { pid, processStartIdentity } = evidence.metadata;
-  const parentPid = await run("ps", ["-o", "ppid=", "-p", String(pid)], {
+): Promise<number | null> {
+  return run("ps", ["-o", "ppid=", "-p", String(pid)], {
     env: undefined,
     cwd: undefined,
     timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
@@ -2656,6 +2648,21 @@ async function readRetiredCliHost(
       return null;
     },
   );
+}
+
+async function readRetiredCliHost(
+  label: ServiceLabel,
+  ownership: LaunchdOwnership,
+  run: ProcessRunner,
+): Promise<RetiredCliHost> {
+  if (ownership.kind !== "cli-or-other" || ownership.pid === null) {
+    return { kind: "none" };
+  }
+  const evidence = await readHostPidMetadataEvidence(label.environment);
+  if (evidence.kind === "absent") return { kind: "none" };
+  if (evidence.kind === "unreadable") return { kind: "unidentified" };
+  const { pid, processStartIdentity } = evidence.metadata;
+  const parentPid = await readParentPidWithPs(pid, run);
   const host = { pid, startIdentity: processStartIdentity };
   if (parentPid === ownership.pid) return { kind: "published", host };
   if (parentPid !== null && !Number.isNaN(parentPid)) return { kind: "none" };

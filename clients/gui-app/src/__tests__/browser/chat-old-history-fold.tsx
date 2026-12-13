@@ -5,7 +5,9 @@ import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import {
@@ -51,6 +53,11 @@ interface FoldProbe {
    * under the same tab, which reads it.
    */
   readonly reopen: (state: "unfolded" | "folded") => void;
+  /**
+   * Shows or hides the pane the chat lives in, as a kept-alive tab is: the
+   * pane context, the list's `visible` and `display: none` change together.
+   */
+  readonly setPaneVisible: (visible: boolean) => void;
 }
 
 declare global {
@@ -112,6 +119,17 @@ function bubbleSend(id: string, message: string): ToolSegment {
   };
 }
 
+/**
+ * An agent row as the transcript projection names it (`assistant:<turn>`), so
+ * the fold counts each as a reply turn.
+ */
+function assistantAt(index: number, createdAt: number): ChatMessage {
+  return {
+    ...makeMessageAt(index, "assistant", createdAt),
+    id: assistantRowId(`turn-${String(index)}`),
+  };
+}
+
 function transcript(): ChatMessage[] {
   const rows: ChatMessage[] = [];
   for (let exchange = 0; exchange < OLD_EXCHANGES; exchange += 1) {
@@ -121,7 +139,7 @@ function transcript(): ChatMessage[] {
       content: `Old question ${String(exchange)}`,
     });
     rows.push({
-      ...makeMessageAt(exchange * 2 + 1, "assistant", at + 1),
+      ...assistantAt(exchange * 2 + 1, at + 1),
       completedAt: at + 2,
       segments: [
         {
@@ -148,7 +166,7 @@ function transcript(): ChatMessage[] {
     content: "Her first message since the update",
   });
   rows.push({
-    ...makeMessageAt(OLD_EXCHANGES * 2 + 1, "assistant", CUT_AT + 100),
+    ...assistantAt(OLD_EXCHANGES * 2 + 1, CUT_AT + 100),
     completedAt: CUT_AT + 200,
     segments: [bubbleSend("reply", "The new bubble reply")],
   });
@@ -160,7 +178,7 @@ function transcript(): ChatMessage[] {
       content: `New question ${String(exchange)}`,
     });
     rows.push({
-      ...makeMessageAt(index + 1, "assistant", at + 100),
+      ...assistantAt(index + 1, at + 100),
       completedAt: at + 200,
       segments: [
         bubbleSend(
@@ -232,12 +250,14 @@ const messengerFactory = createFixtureMessengerFactory({
 function Transcript(): ReactNode {
   const [state, setState] = useState<"unfolded" | "folded">("unfolded");
   const [closed, setClosed] = useState(false);
+  const [paneVisible, setPaneVisible] = useState(true);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
     window.__foldProbe = {
       ready: true,
       setOldHistory: setState,
+      setPaneVisible,
       reopen: (next) => {
         flushSync(() => {
           setClosed(true);
@@ -257,39 +277,42 @@ function Transcript(): ReactNode {
       <CourierOldHistoryContext value={oldHistoryOf(state)}>
         <div
           className="flex min-h-0 flex-1 flex-col"
+          style={paneVisible ? undefined : { display: "none" }}
           data-chat-keyboard-scroll-scope=""
           data-active="true"
         >
-          {closed ? null : (
-            <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-              <ChatMessages
-                taskTitle="An old bot"
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
-                messages={MESSAGES}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={() => undefined}
-                onFindReadOrdinalChange={() => undefined}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={() => null}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </TileMinimapScope>
-          )}
+          <PaneVisibilityContext value={paneVisible}>
+            {closed ? null : (
+              <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+                <ChatMessages
+                  taskTitle="An old bot"
+                  taskId={CHAT_ID}
+                  epicId={EPIC_ID}
+                  hostId={null}
+                  payerHostId={null}
+                  messages={MESSAGES}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={() => undefined}
+                  onFindReadOrdinalChange={() => undefined}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={() => null}
+                  nextStepActions={null}
+                  instanceId={INSTANCE_ID}
+                  visible={paneVisible}
+                  systemOverlayActive={false}
+                  scrollRequest={null}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={0}
+                  subagentDrillIn={subagentDrillIn}
+                />
+              </TileMinimapScope>
+            )}
+          </PaneVisibilityContext>
         </div>
       </CourierOldHistoryContext>
     </CourierSkinContext>

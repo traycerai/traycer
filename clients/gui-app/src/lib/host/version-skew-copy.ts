@@ -1,4 +1,5 @@
 import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework/index";
+import { compareHostVersions } from "@traycer/protocol/host/version-order";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
@@ -138,6 +139,31 @@ export function hostIsBehindClient(input: {
     input.clientAppVersion !== null &&
     hostVersionNeedsUpdate(input.hostAppVersion, input.clientAppVersion)
   );
+}
+
+/**
+ * Whether both versions read as SemVer and the host's is not behind this
+ * app's, by the protocol's ordering ({@link hostIsBehindClient}'s): the proof
+ * its `false` does not give, since that is also its answer for a version it
+ * cannot read. A pre-release of this app's own release line is that
+ * release's code, so it is not behind; a version that is not SemVer (a
+ * staging or local-install stamp) proves nothing, so it is not current.
+ */
+export function hostIsNotBehindClient(input: {
+  readonly hostAppVersion: string | null;
+  readonly clientAppVersion: string | null;
+}): boolean {
+  const { hostAppVersion, clientAppVersion } = input;
+  if (hostAppVersion === null || clientAppVersion === null) return false;
+  const comparison = compareHostVersions(hostAppVersion, clientAppVersion);
+  if (!comparison.comparable) return false;
+  if (comparison.ordering !== "less") return true;
+  return versionCore(hostAppVersion) === versionCore(clientAppVersion);
+}
+
+/** A SemVer string's `major.minor.patch`, without pre-release or build. */
+function versionCore(version: string): string {
+  return version.split("+")[0].split("-")[0];
 }
 
 export function hostAppVersionFromDirectoryEntry(

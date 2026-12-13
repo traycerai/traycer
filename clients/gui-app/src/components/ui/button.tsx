@@ -150,11 +150,6 @@ const buttonVariants = cva(
         // rectangle blooming behind the text reads as a rendering fault rather
         // than a press. The underline it already uses for hover is the feedback.
         link: "text-primary underline-offset-4 hover:underline active:underline",
-        // `link` in the info role, for a link whose words are a status (a
-        // bot's "Working with 2 agents"): `--primary` as text falls under
-        // 4.5:1 on a card in several presets, the info foreground in none.
-        "info-link":
-          "text-info-foreground underline-offset-4 hover:underline active:underline",
       },
       size: {
         default:
@@ -191,7 +186,19 @@ const buttonVariants = cva(
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
+        // A bubble's actions in a bot's conversation, on a pill that sits on
+        // the bubble's edge within its inset and the 8px gap under it.
+        "icon-2xs":
+          "size-5 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-7 rounded-sm in-data-[slot=button-group]:rounded-md",
+        // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
+        // hit area reaches 6px to each side, the room it has beside the row's
+        // other control, and 1px above and below, short of the row's edges:
+        // rows sit at fractional positions at some font sizes, and a hit area
+        // as tall as its row can reach into the next. The pseudo's insets
+        // start inside the base's 1px border, hence the extra pixel.
+        "icon-xs-row":
+          "size-6 rounded-sm before:absolute before:inset-x-[calc(-0.375rem_-_1px)] before:-inset-y-0.5 before:content-[''] [&_svg:not([class*='size-'])]:size-3",
         // Keep the compact glyph while giving mobile and coarse-pointer
         // actions a full 44px interactive target.
         "icon-sm-touch":

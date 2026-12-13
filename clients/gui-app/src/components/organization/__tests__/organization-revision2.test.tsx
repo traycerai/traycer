@@ -400,6 +400,8 @@ describe("organization Revision 2", () => {
             taskId="task-1"
             canEdit
             title="Task"
+            factoryLabel={false}
+            rightsUnknown={false}
             onEditGroup={null}
           />
         </ContextMenuContent>
@@ -942,6 +944,8 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             taskId="task-1"
             canEdit
             title="Task"
+            factoryLabel={false}
+            rightsUnknown={false}
             onEditGroup={null}
           />
         </ContextMenuContent>
@@ -986,12 +990,18 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
         name: "Update this device to organize tasks",
       }),
     ).toBeNull();
-    for (const name of ["Labels", "New group…", "Work"]) {
+    for (const name of ["New group…", "Work"]) {
       expect(
         screen.getByRole("menuitem", { name }).getAttribute("aria-disabled"),
         `${name} is enabled`,
       ).toBe("true");
     }
+    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Manage labels…" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 
   it("enables the same commands once the host is ready", async () => {
@@ -1004,11 +1014,180 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     renderTaskMenu();
     await user.click(screen.getByRole("menuitem", { name: "Add to group" }));
 
-    for (const name of ["Labels", "New group…", "Work"]) {
+    for (const name of ["New group…", "Work"]) {
       expect(
         screen.getByRole("menuitem", { name }).getAttribute("aria-disabled"),
         `${name} is disabled`,
       ).toBeNull();
     }
+    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Manage labels…" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+  });
+});
+
+describe("a task's Labels submenu", () => {
+  function ownAndOthers(): void {
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "mine", name: "Mine" }),
+      label({ ownerId: "user-2", labelId: "theirs", name: "Theirs" }),
+      label({
+        ownerId: "user-1",
+        labelId: "imported",
+        name: "Imported",
+        kind: "system",
+      }),
+    ];
+  }
+
+  function renderMenu(canEdit: boolean): void {
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Task row</button>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <TaskOrganizationMenu
+            taskId="task-1"
+            canEdit={canEdit}
+            title="Task"
+            factoryLabel={false}
+            rightsUnknown={false}
+            onEditGroup={null}
+          />
+        </ContextMenuContent>
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
+  }
+
+  function submenuItems(): readonly (string | null)[] {
+    return Array.from(
+      screen
+        .getByRole("menu", { name: /Labels/ })
+        .querySelectorAll('[role^="menuitem"]'),
+      (item) => item.textContent,
+    );
+  }
+
+  it("lists the person's own labels and Manage labels…, and not other people's or system labels", () => {
+    ownAndOthers();
+    renderMenu(true);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(submenuItems()).toEqual(["Mine", "Manage labels…"]);
+  });
+
+  it("offers only Manage labels… when the person has no labels", () => {
+    renderMenu(true);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(submenuItems()).toEqual(["Manage labels…"]);
+  });
+
+  it("attaches an unticked label with its id, and keeps the menu open", async () => {
+    ownAndOthers();
+    renderMenu(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+    const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
+    expect(mine.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(mine);
+
+    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+    expect(state.command.mock.calls[0]?.[0]).toEqual({
+      kind: "labels",
+      taskId: "task-1",
+      operations: [{ operation: "attach", labelId: "mine" }],
+    });
+    expect(screen.getByRole("menuitemcheckbox", { name: "Mine" })).toBe(mine);
+  });
+
+  it("removes a ticked label by its owner and id", async () => {
+    ownAndOthers();
+    state.view.taskLabels = {
+      "task-1": {
+        labels: [appliedLabel(state.view.catalog[0])],
+        removed: [],
+      },
+    };
+    renderMenu(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+    const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
+    expect(mine.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(mine);
+
+    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+    expect(state.command.mock.calls[0]?.[0]).toEqual({
+      kind: "labels",
+      taskId: "task-1",
+      operations: [{ operation: "remove", ownerId: "user-1", labelId: "mine" }],
+    });
+  });
+
+  it("disables the labels for a task the person may not edit, and sends nothing", () => {
+    ownAndOthers();
+    renderMenu(false);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+    const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
+
+    expect(mine.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(mine);
+    expect(state.command).not.toHaveBeenCalled();
+  });
+
+  it("disables the labels until the task's own labels have loaded", () => {
+    ownAndOthers();
+    state.view.taskLabels = {};
+    renderMenu(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(
+      screen
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("opens the labels window for the task from Manage labels…", () => {
+    renderMenu(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
+
+    expect(state.organization.openDialog).toHaveBeenCalledWith({
+      kind: "labels",
+      taskId: "task-1",
+      canEdit: true,
+      poolFallback: false,
+    });
+  });
+
+  it("has no Factory row in a menu that does not know the task's kind, as History's", () => {
+    ownAndOthers();
+    renderMenu(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(screen.queryByText("Factory")).toBeNull();
+    expect(screen.queryByText("System")).toBeNull();
+  });
+
+  it("draws the same submenu in the phone dropdown, with no Factory row", async () => {
+    ownAndOthers();
+    render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Organize Task" }));
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(submenuItems()).toEqual(["Mine", "Manage labels…"]);
+    expect(screen.queryByText("Factory")).toBeNull();
   });
 });

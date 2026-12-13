@@ -1,14 +1,12 @@
 import { useMemo } from "react";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
-import { useIsCourierThread } from "@/components/courier/use-courier-chat";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
   clearCourierReply,
   readCourierReply,
   type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
-import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
 type ComposerSubmit = (
   input: ChatComposerSubmitInput,
@@ -16,9 +14,8 @@ type ComposerSubmit = (
 
 /**
  * The message box's submit in a bot's chat or thread. A new message carries
- * the reply the box holds, and a message sent in a thread follows it again.
- * Saving an edit to a queued message is only that edit: the reply belongs to
- * the new message being written.
+ * the reply the box holds. Saving an edit to a queued message is only that
+ * edit: the reply belongs to the new message being written.
  */
 export function useCourierComposerSubmit(input: {
   readonly replyKey: CourierReplyKey;
@@ -27,16 +24,10 @@ export function useCourierComposerSubmit(input: {
 }): ComposerSubmit {
   const { editingQueuedMessage, submit } = input;
   const { hostId, chatId } = input.replyKey;
-  const isThread = useIsCourierThread(chatId);
   return useMemo(() => {
     if (editingQueuedMessage) return submit;
-    const withReply = submitWithCourierReply({ hostId, chatId }, submit);
-    if (!isThread) return withReply;
-    return (message) =>
-      whenTaken(withReply(message), () => {
-        useThreadReadStore.getState().setThreadFollowing(chatId, true);
-      });
-  }, [chatId, editingQueuedMessage, hostId, isThread, submit]);
+    return submitWithCourierReply({ hostId, chatId }, submit);
+  }, [chatId, editingQueuedMessage, hostId, submit]);
 }
 
 /**

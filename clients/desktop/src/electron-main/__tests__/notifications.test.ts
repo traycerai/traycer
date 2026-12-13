@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
+import { decodePng } from "../notification-picture/png-rgba";
 
 type NotificationEventName = "close" | "click";
 
 class FakeNotification {
   static supported = true;
   static instances: FakeNotification[] = [];
-  static constructed: Array<{ readonly title: string; readonly body: string }> =
-    [];
+  static constructed: Array<{
+    readonly title: string;
+    readonly body: string;
+    readonly icon: unknown;
+  }> = [];
 
   readonly close = vi.fn();
   readonly show = vi.fn();
@@ -15,10 +20,15 @@ class FakeNotification {
     Array<() => void>
   >();
 
-  constructor(options: { readonly title: string; readonly body: string }) {
+  constructor(options: {
+    readonly title: string;
+    readonly body: string;
+    readonly icon: unknown;
+  }) {
     FakeNotification.constructed.push({
       title: options.title,
       body: options.body,
+      icon: options.icon,
     });
     FakeNotification.instances.push(this);
   }
@@ -55,9 +65,30 @@ class FakeBrowserWindow {
   }
 }
 
+interface FakeImage {
+  readonly png: Buffer;
+  readonly isEmpty: () => boolean;
+}
+
+const pictureState = vi.hoisted(() => ({
+  created: [] as Buffer[],
+}));
+
 vi.mock("electron", () => ({
   BrowserWindow: FakeBrowserWindow,
   Notification: FakeNotification,
+  nativeImage: {
+    createFromBuffer: (png: Buffer): FakeImage => {
+      pictureState.created.push(png);
+      return { png, isEmpty: () => false };
+    },
+    // No app icon on disk: pictures are drawn without a corner badge.
+    createFromPath: () => ({ isEmpty: () => true }),
+  },
+}));
+
+vi.mock("../config/desktop-config", () => ({
+  resolveDesktopConfig: () => ({ iconPath: "/no/icon.png" }),
 }));
 
 vi.mock("../app/logger", () => ({
@@ -72,6 +103,7 @@ beforeEach(() => {
   FakeNotification.supported = true;
   FakeNotification.instances = [];
   FakeNotification.constructed = [];
+  pictureState.created = [];
   vi.useFakeTimers();
 });
 
@@ -89,6 +121,7 @@ function showOptions(replaceKey: string) {
   return {
     title: "Traycer",
     body: "Agent finished",
+    icon: null,
     replaceKey,
     deliveryKey: null,
     inboxOnly: false,
@@ -356,6 +389,7 @@ function occurrence(
   overrides: {
     readonly feedSource?: "host" | "cloud";
     readonly replaceKey?: string;
+    readonly senderMark?: NotificationSenderMark | null;
   },
 ) {
   return {
@@ -370,6 +404,7 @@ function occurrence(
     chatId: `chat-${key}`,
     chimeEventType: "done" as const,
     userId: null,
+    senderMark: overrides.senderMark ?? null,
   };
 }
 
@@ -582,5 +617,71 @@ describe("showNativeFeedNotification", () => {
     expect(outcome).toBe("duplicate");
     expect(relay).toHaveBeenCalledOnce();
     expect(FakeNotification.instances).toHaveLength(0);
+  });
+  describe("the sender's picture", () => {
+    it.each<readonly [string, NotificationSenderMark]>([
+      ["a bot", { kind: "bot", botChatId: "chat-bot", appearance: null }],
+      ["a thread", { kind: "thread" }],
+      ["a worker", { kind: "agent" }],
+    ])(
+      "draws a 128 by 128 picture for %s and passes it as the icon",
+      async (_name, senderMark) => {
+        const { showNativeFeedNotification } = await loadNotifications();
+        const onClick = vi.fn();
+
+        showNativeFeedNotification(
+          [occurrence("A", { senderMark })],
+          onClick,
+          vi.fn(),
+        );
+
+        expect(pictureState.created).toHaveLength(1);
+        const icon = FakeNotification.constructed[0]?.icon;
+        expect(icon).toMatchObject({ png: pictureState.created[0] });
+        const raster = decodePng(pictureState.created[0]);
+        expect([raster.width, raster.height]).toEqual([128, 128]);
+        const opaque = raster.data.filter(
+          (value, index) => index % 4 === 3 && value > 0,
+        );
+        expect(opaque.length).toBeGreaterThan(0);
+        expect(FakeNotification.constructed[0]).toMatchObject({
+          title: "title-A",
+          body: "body-A",
+        });
+        FakeNotification.instances[0]?.emit("click");
+        expect(onClick).toHaveBeenCalledWith({ target: "A" });
+      },
+    );
+
+    it("shows no picture for an occurrence without a mark", async () => {
+      const { showNativeFeedNotification } = await loadNotifications();
+
+      showNativeFeedNotification([occurrence("A", {})], vi.fn(), vi.fn());
+
+      expect(pictureState.created).toEqual([]);
+      expect(FakeNotification.constructed[0]?.icon).toBeUndefined();
+      expect(FakeNotification.constructed[0]).toMatchObject({
+        title: "title-A",
+        body: "body-A",
+      });
+    });
+
+    it("shows no picture for a batch even when its occurrences carry marks", async () => {
+      const { showNativeFeedNotification } = await loadNotifications();
+      const onClick = vi.fn();
+
+      showNativeFeedNotification(
+        [
+          occurrence("A", { senderMark: { kind: "thread" } }),
+          occurrence("B", { senderMark: { kind: "agent" } }),
+        ],
+        onClick,
+        vi.fn(),
+      );
+
+      expect(pictureState.created).toEqual([]);
+      expect(FakeNotification.constructed).toHaveLength(1);
+      expect(FakeNotification.constructed[0]?.icon).toBeUndefined();
+    });
   });
 });

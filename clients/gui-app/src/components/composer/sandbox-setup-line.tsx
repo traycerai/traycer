@@ -60,6 +60,7 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 import { cn } from "@/lib/utils";
 import {
+  stagedSandboxProvedGone,
   stagedSandboxRested,
   type StagedSandbox,
   type StagedSandboxFailure,
@@ -821,6 +822,7 @@ function ProgressBranchButtons(props: {
     return (
       <FailedButtons
         stage={props.view.stage}
+        gone={stagedSandboxProvedGone(failure)}
         resuming={resuming}
         actions={actions}
       />
@@ -926,27 +928,46 @@ function SettingsFailureButtons(props: {
   );
 }
 
-function FailedButtons(props: {
-  readonly stage: StagedSandbox;
+function FailedRetryButton(props: {
+  readonly gone: boolean;
   readonly resuming: boolean;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
-  const { actions, resuming } = props;
+  const { actions } = props;
+  // A retry aimed at a sandbox proved gone could only repeat the not-found.
+  if (props.gone) return null;
+  if (props.resuming) {
+    return (
+      <LineButton
+        label={RETRY}
+        testId="sandbox-setup-retry"
+        onClick={actions.onRetry}
+      />
+    );
+  }
+  return (
+    <LineButton
+      label={RETRY_CREATION}
+      testId="sandbox-setup-retry-creation"
+      onClick={actions.onRetryCreation}
+    />
+  );
+}
+
+function FailedButtons(props: {
+  readonly stage: StagedSandbox;
+  readonly gone: boolean;
+  readonly resuming: boolean;
+  readonly actions: SandboxSetupLineActions;
+}): ReactNode {
+  const { actions } = props;
   return (
     <>
-      {resuming ? (
-        <LineButton
-          label={RETRY}
-          testId="sandbox-setup-retry"
-          onClick={actions.onRetry}
-        />
-      ) : (
-        <LineButton
-          label={RETRY_CREATION}
-          testId="sandbox-setup-retry-creation"
-          onClick={actions.onRetryCreation}
-        />
-      )}
+      <FailedRetryButton
+        gone={props.gone}
+        resuming={props.resuming}
+        actions={actions}
+      />
       <SandboxFailureExitActions
         stage={props.stage}
         actions={actions}

@@ -1068,7 +1068,7 @@ describe("<ProviderReauthBanner />", () => {
   it.each([
     ["bot", "bot"],
     ["thread", "thread"],
-    ["agent", "agent"],
+    ["agent", "worker"],
     ["chat", "agent"],
   ] as const)(
     "names a %s tile's chat as %s when the tab's host cannot be reached",

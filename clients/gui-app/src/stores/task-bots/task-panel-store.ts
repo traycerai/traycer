@@ -1,40 +1,22 @@
 import { create } from "zustand";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
-
-/** The panel's seven tabs, in their order. */
-export const TASK_PANEL_TABS = [
-  "bots",
-  "agents",
-  "artifacts",
-  "skills",
-  "threads",
-  "changes",
-  "open",
-] as const;
-
-export type TaskPanelTab = (typeof TASK_PANEL_TABS)[number];
-
-/** What the panel shows: a tab, or one of the bodies its More menu opens. */
-export type TaskPanelView = TaskPanelTab | "files" | "comments" | "sharing";
-
-export type TaskThreadFilter = "mine" | "all";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 
 /**
- * How the Agents tab is narrowed: one bot's group or all of them (`bot` is the
- * group's key, `null` for all), whether only working agents show, and the
- * groups folded shut.
+ * What a control asks the task's panel to show. The desktop column and the
+ * phone's drawer each show it as a rail panel (`railPanelForTaskPanelView`,
+ * `drawerPanelForTaskPanelView`).
  */
-export interface TaskAgentsView {
-  readonly bot: string | null;
-  readonly working: boolean;
-  readonly folded: ReadonlyArray<string>;
-}
+export type TaskPanelView =
+  | "bots"
+  | "artifacts"
+  | "threads"
+  | "changes"
+  | "open"
+  | "files"
+  | "comments"
+  | "sharing";
 
-export const DEFAULT_AGENTS_VIEW: TaskAgentsView = {
-  bot: null,
-  working: false,
-  folded: [],
-};
+export type TaskThreadFilter = "mine" | "all";
 
 /** A view asked for, with the Threads filter it needs; null keeps the tab's. */
 export interface TaskPanelRequest {
@@ -43,39 +25,21 @@ export interface TaskPanelRequest {
 }
 
 interface TaskPanelState {
-  readonly viewByTabId: Readonly<Record<string, TaskPanelView>>;
   /** A view asked for a task before its view tab existed, applied once it mounts. */
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
   /** Each view tab's Threads filter, so one task's choice stays its own. */
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
-  /**
-   * Each view tab's Agents view, kept in memory while the tab is open, as the
-   * Threads filter is: a task's choice stays its own, and a restart starts
-   * from every bot.
-   */
-  readonly agentsViewByTabId: Readonly<Record<string, TaskAgentsView>>;
-  readonly showView: (tabId: string, view: TaskPanelView) => void;
   readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
   /** The pending request for `epicId`, cleared as it is read. */
   readonly takePendingView: (epicId: string) => TaskPanelRequest | null;
   readonly setThreadFilter: (tabId: string, filter: TaskThreadFilter) => void;
-  readonly setAgentsView: (tabId: string, view: TaskAgentsView) => void;
 }
 
-const DEFAULT_VIEW: TaskPanelView = "bots";
 const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
 
 export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
-  viewByTabId: {},
   pendingViewByEpicId: {},
   threadFilterByTabId: {},
-  agentsViewByTabId: {},
-  showView: (tabId, view) => {
-    set((state) => {
-      if (state.viewByTabId[tabId] === view) return state;
-      return { viewByTabId: { ...state.viewByTabId, [tabId]: view } };
-    });
-  },
   requestView: (epicId, request) => {
     set((state) => ({
       pendingViewByEpicId: { ...state.pendingViewByEpicId, [epicId]: request },
@@ -100,16 +64,7 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
       };
     });
   },
-  setAgentsView: (tabId, view) => {
-    set((state) => ({
-      agentsViewByTabId: { ...state.agentsViewByTabId, [tabId]: view },
-    }));
-  },
 }));
-
-export function useTaskPanelView(tabId: string): TaskPanelView {
-  return useTaskPanelStore((state) => state.viewByTabId[tabId] ?? DEFAULT_VIEW);
-}
 
 export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
   return useTaskPanelStore(
@@ -117,47 +72,42 @@ export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
   );
 }
 
-export function useTaskAgentsView(tabId: string): TaskAgentsView {
-  return useTaskPanelStore(
-    (state) => state.agentsViewByTabId[tabId] ?? DEFAULT_AGENTS_VIEW,
+/**
+ * The rail panels that show a panel view on desktop, in order of preference:
+ * Changes is Git Diff's stack, Open is Terminals', and Bots, which is always
+ * on the rail, stands in for Threads, with the threads the person follows,
+ * while Threads is switched off.
+ */
+const RAIL_PANELS_FOR_VIEW: Readonly<
+  Record<TaskPanelView, readonly [RailPanelId, ...RailPanelId[]]>
+> = {
+  bots: ["bots"],
+  artifacts: ["artifacts"],
+  threads: ["threads", "bots"],
+  changes: ["git-diff", "pull-requests"],
+  open: ["terminals", "browsers", "simulators"],
+  files: ["file-tree"],
+  comments: ["comments"],
+  sharing: ["sharing"],
+};
+
+/**
+ * The rail panel a desktop column opens for `view`: the first that the
+ * person has not switched off, or null when every one is off.
+ */
+export function railPanelForTaskPanelView(
+  view: TaskPanelView,
+  switchedOff: (panelId: RailPanelId) => boolean,
+): RailPanelId | null {
+  return (
+    RAIL_PANELS_FOR_VIEW[view].find((panelId) => !switchedOff(panelId)) ?? null
   );
 }
 
 /**
- * The panel view that shows what a sidebar panel used to: callers that reveal
- * a panel (a comment thread, a tile's "reveal in sidebar") keep landing on the
- * same content.
+ * The panel the phone's drawer shows for `view`. The drawer lists every rail
+ * panel, those switched off under its More, so it takes the first.
  */
-function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
-  switch (panelId) {
-    case "bots":
-    case "chats":
-      return "bots";
-    case "threads":
-      return "threads";
-    case "skills":
-      return "skills";
-    case "artifacts":
-      return "artifacts";
-    case "git-diff":
-    case "pull-requests":
-      return "changes";
-    case "terminals":
-    case "browsers":
-    case "simulators":
-      return "open";
-    case "comments":
-      return "comments";
-    case "sharing":
-      return "sharing";
-    case "file-tree":
-      return "files";
-  }
-}
-
-export function showTaskPanelViewForLeftPanel(
-  tabId: string,
-  panelId: LeftPanelId,
-): void {
-  useTaskPanelStore.getState().showView(tabId, viewForLeftPanel(panelId));
+export function drawerPanelForTaskPanelView(view: TaskPanelView): RailPanelId {
+  return RAIL_PANELS_FOR_VIEW[view][0];
 }

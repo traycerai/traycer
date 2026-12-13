@@ -96,6 +96,13 @@ function sameDraft(
 
 export interface UseVoiceDictation {
   readonly state: VoiceDictationState;
+  /**
+   * True while a speech session is open: from its start until it can no
+   * longer deliver a final transcript (flushed, closed, failed, or the
+   * late-final cap). Outlasts `state`, which returns to idle at the
+   * fallback while a late final may still arrive.
+   */
+  readonly sessionOpen: boolean;
   readonly errorMessage: string | null;
   /**
    * Which path produced {@link errorMessage}, or null when there is no error.
@@ -233,6 +240,7 @@ export function useVoiceDictation(
   const runnerHost = useRunnerHost();
   const deviceDictation = runnerHost.deviceDictation;
   const [state, setState] = useState<VoiceDictationState>("idle");
+  const [sessionOpen, setSessionOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [failureClass, setFailureClass] =
     useState<DictationFailureClass | null>(null);
@@ -339,6 +347,7 @@ export function useVoiceDictation(
     teardownAudio();
     speechClientRef.current?.close();
     speechClientRef.current = null;
+    setSessionOpen(false);
     readyRef.current = false;
     pendingChunksRef.current = [];
   }, [clearFinalizeTimers, teardownAudio]);
@@ -412,6 +421,7 @@ export function useVoiceDictation(
     clearFinalizeTimers();
     speechClientRef.current?.close();
     speechClientRef.current = null;
+    setSessionOpen(false);
     readyRef.current = false;
     setState("idle");
   }, [clearFinalizeTimers]);
@@ -848,6 +858,7 @@ export function useVoiceDictation(
             },
           });
     speechClientRef.current = client;
+    setSessionOpen(true);
     void startAudioGraph(generation);
   }, [
     state,
@@ -958,6 +969,7 @@ export function useVoiceDictation(
 
   return {
     state,
+    sessionOpen,
     errorMessage,
     failureClass,
     permissionDenied,

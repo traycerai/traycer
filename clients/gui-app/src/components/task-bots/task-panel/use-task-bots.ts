@@ -19,6 +19,7 @@ import {
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
@@ -52,8 +53,15 @@ import {
   threadsOf,
   writtenThreadsOnly,
 } from "./task-bots-model";
+import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
-const rowsByChats = new WeakMap<ChatsSlice, ReadonlyArray<TaskChatRow>>();
+const rowsByChats = new WeakMap<
+  ChatsSlice,
+  {
+    readonly starters: Readonly<Record<string, string>>;
+    readonly rows: ReadonlyArray<TaskChatRow>;
+  }
+>();
 const entitiesByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
   Map<string, ReadonlyArray<ChatFailureEntity>>
@@ -156,17 +164,20 @@ function sharedTaskDerivation<T>(
 /** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   const chats = useEpicStore((state) => state.chats);
+  const starters = useEpicStore((state) => state.chatRecordStarters);
   return useMemo(() => {
     const cached = rowsByChats.get(chats);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined && cached.starters === starters) {
+      return cached.rows;
+    }
     const rows: TaskChatRow[] = [];
     for (const id of chats.allIds) {
       if (!Object.hasOwn(chats.byId, id)) continue;
-      rows.push(taskChatRowOf(chats.byId[id]));
+      rows.push(taskChatRowOf(chats.byId[id], starters));
     }
-    rowsByChats.set(chats, rows);
+    rowsByChats.set(chats, { starters, rows });
     return rows;
-  }, [chats]);
+  }, [chats, starters]);
 }
 
 /** Starts each thread among `bots` this device has not met yet as read. */
@@ -207,14 +218,35 @@ export function useTaskChatFailures(
 
 /** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
+  const bots = useOpenTaskBotSummaries(epicId);
+  useMeetThreads(bots);
+  return bots;
+}
+
+/**
+ * Whether anything in the open task shows an unread failure, as its bots'
+ * rows read it: a bot whose own chat, a thread or a worker it lists failed
+ * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
+ * without meeting the task's threads, so a row that only shows the task
+ * leaves its threads unread.
+ */
+export function useOpenTaskFailed(epicId: string): boolean {
+  return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
+}
+
+/** {@link useOpenTaskBots} without meeting the threads it reads. */
+function useOpenTaskBotSummaries(
+  epicId: string,
+): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
   const chats = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
-  const bots = useMemo(
+  return useMemo(
     () =>
       sharedTaskDerivation(
         summariesByRows,
@@ -224,6 +256,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
           artifacts,
           chats,
           deletedArtifacts,
+          uncheckedChatIds,
           epicId,
           failures,
           needsYou,
@@ -239,6 +272,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
           const summaries = summarizeTaskBots({
             chats: rows,
             artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            uncheckedChatIds,
             activity,
             needsYou,
             failures,
@@ -251,14 +285,13 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       artifacts,
       chats,
       deletedArtifacts,
+      uncheckedChatIds,
       epicId,
       failures,
       needsYou,
       rows,
     ],
   );
-  useMeetThreads(bots);
-  return bots;
 }
 
 /**
@@ -273,6 +306,7 @@ export function useOpenTaskBotAgents(
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
@@ -286,6 +320,7 @@ export function useOpenTaskBotAgents(
           artifacts,
           bots,
           deletedArtifacts,
+          uncheckedChatIds,
           epicId,
           failures,
           needsYou,
@@ -295,6 +330,7 @@ export function useOpenTaskBotAgents(
             bots,
             chats: rows,
             artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            uncheckedChatIds,
             activity,
             needsYou,
             failures,
@@ -305,6 +341,7 @@ export function useOpenTaskBotAgents(
       artifacts,
       bots,
       deletedArtifacts,
+      uncheckedChatIds,
       epicId,
       failures,
       needsYou,
@@ -324,6 +361,7 @@ export function useOpenTaskAgentsOutsideBots(
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
@@ -336,6 +374,7 @@ export function useOpenTaskAgentsOutsideBots(
           activity,
           artifacts,
           deletedArtifacts,
+          uncheckedChatIds,
           epicId,
           failures,
           needsYou,
@@ -346,6 +385,7 @@ export function useOpenTaskAgentsOutsideBots(
             placed,
             chats: rows,
             artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            uncheckedChatIds,
             activity,
             needsYou,
             failures,
@@ -355,6 +395,7 @@ export function useOpenTaskAgentsOutsideBots(
       activity,
       artifacts,
       deletedArtifacts,
+      uncheckedChatIds,
       epicId,
       failures,
       needsYou,
@@ -369,13 +410,15 @@ export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
       archivedTaskBots({
         chats: rows,
         artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        uncheckedChatIds,
       }),
-    [artifacts, deletedArtifacts, rows],
+    [artifacts, deletedArtifacts, rows, uncheckedChatIds],
   );
 }
 
@@ -384,15 +427,17 @@ export function useActiveBotGroup(botId: string): BotGroup {
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
       botGroup({
         botId,
         chats: rows,
         artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        uncheckedChatIds,
         archived: false,
       }),
-    [artifacts, botId, deletedArtifacts, rows],
+    [artifacts, botId, deletedArtifacts, rows, uncheckedChatIds],
   );
 }
 

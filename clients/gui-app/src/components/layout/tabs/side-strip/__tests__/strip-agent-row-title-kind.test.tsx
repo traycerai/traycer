@@ -49,12 +49,12 @@ describe("StripAgentRow names an untitled agent by its kind", () => {
     expect(rowText(agentOf("", "thread")).name).toBe("New thread");
   });
 
-  it.each(["agent", "chat"] as const)(
-    "shows Untitled agent for the %s kind",
-    (kind) => {
-      expect(rowText(agentOf(null, kind)).name).toBe("Untitled agent");
-    },
-  );
+  it.each([
+    ["agent", "Untitled worker"],
+    ["chat", "Untitled agent"],
+  ] as const)("shows the %s kind as %s", (kind, expected) => {
+    expect(rowText(agentOf(null, kind)).name).toBe(expected);
+  });
 
   it("shows a real title whatever the kind", () => {
     expect(rowText(agentOf("Fix login", "bot")).name).toBe("Fix login");

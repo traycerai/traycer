@@ -1,7 +1,7 @@
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import { isUnstoredLocalSend } from "@/components/chat/user-row-status-label";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 
 /**
  * Where an old chat's view divides its rows: the conversation from before

@@ -157,9 +157,6 @@ vi.mock("@/components/epic-canvas/mobile/switcher-agent-icon", () => ({
   SwitcherAgentIcon: () => null,
 }));
 vi.mock("@/components/epic-canvas/mobile/switcher-create-actions", () => ({
-  SwitcherNewChatAction: () => (
-    <button type="button" data-testid="switcher-new-chat" />
-  ),
   SwitcherNewArtifactMenu: () => (
     <button type="button" data-testid="new-artifact-action" />
   ),

@@ -1,4 +1,5 @@
 import { hostDispatchIsCurrent } from "../dispatch-lifetime";
+import type { RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   HOST_RESTARTING_FATAL_CODE,
@@ -672,6 +673,8 @@ export interface RemoteSessionOptions<
   readonly hostStaticPqPublicKey?: Uint8Array | null;
   /** The owning cache can distinguish a held observer from its own passive listeners. */
   readonly hasObserver?: () => boolean;
+  /** Live local scheduling policy. Never part of a peer's identity or sent on the wire. */
+  readonly dialDemand?: RemoteDialInterest;
   /**
    * The owner's check that this session's host identity may still be dialed,
    * asked again just before each wire effect a grant buys: a new leg's socket
@@ -1488,6 +1491,11 @@ export class RemoteSession<
       >;
     }
   >();
+  private readonly dialDemand: RemoteDialInterest | undefined;
+  private readonly stopDialDemand: (() => void) | undefined;
+  private waitingForPermit = false;
+  private dialInProgress = false;
+  private feedHostAbsent = false;
   /** Where this session's dial outcomes and liveness go, or `null`. */
   private readonly evidence: BoundSessionEvidence | null;
   private readonly clientManifests: SessionManifests;
@@ -1894,6 +1902,13 @@ export class RemoteSession<
       assertXWingPublicKey(hostStaticPqPublicKey);
     }
     this.options = options;
+    this.dialDemand =
+      "poolUrl" in options || "localUrl" in options
+        ? undefined
+        : options.dialDemand;
+    this.stopDialDemand = this.dialDemand?.subscribe(() =>
+      this.onDialDemandChanged(),
+    );
     this.dial =
       "localUrl" in options
         ? { kind: "local", localUrl: options.localUrl, auth: options.auth }
@@ -1977,6 +1992,80 @@ export class RemoteSession<
   protected trafficSnapshotReader(): (() => RemoteTrafficSnapshot) | null {
     const accounting = this.traffic;
     return accounting === null ? null : accounting.snapshot.bind(accounting);
+  }
+
+  private finishDial(): void {
+    this.dialInProgress = false;
+    this.waitingForPermit = false;
+    this.dialDemand?.release?.();
+  }
+
+  private onDialDemandChanged(): void {
+    const demand = this.dialDemand;
+    if (this.isClosed() || !demand) return;
+    let priority = demand.read();
+    if (priority === "interactive") {
+      // The ordinary view has taken ownership. A queued socket moves in
+      // place, so a chat joining the feed does not mint a second grant.
+      this.connection?.socket.setQueuedPriority(priority);
+      demand.release?.();
+    } else if (this.dialInProgress) {
+      if (this.isParkedBeforeReady()) {
+        this.suspendAbsentFeed();
+        return;
+      }
+      // The last ordinary user can leave before the socket has started,
+      // or while a grant or handshake is outstanding.
+      if (priority === "waiting") {
+        demand.request?.();
+        priority = demand.read();
+      }
+      if (priority === "waiting") {
+        this.dialInProgress = false;
+        ++this.connectGeneration;
+        this.dropConnection("background dial withdrawn", null, false, null);
+        this.retryWithheldAttach("waiting for background admission");
+        return;
+      }
+      this.connection?.socket.setQueuedPriority(priority);
+    } else if (
+      this.backoffTimer !== null ||
+      this.clockParkUnsubscribe !== null ||
+      this.feedHostAbsent ||
+      (this.phase === "ready" && this.connection?.relinking === false)
+    ) {
+      // A new feed can adopt an existing leg while it waits for its host.
+      // Only a relink needs admission for a new socket in the ready phase.
+      demand.release?.();
+    }
+    if (priority === "waiting") return;
+    if (
+      this.waitingForPermit ||
+      (this.feedHostAbsent && priority === "interactive")
+    ) {
+      // A cache acquisition can still be in progress. Recheck on delivery
+      // so only the first notification for this wait can start a dial.
+      queueMicrotask(() => {
+        if (
+          this.waitingForPermit ||
+          (this.feedHostAbsent && demand.read() === "interactive")
+        ) {
+          this.beginConnectGuarded();
+        }
+      });
+    }
+  }
+
+  // The relay has positively reported no host. A background feed must
+  // neither keep a parked leg reporting repeated absences after yielding
+  // its slot nor replace that park with a periodic grant loop. A wake,
+  // changed host row or ordinary caller can try again.
+  private suspendAbsentFeed(): void {
+    this.dialInProgress = false;
+    this.feedHostAbsent = true;
+    this.dropConnection("background host absent", null, false, null);
+    this.finishDial();
+    this.notifyBackoffEntered();
   }
 
   /** Kicks off the first connect if the session is idle. Idempotent. */
@@ -2996,6 +3085,10 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.wake}. */
   wake(reason: string, probe: WakeProbeTuning | null): void {
+    if (this.feedHostAbsent) {
+      this.beginConnectGuarded();
+      return;
+    }
     if (this.phase === "closed" || this.phase === "idle") {
       // Closed is terminal, and idle has never dialed - `start()` owns that,
       // and every caller that wants a session calls it first.
@@ -3030,6 +3123,10 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.forceReconnect}. */
   forceReconnect(reason: string): void {
+    if (this.feedHostAbsent) {
+      this.beginConnectGuarded();
+      return;
+    }
     if (this.phase === "closed") return;
     if (this.phase === "idle") {
       // A previously dialed idle session has lost its leg to suspension.
@@ -3082,6 +3179,10 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.redialIfWaiting}. */
   redialIfWaiting(reason: string): void {
+    if (this.feedHostAbsent) {
+      this.beginConnectGuarded();
+      return;
+    }
     this.pullRedialToNow(reason);
   }
 
@@ -3374,6 +3475,10 @@ export class RemoteSession<
     if (!attachCurrent()) {
       return;
     }
+    if (this.dialDemand?.read() === "waiting") {
+      this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
+      return;
+    }
     if (provision.kind !== "ok") {
       this.onGrantNotIssued(generation, provision);
       return;
@@ -3390,7 +3495,8 @@ export class RemoteSession<
       noise.wipe();
       return;
     }
-    if (!dial.identityAdmitted()) {
+    const priority = this.dialDemand?.read();
+    if (priority === "waiting" || !dial.identityAdmitted()) {
       noise.wipe();
       this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
       return;
@@ -3399,6 +3505,7 @@ export class RemoteSession<
     let relaySocket: RelaySocket;
     try {
       relaySocket = new RelaySocket({
+        priority: priority ?? "interactive",
         attachBaseUrl: dial.attachBaseUrl,
         grantJws: grant.grant,
         previousLeg: this.replacedLeg,
@@ -3565,7 +3672,10 @@ export class RemoteSession<
       if (!ownsSession()) {
         return;
       }
-      if (provision.kind === "ok" && !identityAdmitted()) {
+      if (
+        this.dialDemand?.read() === "waiting" ||
+        (provision.kind === "ok" && !identityAdmitted())
+      ) {
         connection.activeClaimDial = null;
         this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
         return;
@@ -3603,6 +3713,8 @@ export class RemoteSession<
     grantRequestedAt: number,
   ): void {
     const relaySocket: RelaySocket = new RelaySocket({
+      priority:
+        this.dialDemand?.read() === "background" ? "background" : "interactive",
       attachBaseUrl,
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
@@ -6292,6 +6404,10 @@ export class RemoteSession<
       return false;
     }
     this.failReadyWaitersHostDetached();
+    if (this.dialDemand?.read() === "background") {
+      this.suspendAbsentFeed();
+      return false;
+    }
     if (this.reauthTimer === null) {
       this.startReauthLoop();
     }
@@ -6339,6 +6455,15 @@ export class RemoteSession<
     }
     this.cancelResumeExchange(connection);
     this.holdForHostBack(connection);
+    // A same-session claim may have attached just before the host left.
+    // Its cancelled exchange can no longer release the permit on resume.
+    if (
+      this.connection === connection &&
+      !connection.relinking &&
+      this.dialInProgress
+    ) {
+      this.finishDial();
+    }
   }
 
   /**
@@ -6588,6 +6713,8 @@ export class RemoteSession<
     connection.masked = false;
     connection.detachedAt = null;
     connection.hostAttached = true;
+    // An in-mask claim restores the leg without emitting a readiness edge.
+    this.finishDial();
     // Every host frame so far was stamped while the host still read as away.
     this.armStandingTimer();
     console.info(
@@ -6754,6 +6881,7 @@ export class RemoteSession<
   ): void {
     const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
     const endedPark = this.takeReportedPark();
+    this.finishDial();
     this.dropConnection(cause, null, false, null);
     // A replacement started inside a suspension-loss listener also serves any
     // Retry issued by that notification. Its own later failure uses normal backoff.
@@ -7666,6 +7794,7 @@ export class RemoteSession<
     this.clockParkUnsubscribe = clock.subscribeToRecovery(() => {
       this.resumeFromClockPark();
     });
+    this.finishDial();
     this.reportEvidenceOutcome(this.credentialAttemptId(), "indeterminate");
     // Nothing redials until the clock is corrected: a wait for the streams.
     this.notifyBackoffEntered();
@@ -8003,6 +8132,7 @@ export class RemoteSession<
    * tests caught.
    */
   private armBackoffTimer(armedAt: number, delayMs: number, now: number): void {
+    this.finishDial();
     this.backoffArmedAt = armedAt;
     this.backoffDelayMs = delayMs;
     this.backoffTimer = setTimeout(
@@ -8184,6 +8314,15 @@ export class RemoteSession<
    * loop back to the normal backoff.
    */
   private beginConnectGuarded(): void {
+    // Initial attach, backoff, wake and relink all enter here. Waiting is
+    // neither a failed dial nor an excuse to start a second retry timer.
+    if (this.isClosed() || this.backoffTimer !== null) return;
+    this.feedHostAbsent = false;
+    this.dialDemand?.request?.();
+    this.waitingForPermit = this.dialDemand?.read() === "waiting";
+    if (this.waitingForPermit) return;
+    this.dialInProgress = true;
+    if (this.dialDemand?.read() === "interactive") this.dialDemand.release?.();
     // `beginConnect` allocates its generation SYNCHRONOUSLY, before its first
     // await, so reading the counter immediately after the call names the
     // generation this attempt owns - not the one it superseded.
@@ -9076,6 +9215,7 @@ export class RemoteSession<
       return;
     }
     this.readyBoundaryGeneration = this.connectGeneration;
+    this.finishDial();
     // A force recorded against this generation is satisfied by reaching
     // ready: a fresh attach is everything it could have bought. Consumed
     // unspent, so it cannot leak onto a later, unrelated loss.
@@ -9261,6 +9401,9 @@ export class RemoteSession<
   }
 
   private emitClosed(): void {
+    this.stopDialDemand?.();
+    this.feedHostAbsent = false;
+    this.finishDial();
     const listeners = Array.from(this.closedListeners);
     this.closedListeners.clear();
     this.availabilityRecoveredListeners.clear();

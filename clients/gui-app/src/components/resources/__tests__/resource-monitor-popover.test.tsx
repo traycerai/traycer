@@ -32,6 +32,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type {
   HostTreeResourceSnapshotWireV15,
   OtherResourceSnapshotWireV15,
@@ -206,6 +207,7 @@ interface LiveAgentMockEntry {
   readonly kind: "chat" | "terminal-agent";
   readonly title: string | null;
   readonly hostId: string | null;
+  readonly titleKind: ChatTitleKind;
 }
 
 const liveAgentsMock = vi.hoisted(() => {
@@ -243,6 +245,7 @@ vi.mock("@/lib/epic-selectors", () => ({
               ? null
               : liveArtifactTitleMock.title,
           hostId: null,
+          titleKind: "chat" as const,
         };
       }
       return null;
@@ -3228,7 +3231,7 @@ describe("ResourceMonitorPopover", () => {
     expect(tabNavigationMock.activateTabIntent).toHaveBeenCalledTimes(1);
   });
 
-  it("opens an untitled live-only agent under the untitled-agent fallback, not a blank tile", async () => {
+  it("opens an untitled live-only worker of this host as Untitled worker, in its row and in the tile it opens, not a blank tile", async () => {
     // `useEpicTabDisplayTitle` projects an untitled agent's live title as
     // `null` and lands on the tile's own `name`, so an unnamed record has to
     // carry the render-tier fallback itself or the tab strip renders blank.
@@ -3237,6 +3240,7 @@ describe("ResourceMonitorPopover", () => {
       kind: "chat",
       title: null,
       hostId: "host-1",
+      titleKind: "agent",
     };
     const stub = installStubFactory();
     renderPopover();
@@ -3262,7 +3266,7 @@ describe("ResourceMonitorPopover", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
     const row = await screen.findByRole<HTMLButtonElement>("button", {
-      name: /^Untitled agent/,
+      name: /^Untitled worker/,
     });
     expect(row.disabled).toBe(false);
     fireEvent.click(row);
@@ -3275,7 +3279,7 @@ describe("ResourceMonitorPopover", () => {
     if (!isRecord(input.preparation.node)) {
       throw new Error("expected resource tile node");
     }
-    expect(input.preparation.node.name).toBe("Untitled agent");
+    expect(input.preparation.node.name).toBe("Untitled worker");
   });
 
   it("links an agent row that only the live epic projection knows (no tile, no canvas record)", async () => {
@@ -3284,6 +3288,7 @@ describe("ResourceMonitorPopover", () => {
       kind: "chat",
       title: "Live Agent",
       hostId: null,
+      titleKind: "chat",
     };
     const stub = installStubFactory();
     renderPopover();
@@ -3336,7 +3341,7 @@ describe("ResourceMonitorPopover", () => {
     expect(input.preparation.node.hostId).toBe("host-1");
   });
 
-  it("ignores a live agent whose projection names a different host than the process", async () => {
+  it("ignores a live agent whose projection names a different host than the process, and names it by no kind, Untitled agent not Untitled worker", async () => {
     // An epic's projection spans hosts and agent ids are host-minted, so a
     // same-id entry from another host must not enable this row - opening it
     // would bind the tile to a machine the process is not running on.
@@ -3345,6 +3350,7 @@ describe("ResourceMonitorPopover", () => {
       kind: "chat",
       title: "Live Agent",
       hostId: "host-other",
+      titleKind: "agent",
     };
     const stub = installStubFactory();
     renderPopover();
@@ -3387,6 +3393,7 @@ describe("ResourceMonitorPopover", () => {
       kind: "chat",
       title: "Live Agent",
       hostId: "host-1",
+      titleKind: "chat",
     };
     const stub = installStubFactory();
     renderPopover();

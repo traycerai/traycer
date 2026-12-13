@@ -242,8 +242,12 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));
+// No task session: the real hook answers its fallback.
 vi.mock("@/hooks/use-epic-store", () => ({
-  useMaybeEpicStore: () => null,
+  useMaybeEpicStore: <T extends string | number | boolean | null>(
+    _selector: unknown,
+    fallback: T,
+  ): T => fallback,
 }));
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicTitle: () => null,

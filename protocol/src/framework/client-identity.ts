@@ -47,11 +47,14 @@ import { z } from "zod";
  * |       |                                  | never puts a sign-in token in an open frame                   |
  * | `4`   | terminal-agent retirement builds | does not depend on terminal-agent planes: no `agent.tui.*`,    |
  * |       |                                  | no terminal-agent epic methods, no terminal-agent args         |
+ * | `5`   | `host.status`-only floor builds  | requires only `host.status` on the unary floor; negotiates    |
+ * |       |                                  | every other unary method on the optional channel and degrades |
+ * |       |                                  | per call when the host lacks it                               |
  *
  * If a future architectural change cannot preserve all earlier guarantees, a
  * scalar cumulative epoch has stopped being expressive enough and that change
  * needs explicit capabilities or supported-generation sets - it must NOT
- * pretend `4 >= 3` is safe.
+ * pretend `5 >= 4` is safe.
  */
 export const LEGACY_CLIENT_COMPATIBILITY_EPOCH = 1;
 
@@ -65,7 +68,7 @@ export const LEGACY_CLIENT_COMPATIBILITY_EPOCH = 1;
  * keeps this value, and only a change to what the client structurally
  * guarantees the host may raise it.
  */
-export const CURRENT_CLIENT_COMPATIBILITY_EPOCH = 4;
+export const CURRENT_CLIENT_COMPATIBILITY_EPOCH = 5;
 
 /**
  * The identity as it appears ON THE WIRE. Every member is optional, and both

@@ -131,8 +131,8 @@ export const workspaceResolvePathsByRepoIdentifiersV10 = defineRpcContract({
  * @deprecated Legacy "ship the whole tree" snapshot (flat list of up to 50k
  * paths + workspace-wide git status), superseded by the live single-level
  * stream `workspace.subscribeFileList` (file explorer) and the host-ranked
- * `workspace.searchPaths` (path search). It CANNOT be removed - the method is
- * on the released floor, so hosts must keep serving already-shipped clients -
+ * `workspace.searchPaths` (path search). It CANNOT be removed - the method has
+ * shipped, so hosts must keep serving already-shipped clients -
  * but its only remaining first-party caller is the file tree's fallback for
  * hosts that predate `workspace.subscribeFileList`. Do not add new consumers.
  */

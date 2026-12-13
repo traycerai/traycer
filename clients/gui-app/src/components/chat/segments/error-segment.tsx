@@ -16,9 +16,11 @@ import { routingSettledReportText } from "@/components/chat/fallback/routing-rec
 import {
   isSandboxFrozenRefusal,
   sandboxRefusalCopyFor,
+  type SandboxRefusalCopy,
+} from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
+import {
   teamFrozenRefusalCopy,
   unknownPayerFrozenRefusalCopy,
-  type SandboxRefusalCopy,
 } from "@/components/chat/segments/sandbox-refusal-copy";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
@@ -37,7 +39,7 @@ import {
   agentFailurePresentation,
   presentationForUntypedCode,
   type AgentFailurePresentation,
-} from "@/components/chat/segments/agent-failure-presentation";
+} from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { buildReportIssueDraftContext } from "@/lib/report-issue-draft-context";

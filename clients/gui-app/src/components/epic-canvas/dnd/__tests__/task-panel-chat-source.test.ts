@@ -3,8 +3,10 @@ import type { Active, ClientRect, DroppableContainer } from "@dnd-kit/core";
 import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   EPIC_CANVAS_DND_SOURCE_TYPES,
+  SIDEBAR_NODE_DND_TYPE,
   TASK_PANEL_CHAT_DND_TYPE,
   readEpicCanvasDragSourceData,
+  type EpicCanvasSidebarNodeDragData,
   type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
@@ -115,6 +117,7 @@ const COMPOSER = droppable("composer", {
   kind: COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   viewTabId: "view-1",
   accepts: () => true,
+  swallows: () => false,
   attach: () => undefined,
 });
 
@@ -144,6 +147,41 @@ describe("where a task-panel chat drag can land", () => {
   it("hits a message box through the kept payload once its row is gone", () => {
     keepTaskPanelChatDragSource("drag", SOURCE);
     expect(collide(active("drag", {}), [COMPOSER])).toEqual(["composer"]);
+  });
+});
+
+const TREE_ROW: EpicCanvasSidebarNodeDragData = {
+  kind: SIDEBAR_NODE_DND_TYPE,
+  epicId: "epic-1",
+  viewTabId: "view-1",
+  hostId: "host-1",
+  nodeId: "chat-1",
+  mentionOnly: false,
+};
+
+describe("where a chat-tree row drag can land", () => {
+  it("offers a movable row the canvas's targets as well as the message box", () => {
+    const hit = collide(active("drag", { ...TREE_ROW }), [
+      ...CANVAS_AND_SIDEBAR_TARGETS,
+      COMPOSER,
+    ]);
+    expect(hit).toContain("header-slot");
+    expect(hit).toContain("composer");
+  });
+
+  it("offers a mention-only row the message box and nothing else", () => {
+    expect(
+      collide(active("drag", { ...TREE_ROW, mentionOnly: true }), [
+        ...CANVAS_AND_SIDEBAR_TARGETS,
+        COMPOSER,
+      ]),
+    ).toEqual(["composer"]);
+    expect(
+      collide(
+        active("drag", { ...TREE_ROW, mentionOnly: true }),
+        CANVAS_AND_SIDEBAR_TARGETS,
+      ),
+    ).toEqual([]);
   });
 });
 

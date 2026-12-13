@@ -3,7 +3,7 @@
  * Sandboxes New task, a sandbox row's action, open on landing, the automation
  * terminal) or open it in a tab group (New tab in group) all activate
  * `openNewEpicIntent()`. That is the plain new draft: no new-task marker. The
- * surface still greets it with the bot, as a new task.
+ * surface opens it as a new task: the start page, with no bot greeting.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -58,6 +58,14 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
   LandingComposer: ({ draftId }: { draftId: string | null }) => (
     <div data-testid="landing-composer">{draftId}</div>
   ),
+}));
+
+vi.mock("@/components/home/home-hero", () => ({
+  HomeHero: () => <div data-testid="home-hero" />,
+}));
+
+vi.mock("@/components/home/current-tasks-section", () => ({
+  CurrentTasksSection: () => null,
 }));
 
 vi.mock("@/components/home/host-update-banner", () => ({
@@ -127,14 +135,16 @@ describe("a draft opened through openNewEpicIntent", () => {
     expect(open[0].intro).toBeUndefined();
   });
 
-  it("is greeted by the bot as a new task all the same", () => {
+  it("opens on the start page, with no bot greeting", () => {
     activateTabIntent(makeNavigate(), openNewEpicIntent(), undefined);
 
-    render(<BoundLandingSurface />);
+    const { container } = render(<BoundLandingSurface />);
 
-    const hero = screen.getByTestId("intro-draft-hero");
-    expect(hero.textContent).toContain("New bot");
-    expect(hero.textContent).not.toContain("New factory");
+    expect(screen.getByTestId("home-hero")).toBeTruthy();
+    expect(screen.queryByTestId("intro-draft-hero")).toBeNull();
+    expect(
+      container.querySelector('[data-composer-placement="top"]'),
+    ).not.toBeNull();
   });
 
   it("opens in a tab group the same way", () => {

@@ -41,6 +41,8 @@ export type StreamWebSocketMessageEvent =
  * binary frames, so the text-only abstraction would not fit.
  */
 export interface StreamWebSocketLike extends DialStartSignal {
+  /** Reclassify a queued dial when a user operation joins or leaves. */
+  setDialPriority?(priority: DialPriority): void;
   onopen: ((event: WebSocketOpenEvent) => void) | null;
   onmessage: ((event: StreamWebSocketMessageEvent) => void) | null;
   onerror: ((event: WebSocketErrorEvent) => void) | null;

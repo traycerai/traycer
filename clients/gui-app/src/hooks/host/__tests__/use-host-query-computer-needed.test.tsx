@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -9,11 +16,34 @@ import {
   poolEntry,
   remoteEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { EFFECTIVE_HOST_POST_SESSION_CEILING_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { serializeDraftHeadDocument } from "@traycer/protocol/persistence/draft/document";
+import { DRAFT_HEAD_SCHEMA_VERSION } from "@traycer/protocol/persistence/draft/version";
+import {
+  utf8Bytes,
+  webCryptoSha256Hex,
+} from "@traycer-clients/shared/cloud-chat/bytes";
+import {
+  landingDocument,
+  listDraftsOnHost,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { pngBytesOfSize } from "@/lib/composer/__tests__/image-fixtures";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  deleteImageBytesUnchecked,
+  getImageBytes,
+} from "@/lib/composer/landing-image-store";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { readCloudDraftImageBytes } from "@/lib/drafts/cloud-draft-image-recovery";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -29,6 +59,9 @@ import {
   useEffectiveHostId,
 } from "@/hooks/host/use-effective-host-id";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
+import { PoolDraftsIngestMount } from "@/hooks/drafts/use-pool-drafts";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 
@@ -341,5 +374,166 @@ describe("a build with no pool", () => {
       expect(rendered.result.current).toBeNull();
     });
     expect(effectiveInStore()).toBeNull();
+  });
+});
+
+describe("the pool's drafts scope", () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "User" },
+    });
+  });
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    resetDraftMirrorCoordinatorForTests();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  it("does not start the pool draft reader while a computer serves", async () => {
+    mountTestSelectionAuthority({
+      hosts: [relayComputer(COMPUTER_A)],
+      readyComputers: [COMPUTER_A],
+    });
+    const { messenger, Wrapper } = await mountWorld([COMPUTER_A]);
+    const rendered = renderHook(useProvidersQuery, {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <Wrapper>
+          <PoolDraftsIngestMount />
+          {children}
+        </Wrapper>
+      ),
+    });
+    await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+    expect(messenger.calls.map(({ method }) => method)).toEqual([
+      "providers.list",
+    ]);
+  });
+
+  it("reads only offline computers' heads and their images through the pool and refuses ordinary task lists", async () => {
+    installFreshIndexedDb();
+    mountTestSelectionAuthority({ hosts: [] });
+    await listDraftsOnHost([], [], COMPUTER_A);
+    const { messenger, Wrapper } = await mountWorld([]);
+    const draft = landingDocument("published", 1, "read from the cloud");
+    const bytes = pngBytesOfSize(16);
+    const hash = await webCryptoSha256Hex(bytes);
+    onTestFinished(() => deleteImageBytesUnchecked(hash));
+    draft.portable.content = appendImageAttachmentAtoms(
+      draft.portable.content,
+      [
+        {
+          id: "image",
+          hash,
+          fileName: "image.png",
+          mimeType: "image/png",
+          size: bytes.length,
+          b64content: null,
+        },
+      ],
+    );
+    draft.portable.blobHashes.push(hash);
+    const head = serializeDraftHeadDocument({
+      dialect: "draft/v1",
+      schemaVersion: DRAFT_HEAD_SCHEMA_VERSION,
+      kind: "draft",
+      surfaceKind: draft.kind,
+      target: draft.target,
+      lastTouchedAt: draft.lastTouchedAt,
+      hostLocal: { hostId: draft.ownerHostId, workspace: null },
+      portable: draft.portable,
+    });
+    const headSha256 = await webCryptoSha256Hex(utf8Bytes(head));
+    const chat: CloudChatSummary = {
+      identity: {
+        taskId: "scp_pool",
+        ownerUserId: "user-1",
+        chatId: draft.draftId,
+      },
+      ownerHostId: draft.ownerHostId,
+      createdAt: 1,
+      visibility: "private",
+      title: null,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 1,
+      headSha256,
+      publishedAt: 1,
+      throughRecordSeq: 1,
+      isOwnedByViewer: true,
+    };
+    const live = {
+      ...chat,
+      identity: { ...chat.identity, chatId: "live" },
+      ownerHostId: COMPUTER_A,
+    };
+    const whole = {
+      ...chat,
+      identity: { ...chat.identity, chatId: "pool-owned" },
+      ownerHostId: POOL_HOST_ID,
+      headSha256: "a".repeat(64),
+    };
+    messenger.setHandlers({
+      "drafts.list": () => ({
+        drafts: [draft],
+        tombstones: [],
+        snapshotSeq: 1,
+        scopeId: "scp_pool",
+      }),
+      "epic.listCloudChats": () => ({ chats: [chat, whole, live] }),
+      "epic.resolveCloudChatHead": () => ({
+        chat,
+        outcome: { status: "ok", head, headSha256 },
+      }),
+      "drafts.readBlob": () => ({
+        ok: true,
+        bytesBase64: bytesToBase64(bytes),
+      }),
+    });
+    const rendered = renderHook(
+      () =>
+        useHostQuery({
+          client: usePoolTierHostClient(useHostClient()),
+          cacheKeyIdentity: undefined,
+          method: "epic.listCloudChats",
+          params: { taskId: "ordinary-task" },
+          options: null,
+        }),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <Wrapper>
+            <PoolDraftsIngestMount />
+            {children}
+          </Wrapper>
+        ),
+      },
+    );
+    await waitFor(() => {
+      expect(rendered.result.current.error?.code).toBe("E_COMPUTER_NEEDED");
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          id: draft.draftId,
+          origin: "replica",
+          content: draft.portable.content,
+        },
+      ]);
+    });
+    expect(rendered.result.current.computerNeeded).toBe(true);
+    expect(await readCloudDraftImageBytes(hash, undefined)).toEqual(bytes);
+    expect(await getImageBytes(hash)).toEqual(bytes);
+    expect(
+      messenger.calls.map(({ authority, method, params }) => [
+        authority.endpoint.hostId,
+        method,
+        params,
+      ]),
+    ).toEqual([
+      [POOL_HOST_ID, "drafts.list", {}],
+      [POOL_HOST_ID, "epic.listCloudChats", { taskId: "scp_pool" }],
+      [POOL_HOST_ID, "epic.resolveCloudChatHead", chat.identity],
+      [POOL_HOST_ID, "drafts.readBlob", { sha256: hash }],
+    ]);
   });
 });

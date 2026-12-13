@@ -34,6 +34,7 @@ export function resolveAnnotationRoute(
   const census = censusOf({
     chatIds: input.chats.allIds,
     artifactIds: null,
+    uncheckedChatIds: [],
   });
   const targets: BrowserAnnotationTargetOption[] = input.orderedChatIds.flatMap(
     (chatId) => {

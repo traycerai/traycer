@@ -24,7 +24,7 @@ import {
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { ArtifactRowView } from "@/components/epic-canvas/sidebar/artifact-row-view";
 import { ChatRowView } from "@/components/epic-canvas/sidebar/chat-row-view";
-import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
   LeftPanelBody,
   type LeftPanelDefinition,
@@ -66,7 +66,7 @@ import {
   usePanelVisibilityOverrides,
 } from "@/lib/layout/rail-view";
 import type { RailRegionId } from "@/lib/layout/region-id";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import { cn } from "@/lib/utils";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
@@ -123,7 +123,7 @@ export function SampleWorkspaceSidebar(): ReactNode {
   const visibilityOverrideById = usePanelVisibilityOverrides();
   const hovered = useLayoutEditorStore((state) => state.hovered);
   const selected = useLayoutEditorStore((state) => state.selected);
-  const [contextPanelId, setContextPanelId] = useState<LeftPanelId | null>(
+  const [contextPanelId, setContextPanelId] = useState<RailPanelId | null>(
     null,
   );
   const context: LeftPanelAvailabilityContext = {
@@ -177,6 +177,25 @@ export function SampleWorkspaceSidebar(): ReactNode {
       style={{ width: widthPx }}
     >
       <SidebarProvider defaultOpen className="h-full min-h-0 w-full flex-col">
+        <PanelTaskHeaderBody
+          teamChip={null}
+          testId={null}
+          chip={
+            <MonogramChip
+              tile={sideTabTileOf({
+                appearance: null,
+                title: SAMPLE_TASK_TITLE,
+                titleGenerating: false,
+                fallback: null,
+              })}
+              tint={tabAutoTint(SAMPLE_EPIC_ID)}
+              tinted
+            />
+          }
+          title={SAMPLE_TASK_TITLE}
+          titleEditor={null}
+          titleAction={null}
+        />
         <ContextMenu>
           <ContextMenuTrigger
             asChild
@@ -233,25 +252,6 @@ export function SampleWorkspaceSidebar(): ReactNode {
             contextPanelId={contextPanelId}
           />
         </ContextMenu>
-        <PanelTaskHeaderBody
-          teamChip={null}
-          testId={null}
-          chip={
-            <MonogramChip
-              tile={sideTabTileOf({
-                appearance: null,
-                title: SAMPLE_TASK_TITLE,
-                titleGenerating: false,
-                fallback: null,
-              })}
-              tint={tabAutoTint(SAMPLE_EPIC_ID)}
-              tinted
-            />
-          }
-          title={SAMPLE_TASK_TITLE}
-          titleEditor={null}
-          titleAction={null}
-        />
         <div className="min-h-0 flex-1">
           {displayedPanels.length === 0 ? null : (
             <Sidebar
@@ -284,7 +284,7 @@ function firstPanel(
 }
 
 /** The rail panel under the pointer, read off the region the tile names. */
-function pointedPanelId(target: EventTarget): LeftPanelId | null {
+function pointedPanelId(target: EventTarget): RailPanelId | null {
   if (!(target instanceof Element)) return null;
   const named = target
     .closest("[data-layout-region]")
@@ -324,10 +324,11 @@ function SampleRailTile(props: {
 }
 
 /** A panel as the real sidebar body takes it, with the sample's own Body. */
-function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
+function samplePanelDefinition(panelId: RailPanelId): LeftPanelDefinition {
   return {
     ...getLeftPanelDefinition(panelId),
     Body: SAMPLE_PANEL_BODIES[panelId],
+    Count: null,
     Add: null,
     Actions: null,
     Subtitle: null,
@@ -335,15 +336,13 @@ function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
 }
 
 /**
- * Each panel's sample Body. The sample task has agents, artifacts, pull
- * requests and comments; every other panel draws the sidebar's own empty
- * state for it.
+ * Each panel's sample Body. The sample task has workers, which Bots lists,
+ * artifacts, pull requests and comments; every other panel draws the
+ * sidebar's own empty state for it.
  */
-const SAMPLE_PANEL_BODIES: Readonly<Record<LeftPanelId, () => ReactNode>> = {
-  bots: sampleEmptyBody("bots"),
-  chats: SampleAgentsBody,
+const SAMPLE_PANEL_BODIES: Readonly<Record<RailPanelId, () => ReactNode>> = {
+  bots: SampleAgentsBody,
   threads: sampleEmptyBody("threads"),
-  skills: sampleEmptyBody("skills"),
   artifacts: SampleArtifactsBody,
   terminals: sampleEmptyBody("terminals"),
   browsers: sampleEmptyBody("browsers"),
@@ -361,7 +360,7 @@ function SampleAgentsBody(): ReactNode {
   // monitor's Metrics drive these exactly as they drive the user's.
   const resourceMetrics = useNavigatorResourceMetrics();
   return (
-    <SamplePanelList label="Sample agents">
+    <SamplePanelList label="Sample workers">
       {SAMPLE_SIDEBAR_AGENTS.map((agent) => (
         <SampleTreeItem key={agent.id} nodeId={agent.id} panelId="chats">
           <div
@@ -442,6 +441,7 @@ function SampleArtifactsBody(): ReactNode {
               hasChildren={false}
               expanded={false}
               onToggle={sampleNoop}
+              fingerChevron={false}
               selection={null}
               Icon={EPIC_NODE_ICONS.spec}
               artifactIconColorMode={artifactIconColorMode}
@@ -538,7 +538,7 @@ function SampleTreeItem(props: {
 }
 
 /** A Body for a panel the sample task has no rows for. */
-function sampleEmptyBody(panelId: LeftPanelId): () => ReactNode {
+function sampleEmptyBody(panelId: RailPanelId): () => ReactNode {
   const definition = getLeftPanelDefinition(panelId);
   return function SamplePanelEmptyBody(): ReactNode {
     return (

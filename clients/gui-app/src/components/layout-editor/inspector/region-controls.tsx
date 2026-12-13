@@ -28,7 +28,7 @@ import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import { PRESET_VALUES } from "@/lib/layout/layout-presets";
 import {
   isAutoRailRegionId,
-  isLastShownRailPanel,
+  railPanelLockReason,
   RAIL_REGION_IDS,
   railPanelShownByValue,
 } from "@/lib/layout/rail";
@@ -81,22 +81,22 @@ export function RegionDisplayControl(props: {
   // switcher's More menu rather than disappearing, so the off state says so.
   const rail = RAIL_REGION_IDS.find((id) => id === regionId) ?? null;
   const inMore = narrow && rail !== null;
-  // The last panel the rail draws cannot leave Shown (T3), not even for Auto,
-  // which counts as not shown and would let every panel be hidden next. Its
-  // row says why, and the rail's own menu refuses the same press by the same
-  // rule.
-  const lastShown =
+  // Bots, and the last panel the rail draws (T3), cannot leave Shown, not
+  // even for Auto, which counts as not shown and would let every panel be
+  // hidden next. Its row says why, and the rail's own menu refuses the same
+  // press by the same rule.
+  const locked =
     rail !== null &&
-    isLastShownRailPanel(rail, (candidate) =>
+    railPanelLockReason(rail, (candidate) =>
       railPanelShownByValue(values, candidate),
-    );
+    ) !== null;
 
   if (isAutoRailRegionId(regionId)) {
     return (
       <SegmentedControl
         ariaLabel={ariaLabel}
         value={String(readControlValue(regionValues, "shown"))}
-        options={railOptions(AUTO_SHOWN_HIDDEN_OPTIONS, inMore, lastShown)}
+        options={railOptions(AUTO_SHOWN_HIDDEN_OPTIONS, inMore, locked)}
         onChange={(next) => {
           writeAutoRailVisibility(regionId, next);
         }}
@@ -122,11 +122,14 @@ export function RegionDisplayControl(props: {
       />
     );
   }
+  // A rail panel reads as the rail draws it: Bots is shown even where a
+  // layout saved it hidden.
+  const shown = rail === null ? !hidden : railPanelShownByValue(values, rail);
   return (
     <SegmentedControl
       ariaLabel={ariaLabel}
-      value={hidden ? "hidden" : "shown"}
-      options={railOptions(SHOWN_HIDDEN_OPTIONS, inMore, lastShown)}
+      value={shown ? "shown" : "hidden"}
+      options={railOptions(SHOWN_HIDDEN_OPTIONS, inMore, locked)}
       onChange={(next) => {
         setRegionShown(regionId, next === "shown");
       }}
@@ -143,12 +146,12 @@ export function RegionDisplayControl(props: {
 function railOptions(
   options: ReadonlyArray<SegmentOption>,
   inMore: boolean,
-  lastShown: boolean,
+  locked: boolean,
 ): ReadonlyArray<SegmentedControlOption> {
   return options.map((option) => ({
     ...option,
     label: inMore && option.value === "hidden" ? "In More" : option.label,
-    disabled: lastShown && option.value !== "shown",
+    disabled: locked && option.value !== "shown",
   }));
 }
 

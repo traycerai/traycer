@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fetchServer } from "#server-fetch";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
@@ -135,7 +136,7 @@ async function fetchChunk(
   let body: unknown = null;
   try {
     const response = await untilAborted(
-      fetch(url, {
+      fetchServer(url, {
         method: "POST",
         headers: {
           ...(proxyToken === null

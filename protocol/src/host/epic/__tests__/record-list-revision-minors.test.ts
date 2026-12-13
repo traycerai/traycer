@@ -1,16 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV17ToV18,
+  epicListChatRecordsV111,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
 } from "@traycer/protocol/host/epic/contracts";
 import {
+  chatRecordSummaryV110Schema,
+  chatRecordSummaryV111Schema,
   chatRecordSummaryV17Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV17,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
   listChatRecordsResponseV17Schema,
+  listChatRecordsResponseV111Schema,
   listChatRecordsResponseV18Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -153,7 +158,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -208,8 +213,56 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(9);
+    expect(line.latestMinor).toBe(10);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
+  });
+});
+
+describe("epic.listChatRecords@1.11 description", () => {
+  const botRow = {
+    ...row,
+    publicId: null,
+    threadOf: "chat-bot",
+    anchorMessageId: "message-1",
+    anchorAt: 5,
+    chatKind: "thread",
+  } as const;
+  const described = { ...botRow, description: "Triages new issues" };
+
+  it("a @1.11 row keeps the description and a @1.10 reader of the same row drops it", () => {
+    expect(chatRecordSummaryV111Schema.parse(described)).toEqual(described);
+    expect(chatRecordSummaryV110Schema.parse(described)).toEqual(botRow);
+    expect(
+      chatRecordSummaryV111Schema.safeParse({ ...botRow, description: "" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("a snapshot keeps the description per row, and a @1.10 host's rows upgrade unchanged", () => {
+    const snapshot = {
+      kind: "snapshot",
+      listStamp: stamp,
+      chats: [described, botRow],
+      publicationRedirectRevision: null,
+    } as const;
+    const parsed = listChatRecordsResponseV111Schema.parse(snapshot);
+    expect(parsed).toEqual(snapshot);
+    const older = { ...snapshot, chats: [botRow] };
+    expect(epicListChatRecordsUpgradeV110ToV111.upgradeResponse(older)).toEqual(
+      older,
+    );
+  });
+
+  it("installs @1.11 above @1.10 with the request unchanged", () => {
+    expect(epicListChatRecordsV111.schemaVersion).toEqual({
+      major: 1,
+      minor: 11,
+    });
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
+    expect(line.versions[11]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV110ToV111,
+    );
   });
 });

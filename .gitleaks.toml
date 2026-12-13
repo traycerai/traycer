@@ -201,3 +201,21 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^protocol/src/host-transport/remote/noise-channel\.ts$''']
 regexes = ['''^traycer-pq-key-digest-v1$''']
+[[rules.allowlists]]
+description = "RFC 6455's public sample client nonce, `dGhlIHNhbXBsZSBub25jZQ==` (base64 of the ASCII text `the sample nonce`), sent as `Sec-WebSocket-Key` by the desktop's loopback endpoint probe. The RFC prints it and its expected accept value; a WebSocket key is a per-request nonce, never a credential. The same value is allowed above for the probe's earlier home, `host-lifecycle.ts`. The generic-api-key rule fires on the constant's name, `UPGRADE_KEY`. Scoped to the exact value and the one source file so any other value there still reports. The full-history Secret scan reads the unmerged branches that carry the file (`integration/perf-ademark` and its `perf/*` branches), so main needs this before they land."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^clients/desktop/src/electron-main/host/local-host-endpoint\.ts$''']
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']
+[[rules.allowlists]]
+description = "Install-record ids in the connector suites: `installKey` is the id of a connector install (`selectedInstall.id === actionSnapshot.install.installKey`), schema-typed as a UUID, and these two are well-known example UUIDs (`7c9e6679-…` from published UUID examples, `6ba7b810-9dad-41d1-…` the RFC 4122 DNS namespace UUID with its version digit set to 4). An identifier is never a credential; the generic-api-key rule fires on the constant names `INSTALL_KEY` and `OTHER_INSTALL_KEY`. Scoped to the two exact values and the three suites so any other value there still reports. The full-history Secret scan reads the unmerged connector branches that carry these files (`bc/*`), so main needs this before they land."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/shared/environment/__tests__/configuration-connectors\.test\.ts$''',
+  '''^protocol/src/environment/__tests__/connector-installs\.test\.ts$''',
+  '''^protocol/src/environment/__tests__/connector-install-actions\.test\.ts$''',
+]
+regexes = [
+  '''^(?:7c9e6679-7425-40de-944b-e07fc1f90ae7|6ba7b810-9dad-41d1-80b4-00c04fd430c8)$''',
+]

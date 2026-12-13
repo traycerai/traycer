@@ -19,6 +19,8 @@ import {
 } from "@/lib/analytics";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
+import { isPoolDraftRow, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import {
   DRAFT_ROW_SELECTOR,
   DraftRow,
@@ -85,6 +87,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const { scope, hostId, pickerStore, editorRef, active } = props;
   const mobile = useIsMobileViewport();
   const [open, setOpenState] = useState(false);
+  const [detail, setDetail] = useState<PoolDraftRow | null>(null);
   const openRef = useRef(open);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const restoreEditorFocusRef = useRef(false);
@@ -136,9 +139,9 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     [setOpen],
   );
   useEffect(() => {
-    if (!active) return;
+    if (!active || detail !== null) return;
     return registerActiveDraftsControl(openList);
-  }, [active, openList]);
+  }, [active, detail, openList]);
 
   // The picker popover and this one anchor to the same composer card; only one
   // of them can own the keyboard.
@@ -173,12 +176,14 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
       restoreEditorFocusRef.current = false;
       setOpenState(false);
       openRow(row, input, false);
+      if (isPoolDraftRow(row)) setDetail(row);
     },
     [openRow],
   );
   const canDeleteRow = useCallback(
     (row: DraftInventoryRow): boolean =>
       row.kind !== "landing" ||
+      isPoolDraftRow(row) ||
       canDeleteLandingDraft(
         row.ownerHostId !== null || row.foreign,
         effectiveHostId,
@@ -367,29 +372,25 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     </Button>
   );
 
-  if (mobile) {
-    return (
-      <Drawer
-        open={open}
-        onOpenChange={(nextOpen) => setOpen(nextOpen, "button")}
-        direction="bottom"
-      >
-        <DraftsTriggerRail>
-          <DrawerTrigger asChild>{trigger}</DrawerTrigger>
-        </DraftsTriggerRail>
-        {/* A drawer is portalled and `fixed`, so `#root`'s reservation never
+  const picker = mobile ? (
+    <Drawer
+      open={open}
+      onOpenChange={(nextOpen) => setOpen(nextOpen, "button")}
+      direction="bottom"
+    >
+      <DraftsTriggerRail>
+        <DrawerTrigger asChild>{trigger}</DrawerTrigger>
+      </DraftsTriggerRail>
+      {/* A drawer is portalled and `fixed`, so `#root`'s reservation never
             reaches it, and the edge it is anchored to is the one it has to pad
             itself: without this the last row's tap targets sit under the home
             indicator. */}
-        <DrawerContent className="max-h-[min(80dvh,40rem)] gap-0 overflow-hidden pb-safe-bottom">
-          <DrawerTitle className="sr-only">Drafts</DrawerTitle>
-          {list}
-        </DrawerContent>
-      </Drawer>
-    );
-  }
-
-  return (
+      <DrawerContent className="max-h-[min(80dvh,40rem)] gap-0 overflow-hidden pb-safe-bottom">
+        <DrawerTitle className="sr-only">Drafts</DrawerTitle>
+        {list}
+      </DrawerContent>
+    </Drawer>
+  ) : (
     <Popover
       open={open}
       onOpenChange={(nextOpen) => setOpen(nextOpen, "button")}
@@ -424,6 +425,19 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
         </PopoverContent>
       ) : null}
     </Popover>
+  );
+  return (
+    <>
+      {picker}
+      {detail !== null && (
+        <DraftsDialog
+          initialDetail={detail}
+          hostId={effectiveHostId}
+          activeEpicId={null}
+          onClose={() => setDetail(null)}
+        />
+      )}
+    </>
   );
 }
 

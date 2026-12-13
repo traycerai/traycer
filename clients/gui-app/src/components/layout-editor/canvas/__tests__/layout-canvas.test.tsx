@@ -70,7 +70,7 @@ function RailCanvas(): ReactElement {
   return (
     <div ref={setColumn} data-layout-column data-testid="column">
       <div {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}>
-        <Region regionId="railAgents" instanceId={null} testId="rail-agents" />
+        <Region regionId="railBots" instanceId={null} testId="rail-bots" />
         <LeftPanelRailDivider
           dividerId={railDividerId(1)}
           orientation="vertical"

@@ -64,6 +64,25 @@ interface OrganizationFixtureState {
   loadTaskContext: Mock<() => Promise<GetTaskContextsResponse>>;
 }
 
+// The Factory row reads the task list and the host's methods, which this file
+// does not stand up; its own cases are in organization-revision2.test.tsx (the submenu) and
+// use-epic-get-task-contexts-query.test.tsx. Here it only marks where the tab
+// menu puts it.
+vi.mock("@/components/task-bots/factory-label", async () => {
+  const { ContextMenuCheckboxItem } =
+    await import("@/components/ui/context-menu");
+  return {
+    FactoryLabelItem: (props: {
+      readonly taskId: string;
+      readonly rightsUnknown: boolean;
+    }) => (
+      <ContextMenuCheckboxItem checked={false}>
+        Factory of {props.taskId}
+        {props.rightsUnknown ? " (rights unknown)" : ""}
+      </ContextMenuCheckboxItem>
+    ),
+  };
+});
 const navigation = vi.hoisted(() => ({ navigate: vi.fn(), open: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigation.navigate,
@@ -254,11 +273,12 @@ function organizationFixture(
   };
 }
 
-/** What the Labels item asks the Labels window to allow, once clicked. */
+/** What "Manage labels…" in the Labels submenu asks the Labels window to allow, once clicked. */
 function labelsCanEdit(): boolean {
   const organization = organizationState.organization;
   if (organization === null) throw new Error("no organization fixture");
   fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
   const opened = vi.mocked(organization.openDialog).mock.calls.at(-1)?.[0];
   if (opened?.kind !== "labels")
     throw new Error("Labels did not open the Labels window");
@@ -367,7 +387,6 @@ describe("tab appearance and grouping controls", () => {
     const retry = await screen.findByRole("menuitem", {
       name: /Couldn't load task organization\. Retry/i,
     });
-    expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
     expect(screen.queryByText("Tab appearance")).toBeNull();
 
     fireEvent.click(retry);
@@ -390,6 +409,44 @@ describe("tab appearance and grouping controls", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /Retry/i })).toBeNull();
     refetchQueries.mockRestore();
+  });
+
+  it("keeps Labels beside Retry when the task's details fail to load, with nothing editable", async () => {
+    const mine = {
+      ownerId: "user-1",
+      labelId: "mine",
+      kind: "custom",
+      systemKey: null,
+      name: "Mine",
+      color: "#112233",
+      version: "0",
+    } as const;
+    organizationState.organization = organizationFixture({
+      ...accountView([]),
+      catalog: [mine],
+      taskLabels: { "epic-a": { labels: [], removed: [] } },
+    });
+    organizationState.loadTaskContext.mockRejectedValue(
+      new Error("task context failed"),
+    );
+    renderMenu(false);
+    await screen.findByRole("menuitem", {
+      name: /Couldn't load task organization\. Retry/i,
+    });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Factory of epic-a (rights unknown)",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(labelsCanEdit()).toBe(false);
   });
 
   describe("the account's groups, whatever the task's lookup says", () => {
@@ -506,7 +563,7 @@ describe("tab appearance and grouping controls", () => {
       });
     });
 
-    it("takes Task appearance under the same edit gate as Labels: both are disabled while the host cannot take organization commands, both enabled when it can", () => {
+    it("takes Task appearance under the same edit gate as Manage labels…: both are disabled while the host cannot take organization commands, both enabled when it can", () => {
       queryClient.setQueryData(
         stripBatchKey("user-1"),
         taskContextsResponse(
@@ -524,11 +581,12 @@ describe("tab appearance and grouping controls", () => {
         supported: false,
       };
       renderMenu(false);
-      expect(rowIsDisabled("Labels")).toBe(true);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+      expect(rowIsDisabled("Manage labels…")).toBe(true);
       expect(rowIsDisabled("Task appearance")).toBe(true);
 
       publishOrganization(organizationFixture(accountView([])));
-      expect(rowIsDisabled("Labels")).toBe(false);
+      expect(rowIsDisabled("Manage labels…")).toBe(false);
       expect(rowIsDisabled("Task appearance")).toBe(false);
     });
 
@@ -747,6 +805,62 @@ describe("tab appearance and grouping controls", () => {
 
       expectAccountMenu();
       expect(labelsCanEdit()).toBe(false);
+    });
+  });
+
+  describe("the Labels submenu of a task tab", () => {
+    const MINE = {
+      ownerId: "user-1",
+      labelId: "mine",
+      kind: "custom",
+      systemKey: null,
+      name: "Mine",
+      color: "#112233",
+      version: "0",
+    } as const;
+    const THEIRS = {
+      ...MINE,
+      ownerId: "user-2",
+      labelId: "theirs",
+      name: "Theirs",
+    };
+
+    function labelsMenu(): OrganizationContextValue {
+      const view = accountView([]);
+      const organization = organizationFixture({
+        ...view,
+        catalog: [MINE, THEIRS],
+        taskLabels: {
+          "epic-a": {
+            labels: [],
+            removed: [],
+          },
+        },
+      });
+      organizationState.organization = organization;
+      organizationState.loadTaskContext.mockResolvedValue(
+        taskContextsResponse(personalTaskContextScenarios(["epic-a"])),
+      );
+      return organization;
+    }
+
+    it("lists Factory first, then only the person's own labels, then Manage labels…", () => {
+      labelsMenu();
+      renderMenu(false);
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+      const names = Array.from(
+        document.querySelectorAll('[role^="menuitem"]'),
+        (item) => item.textContent,
+      );
+      expect(
+        names.filter((name) =>
+          ["Factory of epic-a", "Mine", "Theirs", "Manage labels…"].includes(
+            name,
+          ),
+        ),
+      ).toEqual(["Factory of epic-a", "Mine", "Manage labels…"]);
     });
   });
 

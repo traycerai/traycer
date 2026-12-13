@@ -33,6 +33,11 @@ export interface ListedTask {
   readonly row: TaskListGroupInput | null;
   /** Its read by id is still on its way. */
   readonly reading: boolean;
+  /**
+   * The host the task was read through, which a change of its kind is sent
+   * to; `null` while there is none.
+   */
+  readonly hostId: string | null;
 }
 
 function subscribeTaskSessions(listener: () => void): () => void {
@@ -94,6 +99,7 @@ export function useListedTask(taskId: string): ListedTask {
       cloudTaskIds,
     }).row,
     reading: read.pendingTaskIds.has(taskId),
+    hostId,
   };
 }
 

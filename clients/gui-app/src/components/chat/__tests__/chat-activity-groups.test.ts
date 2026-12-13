@@ -1141,6 +1141,34 @@ describe("chat activity grouping", () => {
     expect(timeline[2]?.id).toBe("promoted:subagent-2");
   });
 
+  it("promotes the bot's stamped reaction call out of generic activity groups, a clear included", () => {
+    const stamped = (
+      id: string,
+      emoji: "👍" | null,
+    ): Extract<MessageSegment, { kind: "tool" }> => ({
+      ...toolSegment(id, "mcp__traycer_a2a__traycer_react", {}),
+      personReaction: { messageId: "person-1", emoji },
+    });
+    const timeline = buildCompleteTimeline([
+      toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),
+      stamped("react-1", "👍"),
+      stamped("react-2", null),
+      commandSegment("command-1", "bun test", false, null),
+    ]);
+
+    expect(timeline.map((item) => item.kind)).toEqual([
+      "activity_group",
+      "segment",
+      "segment",
+      "activity_group",
+    ]);
+    expect(
+      timeline.flatMap((item) =>
+        item.kind === "segment" ? [item.segment.id] : [],
+      ),
+    ).toEqual(["react-1", "react-2"]);
+  });
+
   it("promotes A2A send-message tools out of generic activity groups", () => {
     const timeline = buildCompleteTimeline([
       toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),
@@ -1374,36 +1402,6 @@ describe("chat activity grouping", () => {
       ]),
     ).toBe(
       "Explored 1 file, read 1 file, searched 1 place, edited 1 file, ran 1 command",
-    );
-  });
-
-  it("names the bot's memory writes as their own clause, a read or a refused write as a tool, whatever the harness calls the tool", () => {
-    expect(
-      activityGroupSummary([
-        toolSegment("tool-1", "mcp__traycer_a2a__traycer_memory", {
-          action: "add",
-          text: "the codex hold is lifted",
-        }),
-        toolSegment("tool-2", "traycer_a2a/traycer_memory", {
-          action: "confirm",
-          id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        }),
-        toolSegment("tool-3", "traycer_memory", { action: "list", tag: "all" }),
-        {
-          ...toolSegment("tool-4", "traycer_memory", { action: "remove" }),
-          error: "not yours to remove",
-        },
-      ]),
-    ).toBe("Updated 2 memories, used 2 tools");
-  });
-
-  it("names no memory updated by a memory write still running, or cut off with its turn", () => {
-    const write = toolSegment("tool-1", "traycer_memory", { action: "add" });
-    expect(activityGroupSummary([{ ...write, isStreaming: true }])).toBe(
-      "Used 1 tool",
-    );
-    expect(activityGroupSummary([{ ...write, endState: "interrupted" }])).toBe(
-      "Used 1 tool",
     );
   });
 

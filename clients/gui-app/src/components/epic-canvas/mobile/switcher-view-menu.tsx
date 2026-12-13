@@ -10,35 +10,22 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  ArtifactDetailContent,
-  ChatOwnershipDetail,
-  ChatShowDetail,
-  OrderingDetail,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
+import { ArtifactDetailContent } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
   ARTIFACT_DETAIL_LABELS,
-  archiveVisibilityLabel,
-  CHAT_DETAIL_LABELS,
   viewTriggerLabel,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
-import { useChatArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
+
 import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
-import { CHAT_SORT_FIELDS, type SortField } from "@/lib/epic-sort";
+import { type SortField } from "@/lib/epic-sort";
 import {
   artifactFilterCount,
-  chatFilterCount,
-  DEFAULT_CHAT_ARCHIVE_VISIBILITY,
   isArtifactFilterActive,
-  isChatFilterActive,
   isSortModeActive,
-  useChatArchiveVisibility,
   useArtifactFilter,
   useArtifactSort,
-  useChatFilter,
-  useChatSort,
   useLeftPanelStore,
   type ArtifactReadFilter,
   type ArtifactStatusFilter,
@@ -104,92 +91,6 @@ function SwitcherViewMenuShell(props: {
  */
 function SwitcherFacetLabel(props: { readonly children: ReactNode }) {
   return <DropdownMenuLabel>{props.children}</DropdownMenuLabel>;
-}
-
-/**
- * View menu for the Agents category, reading and writing the same per-epic chat
- * filter and sort the desktop sidebar does - so a narrowing picked on a phone
- * is the narrowing the sidebar shows, and neither surface owns a private copy.
- *
- * Carries the sidebar's Agents facets, in the sidebar's order.
- */
-export function SwitcherAgentsViewMenu(props: { readonly epicId: string }) {
-  const { epicId } = props;
-  const filter = useChatFilter(epicId);
-  const sort = useChatSort(epicId);
-  const setChatOwnership = useLeftPanelStore((state) => state.setChatOwnership);
-  const setChatArchiveVisibility = useLeftPanelStore(
-    (state) => state.setChatArchiveVisibility,
-  );
-  const resetChatView = useLeftPanelStore((state) => state.resetChatView);
-  const setChatSortField = useLeftPanelStore((state) => state.setChatSortField);
-  const toggleChatSortDirection = useLeftPanelStore(
-    (state) => state.toggleChatSortDirection,
-  );
-  const filterCount = chatFilterCount(filter);
-  const archiveVisibility = useChatArchiveVisibility(epicId);
-  const canArchive = useChatArchiveSupported();
-  const archiveVisibilityChanged =
-    archiveVisibility !== DEFAULT_CHAT_ARCHIVE_VISIBILITY;
-  const active =
-    isChatFilterActive(filter) ||
-    archiveVisibilityChanged ||
-    isSortModeActive(sort);
-  return (
-    <SwitcherViewMenuShell
-      label={viewTriggerLabel({
-        base: "Filter agents",
-        filterCount,
-        sort,
-        visibilityLabel:
-          canArchive && archiveVisibilityChanged
-            ? archiveVisibilityLabel(archiveVisibility)
-            : null,
-      })}
-      filterCount={filterCount}
-      testId="switcher-agents-view-menu"
-    >
-      <OrderingDetail
-        fields={CHAT_SORT_FIELDS}
-        sort={sort}
-        onFieldChange={(field) => setChatSortField(epicId, field)}
-        onToggleDirection={() => toggleChatSortDirection(epicId)}
-      />
-      {canArchive ? (
-        <>
-          <DropdownMenuSeparator />
-          <SwitcherFacetLabel>{CHAT_DETAIL_LABELS.show}</SwitcherFacetLabel>
-          <ChatShowDetail
-            archiveVisibility={archiveVisibility}
-            setArchiveVisibility={(visibility) =>
-              setChatArchiveVisibility(epicId, visibility)
-            }
-          />
-        </>
-      ) : null}
-      <DropdownMenuSeparator />
-      <SwitcherFacetLabel>{CHAT_DETAIL_LABELS.ownership}</SwitcherFacetLabel>
-      <ChatOwnershipDetail
-        filterOwnership={filter.ownership}
-        setChatOwnership={(ownership) => setChatOwnership(epicId, ownership)}
-      />
-      {active ? (
-        <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            data-testid="switcher-agents-reset-view"
-            onSelect={(event) => {
-              event.preventDefault();
-              resetChatView(epicId);
-            }}
-          >
-            <RotateCcw className="size-4" />
-            Reset view
-          </DropdownMenuItem>
-        </>
-      ) : null}
-    </SwitcherViewMenuShell>
-  );
 }
 
 /**

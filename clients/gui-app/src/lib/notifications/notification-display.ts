@@ -1,8 +1,10 @@
 import {
+  NOTIFICATION_BATCH_REPLACE_KEY,
   NotificationDeliveryReceipts,
   projectNotificationFeedDisplay,
   type NotificationFeedDisplay,
   type NotificationFeedOccurrence,
+  type NotificationSenderMark,
 } from "@traycer-clients/shared/notifications/feed-delivery";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { NotificationShow } from "@/hooks/notifications/use-notifications";
@@ -12,7 +14,13 @@ import type {
   NotificationForegroundDisplay,
   NotificationShowOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
+import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import {
+  notificationChatMarkKind,
+  notificationChatOf,
+  notificationSenderMark,
+} from "@/components/notifications/notification-chat";
 import { toast } from "sonner";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
@@ -23,6 +31,7 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
+  HostNotificationChatSender,
   HostNotificationCloudEntryV210,
   HostNotificationsCloudFeedRowV110,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -161,8 +170,29 @@ export function displayForwardedForegroundNotification(
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
+    icon: relayedToastIcon(eligible, parsed),
   });
   target.playChime(chimeEventType);
+}
+
+/**
+ * A relayed toast's icon: its chat's mark, from the route and the sender its
+ * envelope carries, for a toast about one notification; none for a batch.
+ */
+function relayedToastIcon(
+  display: NotificationForegroundDisplay,
+  parsed: ParsedNotificationActivationPayload | null,
+): ReactNode {
+  // A relay without occurrences says it is a batch only by its key.
+  const single =
+    display.feedOccurrences === undefined
+      ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
+      : display.feedOccurrences.length === 1;
+  if (!single) return undefined;
+  return chatToastIcon(
+    activationRoute(parsed),
+    parsed?.kind === "v1" ? parsed.envelope.sender : null,
+  );
 }
 
 function eligibleForegroundDisplay(
@@ -230,7 +260,7 @@ function feedOccurrenceIsFocused(
  * Only app-local displays are excluded, and they are identified POSITIVELY -
  * by `foregroundAppLocal`, which their path always sets, or by an app-local
  * envelope. Everything else counts as a feed row, deliberately including a
- * display whose activation payload is `null`: `payloadFromHostEntry` degrades
+ * display whose activation payload is `null`: the row's payload parse degrades
  * an unrecognized payload (a newer host's shape, a cross-kind row) to null
  * while the row's durable `epicId`/`chatId` stay authoritative. Treating
  * those as unattributable would hand precisely the rows the entity gate
@@ -351,6 +381,7 @@ async function displayNotificationRowsAwaitNative(
           feed: { source: content.row.source, id: content.row.sourceId },
           chimeEventType: content.chimeEventType,
           originHostId: options.originHostId,
+          sender: toastChatSender(content),
         });
   let nativeDisplay: Promise<NotificationShowOutcome>;
   try {
@@ -366,6 +397,7 @@ async function displayNotificationRowsAwaitNative(
       // the v1 host emission).
       feedSource: content.row.source,
       foregroundAppLocal: options.foregroundAppLocal,
+      senderMark: toastSenderMark(content),
     });
   } catch (error) {
     if (!inboxOnly) renderNotificationToast(content, target, "focused");
@@ -389,6 +421,48 @@ async function displayNotificationRowsAwaitNative(
   if (outcome === "undeliverable" && !renderChimed) {
     target.playChime(content.chimeEventType);
   }
+}
+
+/** The sender a toast about one chat carries; a batch names no one chat. */
+function toastChatSender(
+  content: NotificationToastContent,
+): HostNotificationChatSender | null {
+  return content.single ? (content.row.chatSender ?? null) : null;
+}
+
+/**
+ * The mark a system notification about one chat is drawn with, decided as
+ * the toast's icon is; `null` for a batch, a notification about no chat and
+ * a chat neither its live record nor its row's sender gives a mark.
+ */
+function toastSenderMark(
+  content: NotificationToastContent,
+): NotificationSenderMark | null {
+  if (!content.single) return null;
+  const chat = notificationChatOf(content.payload, toastChatSender(content));
+  return chat === null ? null : notificationSenderMark(chat);
+}
+
+/**
+ * A toast's icon for a notification about one chat whose mark is known: the
+ * bot's mascot, the thread mark or the worker mark. `undefined` keeps the
+ * toast as it was, with no icon: a chat neither its live record nor its
+ * row's sender gives a mark, and a notification about anything else.
+ */
+function chatToastIcon(
+  payload: NotificationPayload | null,
+  sender: HostNotificationChatSender | null,
+): ReactNode {
+  const chat = notificationChatOf(payload, sender);
+  if (chat === null || notificationChatMarkKind(chat) === null) {
+    return undefined;
+  }
+  return createElement(NotificationChatMark, {
+    chat,
+    className: "size-4",
+    badge: null,
+    fallback: null,
+  });
 }
 
 /** Renders the in-app toast and returns whether the focus-gated chime ran. */
@@ -426,6 +500,9 @@ function renderNotificationToast(
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
+    icon: content.single
+      ? chatToastIcon(content.payload, toastChatSender(content))
+      : undefined,
   });
   // Only the CHIME is focus-gated, never the toast. The main process treats a
   // focused sender as already-delivered and relays nothing back to it, so a
@@ -650,11 +727,13 @@ function feedOccurrenceDisplay({
             feed: { source: row.source, id: row.sourceId },
             chimeEventType: content.chimeEventType,
             originHostId,
+            sender: toastChatSender(content),
           }),
     feedSource,
     originHostId,
     epicId: entry.epicId,
     chatId: entry.chatId,
+    senderMark: toastSenderMark(content),
   };
 }
 
@@ -748,6 +827,8 @@ async function submitFeedDisplay(
     return await target.showNotification({
       ...display,
       foregroundAppLocal: null,
+      // Each occurrence carries its own.
+      senderMark: null,
     });
   } catch {
     // A host-only or remote-only arrival may never have another feed copy.
@@ -765,6 +846,7 @@ async function submitFeedDisplay(
       return await target.showNotification({
         ...retry,
         foregroundAppLocal: null,
+        senderMark: null,
       });
     } catch {
       // No shell-elected winner: only a focused renderer may sound its local
@@ -816,6 +898,8 @@ interface NotificationToastContent {
   readonly body: string;
   readonly row: MergedNotificationRow;
   readonly payload: NotificationPayload | null;
+  /** One notification, not a batch that names several. */
+  readonly single: boolean;
   readonly replaceKey: string;
   readonly chimeEventType: NotificationChimeEventType;
 }
@@ -840,6 +924,7 @@ function buildNotificationToastContent(
       body: first.body,
       row: first,
       payload: first.payload,
+      single: true,
       replaceKey: notificationReplaceKey(first),
       chimeEventType,
     };
@@ -849,7 +934,8 @@ function buildNotificationToastContent(
     body: `${rows.length} new notifications`,
     row: first,
     payload: first.payload,
-    replaceKey: "notification-batch",
+    single: false,
+    replaceKey: NOTIFICATION_BATCH_REPLACE_KEY,
     chimeEventType,
   };
 }

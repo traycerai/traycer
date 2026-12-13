@@ -14,6 +14,9 @@ declare global {
   interface Window {
     __threadMarkProbe?: {
       readonly ready: true;
+      readonly openTileIds: () => ReadonlyArray<string>;
+      readonly createChatCount: () => number;
+      readonly createFailureHandled: () => boolean;
       readonly showFront: (tileId: string) => void;
     };
   }
@@ -63,7 +66,7 @@ for (const width of [360, 390] as const) {
           });
         }
 
-        await expect(page.getByTestId("thread-tab-mark"), id).toHaveCount(1);
+        await expect(page.getByTestId("thread-mark"), id).toHaveCount(1);
         await expect(
           page.locator('[data-testid^="bot-mascot-"]'),
           id,
@@ -77,7 +80,7 @@ for (const width of [360, 390] as const) {
       await openFront(page, "row", "bot");
 
       await expect(page.getByTestId("bot-mascot-bot")).toHaveCount(1);
-      await expect(page.getByTestId("thread-tab-mark")).toHaveCount(0);
+      await expect(page.getByTestId("thread-mark")).toHaveCount(0);
     });
   });
 }
@@ -89,11 +92,11 @@ test.describe("desktop width", () => {
     page,
   }) => {
     await openFront(page, "header", "thread-live");
-    await expect(page.getByTestId("thread-tab-mark")).toHaveCount(1);
+    await expect(page.getByTestId("thread-mark")).toHaveCount(1);
     await expect(page.locator('[data-testid^="bot-mascot-"]')).toHaveCount(0);
 
     await openFront(page, "header", "bot");
     await expect(page.getByTestId("bot-mascot-bot")).toHaveCount(1);
-    await expect(page.getByTestId("thread-tab-mark")).toHaveCount(0);
+    await expect(page.getByTestId("thread-mark")).toHaveCount(0);
   });
 });

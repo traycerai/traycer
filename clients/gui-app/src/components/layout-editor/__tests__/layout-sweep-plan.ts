@@ -637,22 +637,29 @@ function displayEntries(
 ): ReadonlyArray<SweepEntry> {
   const display = displayControl(region, values);
   if (display === null) return [];
-  return display.options
-    .filter((option) => option.value !== display.current)
-    .map((option) => ({
-      id: `region-display:${region}:${option.value}`,
-      source: "region-display",
-      mirrors: display.mirrors(option.value),
-      given: NO_GIVEN,
-      write: {
-        label: `${display.ariaLabel}: ${option.label}`,
-        run: () => {
-          display.write(option.value);
+  return (
+    display.options
+      // Bots always stays shown: its Hidden is disabled, so no write reaches it.
+      .filter(
+        (option) =>
+          option.value !== display.current &&
+          !(region === "railBots" && option.value === "hidden"),
+      )
+      .map((option) => ({
+        id: `region-display:${region}:${option.value}`,
+        source: "region-display",
+        mirrors: display.mirrors(option.value),
+        given: NO_GIVEN,
+        write: {
+          label: `${display.ariaLabel}: ${option.label}`,
+          run: () => {
+            display.write(option.value);
+          },
         },
-      },
-      covers: [`display:${region}`],
-      controls: [radioControl(region, display.ariaLabel, option.label)],
-    }));
+        covers: [`display:${region}`],
+        controls: [radioControl(region, display.ariaLabel, option.label)],
+      }))
+  );
 }
 
 function positionHostEntries(

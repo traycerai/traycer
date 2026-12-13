@@ -913,10 +913,7 @@ describe("a live stream on a transient host client", () => {
         const binding = useHostStreamClientBindingFor(props.target, null);
         useEffect(() => {
           if (binding === null) return;
-          const stream = binding.client.subscribe("bot.memory.subscribe", {
-            botId: "bot-1",
-            environmentId: "env-1",
-          });
+          const stream = binding.client.subscribe("bot.listChanged", {});
           return () => stream.close();
         }, [binding]);
         return binding;

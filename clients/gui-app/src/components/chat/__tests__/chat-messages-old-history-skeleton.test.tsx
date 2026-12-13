@@ -1,4 +1,4 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
@@ -127,4 +127,51 @@ describe("a jump to an old row only the skeleton knows", () => {
 
     expect(foldToggle().getAttribute("data-state")).toBe("closed");
   });
+});
+
+it("keeps an unknown old row in the fold without showing an unknown appended tail", async () => {
+  const skeleton = [
+    undefined,
+    { ...skeletonEntry("message-1"), createdAt: 200 },
+    { ...skeletonEntry("message-2"), createdAt: CUT_AT },
+    { ...skeletonEntry("message-3"), createdAt: 5_100 },
+  ];
+  const held = [span(2, ["message-2", "message-3"])];
+  const view = mount({
+    ...scene(FOLDED, TRANSCRIPT.slice(2)),
+    transcriptWindow: windowOf({
+      rowCount: 4,
+      spans: [],
+      staleSpans: held,
+      skeleton,
+      skeletonComplete: false,
+      invalidated: false,
+    }),
+  });
+  await settle();
+  expect(foldToggle().getAttribute("data-state")).toBe("closed");
+  expect(screen.getByTestId("mock-message-message-2")).not.toBeNull();
+
+  view.update({
+    transcriptWindow: windowOf({
+      rowCount: 5,
+      spans: [],
+      staleSpans: held,
+      skeleton,
+      skeletonComplete: false,
+      invalidated: false,
+    }),
+  });
+  await settle();
+  const placeholderOrdinals = (): (string | null)[] =>
+    screen
+      .queryAllByTestId("chat-transcript-placeholder-row")
+      .map((row) => row.getAttribute("data-ordinal"));
+  expect(placeholderOrdinals()).not.toContain("4");
+
+  fireEvent.click(foldToggle());
+  await settle();
+  expect(foldToggle().getAttribute("data-state")).toBe("open");
+  expect(placeholderOrdinals()).toContain("0");
+  expect(placeholderOrdinals()).not.toContain("4");
 });

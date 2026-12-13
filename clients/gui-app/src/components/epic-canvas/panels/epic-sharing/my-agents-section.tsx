@@ -180,7 +180,7 @@ function sharingDefaultConfirmCopy(
   return {
     title: "Make your agents private?",
     description:
-      "This makes all of your agents on this task private, including future ones. You can share an individual agent from its row menu.",
+      "This makes all of your agents on this task private, including future ones.",
     actionLabel: "Make private",
     destructive: true,
   };

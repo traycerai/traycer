@@ -1,5 +1,10 @@
 import { isPreservedOrphanEpic } from "./preserved-orphan-epic";
-import { type ReactElement, type ReactNode } from "react";
+import {
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TabContextMenuContent } from "@/components/layout/tabs/tab-strip-context-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -18,11 +23,10 @@ export function StripTabContextMenu(props: {
     | "setTaskPinned"
   >;
   readonly input: StripTabItemInput;
-  /** Items the surface adds for its own rows, above the tab's; `null` for none. */
-  readonly leadingItems: ReactNode;
   readonly children: ReactElement;
 }): ReactNode {
   const { item, input } = props;
+  const [open, setOpen] = useState(false);
   return (
     // `modal={false}` is load-bearing for Edit Title. A modal menu keeps a
     // TRAPPED focus scope while it closes: the rename input mounts and focuses
@@ -32,6 +36,7 @@ export function StripTabContextMenu(props: {
     <ContextMenu
       modal={false}
       onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
         if (
           !nextOpen ||
           input.tab.kind !== "epic" ||
@@ -47,7 +52,17 @@ export function StripTabContextMenu(props: {
         input.onTaskPinMenuOpen(input.tab.epicId);
       }}
     >
-      <ContextMenuTrigger asChild>{props.children}</ContextMenuTrigger>
+      <ContextMenuTrigger
+        asChild
+        // A touch held until the menu opens ends, as it lifts, in a mouse
+        // press and a click on the row. Both are the hold's: the press would
+        // move focus to the row, which closes the menu, and the click would
+        // open the task. A pointer's own press closes the menu before either.
+        onMouseDownCapture={swallowWhile(open)}
+        onClickCapture={swallowWhile(open)}
+      >
+        {props.children}
+      </ContextMenuTrigger>
       <TabContextMenuContent
         tab={item.displayTab}
         canClose={item.canClose}
@@ -64,7 +79,6 @@ export function StripTabContextMenu(props: {
         onEditTitle={item.titleBusy ? null : item.rename.startEditing}
         onSetTaskPinned={(pinned) => item.setTaskPinned(pinned, null)}
         onSetAddressedTaskPinned={item.setTaskPinned}
-        leadingItems={props.leadingItems}
       />
     </ContextMenu>
   );
@@ -88,4 +102,13 @@ export function StripTabTitleInput(props: {
       className={props.className}
     />
   );
+}
+
+/** A handler that stops an event, default and all, while `active`. */
+function swallowWhile(active: boolean): (event: SyntheticEvent) => void {
+  return (event) => {
+    if (!active) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 }

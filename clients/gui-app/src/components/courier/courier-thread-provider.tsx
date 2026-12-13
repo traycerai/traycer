@@ -1,5 +1,10 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { use, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
+import {
+  pullRequestCallOfCommand,
+  pullRequestCallOfTool,
+  type PullRequestCall,
+} from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import {
   CourierChatIdContext,
   CourierPullRequestCardsContext,
@@ -14,8 +19,15 @@ import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
 import { useSampledNow } from "@/lib/relative-time";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useCourierGroupChat,
+  useCourierGroupChatStore,
+} from "@/stores/courier/courier-group-chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type PullRequestsByAnchor = ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
@@ -82,7 +94,15 @@ export function CourierThreadProvider(props: {
     () => pullRequestAnchors(sourceRows, rows, pullRequests, isOldMessage),
     [sourceRows, rows, pullRequests, isOldMessage],
   );
-  const greetedAt = useChatGreeting(chatId)?.at ?? null;
+  // The day of the fixed greeting drawn above the conversation, if one is.
+  const greetedAt = use(DrawnGreetingAtContext);
+  const shownGroup = useCourierGroupChat(chatId);
+  const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  // Read where a task is open; a conversation drawn outside one names no owner.
+  const ownerUserId = useMaybeEpicStore(
+    (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
+    null,
+  );
   const marks = useMemo(
     () =>
       courierThreadMarks(rows, {
@@ -90,9 +110,25 @@ export function CourierThreadProvider(props: {
         unseen,
         endCards: new Set(placement.byMessageId.keys()),
         greetedAt,
+        group: shownGroup,
+        viewerUserId,
+        ownerUserId,
       }),
-    [rows, today, unseen, placement, greetedAt],
+    [
+      rows,
+      today,
+      unseen,
+      placement,
+      greetedAt,
+      shownGroup,
+      viewerUserId,
+      ownerUserId,
+    ],
   );
+  const markGroup = useCourierGroupChatStore((s) => s.markGroup);
+  useEffect(() => {
+    if (marks.group) markGroup(chatId);
+  }, [chatId, markGroup, marks.group]);
   const cards = useMemo<CourierPullRequestCards>(
     () => ({ ...placement, open }),
     [placement, open],
@@ -108,55 +144,19 @@ export function CourierThreadProvider(props: {
   );
 }
 
-const OPENS_PULL_REQUEST = /\bgh\s+pr\s+create\b/;
-const OPENS_PULL_REQUEST_TOOL = /create_pull_request|pull_request_create/i;
-
-/** A call in a turn that opened a pull request. */
-function opensPullRequest(segment: MessageSegment): boolean {
-  if (segment.kind === "tool" && OPENS_PULL_REQUEST_TOOL.test(segment.toolName))
-    return true;
-  return OPENS_PULL_REQUEST.test(commandOf(segment));
-}
-
-/** The command line a call ran, or `""` for a call that is not one. */
-function commandOf(segment: MessageSegment): string {
-  if (segment.kind === "command") return segment.command;
-  if (segment.kind !== "tool") return "";
-  return segment.inputDetail?.kind === "command"
-    ? segment.inputDetail.command
-    : (segment.inputSummary ?? "");
-}
-
-/** `gh`'s `--repo` / `-R` and its value: `OWNER/REPO`, a host or a URL before it. */
-const REPOSITORY_FLAG = /(?:^|\s)(?:--repo|-R)(?:=|\s+)["']?([^\s"']+)/;
-
 /**
- * The repository a call that opened a pull request names: `gh pr create`'s
- * `--repo` or `-R`, or a create tool's `owner` and `repo`. `null` when it
- * names none; the directory a command ran in is not read for one.
+ * A call in a turn that opened a pull request, and the repository it names,
+ * by the one rule the focused view's host reads it by
+ * (`pull-request-calls.ts`); `null` for any other segment.
  */
-function namedRepository(segment: MessageSegment): string | null {
-  if (segment.kind === "tool" && segment.inputDetail?.kind === "fields") {
-    const { entries } = segment.inputDetail;
-    const field = (key: string): string | null =>
-      entries.find((entry) => entry.key.toLowerCase() === key)?.value ?? null;
-    const owner = field("owner");
-    const repo = field("repo") ?? field("repository");
-    if (repo === null) return null;
-    return repositoryKey(owner === null ? repo : `${owner}/${repo}`);
+function pullRequestCallOfSegment(
+  segment: MessageSegment,
+): PullRequestCall | null {
+  if (segment.kind === "command") {
+    return pullRequestCallOfCommand(segment.command);
   }
-  const flag = REPOSITORY_FLAG.exec(commandOf(segment));
-  return flag === null ? null : repositoryKey(flag[1]);
-}
-
-/** `owner/repo` in lower case, from its last two path parts; `null` without both. */
-function repositoryKey(text: string): string | null {
-  const parts = text
-    .replace(/\.git$/, "")
-    .split("/")
-    .filter((part) => part.length > 0);
-  if (parts.length < 2) return null;
-  return parts.slice(-2).join("/").toLowerCase();
+  if (segment.kind !== "tool") return null;
+  return pullRequestCallOfTool(segment.toolName, segment.inputDetail);
 }
 
 /**
@@ -169,7 +169,7 @@ interface PullRequestAnchor {
 }
 
 /** A call that opened a pull request: where its card goes, and the repository it names. */
-interface PullRequestCall {
+interface PlacedPullRequestCall {
   readonly anchor: PullRequestAnchor;
   /** `owner/repo` in lower case, or `null` when the call names none. */
   readonly repository: string | null;
@@ -226,20 +226,21 @@ function callAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   drawn: DrawnTurns,
   isOldMessage: ((message: ChatMessage) => boolean) | null,
-): PullRequestCall[] {
+): PlacedPullRequestCall[] {
   const first = sourceRows.find((message) => drawn.rows.has(message.id));
   if (first === undefined) return [];
-  const calls: PullRequestCall[] = [];
+  const calls: PlacedPullRequestCall[] = [];
   sourceRows.forEach((message, index) => {
     if (message.role !== "assistant") return;
     message.segments.forEach((segment, at) => {
-      if (!opensPullRequest(segment)) return;
+      const call = pullRequestCallOfSegment(segment);
+      if (call === null) return;
       calls.push({
         anchor: callAnchor(sourceRows, drawn, { index, at }) ?? {
           under: "above",
           key: first.id,
         },
-        repository: namedRepository(segment),
+        repository: call.repository,
         old: isOldMessage?.(message) === true,
       });
     });
@@ -360,7 +361,7 @@ function pullRequestAnchors(
  */
 function pairedAnchors(
   ordered: ReadonlyArray<PrLightItem>,
-  calls: ReadonlyArray<PullRequestCall>,
+  calls: ReadonlyArray<PlacedPullRequestCall>,
   fallback: PullRequestAnchor,
   folding: boolean,
 ): ReadonlyMap<PrLightItem, PullRequestAnchor | null> {
@@ -401,7 +402,7 @@ function pairedAnchors(
 /** Where a pull request no call took puts its card: see {@link pairedAnchors}. */
 function leftoverAnchor(
   pr: PrLightItem,
-  calls: ReadonlyArray<PullRequestCall>,
+  calls: ReadonlyArray<PlacedPullRequestCall>,
   fallback: PullRequestAnchor,
 ): PullRequestAnchor {
   const repository = repositoryOfPullRequest(pr);

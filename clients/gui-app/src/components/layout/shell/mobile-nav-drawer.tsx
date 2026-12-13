@@ -124,7 +124,7 @@ export function MobileNavDrawer(): ReactNode {
   };
   const handleNewTask = () => {
     close();
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
   };
   const handleHome = () => {
     close();

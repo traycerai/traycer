@@ -6,12 +6,14 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   threadDisplayTitle,
-  threadTitleFromText,
+  threadPreviewLine,
+  threadPreviewTitle,
   viewersThreadAt,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
@@ -30,9 +32,9 @@ import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
  * person's bubble sits at the end, so its elbow drops from the end edge and
  * turns back into the chip's end edge.
  */
-const CHIP_SIDE = {
-  bot: { row: null, elbow: "ms-3 rounded-es-lg border-s-2", chip: "ms-1.5" },
-  person: {
+const CHIP_ALIGN = {
+  start: { row: null, elbow: "ms-3 rounded-es-lg border-s-2", chip: "ms-1.5" },
+  end: {
     row: "flex-row-reverse",
     elbow: "me-3 rounded-ee-lg border-e-2",
     chip: "me-1.5",
@@ -50,7 +52,7 @@ export function CourierThreadChip(props: {
   readonly anchorId: string;
   /** The bubble's text, which names the thread until its first message does. */
   readonly anchorText: string;
-  readonly side: "bot" | "person";
+  readonly align: "start" | "end";
 }): ReactNode {
   const { scope, anchorId } = props;
   const thread = useEpicStore(
@@ -72,7 +74,7 @@ export function CourierThreadChip(props: {
   const inFront = useThreadInFront(scope.taskId, thread?.id ?? null);
   if (thread === null) return null;
   const count = summary?.count ?? null;
-  const side = CHIP_SIDE[props.side];
+  const side = CHIP_ALIGN[props.align];
   return (
     <div className={cn("flex w-full min-w-0 items-start", side.row)}>
       <span
@@ -121,6 +123,10 @@ function ThreadChipNewest(props: {
   readonly summary: CourierThreadSummary;
 }): ReactNode {
   const newest = props.summary.newest;
+  const newestLine = useMentionNamesInText(
+    threadPreviewLine(newest?.text ?? ""),
+    "dropped",
+  );
   if (newest === null) {
     return props.summary.count === 0 ? (
       <span className="truncate text-ui-xs text-muted-foreground">
@@ -132,7 +138,7 @@ function ThreadChipNewest(props: {
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
       <span className="min-w-0 flex-1 truncate">
-        {threadTitleFromText(newest.text)}
+        {threadPreviewTitle(newestLine)}
       </span>
       {newest.at === null ? null : (
         <span className="shrink-0 tabular-nums">

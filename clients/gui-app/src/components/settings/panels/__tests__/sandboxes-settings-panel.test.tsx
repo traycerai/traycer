@@ -1340,6 +1340,20 @@ describe("<SandboxesSettingsPanel />", () => {
     ).toBeNull();
   });
 
+  it("offers a creating row Destroy inline, with Details and no menu", () => {
+    mocks.realActions = true;
+    renderPanel([row("fresh-box", { state: "creating" })]);
+
+    const creating = within(rowOf("fresh-box"));
+    expect(
+      creating.queryByRole("button", { name: "More actions for fresh-box" }),
+    ).toBeNull();
+    expect(
+      creating.getByRole("button", { name: "Destroy fresh-box" }),
+    ).toBeTruthy();
+    expect(creating.getByRole("button", { name: "Details" })).toBeTruthy();
+  });
+
   it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(
     "shows the %s failure reason on the failed row",
     (stage, explanation) => {

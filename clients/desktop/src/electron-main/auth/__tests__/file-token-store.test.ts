@@ -36,7 +36,6 @@ import {
   waitForCredentialReserve,
 } from "./credential-watch-test-support";
 import { sandboxHome } from "../../__tests__/sandbox-home";
-import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import {
   deleteCredentialsFile,
   writeCredentialsFile,
@@ -51,7 +50,7 @@ import {
 } from "@traycer/protocol/config/credentials-mutation";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { DesktopAuthSession } from "../desktop-auth-session";
-import type { WatchImpl } from "../file-token-store";
+import type { FileTokenStoreOptions, WatchImpl } from "../file-token-store";
 import { registerAuthSessionIpc } from "../../ipc/auth-session-ipc";
 import {
   createSigningKey,
@@ -276,25 +275,66 @@ function armMetadataWriteFault(credentialsPath: string): void {
 }
 
 describe("FileTokenStore (real fs + lock/WAL)", () => {
+  type TestPathGraph = {
+    readonly dataRoot: typeof import("@traycer/protocol/config/data-root");
+    readonly paths: typeof import("@traycer/protocol/config/paths");
+    readonly FileTokenStore: typeof import("../file-token-store").FileTokenStore;
+    readonly dataRootPath: string;
+  };
+  type FileTokenStoreInstance = InstanceType<TestPathGraph["FileTokenStore"]>;
+
   let homeDir: string;
+  let testDataRoot: string;
   let previousHome: string | undefined;
   let restoreFetch: () => void = () => undefined;
-  // Dynamically imported after HOME is redirected so `cliCredentialsPath`
-  // resolves under the temp home for this suite.
-  let FileTokenStore: typeof import("../file-token-store").FileTokenStore;
-  const stores: Array<InstanceType<typeof FileTokenStore>> = [];
+  let testPathGraph: TestPathGraph | null = null;
+  let testPathGraphReloadIdentity: object | null = null;
+  const stores: FileTokenStoreInstance[] = [];
 
-  function credentialsPath(): string {
-    return cliCredentialsPath(ENVIRONMENT);
+  function invalidateTestPathGraph(): void {
+    testPathGraphReloadIdentity = null;
+    testPathGraph = null;
   }
 
-  function makeStore(): InstanceType<typeof FileTokenStore> {
+  async function reloadTestPathModules(): Promise<void> {
+    const reloadIdentity = {};
+    testPathGraphReloadIdentity = reloadIdentity;
+    testPathGraph = null;
+    const dataRootPath = testDataRoot;
+    const dataRoot = await import("@traycer/protocol/config/data-root");
+    const paths = await import("@traycer/protocol/config/paths");
+    const { FileTokenStore } = await import("../file-token-store");
+    if (testPathGraphReloadIdentity !== reloadIdentity)
+      throw new Error("test path module reload was superseded");
+    testPathGraph = { dataRoot, paths, FileTokenStore, dataRootPath };
+  }
+
+  function credentialsPath(): string {
+    const modules = testPathGraph;
+    if (modules === null)
+      throw new Error("test path modules were not initialized");
+    return modules.dataRoot.withDataRootPaths(modules.dataRootPath, () =>
+      modules.paths.cliCredentialsPath(ENVIRONMENT),
+    );
+  }
+
+  function createFileTokenStore(
+    options: FileTokenStoreOptions,
+  ): FileTokenStoreInstance {
+    const modules = testPathGraph;
+    if (modules === null)
+      throw new Error("test path modules were not initialized");
+    return modules.dataRoot.withDataRootPaths(modules.dataRootPath, () => {
+      const Store = modules.FileTokenStore;
+      return new Store(options);
+    });
+  }
+
+  function makeStore(): FileTokenStoreInstance {
     return trackStore(undefined);
   }
 
-  function makeStoreWithoutWatchDelivery(): InstanceType<
-    typeof FileTokenStore
-  > {
+  function makeStoreWithoutWatchDelivery(): FileTokenStoreInstance {
     return trackStore((directory) => watch(directory, () => undefined));
   }
 
@@ -303,9 +343,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
    * recovery has finished: a later credential write no longer waits behind it
    * for the lock.
    */
-  async function recoveredStore(): Promise<
-    InstanceType<typeof FileTokenStore>
-  > {
+  async function recoveredStore(): Promise<FileTokenStoreInstance> {
     const store = makeStoreWithoutWatchDelivery();
     await store.get();
     return store;
@@ -313,8 +351,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
   function trackStore(
     watchImpl: WatchImpl | undefined,
-  ): InstanceType<typeof FileTokenStore> {
-    const store = new FileTokenStore({
+  ): FileTokenStoreInstance {
+    const store = createFileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl,
@@ -337,7 +375,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         reserveReady.resolve();
       return Promise.resolve();
     };
-    const store = new FileTokenStore({
+    const store = createFileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl: (directory) => {
@@ -424,7 +462,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const { log } = await import("../../app/logger");
     const path = credentialsPath();
     const notice = Promise.withResolvers<() => void>();
-    const store = new FileTokenStore({
+    const store = createFileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl: (directory, listener) => {
@@ -539,7 +577,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   async function registerAccountRetirement(
-    store: InstanceType<typeof FileTokenStore>,
+    store: FileTokenStoreInstance,
     adoptedToken: string | null,
     options:
       | {
@@ -686,11 +724,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   beforeEach(async () => {
+    invalidateTestPathGraph();
     // Long form: a Windows temp directory can be an 8.3 short path, and libuv
     // aborts the process on a watch event under one.
     homeDir = realpathSync.native(
       mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
     );
+    testDataRoot = join(homeDir, "credential-data-root");
     previousHome = process.env.HOME;
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
@@ -702,7 +742,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
     vi.resetModules();
-    ({ FileTokenStore } = await import("../file-token-store"));
+    await reloadTestPathModules();
     // Default: any refresh mints a deterministic rotated pair.
     restoreFetch = installFetch((input) => {
       const url = typeof input === "string" ? input : String(input);
@@ -714,6 +754,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   afterEach(() => {
+    invalidateTestPathGraph();
     vi.doUnmock("@traycer/protocol/config/credentials-mutation");
     for (const store of stores) {
       store.dispose();
@@ -1639,7 +1680,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     await waitForCredentialReserve(credentialsPath());
     const captured =
       Promise.withResolvers<(event: string, filename: string) => void>();
-    const watcher = new FileTokenStore({
+    const watcher = createFileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl: (directory, listener) => {
@@ -1751,7 +1792,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     await waitForCredentialReserve(credentialsPath());
     const captured =
       Promise.withResolvers<(event: string, filename: string) => void>();
-    const watcher = new FileTokenStore({
+    const watcher = createFileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl: (directory, listener) => {
@@ -1899,14 +1940,21 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   }, 60_000);
 
-  it("resolves the env-scoped cliCredentialsPath (never slot-scoped)", () => {
+  it("resolves credential I/O from the explicit test data root", () => {
     const path = credentialsPath();
-    expect(path).toBe(
-      join(homeDir, ".traycer", "cli", ENVIRONMENT, "credentials"),
-    );
-    // Smoke: constructing the store does not throw and targets that path.
-    const store = makeStore();
-    expect(store).toBeDefined();
+    expect(path).toBe(join(testDataRoot, "cli", ENVIRONMENT, "credentials"));
+
+    let watchedDirectory: string | null = null;
+    const store = createFileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory) => {
+        watchedDirectory = directory;
+        return watch(directory, () => undefined);
+      },
+    });
+    stores.push(store);
+    expect(watchedDirectory).toBe(dirname(path));
   });
 
   it("signIn stamps savedAt, get round-trips the full identity", async () => {
@@ -2078,6 +2126,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("keeps the FileTokenStore pressure snapshot in sync with save results and continuation callbacks", async () => {
+    invalidateTestPathGraph();
     vi.resetModules();
     const reporter: { current: ((pressure: "low" | "clear") => void) | null } =
       { current: null };
@@ -2129,9 +2178,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         return mutationStore;
       },
     }));
-    const { FileTokenStore: IsolatedFileTokenStore } =
-      await import("../file-token-store");
-    const store = new IsolatedFileTokenStore({
+    await reloadTestPathModules();
+    const store = createFileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl: undefined,
@@ -2246,7 +2294,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const desktopWatchEvents: Array<
         (event: string, filename: string | Buffer | null) => void
       > = [];
-      const desktopStore = new FileTokenStore({
+      const desktopStore = createFileTokenStore({
         environment: ENVIRONMENT,
         authnBaseUrl: AUTHN_BASE_URL,
         watchImpl: (dir, listener) => {
@@ -2305,7 +2353,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await waitForCredentialReserve(credentialsPath());
       const deliver = Promise.withResolvers<void>();
       if (delivery === "before") deliver.resolve();
-      const watcher = new FileTokenStore({
+      const watcher = createFileTokenStore({
         environment: ENVIRONMENT,
         authnBaseUrl: AUTHN_BASE_URL,
         watchImpl: (directory, listener) =>
@@ -2360,7 +2408,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   ])(
     "a newer credential $token overtakes a held undo observation without retiring A",
     async ({ token, userId }) => {
-      const writer = new FileTokenStore({
+      const writer = createFileTokenStore({
         environment: ENVIRONMENT,
         authnBaseUrl: AUTHN_BASE_URL,
         watchImpl: (directory) => watch(directory, () => undefined),
@@ -2373,7 +2421,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await waitForCredentialReserve(credentialsPath());
       const startObservation = Promise.withResolvers<void>();
       let allowEvent = true;
-      const watcher = new FileTokenStore({
+      const watcher = createFileTokenStore({
         environment: ENVIRONMENT,
         authnBaseUrl: AUTHN_BASE_URL,
         watchImpl: (directory, listener) =>
@@ -3117,7 +3165,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     it(
       "applies a live CLI sign-out despite malformed retirement leftovers and a transient WAL read fault",
       async () => {
-        const writer = new FileTokenStore({
+        const writer = createFileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
           watchImpl: (directory) => watch(directory, () => undefined),
@@ -3141,7 +3189,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
         const notice = Promise.withResolvers<() => void>();
         let captured = false;
-        const store = new FileTokenStore({
+        const store = createFileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
           watchImpl: (directory, listener) => {
@@ -3276,7 +3324,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         const watchListeners: Array<
           (event: string, filename: string | Buffer | null) => void
         > = [];
-        const store = new FileTokenStore({
+        const store = createFileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
           watchImpl: (dir, listener) => {

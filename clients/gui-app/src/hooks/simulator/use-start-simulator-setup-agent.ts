@@ -5,7 +5,7 @@ import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { simulatorSetupPromptContent } from "@/lib/simulator-view/simulator-setup-agent";
-import { activateTabIntent, draftTabIntent } from "@/lib/tab-navigation";
+import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
@@ -87,7 +87,9 @@ export function useStartSimulatorSetupAgent(hostId: string | null): {
         // Storage refused the row; it stays readable until the window closes.
       }
       drafts.restoreDraftWorkspaceForHost(draftId, hostId);
-      activateTabIntent(navigate, draftTabIntent(draftId), undefined);
+      // Opened as the person's own pick, as sandbox setup opens its draft: it
+      // becomes the one open draft even while another draft was last in front.
+      openLandingDraft(navigate, draftId);
     },
     [hostId, navigate],
   );

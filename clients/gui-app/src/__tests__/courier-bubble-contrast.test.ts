@@ -85,6 +85,12 @@ const DIVIDER = matchSource(
   "a text-<token>-foreground in CourierNewDivider",
 );
 
+const STAMP = matchSource(
+  "components/courier/courier-bubble-stamp.tsx",
+  /STAMP_TONE\s*=\s*\{\s*bot:\s*"text-([a-z-]+)",\s*person:\s*"text-([a-z-]+)",?\s*\}\s*as const/,
+  'STAMP_TONE as { bot: "text-<token>", person: "text-<token>" }',
+);
+
 const GROUND_TOKEN = GROUND[1];
 const PERSON_ALPHA: Record<ResolvedThemeMode, number> = {
   light: percent(FILL[1]),
@@ -103,6 +109,8 @@ const REVEAL_RING: Tint = {
   token: `--${HIGHLIGHT[3]}`,
   alpha: percent(HIGHLIGHT[4]),
 };
+const STAMP_BOT_TOKEN = `--${STAMP[1]}`;
+const STAMP_PERSON_TOKEN = `--${STAMP[2]}`;
 const ACCENT_TEXT_TOKEN = `--${DIVIDER[1]}`;
 
 // WCAG 1.4.3 text, as in layout-editor-contrast.test.ts, and 1.4.11 for an indicator.
@@ -173,6 +181,16 @@ function pairsFor(
       "muted-foreground on ground",
       themeToken(tokens, "--muted-foreground"),
       ground,
+    ),
+    text(
+      `bot's time stamp (${STAMP_BOT_TOKEN}) on ground`,
+      themeToken(tokens, STAMP_BOT_TOKEN),
+      ground,
+    ),
+    text(
+      `person's time stamp (${STAMP_PERSON_TOKEN}) on person fill`,
+      themeToken(tokens, STAMP_PERSON_TOKEN),
+      person,
     ),
     text("foreground on quote tint", foreground, over(QUOTE_TINT, ground)),
     text("foreground on inline-code tint", foreground, over(CODE_TINT, ground)),

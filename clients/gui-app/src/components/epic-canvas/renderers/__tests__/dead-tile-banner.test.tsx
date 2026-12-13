@@ -197,7 +197,7 @@ describe("<ChatDeadTileBanner />", () => {
     // The clone fires immediately from this banner, so it is the only place the
     // user is told the original stays where it is.
     expect(screen.getByTestId("chat-dead").textContent).toContain(
-      'Clone this agent to continue while "mac-mini" is offline; the original stays there.',
+      'Clone this worker to continue while "mac-mini" is offline; the original stays there.',
     );
     // The clone lands on the app's active host, which need not be the machine
     // the reader is at, so the sentence names no place for it.
@@ -260,7 +260,7 @@ describe("<ChatDeadTileBanner />", () => {
 
     const text = screen.getByTestId("chat-dead-absent").textContent;
     expect(text).toContain(
-      `This agent's history isn't available on "mac-mini". Continuing here creates a new bot on the active host; this one stays bound to "mac-mini".`,
+      `This worker's history isn't available on "mac-mini". Continuing here creates a new bot on the active host; this one stays bound to "mac-mini".`,
     );
     expect(text).not.toContain("is offline");
     expect(text).toContain("history isn't available");
@@ -352,7 +352,7 @@ describe("<ChatDeadTileBanner />", () => {
   });
 
   it.each([
-    ["host-offline", "Clone this agent"],
+    ["host-offline", "Clone this worker"],
     ["chat-not-visible", "history isn't available"],
     ["chat-not-on-this-host", "no longer on this host"],
     ["chat-no-longer-shared", "no longer shared with you"],
@@ -388,7 +388,7 @@ describe("<ChatDeadTileBanner />", () => {
   // liveness ("is offline") about a raw host id, which is the misleading
   // banner this arm exists to replace.
   describe("collaborator-owned chat (ownedByViewer=false)", () => {
-    it("says whose agent it is, claims no liveness, and names no host", () => {
+    it("says whose worker it is, claims no liveness, and names no host", () => {
       render(
         <ChatDeadTileBanner
           chatKind="agent"
@@ -424,25 +424,25 @@ describe("<ChatDeadTileBanner />", () => {
         "host-offline" as const,
         "Ada Lovelace",
         "Ada's Mac",
-        "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
+        "This worker belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
       ],
       [
         "host-offline" as const,
         null,
         null,
-        "This agent belongs to another collaborator and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
+        "This worker belongs to another collaborator and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
       ],
       [
         "chat-not-visible" as const,
         "Ada Lovelace",
         "Ada's Mac",
-        "This agent belongs to Ada Lovelace, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
+        "This worker belongs to Ada Lovelace, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
       ],
       [
         "chat-not-on-this-host" as const,
         null,
         null,
-        "This agent belongs to another collaborator, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on the active host.",
+        "This worker belongs to another collaborator, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on the active host.",
       ],
     ])(
       "names the collaborator and the clone target for %s (%s, %s)",
@@ -622,7 +622,7 @@ describe("<ChatDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned)", () => {
-  const HOST_FACT = "This agent's host isn't available.";
+  const HOST_FACT = "This worker's host isn't available.";
 
   it("distinguishes an unavailable host from missing history, with the copy shown", () => {
     for (const reason of [
@@ -653,7 +653,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
       const fact =
         reason === "host-offline"
           ? HOST_FACT
-          : "This agent's history isn't available here.";
+          : "This worker's history isn't available here.";
       expect(text).toContain(`${fact} Showing the last published copy.`);
       expect(text).not.toContain("collaborator");
       expect(text).not.toContain("Cloning creates");
@@ -771,7 +771,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
       const banner = screen.getByTestId("chat-dead-sandbox-removed");
       expect(banner.textContent).toContain("l-e2e-team-f11");
       expect(banner.textContent).toContain(
-        "was removed. Continue this agent on l-e2e-team-e7, with its history.",
+        "was removed. Continue this worker on l-e2e-team-e7, with its history.",
       );
       expect(banner.textContent).not.toContain("your sandbox");
       expect(
@@ -805,7 +805,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         "chat-dead-sandbox-removed-unlabelled",
       ).textContent;
       expect(text).toContain(
-        "This agent's sandbox was removed. Continue this agent on l-e2e-team-e7, with its history.",
+        "This worker's sandbox was removed. Continue this worker on l-e2e-team-e7, with its history.",
       );
       expect(text).not.toContain("the host");
     });

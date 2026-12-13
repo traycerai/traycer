@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -15,9 +22,27 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
+  __getChatSessionRegistryForTests,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  createChatSessionStore,
+  type ChatSessionState,
+  type PendingUserMessage,
+} from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import {
+  setCourierDetailedView,
+  setNewBotsDetailedView,
+  useCourierDetailedView,
+  useNewBotsDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
@@ -27,6 +52,23 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
  * conversation draws nothing.
  */
 
+// The empty-bot rule reads the session the tile's own binding selected, which
+// only the real chat tile records. The one tile here that has selected a
+// session is the empty bot's.
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >();
+  return {
+    ...original,
+    useTileSessionAddress: (instanceId: string) =>
+      instanceId === "empty-bot-tile"
+        ? { chatId: "empty-bot", tileInstanceId: instanceId }
+        : original.useTileSessionAddress(instanceId),
+  };
+});
+
 const EPIC_ID = "epic-detailed-view-item";
 const HOST_ID = "host-a";
 const BOT_ID = "bot";
@@ -34,6 +76,8 @@ const THREAD_ID = "thread";
 
 afterEach(() => {
   cleanup();
+  setCourierDetailedView(THREAD_ID, false);
+  disposeAllChatSessions();
   coolAllEpics();
 });
 
@@ -63,7 +107,7 @@ const UNSENT_HISTORY: ReadonlyArray<ChatMessage> = [
   },
 ];
 
-function renderItem(): void {
+function renderItem(separatorBefore: boolean): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, { chatKind: "bot", hostId: HOST_ID }),
     chatProjection(THREAD_ID, {
@@ -84,7 +128,11 @@ function renderItem(): void {
     );
   }
   render(
-    <DetailedViewMenuItem chat={{ chatId: THREAD_ID, hostId: HOST_ID }} />,
+    <DetailedViewMenuItem
+      chat={{ chatId: THREAD_ID, hostId: HOST_ID, instanceId: "thread-tile" }}
+      onSwitched={null}
+      separatorBefore={separatorBefore}
+    />,
     {
       wrapper: Menu,
     },
@@ -105,23 +153,44 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
     const summary = courierThreadSummary(UNSENT_HISTORY, new Set(), true);
     expect(summary).toEqual({ count: 0, newest: null, hasHistory: true });
 
-    renderItem();
+    renderItem(false);
     publish(UNSENT_HISTORY);
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).not.toBeNull();
   });
 
+  it("heads the item with exactly one separator where the menu asks, and draws none for a thread that is offered nothing", () => {
+    renderItem(true);
+    publish([]);
+    expect(screen.queryAllByRole("separator")).toHaveLength(0);
+
+    publish(UNSENT_HISTORY);
+
+    const item = screen.getByRole("menuitem", { name: "Detailed view" });
+    expect(screen.getAllByRole("separator")).toHaveLength(1);
+    expect(item.previousElementSibling?.getAttribute("role")).toBe("separator");
+  });
+
   it("is not offered for a thread with nothing in it yet", () => {
-    renderItem();
+    renderItem(false);
     publish([]);
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).toBeNull();
   });
 
+  it("keeps the way out for a thread with nothing in it that is in Detailed view", () => {
+    setCourierDetailedView(THREAD_ID, true);
+    renderItem(false);
+    publish([]);
+    expect(
+      screen.queryByRole("menuitem", { name: "Leave detailed view" }),
+    ).not.toBeNull();
+  });
+
   it("is offered for a thread with a send to the person", () => {
-    renderItem();
+    renderItem(false);
     publish([
       { ...makeMessage(0, "user"), content: "Check it." },
       {
@@ -169,3 +238,281 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
     ).not.toBeNull();
   });
 });
+
+describe("the task menu's Detailed view for an old bot chat", () => {
+  const OLD_BOT = "old-bot";
+
+  function renderOldBot(oldHistory: ChatOldHistory): void {
+    warmEpic(EPIC_ID, [
+      chatProjection(OLD_BOT, {
+        chatKind: "bot",
+        hostId: HOST_ID,
+        createdAt: 1,
+        oldHistory,
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <DetailedViewMenuItem
+              chat={{
+                chatId: OLD_BOT,
+                hostId: HOST_ID,
+                instanceId: "old-bot-tile",
+              }}
+              onSwitched={null}
+              separatorBefore={false}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </EpicSessionContext.Provider>,
+    );
+  }
+
+  const UNFOLDED: ChatOldHistory = { version: 1, state: "unfolded" };
+
+  it("is not offered while nothing has been sent since the update", () => {
+    setCourierDetailedView(OLD_BOT, false);
+
+    renderOldBot(UNFOLDED);
+
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+
+  it("offers the way back from Detailed view when the chat is kept in it", () => {
+    setCourierDetailedView(OLD_BOT, true);
+
+    renderOldBot(UNFOLDED);
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Leave detailed view" }),
+    ).not.toBeNull();
+  });
+
+  it("is offered once her first message has folded the old conversation", () => {
+    setCourierDetailedView(OLD_BOT, false);
+
+    renderOldBot({
+      version: 1,
+      state: "folded",
+      messageId: "message-1",
+      at: 1,
+    });
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Detailed view" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("the task menu's Detailed view for a new bot", () => {
+  const NEW_BOT = "new-bot";
+
+  // The empty-transcript rule reads the session the tile's own binding
+  // selected; the browser spec (`courier-old-chat-eye.spec.ts`) drives it with
+  // the real chat tile. Here: what is not known for this tile is not empty.
+  it("is offered for a tile that has selected no session, even where the chat's shared session is empty", () => {
+    setCourierDetailedView(NEW_BOT, false);
+    const session = __getChatSessionRegistryForTests().acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: NEW_BOT,
+        hostId: HOST_ID,
+        scopeKey: "detailed-view-item",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: HOST_ID,
+          epicId,
+          chatId,
+          userId: null,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    );
+    act(() => {
+      session.store.setState({ snapshotLoaded: true });
+    });
+    warmEpic(EPIC_ID, [
+      chatProjection(NEW_BOT, {
+        chatKind: "bot",
+        hostId: HOST_ID,
+        createdAt: 1,
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <DetailedViewMenuItem
+              chat={{
+                chatId: NEW_BOT,
+                hostId: HOST_ID,
+                instanceId: "new-bot-tile",
+              }}
+              onSwitched={null}
+              separatorBefore={false}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Detailed view" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("the task menu's Detailed view for an empty bot", () => {
+  const EMPTY_BOT = "empty-bot";
+  const INSTANCE = "empty-bot-tile";
+
+  afterEach(() => {
+    setCourierDetailedView(EMPTY_BOT, false);
+    setNewBotsDetailedView(false);
+  });
+
+  function Readers(): ReactNode {
+    return (
+      <>
+        <span data-testid="chat-view">
+          {useCourierDetailedView(EMPTY_BOT) ? "detailed" : "focused"}
+        </span>
+        <span data-testid="default">
+          {useNewBotsDetailedView() ? "detailed" : "focused"}
+        </span>
+      </>
+    );
+  }
+
+  /** The tile's session has loaded, holding `held` besides. */
+  function renderEmptyBot(held: Partial<ChatSessionState>): void {
+    const session = __getChatSessionRegistryForTests().acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: EMPTY_BOT,
+        hostId: HOST_ID,
+        scopeKey: "empty-bot-tile",
+        tileInstanceId: INSTANCE,
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: HOST_ID,
+          epicId,
+          chatId,
+          userId: null,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    );
+    act(() => {
+      session.store.setState({ snapshotLoaded: true, ...held });
+    });
+    warmEpic(EPIC_ID, [
+      chatProjection(EMPTY_BOT, {
+        chatKind: "bot",
+        hostId: HOST_ID,
+        // Made after this device first ran the build, so it opens in the conversation.
+        createdAt: Date.now() + 3_600_000,
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <Readers />
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <DetailedViewMenuItem
+              chat={{
+                chatId: EMPTY_BOT,
+                hostId: HOST_ID,
+                instanceId: INSTANCE,
+              }}
+              onSwitched={null}
+              separatorBefore={false}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </EpicSessionContext.Provider>,
+    );
+  }
+
+  it("is offered once the tile's session has loaded with nothing in it, and picking it sets the default too", () => {
+    renderEmptyBot({});
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Detailed view" }));
+
+    expect(screen.getByTestId("chat-view").textContent).toBe("detailed");
+    expect(screen.getByTestId("default").textContent).toBe("detailed");
+  });
+
+  it("switches only that chat, and leaves the default, once a first message is on its way with no row stored yet", () => {
+    renderEmptyBot({ pendingUserMessages: [pendingUserMessage()] });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Detailed view" }));
+
+    expect(screen.getByTestId("chat-view").textContent).toBe("detailed");
+    expect(screen.getByTestId("default").textContent).toBe("focused");
+  });
+});
+
+const PENDING_CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hello" }] }],
+};
+
+/** A first message the host has not recorded yet. */
+function pendingUserMessage(): PendingUserMessage {
+  return {
+    clientActionId: "action-1",
+    messageId: "message-1",
+    content: PENDING_CONTENT,
+    attachments: [],
+    sender: { type: "user", userId: "owner-1" },
+    settings: {
+      ultracode: false,
+      harnessId: "codex",
+      model: "codex-test",
+      permissionMode: "supervised",
+      reasoningEffort: "medium",
+      serviceTier: null,
+      agentMode: "epic",
+      profileId: null,
+    },
+    timestamp: 4,
+    accountContext: { type: "PERSONAL" },
+    deliveryPolicy: null,
+    restore: { content: PENDING_CONTENT, browserAnnotations: [] },
+    restoreWorktreeIntent: null,
+    hostAcknowledged: false,
+  };
+}

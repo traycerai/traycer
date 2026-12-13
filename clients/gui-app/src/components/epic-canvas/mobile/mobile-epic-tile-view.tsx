@@ -241,7 +241,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
           is not by itself a decision to show anything. Whether a report is
           ever presented is the strip's call, and it gates on `isMobileApp()`
           so the row stays absent on desktop exactly as it always has been. */}
-        <MobileTabSwitcherMount epicId={epicId} tabId={tabId} />
+        <MobileTabSwitcherMount tabId={tabId} />
       </MobileTilePane>
       {secondary === null ? null : (
         <MobileTilePane
@@ -458,8 +458,8 @@ function MobileTilePane(props: {
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const mobileHeaderActive = useMobileHeaderActive();
-  // The phone's header is drawn for this tile, and its menu holds the tile's
-  // chat's view switch.
+  // The phone's header is drawn for this tile, and the task's panel drawer
+  // holds the tile's chat's view switch.
   const inHeader = form === "bar" && slot === "primary" && mobileHeaderActive;
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),
@@ -510,7 +510,7 @@ function MobileTilePane(props: {
           trailing={trailing}
         />
       </div>
-      {/* In the `bar` form the shell mounts the one sheet, over the same flag. */}
+      {/* In the `bar` form the task's drawer is the list. */}
       {form === "pane" ? (
         <TabSwitcherSheet
           epicId={epicId}

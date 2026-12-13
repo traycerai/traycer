@@ -1043,6 +1043,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "chat.give": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "sandboxSetup.recordTaskStarted": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1414,8 +1415,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Setting a chat's memory persists it (optional host capability).
-  "epic.setChatMemory": {
+  // Setting a bot's description persists it (optional host capability).
+  "epic.setChatDescription": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1704,12 +1705,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
-  // A chat's memory moves only when its owner edits it, and the edit
-  // invalidates this key.
-  "epic.getChatMemory": {
-    ...LATEST_SCHEDULING,
-    poll: null,
-  },
   // The publisher's own convergence sweep is 30s, so a 45s local read is
   // responsive without asking faster than the underlying state can change.
   "epic.chatBackupStatus": {
@@ -1729,6 +1724,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // applies an upsert as a whole-document LWW, so an older body arriving last
   // would win.
   "drafts.upsert": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.mutateWhole": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
@@ -2738,13 +2738,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "config.browser.get": { ...LATEST_SCHEDULING, poll: null },
-  // The Settings write observer owns its bounded, single-flight refresh loop.
-  "config.agentMemories.get": { ...LATEST_SCHEDULING, poll: null },
-  "config.agentMemories.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "config.browser.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2914,6 +2907,11 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "diagnostics.logs.list": { ...LATEST_SCHEDULING, poll: null },
   "diagnostics.logs.tail": { ...LATEST_SCHEDULING, poll: null },
+  "host.usage.sandboxResources": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
   // A bounded read over settled facts (Usage page + epic cost badge). The
   // Settings panel controls its own refetch (window/metric change, manual
   // retry) and opts out of polling; the ambient epic cost badge opts in

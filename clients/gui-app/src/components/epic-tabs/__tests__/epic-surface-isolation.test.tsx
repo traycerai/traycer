@@ -330,10 +330,15 @@ function getSurface(tabId: string): HTMLElement {
   return surface;
 }
 
-/** The sidebar's "In this task" panel scrolls its open view. */
 function getSidebarScroller(sidebar: HTMLElement): HTMLElement {
-  const scroller = within(sidebar).getByRole("tabpanel");
-  expect(scroller.classList.contains("overflow-y-auto")).toBe(true);
+  const scroller = Array.from(sidebar.querySelectorAll("div")).find(
+    (element) =>
+      element instanceof HTMLElement &&
+      element.classList.contains("overflow-auto"),
+  );
+  if (!(scroller instanceof HTMLElement)) {
+    throw new Error("expected the real Epic sidebar scroll container");
+  }
   return scroller;
 }
 

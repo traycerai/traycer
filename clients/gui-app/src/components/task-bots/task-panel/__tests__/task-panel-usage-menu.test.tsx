@@ -9,6 +9,7 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { TaskPanel } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -22,6 +23,11 @@ import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import {
   clearSandboxUsage,
   openSandboxUsage,
@@ -32,8 +38,8 @@ import {
  * The task panel's More menu opens the task's Usage dialog on its overview; a
  * sandbox picked in that dialog is a request the shell's one request dialog
  * answers, so the menu's dialog gives way to it rather than stack under it.
- * The real task panel and the real shell over one real session; only the
- * canvas under the shell is a stub.
+ * The real task panel and the real shell over one real session; only the canvas
+ * under the shell is a stub.
  */
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
@@ -56,7 +62,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => hostClient,
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient }),
+  useHostBinding: () => ({ hostClient, directory: null }),
   useAuthService: () => ({
     revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
   }),
@@ -325,11 +331,19 @@ async function liveSession(controlled: ControlledStreams): Promise<void> {
   await screen.findAllByTestId("tile-canvas-stub");
 }
 
+/** What the epic shell around the panel provides, which the Agents and Artifacts trees read. */
+const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
+
 beforeEach(() => {
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   clearSandboxUsage();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: {},
+    chatArchiveVisibilityByEpicId: {},
+  });
   signIn(VIEWER);
 });
 
@@ -353,7 +367,9 @@ describe("the task panel's More menu, Usage", () => {
         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
-            <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+              <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            </SnapshotLoadingProvider>
           </EpicViewTabContext.Provider>
         </EpicSessionGate>
       </>,
@@ -397,5 +413,58 @@ describe("the task panel's More menu, Usage", () => {
     });
     expect(usageDialogs()).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
+  });
+});
+
+describe("the task panel's More menu, its groups", () => {
+  beforeEach(() => {
+    recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
+  });
+
+  async function openMenu(snapshotLoaded: boolean): Promise<HTMLElement> {
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+              <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            </SnapshotLoadingProvider>
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+    if (!snapshotLoaded) {
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("the task has no session");
+      act(() => {
+        handle.store.setState({ snapshotLoaded: false });
+      });
+    }
+    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
+    return screen.findByRole("menu");
+  }
+
+  function separators(menu: HTMLElement): HTMLElement[] {
+    return Array.from(menu.querySelectorAll<HTMLElement>('[role="separator"]'));
+  }
+
+  it("draws one separator, last, before the music while the snapshot is not loaded", async () => {
+    const menu = await openMenu(false);
+
+    expect(separators(menu)).toHaveLength(1);
+    expect(menu.lastElementChild).toBe(separators(menu)[0]);
+    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
+  });
+
+  it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
+    const menu = await openMenu(true);
+
+    expect(separators(menu)).toHaveLength(1);
+    expect(separators(menu)[0].nextElementSibling).toBe(
+      screen.getByTestId("epic-usage-menu-item"),
+    );
   });
 });

@@ -25,9 +25,11 @@ export function ComposerWorkspaceRow(props: ComposerWorkspaceRowProps) {
   const { ref: narrowRef, isNarrow } = useComposerNarrowObserver();
   return (
     <ComposerNarrowProvider isNarrow={isNarrow}>
+      {/* Clipped across only: a control's touch hit area (the view eye's)
+          reaches above and below the row. */}
       <div
         ref={narrowRef}
-        className="@container grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-hidden"
+        className="@container grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-x-clip"
       >
         {props.workspaceControls}
       </div>
@@ -40,7 +42,29 @@ export function ComposerReadonlyWorkspaceModeRow(
 ) {
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      <div className="min-w-0">{props.workspaceSlot}</div>
+      <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+        {props.workspaceSlot}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The footer row's leading cell: its pickers at the left and, at its right
+ * end, hard against the row's trailing cell (the context ring), the view eye.
+ * The eye opens to the left, into the pickers' room: they shrink and are
+ * clipped while the eye's right edge, and the ring beyond it, stay put.
+ */
+export function ComposerRowLead(props: {
+  readonly children: ReactNode;
+  readonly eye: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        {props.children}
+      </div>
+      {props.eye}
     </div>
   );
 }

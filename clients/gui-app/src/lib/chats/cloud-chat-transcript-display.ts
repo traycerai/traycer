@@ -1,3 +1,4 @@
+import { isPersonReactionSyncRecord } from "@/lib/chat/person-reaction-rows";
 import {
   codexRetryVisibility,
   codexRetryTitle,
@@ -107,6 +108,10 @@ export function buildCloudChatTranscript(
   }
   return {
     messages: presented.messages.flatMap((message, index) => {
+      // A person's reaction to a bot's message is a mark, not a message: the
+      // archive shows the conversation's messages only.
+      if (message.known !== null && isPersonReactionSyncRecord(message.known))
+        return [];
       const display = buildMessage(message, index, completedTurnIds);
       // An all-hidden retry record contributes no archival content. Its key
       // still comes from the original index, so later records keep their IDs.

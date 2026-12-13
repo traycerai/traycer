@@ -31,42 +31,34 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
 
 /**
- * Where the group is drawn. `task` shares the task's status row. `title-strip`
- * and `settings-modal` sit inside a title strip the surface already has,
+ * Where the group is drawn. `title-strip` and `settings-modal` sit inside a
+ * title strip the surface already has,
  * which names itself the `title-strip` container so the group gives way as
  * that strip narrows: the track first, then previous and next. There the
  * track is its title alone, one line, so the group is never taller than the
  * strip's own buttons. `surface` is a row of its own.
  */
-type PlaybackPlacement = "task" | "title-strip" | "surface" | "settings-modal";
+type PlaybackPlacement = "title-strip" | "surface" | "settings-modal";
 
 const GROUP_CLASS: Record<PlaybackPlacement, string> = {
-  task: "max-w-1/2",
   "title-strip": "shrink-0 max-md:hidden",
   "settings-modal": "shrink-0 max-md:hidden",
   surface: "@container h-10 w-full shrink-0 justify-end px-3 max-md:hidden",
 };
 
 const TRACK_CLASS: Record<PlaybackPlacement, string | null> = {
-  task: "@max-[46rem]:sr-only",
   "title-strip": "@max-[40rem]/title-strip:sr-only",
   "settings-modal": "@max-[40rem]/title-strip:sr-only",
   surface: null,
 };
 
 const KIND_CLASS: Record<PlaybackPlacement, string> = {
-  task: "block truncate",
   "title-strip": "sr-only",
   "settings-modal": "sr-only",
   surface: "block truncate",
 };
 
-// 34rem of status-row content is that row at its fullest: the pill's longest
-// label and every other item beside these. The row keeps one shape whatever
-// the pill is saying, so the buttons leave below that and do not come and go
-// with it.
 const SKIP_CLASS: Record<PlaybackPlacement, string | null> = {
-  task: "@max-[34rem]:hidden",
   "title-strip": "@max-[24rem]/title-strip:hidden",
   "settings-modal": "@max-[24rem]/title-strip:hidden",
   surface: null,
@@ -199,9 +191,7 @@ function PlaybackControlsContent(props: {
         onClick={paused ? playMusic : pauseMusic}
         // Play is the way back to the music, so it stays for as long as there is
         // a row.
-        shortRowClassName={
-          placement === "task" && !paused ? SKIP_CLASS.task : null
-        }
+        shortRowClassName={null}
       />
       <PlaybackButton
         trackDescription={trackDescription}

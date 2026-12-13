@@ -2,8 +2,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bot's "Working with N agents" list names each agent and what it is
-// doing. What it is doing was cut off with an ellipsis and the rest held in a
+// The list of workers a bot's workers chip opens names each worker and what
+// it is doing. What it is doing was cut off with an ellipsis and the rest held in a
 // tooltip, which a touch screen cannot open: on touch it now wraps. With a
 // mouse it stays one truncated line with its tooltip. The line's wrapping is
 // the claim, so a real browser, with touch on or off (`pointer: coarse`).

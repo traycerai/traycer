@@ -76,3 +76,42 @@ test("the selector swipe preserves the pane engaged before edge contact", async 
   expect(panelBox.width).toBeLessThanOrEqual(maxWidth);
   await page.screenshot({ path: testInfo.outputPath("split-selector.png") });
 });
+
+for (const panel of ["Bots", "Threads"] as const) {
+  test(`a panel picked in the drawer (${panel}) leaves the wider sheet on one selected tab and one body, and the drawer shows it again`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(fixture("mobile-swipe-split"));
+    const drawer = page.getByTestId("mobile-task-panel-drawer");
+    const drawerTab = page.getByRole("tab", { name: panel, exact: true });
+    await expect(page.getByTestId("mobile-epic-tile-view")).toBeVisible();
+    await swipeHorizontally(page, 382, 290, 400);
+    await expect(drawer).toBeVisible();
+    await drawerTab.scrollIntoViewIfNeeded();
+    await drawerTab.click();
+    await expect(drawerTab).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+
+    await page.setViewportSize({ width: 900, height: 400 });
+    await expect(page.getByTestId("mobile-epic-second-tile")).toBeVisible();
+    await page
+      .getByTestId("mobile-epic-tile-view")
+      .getByRole("button", { name: "Switch tab" })
+      .click();
+    const sheet = page.getByTestId("mobile-tab-switcher-sheet");
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole("tab", { selected: true })).toHaveCount(1);
+    await expect(sheet.getByRole("tabpanel")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await swipeHorizontally(page, 382, 290, 400);
+    await expect(drawer).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: panel, exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+}

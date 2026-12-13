@@ -28,8 +28,10 @@ import {
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
   SERVES_EVERY_INSTALLED_MAJOR,
+  selectConnectionManifestForPeer,
   splitConnectionManifest,
 } from "@traycer/protocol/framework/capability-manifest";
+import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
 import {
   manifestFromSurface,
@@ -404,11 +406,11 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
     if (open.kind !== "open") throw new Error("expected open frame");
     stub.fireMessage({
       kind: "openAck",
-      manifest: {
-        ...open.manifest,
+      manifest: open.manifest,
+      optionalManifest: {
+        ...open.optionalManifest,
         "agent.create": { major: 2, minor: 0 },
       },
-      optionalManifest: open.optionalManifest,
     });
 
     await expect(pending).rejects.toSatisfy((error: unknown) => {
@@ -463,11 +465,11 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
     if (open.kind !== "open") throw new Error("expected open frame");
     stub.fireMessage({
       kind: "openAck",
-      manifest: {
-        ...open.manifest,
+      manifest: open.manifest,
+      optionalManifest: {
+        ...open.optionalManifest,
         "agent.create": { major: 3, minor: 2 },
       },
-      optionalManifest: open.optionalManifest,
     });
 
     await expect(pending).rejects.toSatisfy((error: unknown) => {
@@ -562,11 +564,11 @@ describe("placed harness model lookup", () => {
     if (open.kind !== "open") throw new Error("expected open frame");
     stub.fireMessage({
       kind: "openAck",
-      manifest: {
-        ...open.manifest,
+      manifest: open.manifest,
+      optionalManifest: {
+        ...open.optionalManifest,
         "agent.listHarnessModels": { major: 2, minor: 2 },
       },
-      optionalManifest: open.optionalManifest,
     });
     await expect(pending).rejects.toMatchObject({
       name: "HostMethodVersionUnsatisfiedError",
@@ -947,19 +949,86 @@ describe.skipIf(baselines.length === 0)(
 
 /**
  * The status-only half: a released client below the floor epoch opens a host
- * built from this tree, takes `STATUS_ONLY_FLOOR_MANIFEST` as its `openAck`,
- * and calls `host.status` alone. The host side of that (the epoch frame for
- * every other method, `/stream` and remote mux refused) is the host's own
- * test; what a released client decides is here.
+ * built from this tree, takes the host's status-only `openAck`, and calls
+ * `host.status` alone. The host side of that (the epoch frame for every other
+ * method, `/stream` and remote mux refused) is the host's own test; what a
+ * released client decides is here.
+ *
+ * The acknowledged floor mirrors the host's `statusOnlyAckFloor`: a client
+ * below epoch 4 carries the frozen floor and gets `STATUS_ONLY_FLOOR_MANIFEST`;
+ * from epoch 4 its own floor names differ, so it gets its own floor back with
+ * `host.status` at the version the host selects.
  */
+const OWN_FLOOR_ACK_EPOCH = 4;
+
+const { manifest: currentFloor } = splitConnectionManifest(
+  hostRpcRegistry,
+  RELEASED_FLOOR_METHOD_NAMES,
+  SERVES_EVERY_INSTALLED_MAJOR,
+);
+
+function statusOnlyAck(
+  clientEpoch: number,
+  ownFloor: ConnectionManifest,
+): ConnectionManifest {
+  if (clientEpoch < OWN_FLOOR_ACK_EPOCH) return STATUS_ONLY_FLOOR_MANIFEST;
+  return {
+    ...ownFloor,
+    ...selectConnectionManifestForPeer(
+      hostRpcRegistry,
+      { [STATUS_ONLY_METHOD]: currentFloor[STATUS_ONLY_METHOD] },
+      ownFloor,
+    ),
+  };
+}
+
+describe("status-only openAck for a synthetic below-floor baseline", () => {
+  // An epoch-4 floor is not the frozen one: it lacks a name the frozen floor
+  // has, so only an echo of its own names passes its mirror check.
+  const frozenNames = Object.keys(STATUS_ONLY_FLOOR_MANIFEST);
+  const droppedName = frozenNames.find((name) => name !== STATUS_ONLY_METHOD);
+  const epoch4Floor: ConnectionManifest = Object.fromEntries(
+    Object.entries(STATUS_ONLY_FLOOR_MANIFEST).filter(
+      ([name]) => name !== droppedName,
+    ),
+  );
+
+  it("gives an epoch-3 client the frozen floor, which passes its mirror check", () => {
+    const ack = statusOnlyAck(3, STATUS_ONLY_FLOOR_MANIFEST);
+    expect(ack).toEqual(STATUS_ONLY_FLOOR_MANIFEST);
+    const result = checkCompatibility(
+      hostRpcRegistry,
+      STATUS_ONLY_FLOOR_MANIFEST,
+      ack,
+      "client",
+    );
+    expect(
+      result.ok,
+      result.ok ? undefined : JSON.stringify(result.details, null, 2),
+    ).toBe(true);
+  });
+
+  it("gives an epoch-4 client its own floor, which passes its mirror check where the frozen floor does not", () => {
+    expect(droppedName).toBeDefined();
+    const ack = statusOnlyAck(4, epoch4Floor);
+    expect(Object.keys(ack).sort()).toEqual(Object.keys(epoch4Floor).sort());
+    expect(
+      checkCompatibility(hostRpcRegistry, epoch4Floor, ack, "client").ok,
+    ).toBe(true);
+    expect(
+      checkCompatibility(
+        hostRpcRegistry,
+        epoch4Floor,
+        STATUS_ONLY_FLOOR_MANIFEST,
+        "client",
+      ).ok,
+    ).toBe(false);
+  });
+});
+
 describe.skipIf(statusOnlyBaselines.length === 0)(
   "released-baseline status-only admission (below the floor epoch)",
   () => {
-    const { manifest: currentFloor } = splitConnectionManifest(
-      hostRpcRegistry,
-      RELEASED_FLOOR_METHOD_NAMES,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
     for (const baseline of statusOnlyBaselines) {
       it(`the status-only openAck passes the client mirror check of ${baseline.label}`, () => {
         const { unary } = readBaselineManifests(baseline.surfacePath);
@@ -968,7 +1037,7 @@ describe.skipIf(statusOnlyBaselines.length === 0)(
         const result = checkCompatibility(
           hostRpcRegistry,
           unary,
-          STATUS_ONLY_FLOOR_MANIFEST,
+          statusOnlyAck(baseline.clientEpoch, unary),
           "client",
         );
         expect(

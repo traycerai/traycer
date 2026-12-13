@@ -170,6 +170,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
   useHostStreamClientBindingFor: () => null,
+  useHostStreamClientBindingWithDemand: () => null,
 }));
 
 // Visit-to-clear still acknowledges local rows through the local host client.

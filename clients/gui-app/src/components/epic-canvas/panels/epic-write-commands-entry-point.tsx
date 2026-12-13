@@ -1,71 +1,16 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { FileClock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
-import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { useEpicWriteCommands } from "@/lib/epic-selectors";
-import { cn } from "@/lib/utils";
 
 /**
- * Status-row entry point for the write-command queue, present only while the
- * queue holds something.
- *
- * Deliberately NOT folded into the sync pill. The pill answers "can this window
- * claim your work is safe" and must stay one light with at most one label; this
- * answers "which change, and what do I do about it", which is a list and two
- * buttons. The list includes locally failed moves that survived a session
- * replacement, alongside the worker's outstanding commands.
- */
-export function EpicWriteCommandsEntryPoint(): ReactNode {
-  return (
-    <StatusRowChromeBoundary label="write commands entry point">
-      <EpicWriteCommandsEntryPointBody />
-    </StatusRowChromeBoundary>
-  );
-}
-
-function EpicWriteCommandsEntryPointBody(): ReactNode {
-  const commands = useEpicWriteCommands();
-  const [open, setOpen] = useState(false);
-
-  // Absent rather than disabled when there is nothing outstanding: an empty
-  // queue is the ordinary state of every epic, and a permanent control for it
-  // would be one more thing in the row that never does anything.
-  if (commands.length === 0) return null;
-
-  const label = pendingChangesLabel(commands.length);
-
-  return (
-    <>
-      <TooltipWrapper
-        label={label}
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
-      >
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-xs"
-          aria-label={label}
-          aria-haspopup="dialog"
-          data-testid="epic-write-commands-entry-point"
-          className={cn("")}
-          onClick={() => setOpen(true)}
-        >
-          <FileClock className="size-3.5" />
-        </Button>
-      </TooltipWrapper>
-      <EpicWriteCommandsDialog open={open} onOpenChange={setOpen} />
-    </>
-  );
-}
-
-/**
- * {@link EpicWriteCommandsEntryPoint} as a row of a menu, present on the same
- * terms. The dialog it opens is `EpicWriteCommandsDialog`, mounted outside the
+ * The task's pending changes as a row of its menu, present only while the
+ * write-command queue holds something: an empty queue is the ordinary state
+ * of every task. The list includes locally failed moves that survived a
+ * session replacement, alongside the worker's outstanding commands. The
+ * dialog it opens is `EpicWriteCommandsDialog`, mounted outside the
  * menu so it outlives the menu closing.
  */
 export function EpicWriteCommandsMenuItem(props: {
@@ -95,8 +40,8 @@ function EpicWriteCommandsMenuItemBody(props: {
 }
 
 /**
- * {@link EpicWriteCommandsEntryPoint} as a labelled button, present on the
- * same terms. It opens `EpicWriteCommandsDialog`, which its caller mounts
+ * The task's pending changes as a labelled button, present on the same
+ * terms as {@link EpicWriteCommandsMenuItem}. It opens `EpicWriteCommandsDialog`, which its caller mounts
  * where it outlives the surface the button is on.
  */
 export function EpicWriteCommandsLabelledButton(props: {

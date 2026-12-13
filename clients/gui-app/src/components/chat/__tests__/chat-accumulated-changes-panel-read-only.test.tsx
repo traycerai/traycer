@@ -136,7 +136,7 @@ describe("the changes panel's revert controls on a chat that takes no person's w
   it.each([
     ["bot", "bot"],
     ["thread", "thread"],
-    ["agent", "agent"],
+    ["agent", "worker"],
     ["chat", "agent"],
   ] as const)(
     "tells a viewer of a %s tile's chat that only the %s owner can revert",

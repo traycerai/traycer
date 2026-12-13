@@ -1,4 +1,9 @@
-import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
+import type {
+  AgentMessagePeer,
+  AgentMessagePeerOrigin,
+} from "@traycer/protocol/host/agent/message-peer";
+import { CourierPersonReactionLines } from "@/components/courier/courier-reaction-marks";
+import { useCourierSendReactions } from "@/components/courier/courier-reactions-context";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { Globe2, Wrench } from "lucide-react";
 import { useCallback, useMemo } from "react";
@@ -767,14 +772,18 @@ function BackgroundOutputPanels(props: {
 function A2ASendReceiverLink(props: {
   readonly send: AgentMessageSend;
   readonly receipt: AgentMessageReceipt | null;
-  /** Colours an agent receiver's glyph by how the send was delivered. */
+  /**
+   * Colours the agent glyph an unresolved receiver wears by how the send was
+   * delivered. A receiver's mark is never tinted: the header's badge and the
+   * card's tone carry the state.
+   */
   readonly glyphClassName: string;
 }): ReactNode {
   const { send, receipt, glyphClassName } = props;
   if (useMaybeOpenEpicHandle() === null) {
     return (
       <>
-        <A2APeerPicture glyphClassName={glyphClassName} />
+        <A2APeerPicture peer={null} glyphClassName={glyphClassName} />
         <AgentHeaderLink
           name={shortAgentName(send.receiverAgentId)}
           onOpen={null}
@@ -796,10 +805,10 @@ function EpicA2ASendReceiverLink(props: {
   readonly receipt: AgentMessageReceipt | null;
   readonly glyphClassName: string;
 }): ReactNode {
-  const { name, onOpen } = useA2ASendReceiver(props.send, props.receipt);
+  const { name, peer, onOpen } = useA2ASendReceiver(props.send, props.receipt);
   return (
     <>
-      <A2APeerPicture glyphClassName={props.glyphClassName} />
+      <A2APeerPicture peer={peer} glyphClassName={props.glyphClassName} />
       <AgentHeaderLink name={name} onOpen={onOpen} />
     </>
   );
@@ -814,6 +823,8 @@ function useA2ASendReceiver(
   receipt: AgentMessageReceipt | null,
 ): {
   readonly name: string;
+  /** The chat the receiver resolved to, `null` when it resolved none. */
+  readonly peer: AgentMessagePeer | null;
   readonly onOpen: (() => void) | null;
 } {
   const receiver = useA2AMessagePeer(
@@ -847,6 +858,7 @@ function useA2ASendReceiver(
 
   return {
     name: receiverName,
+    peer: receiver,
     // A bot's session belongs to no task, so it has nothing to open.
     onOpen: receiver === null || receiver.bot !== null ? null : openReceiverTab,
   };
@@ -1044,6 +1056,7 @@ function PersonMessageSegment(
     showsFault,
   );
   const settled = badgeState === "end-state" && endState === null;
+  const reactions = useCourierSendReactions(id);
   return (
     <PersonMessageText
       message={send.message}
@@ -1060,6 +1073,12 @@ function PersonMessageSegment(
         refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
       }
       fault={showsFault ? error : null}
+      reactions={
+        <CourierPersonReactionLines
+          own={reactions.own}
+          others={reactions.others}
+        />
+      }
     />
   );
 }
@@ -1083,6 +1102,8 @@ function PersonMessageText(props: {
   readonly deliveryNote: ReactNode;
   readonly refusalLine: ReactNode;
   readonly fault: string | null;
+  /** The people's reactions to the message, one plain line each. */
+  readonly reactions: ReactNode;
 }): ReactNode {
   const statusLine =
     props.status === null && props.deliveryBadge === null ? null : (
@@ -1119,6 +1140,7 @@ function PersonMessageText(props: {
         </p>
       )}
       {props.expectReply ? <ReplyExpectedNote /> : null}
+      {props.reactions}
     </div>
   );
 }

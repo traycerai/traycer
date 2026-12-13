@@ -4,6 +4,7 @@ import {
   checkCompatibility,
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
+  mergeConnectionManifests,
 } from "@traycer/protocol/framework/index";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
@@ -55,32 +56,48 @@ import { supportMatrix } from "./__fixtures__/support-matrix";
  * and `RELEASE-INVARIANT.md` for the append procedure).
  */
 describe("two-sided release invariant: current registry vs support matrix", () => {
-  // This invariant governs the FLOOR handshake - the required, name-set-fatal
-  // methods a still-supported peer relies on. Post-#272 the registry also grows
-  // additive OPTIONAL methods that ride the optional-manifest channel with an
-  // explicit `degrade` strategy (guarded by released-surface-compat.test.ts); a
-  // peer missing an optional method is non-fatal by construction, so it must NOT
-  // count as an incompatible bridge here. Restrict BOTH sides to the released
-  // floor so the check models the real floor-vs-floor handshake rather than
-  // flagging every additive method the historical peer never advertised.
-  const floorNames = new Set(RELEASED_FLOOR_METHOD_NAMES);
-  const floorOnly = (manifest: ConnectionManifest): ConnectionManifest =>
-    Object.fromEntries(
-      Object.entries(manifest).filter(([method]) => floorNames.has(method)),
-    );
-  const { manifest: currentManifest } = splitConnectionManifest(
+  // The unary floor is only `host.status`; every other method rides the
+  // optional channel, where a missing peer method is non-fatal by
+  // construction. So the bridge check runs over the MERGED manifest (floor +
+  // optional), restricted on both sides to the methods the current registry
+  // and the historical peer both have - a method only one side knows is
+  // handled by the optional channel's degrade strategy, not by a bridge.
+  const { manifest: floorManifest, optionalManifest } = splitConnectionManifest(
     hostRpcRegistry,
     RELEASED_FLOOR_METHOD_NAMES,
     SERVES_EVERY_INSTALLED_MAJOR,
   );
+  const currentManifest = mergeConnectionManifests(
+    floorManifest,
+    optionalManifest,
+  );
+  // Why only methods both sides have: the historical 1.0.0 snapshot carries
+  // the nine retired terminal-agent methods, which this tree no longer has, so
+  // a name-set check against it would fail on methods nobody serves anymore.
+  // Once 2.0.0 is in `support-matrix.ts`, the merged check covers the bridges
+  // of every 2.0.0 method.
+  const shared = (
+    manifest: ConnectionManifest,
+    other: ConnectionManifest,
+  ): ConnectionManifest =>
+    Object.fromEntries(
+      Object.entries(manifest).filter(([method]) => method in other),
+    );
+
+  it("the floor check still covers host.status", () => {
+    expect(Object.keys(floorManifest)).toEqual(["host.status"]);
+    for (const { manifest } of supportMatrix) {
+      expect(manifest["host.status"]).toBeDefined();
+    }
+  });
 
   it.each(supportMatrix)(
     "forward-compat: current registry bridges down to $version",
     ({ version, manifest }) => {
       const result = checkCompatibility(
         hostRpcRegistry,
-        currentManifest,
-        floorOnly(manifest),
+        shared(currentManifest, manifest),
+        shared(manifest, currentManifest),
         "host",
       );
 
@@ -98,8 +115,8 @@ describe("two-sided release invariant: current registry vs support matrix", () =
     ({ version, manifest }) => {
       const result = checkCompatibility(
         hostRpcRegistry,
-        floorOnly(manifest),
-        currentManifest,
+        shared(manifest, currentManifest),
+        shared(currentManifest, manifest),
         "client",
       );
 

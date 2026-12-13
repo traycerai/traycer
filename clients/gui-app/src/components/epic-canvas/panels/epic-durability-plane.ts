@@ -37,13 +37,15 @@ import type {
  * date · synced 3d" sat in the status row for the whole of an outage. Three
  * clauses is the honest reading of that state, and rendered inline it was a
  * banner, which reads as an alarm rather than a status. So the whole reading
- * now feeds `EpicConnectionPill` as one more plane: the dot's colour is the
- * summary, the sentence is its tooltip and accessible name, and a second
- * degraded plane rides the same hover instead of claiming its own light.
+ * now feeds the task's sync status (`EpicConnectionStatusReader`) as one more
+ * plane: the dot's colour is the summary, the sentence is its status line and
+ * announcement, and a second degraded plane rides along with it instead of
+ * claiming its own light.
  *
- * The one thing that stays in the row is an ACTION. The paused-only remedies
- * (Upgrade, Export artifacts) are things a person has to click, and a tooltip
- * is not a place to click - `EpicDurabilityRemedies`, which lives in its own
+ * What a person has to DO stays an action: the paused-only remedies
+ * (Upgrade, Export artifacts) are things to click, and a tooltip is not a
+ * place to click - `EpicDurabilityRemedies` (the task's hover card and its
+ * menu), which lives in its own
  * `.tsx` beside this file because a module that exports a component may
  * export nothing else (`react(only-export-components)`).
  */

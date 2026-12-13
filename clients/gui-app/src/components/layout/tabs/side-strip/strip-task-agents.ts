@@ -40,7 +40,7 @@ export interface StripAgent {
   readonly id: string;
   /** `null` while the agent is untitled. */
   readonly title: string | null;
-  /** What names it while untitled: "New bot", "New thread", "Untitled agent". */
+  /** What names it while untitled: "New bot", "New thread", "Untitled worker". */
   readonly titleKind: ChatTitleKind;
   readonly status: StripAgentStatus;
   /** The Agents panel's ladder kind behind `status`, which picks the row's glyph. */

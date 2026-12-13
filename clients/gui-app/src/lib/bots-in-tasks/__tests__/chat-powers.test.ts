@@ -325,7 +325,7 @@ describe("chatPowersNotice", () => {
     expect(CHAT_POWERS_NOTICE["set-aside"]).toBe(
       "This agent couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
     );
-    expect(CHAT_POWERS_NOTICE.older).toBe(chatPowersNotice("older", "agent"));
+    expect(CHAT_POWERS_NOTICE.older).toBe(chatPowersNotice("older", "chat"));
   });
 
   it("titles the two reports with the agent word", () => {

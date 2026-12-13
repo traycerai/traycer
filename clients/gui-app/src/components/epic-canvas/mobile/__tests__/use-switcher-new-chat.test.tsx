@@ -14,7 +14,6 @@ import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutatio
 import type { OpenCreatedChatWhenProjectedWithNavigationArgs } from "@/lib/commands/actions/new-chat";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useSwitcherNewChat } from "@/components/epic-canvas/mobile/use-switcher-new-chat";
-import { SwitcherNewChatAction } from "@/components/epic-canvas/mobile/switcher-create-actions";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -121,10 +120,11 @@ function NewChatButtonHarness() {
     vi.fn(),
   );
   return (
-    <SwitcherNewChatAction
-      onSelect={() => start(null)}
-      isPending={isPending}
-      disabled={unavailable}
+    <button
+      type="button"
+      aria-label="New agent"
+      disabled={unavailable || isPending}
+      onClick={() => start(null)}
     />
   );
 }

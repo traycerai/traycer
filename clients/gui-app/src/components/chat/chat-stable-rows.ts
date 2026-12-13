@@ -146,6 +146,8 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Rebuilt every pass for a multi-record turn, so compared by content: an
   // identity check would re-render that turn's rows on every token.
   turnMessageIds: (a, b) => sameMessageIds(a.turnMessageIds, b.turnMessageIds),
+  // Rebuilt by every fold pass, so compared by content.
+  sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
   senderLabel: (a, b) => a.senderLabel === b.senderLabel,
   // A member's picture can resolve after the row first painted.
   senderAvatarUrl: (a, b) => a.senderAvatarUrl === b.senderAvatarUrl,
@@ -311,9 +313,7 @@ function isTranscriptListRowUnchanged(
     // would freeze that part's body. See `assistant-turn-parts.ts`.
     return isChatMessageUnchanged(a.model, b.model);
   }
-  if (a.kind === "fold" || b.kind === "fold") {
-    return a.kind === "fold" && b.kind === "fold" && a.open === b.open;
-  }
+  if (a.kind === "fold" || b.kind === "fold") return isFoldRowUnchanged(a, b);
   if (b.kind !== "placeholder") return false;
   // Skeleton entries arrive whole and are never mutated in place, so reference
   // equality is the right test - and a redelivered chunk that genuinely
@@ -322,6 +322,19 @@ function isTranscriptListRowUnchanged(
   // a carried row: reusing the indexed row would publish a carried one as
   // authoritative.
   return a.entry === b.entry && a.provenance === b.provenance;
+}
+
+/** Whether two rows are the same old-history fold, drawn the same. */
+function isFoldRowUnchanged(
+  a: TranscriptListRow,
+  b: TranscriptListRow,
+): boolean {
+  return (
+    a.kind === "fold" &&
+    b.kind === "fold" &&
+    a.open === b.open &&
+    a.messageCount === b.messageCount
+  );
 }
 
 /** {@link computeStableChatTimelineRows} for the windowed row union. */
@@ -346,4 +359,17 @@ export function computeStableTranscriptListRows(
   });
 
   return anyChanged ? { byKey: next, result } : previous;
+}
+
+/** Whether two rows' send-record maps hold the same entries. */
+export function sameSendRecordIds(
+  a: ReadonlyMap<string, string> | undefined,
+  b: ReadonlyMap<string, string> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.size !== b.size) return false;
+  for (const [blockId, recordId] of a) {
+    if (b.get(blockId) !== recordId) return false;
+  }
+  return true;
 }

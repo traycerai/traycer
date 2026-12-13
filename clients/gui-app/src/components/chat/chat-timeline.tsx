@@ -44,6 +44,7 @@ import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
   useCourierSkin,
@@ -54,10 +55,8 @@ import {
   useCourierThreadMarks,
   type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
-import {
-  courierSegmentKey,
-  type CourierThreadMarks,
-} from "@/components/courier/courier-thread-marks";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   ChatMessage,
@@ -181,7 +180,10 @@ interface ChatTimelineItemSizeOscillationInfo {
 export interface ChatTimelineOldHistory {
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
-  /** Whether the fold has just arrived, and eases in if it mounts now. */
+  /**
+   * Whether the fold has just arrived: its divider, if the list draws it in
+   * that frame, draws itself in.
+   */
   readonly foldEasingIn: boolean;
 }
 
@@ -598,6 +600,28 @@ export const ChatTimeline = memo(function ChatTimeline({
     [rowHeightMemory, setupRows],
   );
 
+  // The fold's arrival is offered to its divider for one frame: a divider the
+  // list draws in that frame is the one the reader sees arrive, and draws
+  // itself in; one drawn later was scrolled to, and is simply there.
+  const foldArrivalOfferedRef = useRef(false);
+  const foldEasingIn = oldHistory?.foldEasingIn === true;
+  useLayoutEffect(() => {
+    if (!foldEasingIn) return;
+    foldArrivalOfferedRef.current = true;
+    const withdraw = requestAnimationFrame(() => {
+      foldArrivalOfferedRef.current = false;
+    });
+    return () => {
+      cancelAnimationFrame(withdraw);
+      foldArrivalOfferedRef.current = false;
+    };
+  }, [foldEasingIn]);
+  const takeFoldArrival = useCallback((): boolean => {
+    const offered = foldArrivalOfferedRef.current;
+    foldArrivalOfferedRef.current = false;
+    return offered;
+  }, []);
+
   const renderItem = useCallback(
     ({ item, index }: { item: TranscriptListRow; index: number }) => {
       const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
@@ -609,7 +633,8 @@ export const ChatTimeline = memo(function ChatTimeline({
               <OldHistoryFoldRow
                 open={item.open}
                 onToggle={oldHistory.onToggleFold}
-                easeIn={oldHistory.foldEasingIn}
+                messageCount={item.messageCount}
+                takeArrival={takeFoldArrival}
               />
             )}
           </>
@@ -626,7 +651,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       }
       return renderTranscriptRow(item, leading);
     },
-    [oldHistory, renderTranscriptRow],
+    [oldHistory, renderTranscriptRow, takeFoldArrival],
   );
   // An old row and a bubble draw the same message differently, so they never
   // share a measured height.
@@ -1253,63 +1278,43 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 });
 
 /**
- * What a row of a bot's conversation ends on: a bubble's line showing nothing
- * at rest, which opens over the gap below it; a bubble's time; or anything
- * else. The person's line never shows at rest: a delete waiting for its
- * confirm and an edit in progress belong to the Detailed view and draw nothing
- * here, while a row still being delivered has its footer under the line.
+ * What a row of a bot's conversation ends on: a bubble, whose line shows
+ * nothing at rest and opens over the gap below it, or anything else. A
+ * bubble's time is inside the bubble.
  */
-type CourierRowEnding = "closed-line" | "time" | "other";
+type CourierRowEnding = "closed-line" | "other";
 
 function courierRowEnding(input: {
   readonly message: ChatMessageModel;
   readonly part: TranscriptRowPart | null;
-  readonly marks: CourierThreadMarks;
-  readonly actions: ChatMessageActions | null;
 }): CourierRowEnding {
-  const { message, actions } = input;
-  if (message.role === "user") {
-    const followed = actions?.type === "user" && actions.deliveryPhase !== null;
-    return followed ? "other" : "closed-line";
-  }
+  const { message } = input;
+  if (message.role === "user") return "closed-line";
   if (message.role !== "assistant" || message.runState !== null) {
     return "other";
   }
   const last = assistantTurnPartLastSegment(message.segments, input.part);
-  if (
-    last === undefined ||
-    last.kind !== "text" ||
-    last.browserSession !== undefined
-  ) {
-    return "other";
-  }
-  const time = input.marks.botBubbleTime.get(
-    courierSegmentKey(message.id, last.id),
-  );
-  return time?.shown === true ? "time" : "closed-line";
+  return last?.kind === "text" && last.browserSession === undefined
+    ? "closed-line"
+    : "other";
 }
 
 /**
- * The gap below a row of a bot's conversation: a run's end, or a time shown
- * after a pause, stands apart, and anything else, a split turn's inner
- * boundary included, is the `gap-2` the turn has between items when it is
- * drawn whole. A run never ends mid-turn. Off a phone, a row ending on a
- * closed line keeps the line's height instead, for the line to open in: a
- * list item paints nothing outside its own box. A phone's line opens in
- * place, and its rows stand closer, a time's line already holding a little
- * room under the time.
+ * The gap below a row of a bot's conversation: a run's end stands apart, and
+ * anything else, a split turn's inner boundary included, is the `gap-2` the
+ * turn has between items when it is drawn whole. A run never ends mid-turn.
+ * Off a phone, a row ending on a closed line keeps the line's height instead,
+ * for the line to open in: a list item paints nothing outside its own box. A
+ * phone's line opens in place, and its rows stand closer.
  */
 function courierRowBottomPaddingClassName(
   endsRun: boolean,
   ending: CourierRowEnding,
   phone: boolean,
 ): string {
-  if (phone) {
-    if (ending === "time") return "pb-3";
-    return endsRun ? "pb-3.75" : "pb-2";
-  }
+  if (phone) return endsRun ? "pb-3.75" : "pb-2";
   if (ending === "closed-line") return "pb-6.5";
-  return endsRun || ending === "time" ? "pb-4.5" : "pb-2";
+  return endsRun ? "pb-4.5" : "pb-2";
 }
 
 /**
@@ -1380,7 +1385,10 @@ function CourierNewDivider() {
   );
 }
 
-/** The time under a run that ends on a card, which has no line of its own. */
+/**
+ * The time under a run that ends on a card, which has no line of its own;
+ * none while the Layout setting hides message times.
+ */
 const COURIER_CARD_RUN_TIME_CLASSNAME =
   "self-start px-1 pt-2 text-ui-xs text-muted-foreground tabular-nums";
 
@@ -1416,12 +1424,16 @@ function CourierTimelineRow({
   // A phone's line opens in place, growing its row while it is open.
   const phone = useIsMobileViewport();
   const day = marks.dayBefore.get(rowKey);
-  const cardRunTime = marks.cardRunTime.get(rowKey) ?? null;
+  // Follows the Timestamps setting, as every bubble's own time does.
+  const timesShown = useTimestampsShown();
+  const cardRunTime = timesShown
+    ? (marks.cardRunTime.get(rowKey) ?? null)
+    : null;
   const cards = rowPullRequestCards(pullRequestCards, message.id, part);
   const { actions } = share;
   const ending =
     cards.below === null && cardRunTime === null
-      ? courierRowEnding({ message, part, marks, actions })
+      ? courierRowEnding({ message, part })
       : "other";
   return (
     <div
@@ -1451,13 +1463,15 @@ function CourierTimelineRow({
         <CourierPullRequestCardList cards={cards.above} className="pb-4.5" />
       )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      <ChatMessage
-        message={message}
-        actions={actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
+      <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+        <ChatMessage
+          message={message}
+          actions={actions}
+          backgroundToolBlockIds={share.backgroundToolBlockIds}
+          nextStepActions={share.nextStepActions}
+          part={part}
+        />
+      </CourierRowAuthor>
       {cards.below === null ? null : (
         <CourierPullRequestCardList cards={cards.below} className="pt-2" />
       )}

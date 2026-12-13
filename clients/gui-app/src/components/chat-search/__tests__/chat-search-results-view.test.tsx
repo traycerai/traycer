@@ -16,6 +16,11 @@ import {
   type ChatSearchOpenTarget,
 } from "@/components/chat-search/chat-search-results-view";
 import type { ChatSearchMergedResults } from "@/lib/chat-search/chat-search-results";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -33,6 +38,7 @@ afterEach(() => {
   cleanup();
   registeredTitles.clear();
   __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
 });
 
 function chatMatch(input: {
@@ -795,7 +801,8 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
         epicId="epic-1"
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -819,7 +826,8 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
         epicId="epic-1"
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -867,7 +875,8 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
         epicId={epicId}
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -877,7 +886,7 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
   it.each([
     ["a bot", {}, "New bot"],
     ["a thread", { chatKind: "thread" as const }, "New thread"],
-    ["an agent", { parentId: "root" }, "Untitled agent"],
+    ["a worker", { parentId: "root" }, "Untitled worker"],
   ])("reads an untitled %s as %s", (_label, overrides, expected) => {
     openTask("epic-1", [heldChat({ id: "root" }), heldChat(overrides)]);
     renderMessageRow("epic-1");
@@ -900,7 +909,8 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
         epicId="epic-1"
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -929,4 +939,67 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
       }),
     ).toBeTruthy();
   });
+});
+
+describe("search rows: bot mascots and chat marks", () => {
+  const MARKS = [
+    ["bot", "bot-mascot-bot"],
+    ["thread", "thread-mark"],
+    ["worker", "worker-mark"],
+  ] as const;
+
+  function warmTask(ownerUserId: string): void {
+    warmEpic("epic-1", [
+      chatProjection("bot", { chatKind: "bot", userId: ownerUserId }),
+      chatProjection("thread", {
+        chatKind: "thread",
+        threadOf: "bot",
+        userId: ownerUserId,
+      }),
+      chatProjection("worker", {
+        chatKind: "agent",
+        parentId: "bot",
+        userId: ownerUserId,
+      }),
+    ]);
+  }
+
+  function renderBoth(chatId: string): HTMLElement {
+    renderView({
+      results: results({
+        chatMatches: [chatMatch({ chatId })],
+        messageMatches: [messageMatch({ chatId })],
+      }),
+    });
+    return document.body;
+  }
+
+  it.each(MARKS)(
+    "draws a %s's mark in both the chat row and the message row of an open task",
+    (chatId, testId) => {
+      warmTask("user-1");
+      const view = renderBoth(chatId);
+      expect(view.querySelectorAll(`[data-testid="${testId}"]`)).toHaveLength(
+        2,
+      );
+    },
+  );
+
+  it.each(MARKS)(
+    "draws no mark for a %s when its task is closed",
+    (chatId, testId) => {
+      const view = renderBoth(chatId);
+      expect(view.querySelector(`[data-testid="${testId}"]`)).toBeNull();
+      expect(view.querySelector('svg[data-slot="bot-mascot"]')).toBeNull();
+    },
+  );
+
+  it.each(MARKS)(
+    "draws no mark for a %s whose owner differs from the match's",
+    (chatId, testId) => {
+      warmTask("user-2");
+      const view = renderBoth(chatId);
+      expect(view.querySelector(`[data-testid="${testId}"]`)).toBeNull();
+    },
+  );
 });

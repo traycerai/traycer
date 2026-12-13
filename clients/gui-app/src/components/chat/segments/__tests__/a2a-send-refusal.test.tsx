@@ -17,7 +17,7 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
@@ -26,6 +26,12 @@ import {
   a2aSendRefusalSentence,
 } from "@/components/chat/segments/a2a-send-refusal";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useSetA2ASendOpen } from "@/stores/chats/a2a-open-store-context";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 
@@ -62,8 +68,17 @@ vi.mock("@/lib/epic-selectors", () => ({
 }));
 
 // An open epic: the card names and links its receiver as the epic resolves it.
+const openTask = vi.hoisted(() => ({
+  /** The open task's real session, held by every test. */
+  handle: null as OpenEpicStoreHandle | null,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
+  useMaybeOpenEpicHandle: () => openTask.handle,
+  useOpenEpicHandle: () => {
+    if (openTask.handle === null) throw new Error("no open task in this test");
+    return openTask.handle;
+  },
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -224,9 +239,16 @@ function openSend(): void {
   fireEvent.click(screen.getByRole("button", { name: "Open sent A2A" }));
 }
 
+beforeEach(() => {
+  warmEpic("epic-1", []);
+  openTask.handle = __getOpenEpicRegistryForTests().peek("epic-1");
+});
+
 afterEach(() => {
   useToolOpenStore.getState().reset("default");
   cleanup();
+  openTask.handle = null;
+  coolAllEpics();
 });
 
 describe("<ToolSegment /> A2A send refusals", () => {

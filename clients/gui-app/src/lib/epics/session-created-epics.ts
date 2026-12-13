@@ -34,8 +34,8 @@ interface SessionCreatedEpicEntry {
 const sessionCreatedEpics = new Map<string, SessionCreatedEpicEntry>();
 
 /**
- * How long a create is still RACING its own cloud record - the window both
- * consumers of the create host are scoped to.
+ * How long a create is still RACING its own cloud record. The sidebar's
+ * optimistic placement is bounded by the same window as host selection.
  *
  * The race lasts only until the create host's background cloud connect lands
  * (seconds; a minute-plus only when that host is retrying with backoff). Past
@@ -54,7 +54,7 @@ const sessionCreatedEpics = new Map<string, SessionCreatedEpicEntry>();
  * the existence reconciler asks whether this renderer created the epic at
  * all, which is a fact about the session, not about the race.
  */
-const CREATE_RACE_WINDOW_MS = 2 * 60 * 1000;
+export const CREATE_RACE_WINDOW_MS = 2 * 60 * 1000;
 
 function isWithinCreateRaceWindow(entry: SessionCreatedEpicEntry): boolean {
   return Date.now() - entry.recordedAt <= CREATE_RACE_WINDOW_MS;

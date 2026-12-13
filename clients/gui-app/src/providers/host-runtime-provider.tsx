@@ -76,7 +76,6 @@ import {
 } from "@/lib/query-keys/runner-mutation-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
-import { hostNameFromLabel } from "@/lib/host/host-name";
 
 export interface HostRuntimeBinding<Registry extends VersionedRpcRegistry> {
   readonly runtime: HostRuntime<Registry>;
@@ -639,15 +638,6 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           selectionBridge = mountSelectionAuthorityBridge({
             client: runnerHost.selectionAuthority,
             kernel: selectionKernel,
-            hostLabels: {
-              // "the host" for a host the directory has not named yet: an id
-              // is true, but it names nothing a person can act on.
-              labelFor: (hostId) =>
-                hostNameFromLabel(
-                  directory.findById(hostId)?.label ?? null,
-                  hostId,
-                ),
-            },
           });
           const nextBinding = {
             runtime: activeRuntime,

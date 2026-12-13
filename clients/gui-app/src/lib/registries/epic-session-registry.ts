@@ -450,6 +450,70 @@ export function useLiveChatEpicIdsForEpics(
   );
 }
 
+function projectLiveChatHostIds(
+  canonicalEpicIds: ReadonlyArray<string>,
+): LiveSessionSnapshotCache<Readonly<Record<string, string>>> {
+  const entries = canonicalEpicIds.flatMap((epicId) => {
+    const chats = registry.peek(epicId)?.store.getState().chats;
+    if (chats === undefined) return [];
+    return chats.allIds.flatMap((chatId): Array<readonly [string, string]> => {
+      const hostId = Object.hasOwn(chats.byId, chatId)
+        ? chats.byId[chatId].hostId
+        : null;
+      return hostId === null ? [] : [[chatId, hostId]];
+    });
+  });
+  entries.sort(([left], [right]) => left.localeCompare(right));
+  const snapshot: Readonly<Record<string, string>> =
+    Object.fromEntries(entries);
+  return { signature: JSON.stringify(entries), snapshot };
+}
+
+function createLiveChatHostProjector() {
+  let previousHandles: ReadonlyArray<unknown> = [];
+  let previousChats: ReadonlyArray<unknown> = [];
+  let previousEpicIds: ReadonlyArray<string> = [];
+  let previous: LiveSessionSnapshotCache<
+    Readonly<Record<string, string>>
+  > | null = null;
+  return (ids: ReadonlyArray<string>) => {
+    const handles = ids.map((id) => registry.peek(id));
+    const chats = handles.map((handle) => handle?.store.getState().chats);
+    if (
+      previous !== null &&
+      handles.length === previousHandles.length &&
+      handles.every(
+        (handle, index) =>
+          ids[index] === previousEpicIds[index] &&
+          handle === previousHandles[index] &&
+          chats[index] === previousChats[index],
+      )
+    )
+      return previous;
+    previousHandles = handles;
+    previousChats = chats;
+    previousEpicIds = ids;
+    previous = projectLiveChatHostIds(ids);
+    return previous;
+  };
+}
+
+/**
+ * The host each chat of the currently-live sessions for a set of task tabs
+ * is served from, by chat id; a chat with no host is left out. What a strip
+ * asks each chat's own host about, beside the tab's host.
+ */
+export function useLiveChatHostIdsForEpics(
+  epicIds: ReadonlyArray<string>,
+): Readonly<Record<string, string>> {
+  const project = useMemo(() => createLiveChatHostProjector(), []);
+  return useEpicReadLiveSessionSnapshot(
+    epicIds,
+    project,
+    () => EMPTY_LIVE_CHAT_EPIC_IDS,
+  );
+}
+
 /**
  * Whether a LIVE session says this epic is still local-homed.
  *

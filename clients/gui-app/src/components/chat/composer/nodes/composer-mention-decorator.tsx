@@ -14,6 +14,8 @@ import type {
   MentionAttachment,
 } from "@/lib/composer/types";
 import { MaterialFileIcon } from "@/components/material-file-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
@@ -73,6 +75,15 @@ function DecoratorIcon({
       <Layers className={cn(className, "text-muted-foreground")} aria-hidden />
     );
   }
+  if (mention.contextType === "chat" && mention.chatId !== null) {
+    return (
+      <ChatMentionIcon
+        epicId={mention.epicId}
+        chatId={mention.chatId}
+        className={className}
+      />
+    );
+  }
   if (mention.contextType === "chat" || mention.contextType === "terminal") {
     return (
       <StaticEpicNodeIcon type={mention.contextType} className={className} />
@@ -111,6 +122,28 @@ function DecoratorIcon({
   }
   return (
     <GitBranch className={cn(className, "text-muted-foreground")} aria-hidden />
+  );
+}
+
+/**
+ * A chat mention's icon: the mark its chat wears when the mention names a
+ * chat of the task open here; a mention of another task's chat, pasted in,
+ * keeps the chat glyph rather than borrow a chat of this task with its id.
+ */
+function ChatMentionIcon(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly className: string;
+}): ReactElement {
+  const openEpicId = useMaybeOpenEpicId();
+  const glyph = <StaticEpicNodeIcon type="chat" className={props.className} />;
+  if (props.epicId !== openEpicId) return glyph;
+  return (
+    <TaskChatMark
+      chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
+      className={props.className}
+      fallback={glyph}
+    />
   );
 }
 

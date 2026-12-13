@@ -4,6 +4,10 @@ export interface ChatUsageDialogTarget {
   readonly hostId: string;
   readonly chatId: string;
   readonly chatTitle: string;
+  /** Task holding the chat, so the dialog can resolve its mark and noun outside `EpicSessionContext`. */
+  readonly epicId?: string | null;
+  /** Published-copy owner when opened from a teammate's read-only tab; `null` for live chats. */
+  readonly ownerUserId?: string | null;
 }
 
 interface ChatUsageDialogState {

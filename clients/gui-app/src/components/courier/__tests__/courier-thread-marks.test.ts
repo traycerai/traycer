@@ -1,9 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
+import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
-import { stampOf } from "@/stores/chats/__tests__/request-test-support";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierSegmentKey,
+  courierThreadMarks,
+  type CourierThreadMarks,
+  type CourierMarksContext,
+} from "@/components/courier/courier-thread-marks";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import {
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 const AT = new Date(2026, 11, 11, 9, 30).getTime();
 
@@ -22,6 +36,9 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       unseen: null,
       endCards: new Set(),
       greetedAt: null,
+      group: false,
+      viewerUserId: null,
+      ownerUserId: null,
     }).cardRunTime.get("turn") ?? null
   );
 }
@@ -77,5 +94,493 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
     expect(
       cardTimeUnder({ ...notice, id: "shell-gate-unchecked:call-1" }),
     ).not.toBeNull();
+  });
+});
+
+/** Ten in the morning, local, on a fixed day. */
+const START = new Date(2026, 5, 10, 10, 0, 0, 0).getTime();
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+const CONTEXT: CourierMarksContext = {
+  now: new Date(2026, 5, 10, 0, 0, 0, 0).getTime(),
+  unseen: null,
+  endCards: new Set(),
+  greetedAt: START,
+  group: false,
+  viewerUserId: null,
+  ownerUserId: null,
+};
+
+function row(model: ChatMessage): TranscriptListRow {
+  return { kind: "hydrated", key: model.id, ordinal: 0, model, part: null };
+}
+
+function person(index: number, at: number): ChatMessage {
+  return makeMessageAt(index, "user", at);
+}
+
+function text(id: string): MessageSegment {
+  return { id, kind: "text", markdown: id, isStreaming: false };
+}
+
+function bot(
+  index: number,
+  at: number,
+  segments: ReadonlyArray<MessageSegment>,
+): ChatMessage {
+  return { ...makeMessageAt(index, "assistant", at), segments };
+}
+
+const SLACK: SlackUserMessage = {
+  kind: "slack",
+  content: { type: "doc", content: [] },
+  author: {
+    displayName: "A Slack user",
+    slackUserId: "U1",
+    traycerUserId: null,
+  },
+  ts: "1760000010.000100",
+  trigger: "mention",
+  followUp: false,
+  omitted: [],
+};
+
+describe("courierThreadMarks, the time on each bubble", () => {
+  it("gives every bot bubble and every person bubble its own time and clock label", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(bot(1, START + MINUTE, [text("a"), text("b")])),
+        row(person(2, START + 5 * MINUTE)),
+      ],
+      CONTEXT,
+    );
+
+    expect(marks.personBubbleTime.get("message-0")).toEqual({
+      at: START,
+      label: courierClockLabel(START),
+    });
+    expect(marks.personBubbleTime.get("message-2")).toEqual({
+      at: START + 5 * MINUTE,
+      label: courierClockLabel(START + 5 * MINUTE),
+    });
+    for (const id of ["a", "b"]) {
+      expect(
+        marks.botBubbleTime.get(courierSegmentKey("message-1", id)),
+      ).toEqual({
+        at: START + MINUTE,
+        label: courierClockLabel(START + MINUTE),
+      });
+    }
+    expect(marks.personBubbleTime.size).toBe(2);
+    expect(marks.botBubbleTime.size).toBe(2);
+  });
+
+  it("gives a person's reaction no time, and leaves the typed messages around it theirs", () => {
+    const reaction: ChatMessage = {
+      ...person(1, START + MINUTE),
+      structuredContent: personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      }),
+    };
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(reaction),
+        row(person(2, START + 2 * MINUTE)),
+      ],
+      CONTEXT,
+    );
+
+    expect([...marks.personBubbleTime.keys()]).toEqual([
+      "message-0",
+      "message-2",
+    ]);
+  });
+
+  it("gives a Slack message and another agent's message no time", () => {
+    const slack: ChatMessage = { ...person(0, START), slackMessage: SLACK };
+    const fromAgent: ChatMessage = {
+      ...person(1, START + MINUTE),
+      agentSenderInfo: {
+        agentId: "agent-1",
+        senderTitle: "Review Agent",
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const marks = courierThreadMarks([row(slack), row(fromAgent)], CONTEXT);
+
+    expect(marks.personBubbleTime.size).toBe(0);
+  });
+
+  it("gives the person's answer to a request a time, as it is the person's bubble, and another agent's message none", () => {
+    const answer: ChatMessage = {
+      ...person(0, START),
+      id: requestAnswerMessageId("request-1"),
+      agentSenderInfo: {
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const fromAgent: ChatMessage = {
+      ...person(1, START + MINUTE),
+      agentSenderInfo: {
+        agentId: "agent-1",
+        senderTitle: "Review Agent",
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const marks = courierThreadMarks([row(answer), row(fromAgent)], CONTEXT);
+
+    expect([...marks.personBubbleTime]).toEqual([
+      [answer.id, { at: START, label: courierClockLabel(START) }],
+    ]);
+  });
+
+  it("still puts the time of a run that ends on a card under that card, and none on a bubble's run", () => {
+    const card: MessageSegment = {
+      id: "card",
+      kind: "command",
+      command: "echo hi",
+      cwd: null,
+      exitCode: 0,
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      startedAt: 0,
+      backgroundTask: null,
+      parentId: null,
+    };
+    const marks = courierThreadMarks(
+      [
+        row(bot(0, START, [text("a"), card])),
+        row(person(1, START + 3 * MINUTE)),
+        row(bot(2, START + 4 * MINUTE, [text("b")])),
+      ],
+      CONTEXT,
+    );
+
+    expect([...marks.cardRunTime]).toEqual([
+      ["message-0", courierClockLabel(START)],
+    ]);
+  });
+
+  it("still opens a new day where the day changes", () => {
+    const marks = courierThreadMarks(
+      [row(person(0, START)), row(person(1, START + DAY))],
+      CONTEXT,
+    );
+
+    expect([...marks.dayBefore.keys()]).toEqual(["message-1"]);
+  });
+});
+
+const VIEWER = "member-viewer";
+const VIEWER_CONTEXT: CourierMarksContext = {
+  ...CONTEXT,
+  viewerUserId: VIEWER,
+};
+
+/** A message another member wrote, as the app marks it with its sender. */
+function teammate(index: number, at: number, memberId: string): ChatMessage {
+  return { ...person(index, at), senderUserId: memberId };
+}
+
+function slackFrom(
+  index: number,
+  traycerUserId: string | null,
+  at: number,
+): ChatMessage {
+  return {
+    ...person(index, at),
+    slackMessage: { ...SLACK, author: { ...SLACK.author, traycerUserId } },
+  };
+}
+
+function fromAgent(index: number, at: number): ChatMessage {
+  return {
+    ...person(index, at),
+    senderUserId: "member-agent",
+    agentSenderInfo: {
+      agentId: "agent-1",
+      senderTitle: "Review Agent",
+      expectReply: false,
+      responseId: null,
+    },
+  };
+}
+
+describe("courierThreadMarks, a group chat", () => {
+  function groupOf(
+    rows: ReadonlyArray<ChatMessage>,
+    context: CourierMarksContext,
+  ): boolean {
+    return courierThreadMarks(rows.map(row), context).group;
+  }
+
+  it("is one when a loaded message is another member's", () => {
+    expect(
+      groupOf(
+        [person(0, START), teammate(1, START + MINUTE, "member-2")],
+        VIEWER_CONTEXT,
+      ),
+    ).toBe(true);
+  });
+
+  it("is one when a Slack message's author has no linked member", () => {
+    expect(groupOf([slackFrom(0, null, START)], VIEWER_CONTEXT)).toBe(true);
+  });
+
+  it("is not one when a Slack message's author is the viewer", () => {
+    const marks = courierThreadMarks(
+      [row(slackFrom(0, VIEWER, START))],
+      VIEWER_CONTEXT,
+    );
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+
+  it("is not one for an agent's message or the viewer's own", () => {
+    expect(
+      groupOf([person(0, START), fromAgent(1, START + MINUTE)], VIEWER_CONTEXT),
+    ).toBe(false);
+  });
+
+  it("stays one with no other person's message loaded when the chat showed one", () => {
+    const marks = courierThreadMarks(
+      [row(person(0, START)), row(bot(1, START + MINUTE, [text("a")]))],
+      { ...VIEWER_CONTEXT, group: true },
+    );
+
+    expect(marks.group).toBe(true);
+    expect(marks.otherPersonRows.size).toBe(0);
+    expect([...marks.authorStart]).toEqual(["message-1"]);
+  });
+
+  it("opens each run of the bot and of a teammate with a face, on its first row", () => {
+    const marks = courierThreadMarks(
+      [
+        row(bot(0, START, [text("a")])),
+        row(bot(1, START + MINUTE, [text("b")])),
+        row(teammate(2, START + 2 * MINUTE, "member-2")),
+        row(teammate(3, START + 3 * MINUTE, "member-2")),
+        row(bot(4, START + 4 * MINUTE, [text("c")])),
+        row(person(5, START + 5 * MINUTE)),
+      ],
+      VIEWER_CONTEXT,
+    );
+
+    expect([...marks.authorStart]).toEqual([
+      "message-0",
+      "message-2",
+      "message-4",
+    ]);
+    expect([...marks.otherPersonRows]).toEqual([
+      ["message-2", "member-2"],
+      ["message-3", "member-2"],
+    ]);
+  });
+
+  it("splits a teammate's run from the viewer's and from another teammate's", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(teammate(1, START + MINUTE, "member-2")),
+        row(person(2, START + 2 * MINUTE)),
+        row(teammate(3, START + 3 * MINUTE, "member-2")),
+        row(teammate(4, START + 4 * MINUTE, "member-3")),
+      ],
+      VIEWER_CONTEXT,
+    );
+
+    expect([...marks.runEnd]).toEqual([
+      "message-0",
+      "message-1",
+      "message-2",
+      "message-3",
+      "message-4",
+    ]);
+    expect([...marks.authorStart]).toEqual([
+      "message-1",
+      "message-3",
+      "message-4",
+    ]);
+  });
+
+  it("opens a bot's message drawn as two parts with one face, on its first part", () => {
+    const turn = bot(1, START + MINUTE, [text("a")]);
+    const marks = courierThreadMarks(
+      [
+        row(teammate(0, START, "member-2")),
+        {
+          kind: "hydrated",
+          key: "turn-part-0",
+          ordinal: 1,
+          model: turn,
+          part: null,
+        },
+        {
+          kind: "hydrated",
+          key: "turn-part-1",
+          ordinal: 2,
+          model: turn,
+          part: null,
+        },
+      ],
+      VIEWER_CONTEXT,
+    );
+
+    expect([...marks.authorStart]).toEqual(["message-0", "turn-part-0"]);
+  });
+
+  it("gives a teammate's bubble its own time, as the viewer's has", () => {
+    const marks = courierThreadMarks(
+      [row(person(0, START)), row(teammate(1, START + MINUTE, "member-2"))],
+      VIEWER_CONTEXT,
+    );
+
+    expect(marks.personBubbleTime.get("message-1")).toEqual({
+      at: START + MINUTE,
+      label: courierClockLabel(START + MINUTE),
+    });
+    expect(marks.personBubbleTime.get("message-0")).toEqual({
+      at: START,
+      label: courierClockLabel(START),
+    });
+  });
+
+  it("leaves a chat only the viewer writes in with no faces and the same runs", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(person(1, START + MINUTE)),
+        row(bot(2, START + 2 * MINUTE, [text("a")])),
+      ],
+      VIEWER_CONTEXT,
+    );
+
+    expect(marks.group).toBe(false);
+    expect(marks.authorStart.size).toBe(0);
+    expect(marks.otherPersonRows.size).toBe(0);
+    expect([...marks.runEnd]).toEqual(["message-1", "message-2"]);
+  });
+});
+
+describe("courierThreadMarks, an answer to a request", () => {
+  const OWNER = "member-owner";
+  const MEMBER = "member-2";
+
+  /** The bot's turn that raised request `r1`, settled `by`, and the answer delivered. */
+  function answered(by: "owner" | "member" | null): ReadonlyArray<ChatMessage> {
+    const approval: MessageSegment = {
+      id: "approval",
+      kind: "approval",
+      toolName: "bash",
+      description: null,
+      inputSummary: "ls",
+      inputDetail: null,
+      decision: null,
+      request: stampOf("r1", null, by === null ? null : settlement({ by })),
+    };
+    return [
+      person(0, START),
+      bot(1, START + MINUTE, [approval]),
+      {
+        ...person(2, START + 2 * MINUTE),
+        id: requestAnswerMessageId("r1"),
+      },
+    ];
+  }
+
+  function marksFor(
+    rows: ReadonlyArray<ChatMessage>,
+    viewerUserId: string,
+  ): CourierThreadMarks {
+    return courierThreadMarks(rows.map(row), {
+      ...CONTEXT,
+      viewerUserId,
+      ownerUserId: OWNER,
+    });
+  }
+
+  it("is another person's, unnamed and on its own run, when a member answered and the viewer owns the chat", () => {
+    const marks = marksFor(answered("member"), OWNER);
+
+    expect(marks.group).toBe(true);
+    expect([...marks.otherPersonRows]).toEqual([
+      [requestAnswerMessageId("r1"), null],
+    ]);
+    expect(marks.authorStart.has(requestAnswerMessageId("r1"))).toBe(true);
+  });
+
+  it("is the owner's when the owner answered and the viewer is another member", () => {
+    const marks = marksFor(answered("owner"), MEMBER);
+
+    expect(marks.group).toBe(true);
+    expect([...marks.otherPersonRows]).toEqual([
+      [requestAnswerMessageId("r1"), OWNER],
+    ]);
+  });
+
+  it("is the viewer's when the owner answered and the viewer owns the chat", () => {
+    const marks = marksFor(answered("owner"), OWNER);
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+
+  it("is the viewer's when a member answered and the viewer is a member", () => {
+    const marks = marksFor(answered("member"), MEMBER);
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+
+  it("is the viewer's while no settlement is loaded", () => {
+    const marks = marksFor(answered(null), MEMBER);
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+});
+
+describe("courierThreadMarks, a long turn drawn as many items", () => {
+  const SEGMENTS = 100;
+
+  it("reads each of its segments for a request once, whatever the number of items it is drawn in", () => {
+    const turn = bot(
+      0,
+      START,
+      Array.from({ length: SEGMENTS }, (_unused, index) =>
+        text(`part-${String(index)}`),
+      ),
+    );
+    // One list item for each segment, all of the one message.
+    const items: ReadonlyArray<TranscriptListRow> = turn.segments.map(
+      (_segment, index) => ({
+        kind: "hydrated",
+        key: `${turn.id}:${String(index)}`,
+        ordinal: index,
+        model: turn,
+        part: null,
+      }),
+    );
+    const reads = vi.spyOn(requestAnswerLinks, "requestStampOf");
+    try {
+      courierThreadMarks(items, CONTEXT);
+
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(SEGMENTS);
+    } finally {
+      reads.mockRestore();
+    }
   });
 });

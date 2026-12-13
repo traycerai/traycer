@@ -1,6 +1,11 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { LineChart } from "echarts/charts";
-import { GridComponent, TooltipComponent } from "echarts/components";
+import { CustomChart, LineChart } from "echarts/charts";
+import type { CustomSeriesOption } from "echarts/charts";
+import {
+  GridComponent,
+  MarkAreaComponent,
+  TooltipComponent,
+} from "echarts/components";
 import * as echarts from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
 import type { EChartsType } from "echarts/core";
@@ -10,7 +15,14 @@ import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option"
 // SVG renderer is load-bearing, not a preference - the palette reaches the
 // chart as CSS `var(...)` strings that only resolve because they end up in
 // DOM attributes (see `buildUsageChartOption`).
-echarts.use([LineChart, GridComponent, TooltipComponent, SVGRenderer]);
+echarts.use([
+  LineChart,
+  CustomChart,
+  GridComponent,
+  MarkAreaComponent,
+  TooltipComponent,
+  SVGRenderer,
+]);
 
 export interface EChartsContainerProps {
   readonly option: UsageChartOption;
@@ -18,6 +30,12 @@ export interface EChartsContainerProps {
   /** The chart is a single opaque graphic to assistive tech - name it. */
   readonly ariaLabel: string;
   readonly testId: string;
+  readonly onGridRect?: (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => void;
 }
 
 /**
@@ -54,8 +72,56 @@ export function EChartsContainer(props: EChartsContainerProps): ReactNode {
   // option - merged leftovers from the previous shape (an extra series, a
   // stale formatter closure) are exactly the bugs merging invites.
   useEffect(() => {
-    chartRef.current?.setOption(props.option, { notMerge: true });
-  }, [props.option]);
+    const chart = chartRef.current;
+    if (chart === null) return;
+    const onGridRect = props.onGridRect;
+    if (onGridRect === undefined) {
+      chart.setOption(props.option, { notMerge: true });
+      return;
+    }
+    // A custom series receives the grid after ECharts has laid out its axis
+    // labels. It contributes no data to either scale and draws nothing.
+    const gridProbe: CustomSeriesOption = {
+      type: "custom",
+      silent: true,
+      tooltip: { show: false },
+      encode: { x: -1, y: -1 },
+      data: [0],
+      renderItem: (params) => {
+        const rect = params.coordSys;
+        if (
+          rect.type === "cartesian2d" &&
+          "x" in rect &&
+          typeof rect.x === "number" &&
+          "y" in rect &&
+          typeof rect.y === "number" &&
+          "width" in rect &&
+          typeof rect.width === "number" &&
+          "height" in rect &&
+          typeof rect.height === "number"
+        )
+          onGridRect({
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          });
+        return null;
+      },
+    };
+    const series = props.option.series;
+    const existingSeries = Array.isArray(series) ? series : [series];
+    chart.setOption(
+      {
+        ...props.option,
+        series: [
+          ...existingSeries.filter((entry) => entry !== undefined),
+          gridProbe,
+        ],
+      },
+      { notMerge: true },
+    );
+  }, [props.option, props.onGridRect]);
 
   return (
     <div

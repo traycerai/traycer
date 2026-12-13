@@ -119,23 +119,8 @@ vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
 }));
 
-vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
-  EpicConnectionPill: () => null,
-}));
-vi.mock(
-  "@/components/epic-canvas/panels/epic-write-commands-entry-point",
-  () => ({
-    EpicWriteCommandsEntryPoint: () => null,
-  }),
-);
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
-  EpicUsageEntryPoint: () => null,
-}));
-vi.mock("@/components/epic-canvas/panels/epic-durability-remedies", () => ({
-  EpicDurabilityRemedies: () => null,
-}));
-vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
-  EpicSweepAction: () => null,
+  EpicUsageRequestDialog: () => null,
 }));
 vi.mock("@/providers/resources-stream-mount", () => ({
   EpicResourcesFallbackMount: () => null,

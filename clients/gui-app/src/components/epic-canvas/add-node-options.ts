@@ -17,8 +17,5 @@ export const ADDABLE_TYPES: ReadonlyArray<EpicNodeKind> = [
 
 // Derived from `ADDABLE_TYPES` so a newly-added kind stays excluded from the
 // artifacts panel until the family nesting rules explicitly opt it in.
-export const CHAT_PANEL_EXCLUDED_TYPES: ReadonlyArray<EpicNodeKind> =
-  ADDABLE_TYPES.filter((type) => type !== "chat");
-
 export const ARTIFACT_PANEL_EXCLUDED_TYPES: ReadonlyArray<EpicNodeKind> =
   ADDABLE_TYPES.filter((type) => !isEpicArtifactKind(type));

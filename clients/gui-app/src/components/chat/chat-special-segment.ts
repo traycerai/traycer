@@ -2,6 +2,7 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 
 // A synthesized row whose single segment is a setup-card / forked-chat-link /
 // imported-chat-marker / auto-judge-unattended-denial / auto-judge-notice /
@@ -29,8 +30,12 @@ export function singleSpecialSegment(
 }
 
 /**
- * A row the transcript deliberately draws nothing for: today only the legacy
- * auto-mode judge notice. Hosts no longer write it - the judge's reason rides
+ * A row the transcript deliberately draws nothing for.
+ *
+ * A person's reaction: it is drawn as a mark under the bot's bubble it names
+ * (`person-reaction-rows.ts`), never as a bubble of its own.
+ *
+ * The legacy auto-mode judge notice. Hosts no longer write it - the judge's reason rides
  * the approval card it escalated to, and a durable line that outlived its
  * condition read as a present fault long after the mode was switched - but
  * rows already on disk keep their ORDINAL, so the projection still produces
@@ -42,11 +47,15 @@ export function singleSpecialSegment(
  * `ChatMessage`, which paints nothing for one that reaches it anyway.
  */
 export function rowPaintsNothing(message: ChatMessageModel): boolean {
-  return singleSpecialSegment(message.segments)?.kind === "auto-judge-notice";
+  return (
+    singleSpecialSegment(message.segments)?.kind === "auto-judge-notice" ||
+    personReactionOfRow(message) !== null
+  );
 }
 
 /**
- * The rendered rows minus those that paint nothing - the renderer-policy
+ * The rendered rows minus those that paint nothing, but a person's reaction,
+ * which leaves later ({@link withholdPersonReactionRows}) - the renderer-policy
  * withholding `transcript-list-rows.ts` already honours for the pinned-todo
  * pass ("A hydrated row the renderer withheld is OMITTED, not placeholder'd").
  *
@@ -62,6 +71,24 @@ export function rowPaintsNothing(message: ChatMessageModel): boolean {
 export function withholdUnpaintedRows(
   messages: ReadonlyArray<ChatMessageModel>,
 ): ReadonlyArray<ChatMessageModel> {
-  if (!messages.some(rowPaintsNothing)) return messages;
-  return messages.filter((message) => !rowPaintsNothing(message));
+  const withheld = (message: ChatMessageModel): boolean =>
+    rowPaintsNothing(message) && personReactionOfRow(message) === null;
+  if (!messages.some(withheld)) return messages;
+  return messages.filter((message) => !withheld(message));
+}
+
+/**
+ * The rows a view draws minus every person's reaction. Applied after the bots
+ * view's projection, not with {@link withholdUnpaintedRows}: a reaction paints
+ * nothing, but it is still a person's row, so the projection reads it as the
+ * end of the turn before it (a greeting's, for one) before it leaves. Returns
+ * `messages` itself when it holds no reaction.
+ */
+export function withholdPersonReactionRows(
+  messages: ReadonlyArray<ChatMessageModel>,
+): ReadonlyArray<ChatMessageModel> {
+  const isReaction = (message: ChatMessageModel): boolean =>
+    personReactionOfRow(message) !== null;
+  if (!messages.some(isReaction)) return messages;
+  return messages.filter((message) => !isReaction(message));
 }

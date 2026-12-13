@@ -186,7 +186,7 @@ describe("a snapshot diff's set-aside card names the chat by its kind", () => {
 
   it.each([
     ["a thread", { chatKind: "thread" }, "thread"],
-    ["an agent", { parentId: "parent-chat" }, "agent"],
+    ["a worker", { parentId: "parent-chat" }, "worker"],
   ] as const)("says %s's notice as its own kind", (_label, overrides, noun) => {
     // The suite's own task is replaced by one that holds this chat's kind.
     coolAllEpics();

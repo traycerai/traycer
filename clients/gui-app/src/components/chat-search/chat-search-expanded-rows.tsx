@@ -5,6 +5,7 @@ import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyb
 import {
   ChatSearchMessageRow,
   type ChatSearchExpansionTarget,
+  type ChatSearchRowLead,
 } from "@/components/chat-search/chat-search-results-view";
 import {
   useChatSearchMessageRows,
@@ -12,13 +13,15 @@ import {
 } from "@/hooks/chats/use-chat-search-query";
 import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { ChatSearchMessageHit } from "@traycer/protocol/host/chat-search/schemas";
 
 /** One chat's fetched pages, collapsed by visible snippet with best kept first. */
 export function ChatSearchExpandedRows(
   props: ChatSearchExpansionTarget & {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly base: ChatSearchBaseRequest;
-    readonly onOpenMessage: (messageId: string) => void;
+    readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
+    readonly lead: ChatSearchRowLead;
   },
 ) {
   const {
@@ -29,6 +32,7 @@ export function ChatSearchExpandedRows(
     client,
     epicId,
     expanded,
+    lead,
     matchCount,
     onOpenMessage,
     variant,
@@ -63,6 +67,7 @@ export function ChatSearchExpandedRows(
           count={count}
           onOpenMessage={onOpenMessage}
           variant={variant}
+          lead={lead}
           disabled={false}
         />
       ))}
@@ -107,6 +112,7 @@ export function ChatSearchExpandedRows(
                   count={count}
                   onOpenMessage={onOpenMessage}
                   variant={variant}
+                  lead={lead}
                   disabled={!expanded}
                 />
               </li>

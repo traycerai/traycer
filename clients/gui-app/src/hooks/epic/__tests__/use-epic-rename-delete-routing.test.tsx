@@ -126,6 +126,8 @@ interface RoutingFixture {
   readonly localRecords: ChatRecordSummaryV18[];
   readonly remoteRecords: ChatRecordSummaryV18[];
   readonly viewerForeign: ChatRecordSummaryV18[];
+  /** A bot the deletes never touch, so the task keeps one; kept out of `localRecords`. */
+  readonly survivors: ChatRecordSummaryV18[];
   readonly renameChatCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
@@ -246,6 +248,7 @@ function createRoutingFixture(): RoutingFixture {
   const localRecords: ChatRecordSummaryV18[] = [];
   const remoteRecords: ChatRecordSummaryV18[] = [];
   const viewerForeign: ChatRecordSummaryV18[] = [];
+  const survivors: ChatRecordSummaryV18[] = [];
   const renameChatCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};
@@ -283,6 +286,7 @@ function createRoutingFixture(): RoutingFixture {
             listStamp: null,
             chats: [
               ...localRecords.map((row) => ({ ...row })),
+              ...survivors.map((row) => ({ ...row })),
               ...viewerForeign.map((row) => ({ ...row })),
             ],
           };
@@ -404,6 +408,7 @@ function createRoutingFixture(): RoutingFixture {
     localRecords,
     remoteRecords,
     viewerForeign,
+    survivors,
     renameChatCalls,
     deleteChatCalls,
     selfDeletedAtChatDelete,
@@ -482,7 +487,15 @@ function seedLocalChat(): void {
   );
 }
 
+/** A parentless chat the subtree deletes leave alone: the task's other bot. */
+function seedSurvivingBot(): void {
+  fixture.survivors.push(
+    record({ chatId: "chat-surviving-bot", title: "Surviving bot" }),
+  );
+}
+
 function seedLocalChatSubtree(parentDocResident: boolean): void {
+  seedSurvivingBot();
   fixture.localRecords.push(
     record({
       chatId: SUBTREE_PARENT_ID,
@@ -921,10 +934,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
       await settleSubtreeLists();
 
       await act(async () => {
-        await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-          SUBTREE_CHILD_ID,
+        await result.current.deleteSubtree(
           SUBTREE_PARENT_ID,
-        ]);
+          [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+          null,
+        );
       });
 
       expect(fixture.deleteChatCalls).toEqual([]);
@@ -940,7 +954,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [SUBTREE_CHILD_ID]);
+      await result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls).toEqual([]);
@@ -966,10 +984,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     ).toBe("unavailable");
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls).toEqual([]);
@@ -979,6 +998,7 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
   });
 
   it("refuses an offline owner that would be deleted through a stand-in host", async () => {
+    seedSurvivingBot();
     fixture.localRecords.push(
       record({
         chatId: SUBTREE_PARENT_ID,
@@ -1010,10 +1030,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     ).toBe(LOCAL.hostId);
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls).toEqual([]);
@@ -1029,10 +1050,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls.map(({ params }) => params)).toEqual([
@@ -1057,10 +1079,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls.map(({ params }) => params)).toEqual([
@@ -1081,10 +1104,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls.map(({ params }) => params)).toEqual([

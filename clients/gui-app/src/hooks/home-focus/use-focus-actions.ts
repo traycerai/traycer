@@ -193,6 +193,7 @@ export function useFocusActions(): FocusActions {
           epicId: row.epicId,
           sessionId: row.sessionId,
           tabId: row.tabId,
+          requestingChatId: undefined,
         },
         Date.now(),
         { originHostId: row.hostId, effectiveHostId },

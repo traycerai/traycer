@@ -8,6 +8,7 @@ import {
 } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
@@ -152,6 +153,16 @@ function AgentStopRow(props: {
           className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, cursorClass)}
         >
           <ActivityDot activity={agent.activity} agentId={agent.id} />
+          <TaskChatMark
+            chat={{
+              chatId: agent.id,
+              ownerUserId: null,
+              hostId: agent.hostId,
+            }}
+            className="size-3.5"
+            mascotSize={14}
+            fallback={null}
+          />
           <span
             className={cn(
               "block min-w-0 flex-1 truncate text-foreground/85",

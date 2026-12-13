@@ -28,6 +28,8 @@ describe("publishedChatLockReason", () => {
       ownerName: null,
       environmentOwned: false,
       ownerLabel: "Ada's Mac",
+      unlabelled: false,
+      ownerReportsCurrent: false,
       unreadableCount: 0,
       fidelityNotice: null,
       publishedAt: null,
@@ -50,6 +52,8 @@ describe("publishedChatLockReason", () => {
       ownerName: null,
       environmentOwned: false,
       ownerLabel: "Ada's Mac",
+      unlabelled: false,
+      ownerReportsCurrent: false,
       unreadableCount: 0,
       fidelityNotice: null,
       publishedAt: null,
@@ -79,6 +83,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -90,7 +96,7 @@ describe("publishedChatLockReason", () => {
     }
   });
 
-  it("says whose agent it is - and claims no liveness - for a collaborator's chat", () => {
+  it("says whose worker it is - and claims no liveness - for a collaborator's chat", () => {
     // A collaborator's machine can never appear in this account's host
     // directory, so it reads "unreachable" unconditionally - "which is
     // offline" would assert liveness this device cannot observe, the label
@@ -106,6 +112,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -123,11 +131,11 @@ describe("publishedChatLockReason", () => {
   it.each([
     [
       "Ada Lovelace",
-      "This agent belongs to Ada Lovelace — showing the last published copy.",
+      "This worker belongs to Ada Lovelace — showing the last published copy.",
     ],
     [
       null,
-      "This agent belongs to another collaborator — showing the last published copy.",
+      "This worker belongs to another collaborator — showing the last published copy.",
     ],
   ])("names the collaborator %s in the published footer", (ownerName, line) => {
     for (const ownerIsReachable of [false, true]) {
@@ -140,6 +148,8 @@ describe("publishedChatLockReason", () => {
           ownerName,
           environmentOwned: false,
           ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           fidelityNotice: null,
           publishedAt: null,
@@ -160,6 +170,8 @@ describe("publishedChatLockReason", () => {
         ownerName: "Ada Lovelace",
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -167,7 +179,7 @@ describe("publishedChatLockReason", () => {
         chatKind: "agent",
       }),
     ).toBe(
-      "This agent lives on Ada's Mac, which is offline — showing the last published copy. Sending resumes when that host is back.",
+      "This worker lives on Ada's Mac, which is offline — showing the last published copy. Sending resumes when that host is back.",
     );
   });
 
@@ -185,6 +197,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: true,
         ownerLabel: "Team computer",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -193,8 +207,8 @@ describe("publishedChatLockReason", () => {
       });
       expect(reason).toBe(
         ownerIsReachable
-          ? "Showing the last published copy of this agent, which lives on Team computer. That host needs an update to read its live history."
-          : "This agent's host isn't available — showing the last published copy.",
+          ? "Showing the last published copy of this worker, which lives on Team computer. That host needs an update to read its live history."
+          : "This worker's host isn't available — showing the last published copy.",
       );
     }
   });
@@ -204,19 +218,19 @@ describe("publishedChatLockReason", () => {
       ownerIsThisHost: true,
       ownerRefusesStore: true,
       expected:
-        "Showing the last published copy of this agent. This host needs an update to read its live history.",
+        "Showing the last published copy of this worker. This host needs an update to read its live history.",
     },
     {
       ownerIsThisHost: true,
       ownerRefusesStore: false,
       expected:
-        "Showing the last published copy of this agent. Its live history is no longer on this host.",
+        "Showing the last published copy of this worker. Its live history is no longer on this host.",
     },
     {
       ownerIsThisHost: false,
       ownerRefusesStore: false,
       expected:
-        "Showing the last published copy of this agent, which lives on Team computer.",
+        "Showing the last published copy of this worker, which lives on Team computer.",
     },
   ])(
     "keeps the reachable team host fact: $expected",
@@ -230,6 +244,8 @@ describe("publishedChatLockReason", () => {
           ownerName: null,
           environmentOwned: true,
           ownerLabel: "Team computer",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           fidelityNotice: null,
           publishedAt: null,
@@ -250,6 +266,8 @@ describe("publishedChatLockReason", () => {
       ownerName: null,
       environmentOwned: false,
       ownerLabel: "some-host-id",
+      unlabelled: false,
+      ownerReportsCurrent: false,
       unreadableCount: 2,
       fidelityNotice: null,
       publishedAt,
@@ -277,6 +295,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 2,
         fidelityNotice: null,
         publishedAt: null,
@@ -293,6 +313,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: "1 attachment is unavailable.",
         publishedAt: null,
@@ -315,6 +337,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -338,6 +362,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt,
@@ -362,6 +388,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 2,
         fidelityNotice: null,
         publishedAt,
@@ -389,6 +417,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: "1 attachment is unavailable.",
         publishedAt,
@@ -415,6 +445,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -433,6 +465,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -451,6 +485,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -458,7 +494,7 @@ describe("publishedChatLockReason", () => {
         chatKind: "agent",
       });
       expect(reason).toContain(
-        "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.",
+        "A newer copy could not be fetched; it will be retried on the next publication or when this worker is reopened.",
       );
     });
 
@@ -471,6 +507,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -492,6 +530,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 2,
         fidelityNotice: null,
         publishedAt,
@@ -520,6 +560,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: "1 attachment is unavailable.",
         publishedAt,
@@ -527,7 +569,7 @@ describe("publishedChatLockReason", () => {
         chatKind: "agent",
       });
       const refreshIndex = reason.indexOf(
-        "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.",
+        "A newer copy could not be fetched; it will be retried on the next publication or when this worker is reopened.",
       );
       const fidelityIndex = reason.indexOf("1 attachment is unavailable.");
       expect(refreshIndex).toBeGreaterThanOrEqual(0);
@@ -545,6 +587,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -568,6 +612,8 @@ describe("publishedChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         fidelityNotice: null,
         publishedAt: null,
@@ -593,6 +639,8 @@ describe("publishedChatLockReason", () => {
           ownerName: null,
           environmentOwned: false,
           ownerLabel: "Ada's Mac",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           fidelityNotice: null,
           publishedAt: null,
@@ -614,6 +662,8 @@ describe("publishedChatLockReason", () => {
           ownerName: null,
           environmentOwned: false,
           ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           fidelityNotice: null,
           publishedAt: null,
@@ -638,6 +688,8 @@ describe("replicaChatLockReason", () => {
       ownerName: null,
       environmentOwned: false,
       ownerLabel: "Ada's Mac",
+      unlabelled: false,
+      ownerReportsCurrent: false,
       unreadableCount: 0,
       chatKind: "agent",
     });
@@ -657,11 +709,13 @@ describe("replicaChatLockReason", () => {
       ownerName: null,
       environmentOwned: false,
       ownerLabel: "Ada's Mac",
+      unlabelled: false,
+      ownerReportsCurrent: false,
       unreadableCount: 0,
       chatKind: "agent",
     });
 
-    expect(reason).toContain("synced copy of this agent");
+    expect(reason).toContain("synced copy of this worker");
     expect(reason).toContain("no longer on this host");
     expect(reason).not.toContain("lives on");
     expect(reason).not.toContain("Ada's Mac");
@@ -671,11 +725,11 @@ describe("replicaChatLockReason", () => {
   it.each([
     [
       "Ada Lovelace",
-      "This agent belongs to Ada Lovelace — showing this device's synced copy.",
+      "This worker belongs to Ada Lovelace — showing this device's synced copy.",
     ],
     [
       null,
-      "This agent belongs to another collaborator — showing this device's synced copy.",
+      "This worker belongs to another collaborator — showing this device's synced copy.",
     ],
   ])("names the collaborator %s in the replica footer", (ownerName, line) => {
     for (const ownerIsReachable of [false, true]) {
@@ -688,6 +742,8 @@ describe("replicaChatLockReason", () => {
           ownerName,
           environmentOwned: false,
           ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           chatKind: "agent",
         }),
@@ -695,7 +751,7 @@ describe("replicaChatLockReason", () => {
     }
   });
 
-  it("says whose agent it is for a collaborator's chat, same precedence as the published arm", () => {
+  it("says whose worker it is for a collaborator's chat, same precedence as the published arm", () => {
     for (const ownerIsReachable of [false, true]) {
       const reason = replicaChatLockReason({
         ownerIsReachable,
@@ -705,6 +761,8 @@ describe("replicaChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         chatKind: "agent",
       });
@@ -725,13 +783,15 @@ describe("replicaChatLockReason", () => {
         ownerName: null,
         environmentOwned: true,
         ownerLabel: "Team computer",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         chatKind: "agent",
       });
       expect(reason).toBe(
         ownerIsReachable
-          ? "Showing this device's synced copy of this agent, which lives on Team computer."
-          : "This agent's host isn't available — showing this device's synced copy.",
+          ? "Showing this device's synced copy of this worker, which lives on Team computer."
+          : "This worker's host isn't available — showing this device's synced copy.",
       );
     }
   });
@@ -741,19 +801,19 @@ describe("replicaChatLockReason", () => {
       ownerIsThisHost: true,
       ownerRefusesStore: true,
       expected:
-        "Showing this device's synced copy of this agent. This host needs an update to read its live history.",
+        "Showing this device's synced copy of this worker. This host needs an update to read its live history.",
     },
     {
       ownerIsThisHost: false,
       ownerRefusesStore: true,
       expected:
-        "Showing this device's synced copy of this agent, which lives on Team computer. That host needs an update to read its live history.",
+        "Showing this device's synced copy of this worker, which lives on Team computer. That host needs an update to read its live history.",
     },
     {
       ownerIsThisHost: true,
       ownerRefusesStore: false,
       expected:
-        "Showing this device's synced copy of this agent. Its live history is no longer on this host.",
+        "Showing this device's synced copy of this worker. Its live history is no longer on this host.",
     },
   ])(
     "keeps the reachable team host fact: $expected",
@@ -767,6 +827,8 @@ describe("replicaChatLockReason", () => {
           ownerName: null,
           environmentOwned: true,
           ownerLabel: "Team computer",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           chatKind: "agent",
         }),
@@ -784,6 +846,8 @@ describe("replicaChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         chatKind: "agent",
       });
@@ -804,6 +868,8 @@ describe("replicaChatLockReason", () => {
         ownerName: null,
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
         unreadableCount: 0,
         chatKind: "agent",
       });
@@ -824,6 +890,8 @@ describe("replicaChatLockReason", () => {
           ownerName: null,
           environmentOwned: false,
           ownerLabel: "Ada's Mac",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           chatKind: "agent",
         });
@@ -842,6 +910,8 @@ describe("replicaChatLockReason", () => {
           ownerName: null,
           environmentOwned: false,
           ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
+          unlabelled: false,
+          ownerReportsCurrent: false,
           unreadableCount: 0,
           chatKind: "agent",
         });
@@ -862,6 +932,8 @@ describe("the lock reasons name the chat by its kind", () => {
     ownerName: null,
     environmentOwned: false,
     ownerLabel: "Ada's Mac",
+    unlabelled: false,
+    ownerReportsCurrent: false,
     unreadableCount: 0,
   } as const;
   const PUBLISHED = {
@@ -943,4 +1015,104 @@ describe("the lock reasons name the chat by its kind", () => {
       ).toContain(`This ${kind}'s host isn't available`);
     },
   );
+});
+
+describe("the lock reasons for a chat its computer has not labelled yet", () => {
+  const BASE = {
+    ownerIsReachable: true,
+    ownerRefusesStore: false,
+    ownerIsThisHost: false,
+    ownedByViewer: true,
+    ownerName: null,
+    environmentOwned: false,
+    ownerLabel: "Ada's Mac",
+    unreadableCount: 0,
+    unlabelled: true,
+    ownerReportsCurrent: true,
+    chatKind: "bot",
+  } as const;
+  const PUBLISHED = {
+    ...BASE,
+    fidelityNotice: null,
+    publishedAt: null,
+    refresh: { kind: "idle" },
+  } as const;
+  const OFFLINE = {
+    ownerIsReachable: false,
+    ownerIsThisHost: false,
+  } as const;
+  const STEP = "Open this task there to update it.";
+
+  const arms = [
+    {
+      name: "published",
+      lock: (
+        overrides: Partial<Parameters<typeof publishedChatLockReason>[0]>,
+      ) => publishedChatLockReason({ ...PUBLISHED, ...overrides }),
+    },
+    {
+      name: "replica",
+      lock: (overrides: Partial<Parameters<typeof replicaChatLockReason>[0]>) =>
+        replicaChatLockReason({ ...BASE, ...overrides }),
+    },
+  ] as const;
+
+  describe.each(arms)("$name", ({ lock }) => {
+    it("says exactly the teammate notice, by name, for a collaborator's chat", () => {
+      expect(lock({ ownedByViewer: false, ownerName: "Ada Lovelace" })).toBe(
+        "This chat is Ada Lovelace's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.",
+      );
+    });
+
+    it("says another collaborator's when the name is not known", () => {
+      expect(lock({ ownedByViewer: false, ownerName: null })).toBe(
+        "This chat is another collaborator's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.",
+      );
+    });
+
+    it("keeps the collaborator sentence for a labelled chat", () => {
+      expect(
+        lock({ ownedByViewer: false, ownerName: null, unlabelled: false }),
+      ).toContain("belongs to another collaborator");
+    });
+
+    it("ends an offline own unlabelled chat on a current computer with the step", () => {
+      expect(lock(OFFLINE).endsWith(` ${STEP}`)).toBe(true);
+      expect(lock(OFFLINE)).toContain("which is offline");
+    });
+
+    it("adds no step when the computer is not known to be current", () => {
+      expect(lock({ ...OFFLINE, ownerReportsCurrent: false })).not.toContain(
+        STEP,
+      );
+    });
+
+    it("adds no step for a labelled chat", () => {
+      expect(lock({ ...OFFLINE, unlabelled: false })).not.toContain(STEP);
+    });
+
+    it("adds no step while the computer is reachable", () => {
+      expect(lock({})).not.toContain(STEP);
+      expect(lock({ ownerIsThisHost: true })).not.toContain(STEP);
+    });
+  });
+
+  it("published: the date and refresh tails still follow the teammate notice", () => {
+    const reason = publishedChatLockReason({
+      ...PUBLISHED,
+      ownedByViewer: false,
+      ownerName: "Ada Lovelace",
+      publishedAt: Date.UTC(2026, 0, 2, 12, 0),
+      refresh: { kind: "loading" },
+    });
+    expect(
+      reason.startsWith(
+        "This chat is Ada Lovelace's and hasn't been updated to bots yet.",
+      ),
+    ).toBe(true);
+    expect(reason).toContain(
+      `Published ${formatAbsoluteDateTime(Date.UTC(2026, 0, 2, 12, 0))}.`,
+    );
+    expect(reason.endsWith("A newer copy is being fetched.")).toBe(true);
+  });
 });

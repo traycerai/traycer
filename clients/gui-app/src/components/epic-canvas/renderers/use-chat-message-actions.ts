@@ -16,6 +16,7 @@ import type {
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
@@ -42,6 +43,18 @@ import {
   revertPromptArtifactCount,
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
+import { withCourierReplyTarget } from "@/components/courier/courier-reply-quote";
+import {
+  editClearsLaterMessages,
+  editClearsQuotedMessage,
+  ownEditableMessageIds,
+} from "@/lib/chat/person-edit-gate";
+import {
+  clearCourierReply,
+  readCourierReply,
+  type CourierQuotedMessage,
+  type CourierReplyKey,
+} from "@/stores/courier/courier-reply-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   buildSubmittedChatJSONContent,
@@ -91,6 +104,41 @@ import type {
 
 const NOOP = (): void => undefined;
 
+const NO_EDITABLE_MESSAGES: ReadonlySet<string> = new Set();
+
+/** The pending reply an edit's send clears once the host takes the edit. */
+interface ReplyClearOnTake {
+  readonly clientActionId: string;
+  /** The replacement message the edit adds. */
+  readonly messageId: string;
+  readonly replyKey: CourierReplyKey;
+  readonly quoted: CourierQuotedMessage;
+}
+
+function sameQuotedMessage(
+  left: CourierQuotedMessage,
+  right: CourierQuotedMessage,
+): boolean {
+  if (left.kind === "block") {
+    return right.kind === "block" && right.blockId === left.blockId;
+  }
+  return right.kind === "message" && right.messageId === left.messageId;
+}
+
+/**
+ * Edit and Delete from here share one gate: each removes the message and
+ * every row after it, so a message offers both or neither.
+ */
+function historyRewritesFor(
+  editable: boolean,
+  onEdit: () => void,
+  onDeleteRequest: () => void,
+): Pick<ChatMessageUserActions, "onEdit" | "onDeleteRequest"> {
+  return editable
+    ? { onEdit, onDeleteRequest }
+    : { onEdit: null, onDeleteRequest: null };
+}
+
 function deliveringUserMessageActions(
   phase: ChatMessageDeliveryPhase | null,
 ): ChatMessageUserActions {
@@ -100,7 +148,7 @@ function deliveringUserMessageActions(
     deliveryPhase: phase,
     confirmingDelete: false,
     editing: null,
-    onEdit: NOOP,
+    onEdit: null,
     onDeleteRequest: NOOP,
     onDeleteConfirm: NOOP,
     onDeleteCancel: NOOP,
@@ -132,9 +180,8 @@ const DELIVERING_USER_MESSAGE_ACTIONS: Readonly<
 const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
- * The actions of a row the host has accepted and not started. `pending` always
- * reads "Sending": the model does not have the prompt yet, and nothing else on
- * screen says so.
+ * A pending row reads "Waiting" in a bot's conversation. The Detailed
+ * view keeps the delivery phase until the turn starts.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,
@@ -331,8 +378,6 @@ export interface ChatMessageActionsResult {
      */
     readonly artifactCount: number | null;
     readonly queuedCount: number;
-    /** The message the open edit changes, or `null` while none is open. */
-    readonly editedMessage: ChatMessageModel | null;
   };
 }
 
@@ -489,7 +534,48 @@ export function useChatMessageActions(
           }),
     [inlineEditTargetMessageId, events, messages, transcriptWindow],
   );
+  // Keyed on the target id for the same reason as the scope above.
+  const editClearsLater = useMemo(
+    () =>
+      inlineEditTargetMessageId !== null &&
+      editClearsLaterMessages({
+        messages,
+        transcriptWindow,
+        messageId: inlineEditTargetMessageId,
+      }),
+    [inlineEditTargetMessageId, messages, transcriptWindow],
+  );
+  /**
+   * The person's messages that offer Edit; see `ownEditableMessageIds`. None
+   * while no message can be changed, so a streaming turn, which replaces
+   * `messages` on every delta, does not walk them.
+   */
+  const editableMessageIds = useMemo(
+    () =>
+      canModifyMessages
+        ? ownEditableMessageIds({ messages, profile })
+        : NO_EDITABLE_MESSAGES,
+    [canModifyMessages, messages, profile],
+  );
+  // A Delete armed on a message that no longer offers it (another person's
+  // message has loaded below it) is disarmed. While nothing can be changed
+  // the set is empty on purpose, so an armed Delete waits out that window.
+  useEffect(() => {
+    if (!canModifyMessages || confirmingDeleteMessageId === null) return;
+    if (editableMessageIds.has(confirmingDeleteMessageId)) return;
+    dispatchUi({
+      type: "setConfirmingDeleteMessageId",
+      confirmingDeleteMessageId: null,
+    });
+  }, [
+    canModifyMessages,
+    confirmingDeleteMessageId,
+    dispatchUi,
+    editableMessageIds,
+  ]);
 
+  /** A pending reply an edit in flight clears once the host takes it. */
+  const replyClearOnTakeRef = useRef<ReplyClearOnTake | null>(null);
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
   // An agent's chat takes no person's edit: one open when the chat was
@@ -554,6 +640,7 @@ export function useChatMessageActions(
       if (message.persistentMessageId === null) return;
       if (message.structuredContent === null) return;
       const persistentMessageId = message.persistentMessageId;
+      if (!editableMessageIds.has(persistentMessageId)) return;
       if (
         activeInlineEdit !== null &&
         activeInlineEdit.targetMessageId !== persistentMessageId &&
@@ -581,7 +668,7 @@ export function useChatMessageActions(
         initialContent: content,
       });
     },
-    [activeInlineEdit, canModifyMessages, dispatchUi],
+    [activeInlineEdit, canModifyMessages, dispatchUi, editableMessageIds],
   );
 
   const updateInlineEdit = useCallback(
@@ -618,11 +705,17 @@ export function useChatMessageActions(
       if (!canModifyMessages) return;
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
+      const committed = committedInlineEditRef.current;
       const sent = chatActions.editUserMessage({
         targetMessageId: edit.targetMessageId,
-        content: buildSubmittedChatJSONContent(
-          inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
-          slashCatalog,
+        content: withCourierReplyTarget(
+          committed?.sessionId === edit.sessionId
+            ? committed.originalMessage.structuredContent
+            : null,
+          buildSubmittedChatJSONContent(
+            inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
+            slashCatalog,
+          ),
         ),
         sender,
         settings: editSettings,
@@ -649,16 +742,62 @@ export function useChatMessageActions(
         type: "setConfirmingDeleteMessageId",
         confirmingDeleteMessageId: null,
       });
+      // A reply the message box holds to a message this edit clears would
+      // quote, and lead to, a message that is gone once the host takes the
+      // edit; one it refuses keeps it.
+      const replyKey = { hostId: tabHostId, chatId };
+      const reply = readCourierReply(replyKey);
+      if (
+        reply !== null &&
+        editClearsQuotedMessage({
+          messages,
+          transcriptWindow,
+          editedMessageId: edit.targetMessageId,
+          quoted: reply.quoted,
+        })
+      ) {
+        replyClearOnTakeRef.current = {
+          clientActionId: sent.clientActionId,
+          messageId: sent.messageId,
+          replyKey,
+          quoted: reply.quoted,
+        };
+      }
     },
     [
       canModifyMessages,
       chatActions,
+      chatId,
       dispatchUi,
       editSettings,
+      messages,
       profile,
       slashCatalog,
+      tabHostId,
+      transcriptWindow,
     ],
   );
+  // Settles the reply owed a clear by an edit sent above: cleared once the
+  // host takes the edit (its action accepted, or its replacement row in the
+  // transcript), kept once it refuses it, and only while the box still holds
+  // the same quote.
+  useEffect(() => {
+    const owed = replyClearOnTakeRef.current;
+    if (owed === null) return;
+    const taken =
+      Object.hasOwn(acceptedActions, owed.clientActionId) ||
+      messages.some(
+        (message) =>
+          message.role === "user" && message.messageId === owed.messageId,
+      );
+    if (!taken && Object.hasOwn(pendingActions, owed.clientActionId)) return;
+    replyClearOnTakeRef.current = null;
+    if (!taken) return;
+    const reply = readCourierReply(owed.replyKey);
+    if (reply !== null && sameQuotedMessage(reply.quoted, owed.quoted)) {
+      clearCourierReply(owed.replyKey);
+    }
+  }, [acceptedActions, messages, pendingActions]);
   // The LATEST send, for the continuation below: `submitPreparedEdit` gets a
   // fresh identity whenever its own inputs move, and a value captured before an
   // await is stale by construction. LAYOUT-timed so it is in place before the
@@ -949,7 +1088,9 @@ export function useChatMessageActions(
 
   const deleteMessageSuffix = useCallback(
     (messageId: string) => {
-      if (!canModifyMessages) return;
+      // An older host does not refuse a cut holding another person's message,
+      // so a confirm that outlived the gate sends nothing.
+      if (!editableMessageIds.has(messageId)) return;
       if (chatActions.deleteMessageSuffix(messageId) !== null) {
         dispatchUi({
           type: "setConfirmingDeleteMessageId",
@@ -957,7 +1098,7 @@ export function useChatMessageActions(
         });
       }
     },
-    [canModifyMessages, chatActions, dispatchUi],
+    [chatActions, dispatchUi, editableMessageIds],
   );
 
   // Open the fork dialog seeded to branch the source chat through
@@ -1101,7 +1242,7 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
-      if (message.statusLabel === "Sending")
+      if (isUnstoredLocalSend(message))
         return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;
@@ -1145,6 +1286,7 @@ export function useChatMessageActions(
           fallbackToGlobalMentionRoots,
           currentEpicId,
           currentChatId: chatId,
+          clearsLaterMessages: editClearsLater,
           onSnapshot: updateInlineEdit,
           onSubmit: submitInlineEdit,
           onCancel: () => {
@@ -1153,15 +1295,18 @@ export function useChatMessageActions(
             dispatchUi({ type: "clearInlineEdit" });
           },
         }),
-        onEdit: () => beginInlineEdit(message),
-        onDeleteRequest: () => {
-          liveInlineEditRef.current = null;
-          dispatchUi({ type: "clearInlineEdit" });
-          dispatchUi({
-            type: "setConfirmingDeleteMessageId",
-            confirmingDeleteMessageId: persistentMessageId,
-          });
-        },
+        ...historyRewritesFor(
+          editableMessageIds.has(persistentMessageId),
+          () => beginInlineEdit(message),
+          () => {
+            liveInlineEditRef.current = null;
+            dispatchUi({ type: "clearInlineEdit" });
+            dispatchUi({
+              type: "setConfirmingDeleteMessageId",
+              confirmingDeleteMessageId: persistentMessageId,
+            });
+          },
+        ),
         onDeleteConfirm: () => {
           deleteMessageSuffix(persistentMessageId);
         },
@@ -1183,7 +1328,9 @@ export function useChatMessageActions(
       chatId,
       deleteMessageSuffix,
       dispatchUi,
+      editClearsLater,
       editSettings,
+      editableMessageIds,
       fallbackToGlobalMentionRoots,
       forkAtAssistantMessage,
       isActive,
@@ -1236,7 +1383,6 @@ export function useChatMessageActions(
       onDontRevert: () => performEditSubmit(false, true),
       artifactCount: revertOnEditArtifactCount,
       queuedCount: input.queuedCount,
-      editedMessage: activeInlineEdit?.originalMessage ?? null,
     },
   };
 }

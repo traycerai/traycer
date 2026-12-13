@@ -8,6 +8,7 @@ import {
   POOL_HOST_ID,
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  readChatOwnerPoolState,
   type ChatOwnerPoolState,
   useChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
@@ -25,6 +26,10 @@ import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  holdsRefusedReader,
+  recordRefusedReader,
+} from "@/stores/chats/chat-tile-load-waits";
 import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 import {
@@ -42,6 +47,8 @@ import {
   type SetStateAction,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { ChatOriginalComputerRetryRow } from "@/components/epic-canvas/renderers/chat-tile-runtime-gate";
+import { useChatOriginalComputerRetryAction } from "@/components/epic-canvas/renderers/use-chat-original-computer-retry";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-held-artifact-record-ids";
@@ -65,11 +72,14 @@ import {
 } from "@/lib/chats/chat-serving-witness";
 import {
   chatTileSessionStillServes,
+  useChatTileSessionBinding,
   useExistingChatSessionClosure,
   type ChatSessionClosure,
   useExistingChatSessionHandle,
   useTileSessionAddress,
   useChatSessionHandle,
+  useOwnerProbeStoreRefusal,
+  useOwnerStreamVerdict,
   usePoolChatLeaseTakenOver,
 } from "@/lib/registries/chat-session-registry";
 import {
@@ -89,11 +99,9 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
+import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import {
-  useHostRefusesEpicStore,
-  useRecordHostOlderThanDataRefusal,
-} from "@/hooks/chats/use-host-refuses-epic-store";
+import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
   cloudChatListAuthorizesRecordSweep,
   useCloudChatHasCloudAuthorization,
@@ -178,11 +186,10 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
   revealedChatIdOf,
-  revealSkillInTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { prDetailTileId } from "@/lib/pr/pr-detail-tile";
@@ -204,7 +211,7 @@ function positionFor(
 
 function panelIdForTabType(
   tabType: EpicCanvasTileRef["type"] | undefined,
-): LeftPanelId {
+): RailPanelId {
   // A terminal's row is with the task's terminals, under Open.
   if (tabType === "terminal") {
     return "terminals";
@@ -512,13 +519,6 @@ export const TabGroupView = memo(function TabGroupView(
       }
       const sidebarNodeId =
         tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
-      if (
-        sidebarNodeId !== null &&
-        epicHandle !== null &&
-        revealSkillInTaskPanel(epicHandle, tabId, sidebarNodeId)
-      ) {
-        return;
-      }
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }
@@ -860,6 +860,7 @@ function resolveChatFallbackDecision(args: {
   readonly liveArtifactOwnerUserId: string | null;
   readonly openedOwnerUserId: string | null;
   readonly ownerRefusesStore: boolean;
+  readonly holdingPoolRead: boolean;
 }): ChatFallbackDecision {
   // A published copy exists for this chat and it is the viewer's own (the
   // caller only resolves this row for a same-host chat with no local record -
@@ -890,7 +891,7 @@ function resolveChatFallbackDecision(args: {
       readsFromPool: true,
     };
   }
-  if (args.isChat && args.ownerRefusesStore) {
+  if (args.isChat && args.ownerRefusesStore && !args.holdingPoolRead) {
     return {
       substitute: true,
       bannerReason: null,
@@ -1117,6 +1118,7 @@ function useObservedPoolChat(args: {
   readonly refusal: PoolChatCopyRefusal | null;
   readonly opened: PoolChatStreamHandshake | null;
   readonly identityMismatch: boolean;
+  readonly hasTranscript: boolean;
 } {
   const { epicId, activeTab, hostId, scoped, viewer } = args;
   const address =
@@ -1160,12 +1162,22 @@ function useObservedPoolChat(args: {
     },
     () => null,
   );
-  const identityMismatch = useSyncExternalStore(
+  const transcript = useSyncExternalStore(
     subscribeToPool,
-    () => poolHandle?.store.getState().poolChatIdentityMismatch === true,
-    () => false,
+    () => {
+      const state = poolHandle?.store.getState();
+      if (state?.poolChatIdentityMismatch === true) return "mismatch";
+      return state?.snapshotLoaded === true ? "loaded" : "waiting";
+    },
+    () => "waiting",
   );
-  return { poolHandle, refusal, opened, identityMismatch };
+  return {
+    poolHandle,
+    refusal,
+    opened,
+    identityMismatch: transcript === "mismatch",
+    hasTranscript: transcript === "loaded",
+  };
 }
 
 function hasPoolCopyEpisode(state: PoolFallbackState | null): boolean {
@@ -1334,15 +1346,14 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     viewer,
     copyOwnerUserId: args.copyOwnerUserId,
   });
-  const { poolHandle, refusal, opened, identityMismatch } = useObservedPoolChat(
-    {
+  const { poolHandle, refusal, opened, identityMismatch, hasTranscript } =
+    useObservedPoolChat({
       epicId,
       activeTab,
       hostId,
       scoped,
       viewer,
-    },
-  );
+    });
   const { ownerWon, readsPool } = selectPoolCopyRoute({
     scoped,
     witnessedPool,
@@ -1394,7 +1405,13 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     mayProbeOwner,
     setAsideNow,
   });
-  return { ...presentation, identityMismatch };
+  return {
+    ...presentation,
+    identityMismatch,
+    // An open stream without a snapshot has nothing to preserve when
+    // the owner refuses the store. The published copy can serve that gap.
+    holdingPoolRead: readsPool && hasTranscript,
+  };
 }
 
 interface PoolCopyPresentation {
@@ -1484,35 +1501,104 @@ function useScopedPoolChatFallback(
   };
 }
 
-function useOwnerStoreRefusal(
-  activeTab: EpicCanvasTileRef,
-  epicId: string,
-  ownerState: ChatOwnerPoolState,
-  fatalCode: string | null,
-): boolean {
-  const managedPoolRead = ownerState !== "legacy";
-  const managedHostId = managedPoolRead ? activeTab.hostId : null;
+function useOwnerStoreRefusal(input: {
+  readonly activeTab: EpicCanvasTileRef;
+  readonly epicId: string;
+  readonly ownerState: ChatOwnerPoolState;
+  readonly fatalCode: string | null;
+  readonly expectation: ChatOpenExpectationEntry | null;
+  readonly expectedOwner: string | null;
+}) {
+  const {
+    activeTab,
+    epicId,
+    ownerState,
+    fatalCode,
+    expectation,
+    expectedOwner,
+  } = input;
+  const managedHostId = ownerState === "legacy" ? null : activeTab.hostId;
   const ownerHostEntry = useHostDirectoryEntry(managedHostId);
-  const refusedOwnerStore = fatalCode === "HOST_OLDER_THAN_DATA";
   const recordedRefusal = useHostRefusesEpicStore(managedHostId, epicId);
   const ownerHandle = useExistingChatSessionHandle(
     epicId,
     activeTab.id,
     managedHostId,
   );
-  const retryOwner = useCallback(() => {
-    ownerHandle?.store.getState().retry();
-  }, [ownerHandle]);
-  useRecordHostOlderThanDataRefusal({
+  const viewer = useAuthStore((state) => state.profile?.userId ?? null);
+  const probe =
+    managedHostId !== null &&
+    ownerHandle?.servingHostId === managedHostId &&
+    ownerHandle.userId === viewer &&
+    chatTileSessionStillServes({
+      epicId,
+      address: activeTab.id,
+      hostId: managedHostId,
+      handle: ownerHandle,
+      expectationToken: expectation?.token ?? null,
+    })
+      ? ownerHandle
+      : null;
+  const verdict = useOwnerStreamVerdict(
+    probe,
+    viewer,
+    expectedOwner ?? undefined,
+  );
+  const ownerReady = ownerState === "ready";
+  // A published fallback can replace the live reader after a refusal. The
+  // tab still observes the admitted owner through an in-place upgrade.
+  const retryUpgradedOwner = useOwnerProbeStoreRefusal({
     hostId: activeTab.hostId,
     epicId,
     hostVersion: ownerHostEntry?.version ?? null,
-    fatalCloseCode: fatalCode,
-    snapshotLoaded: false,
-    isLiveSession: managedPoolRead && refusedOwnerStore,
-    retry: retryOwner,
+    handle: probe,
+    verdict,
+    observing: ownerReady,
+    clearOnSnapshot: false,
+    refusedCopyInstanceId: activeTab.instanceId,
   });
-  return ownerState === "ready" && (recordedRefusal || refusedOwnerStore);
+  const ownerRefusesStore = useHoldRefusedOwnerCopy({
+    instanceId: activeTab.instanceId,
+    probe,
+    ownerState,
+    refused:
+      recordedRefusal ||
+      fatalCode === "HOST_OLDER_THAN_DATA" ||
+      (typeof verdict === "object" && verdict.code === "HOST_OLDER_THAN_DATA"),
+    proven: verdict === "snapshot",
+  });
+  return {
+    ownerRefusesStore,
+    retryUpgradedOwner: recordedRefusal ? null : retryUpgradedOwner,
+  };
+}
+
+function useHoldRefusedOwnerCopy(input: {
+  readonly instanceId: string;
+  readonly probe: ChatSessionStoreHandle | null;
+  readonly ownerState: ChatOwnerPoolState;
+  readonly refused: boolean;
+  readonly proven: boolean;
+}): boolean {
+  const { instanceId, probe, ownerState, refused, proven } = input;
+  const ready = ownerState === "ready";
+  const readyRefusal = ready && refused;
+  const generation = probe?.sessionGeneration ?? null;
+  // Keep the copy through a reconnect or a lapse in the ready lease.
+  // Returning needs both readiness and proof from the same store.
+  const holding =
+    generation !== null &&
+    (readyRefusal ||
+      (!(ready && proven) && holdsRefusedReader(instanceId, generation)));
+  useLayoutEffect(() => {
+    if (generation !== null)
+      recordRefusedReader(instanceId, holding ? generation : null);
+  }, [instanceId, generation, holding]);
+  return (
+    readyRefusal ||
+    (holding &&
+      (ready || ownerState === "holding" || ownerState === "connecting"))
+  );
 }
 
 function useCurrentOwnerProof(args: {
@@ -1550,24 +1636,95 @@ function useCurrentOwnerProof(args: {
   return lease?.status === "ready" && snapshot;
 }
 
-function PoolCopyOwnerProbe(props: {
-  readonly node: PublishedChatTileRef;
-}): null {
-  const { node } = props;
-  const ownerLease = useHostLease(node.ownerHostId);
+function useCopyOwnerAvailable(node: PublishedChatTileRef): boolean {
   const parked = useEpicParked(node.taskId);
   // A chat set aside reads nothing: by its row, or by the copy's identity as
   // the published tile beside this reads it.
   const setAside = useSetAsideChat(node.chatId, node.ownerHostId);
   const copySetAside = usePublishedChatSetAside(node);
-  useChatSessionHandle(node.chatId, node.ownerHostId, {
-    enabled:
-      ownerLease?.status === "ready" && !parked && !setAside && !copySetAside,
-    instanceId: node.instanceId,
-    ownerUserId: undefined,
-    ownerProbe: true,
-  });
-  return null;
+  return !parked && !setAside && !copySetAside;
+}
+
+function CopyOwnerRecovery({
+  node,
+  occurrenceId,
+  probe,
+  retry,
+}: {
+  readonly node: PublishedChatTileRef;
+  readonly occurrenceId: string;
+  readonly probe: boolean;
+  readonly retry: (() => void) | null;
+}): ReactNode {
+  if (probe) {
+    return <PoolCopyOwnerProbe node={node} occurrenceId={occurrenceId} />;
+  }
+  if (retry === null) return null;
+  return <RetryUpgradedOwner node={node} retry={retry} />;
+}
+
+function RetryUpgradedOwner({
+  node,
+  retry,
+}: {
+  readonly node: PublishedChatTileRef;
+  readonly retry: () => void;
+}): ReactNode {
+  const directory = useHostBinding()?.directory ?? null;
+  if (!useCopyOwnerAvailable(node)) return null;
+  return (
+    <div className="flex shrink-0 justify-end px-3 py-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          if (readChatOwnerPoolState(node.ownerHostId, directory) === "ready") {
+            retry();
+          }
+        }}
+      >
+        Retry loading chat
+      </Button>
+    </div>
+  );
+}
+
+function PoolCopyOwnerProbe(props: {
+  readonly node: PublishedChatTileRef;
+  readonly occurrenceId: string;
+}): ReactNode {
+  const { node } = props;
+  const directory = useHostBinding()?.directory ?? null;
+  const ownerLease = useHostLease(node.ownerHostId);
+  const available = useCopyOwnerAvailable(node);
+  const { retryOwnerProbe } = useChatTileSessionBinding(
+    node.chatId,
+    node.ownerHostId,
+    {
+      enabled: ownerLease?.status === "ready" && available,
+      instanceId: node.instanceId,
+      ownerUserId: node.ownerUserId,
+      ownerProbe: true,
+    },
+  );
+  const retry = useChatOriginalComputerRetryAction(
+    {
+      hostId: node.ownerHostId,
+      instanceId: props.occurrenceId,
+      epicId: node.taskId,
+      chatId: node.chatId,
+    },
+    node.ownerUserId,
+    available && retryOwnerProbe !== null
+      ? () => {
+          if (readChatOwnerPoolState(node.ownerHostId, directory) === "ready") {
+            retryOwnerProbe();
+          }
+        }
+      : null,
+  );
+  return <ChatOriginalComputerRetryRow action={retry} />;
 }
 
 /** Mount the recovery lease only while its pool handshake is held. */
@@ -1772,6 +1929,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   /** Why a team sandbox's chat is catching up, shown above a substituted copy. */
   readonly catchingUp: ChatCatchingUpReason | null;
   readonly probePoolCopyOwner: boolean;
+  readonly retryUpgradedOwner: (() => void) | null;
   readonly poolProbeHandshake: PoolChatStreamHandshake | null;
   readonly poolRecoveryOwner: string | undefined;
   readonly poolCopyEpisodeId: number | null;
@@ -1868,6 +2026,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
         ? scoped.ownerUserId
         : openedChatOwnerUserId(activeTab),
     ownerRefusesStore: scoped.ownerRefusesStore,
+    holdingPoolRead: poolCopy.holdingPoolRead,
   });
   const fallbackRef = usePublishedFallbackTileRef({
     decision,
@@ -1892,6 +2051,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     isRemoteDeleted,
     catchingUp: tabServing.catchingUp,
     ...poolCopySurface,
+    retryUpgradedOwner: scoped.retryUpgradedOwner,
     ...(poolCopy.identityMismatch
       ? { poolProbeHandshake: null, probePoolCopyOwner: false }
       : {}),
@@ -1943,13 +2103,15 @@ function useFallbackIdentity(
     activeTab,
     expectedOwner,
   );
-  const ownerRefusesStore = useOwnerStoreRefusal(
+  const refusal = useOwnerStoreRefusal({
     activeTab,
     epicId,
-    ownerScope.ownerState,
+    ownerState: ownerScope.ownerState,
     fatalCode,
-  );
-  const scoped = { ...ownerScope, ownerRefusesStore };
+    expectation: addressEntry,
+    expectedOwner,
+  });
+  const scoped = { ...ownerScope, ...refusal };
   const hostUnreachable = !scoped.managed && tabServingUnreachable;
   const addressOpen = useAddressOpenEvidence({
     activeTab,
@@ -2321,6 +2483,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isRemoteDeleted,
     catchingUp,
     probePoolCopyOwner,
+    retryUpgradedOwner,
     poolProbeHandshake,
     poolRecoveryOwner,
     poolCopyEpisodeId,
@@ -2536,18 +2699,23 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
             />
           ) : null}
           <QualifiedPublishedCopyContext value={qualifiedCopy}>
-            <EpicNodeTile
-              key={poolCopyEpisodeId}
-              node={publishedFallbackRef}
-              viewTabId={tabId}
-              tileId={groupId}
-              epicId={epicId}
-              isActive={isActive}
-            />
+            <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+              <EpicNodeTile
+                key={poolCopyEpisodeId}
+                node={publishedFallbackRef}
+                viewTabId={tabId}
+                tileId={groupId}
+                epicId={epicId}
+                isActive={isActive}
+              />
+            </SubstitutedChatOccurrenceContext>
           </QualifiedPublishedCopyContext>
-          {probePoolCopyOwner ? (
-            <PoolCopyOwnerProbe node={publishedFallbackRef} />
-          ) : null}
+          <CopyOwnerRecovery
+            node={publishedFallbackRef}
+            occurrenceId={activeTab.instanceId}
+            probe={probePoolCopyOwner}
+            retry={retryUpgradedOwner}
+          />
         </div>
       </>
     );

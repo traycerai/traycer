@@ -515,7 +515,8 @@ export function acquireLocalStreamClient<
     session = acquireRemoteSession(
       identity,
       policy,
-      (hasObserver, current, mayFinishLocalWork) =>
+      // The local carrier dials interactive and outside dial demand.
+      (hasObserver, current, _dialDemand, mayFinishLocalWork) =>
         create(
           latch.onLegacyRequired,
           hasObserver,

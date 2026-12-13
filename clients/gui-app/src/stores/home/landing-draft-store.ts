@@ -33,6 +33,9 @@ import {
   persist,
   type StateStorage,
 } from "zustand/middleware";
+import type { StateCreator, StoreMutatorIdentifier } from "zustand/vanilla";
+import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
@@ -200,6 +203,13 @@ export interface LandingDraftTab {
    * draft/v1 portable payload (`closed`), not from a host SQLite column.
    */
   readonly closed: boolean;
+  /**
+   * Closed on this device only, by the one-draft-tab rule
+   * (`closeExtraOpenDrafts`): its tab is gone here and the draft is in the
+   * Drafts control. Never in a payload; the host and other devices keep
+   * `closed`. Cleared when the person opens the draft.
+   */
+  readonly closedOnThisDevice?: true;
   /** A cached view whose host authority can only be decided once placement binds. */
   readonly pendingView?: PendingLandingView | undefined;
   /**
@@ -254,9 +264,28 @@ export const UNADOPTED_LANDING_DRAFT: LandingDraftAdoption = {
   state: "unadopted",
 };
 
+/**
+ * Whether `draft` is open on this device: not closed, and not closed here
+ * by the one-draft-tab rule. Every reader of a draft's open state goes
+ * through this; only publishing and the host merge read `closed` alone.
+ */
+export function landingDraftOpenHere(draft: {
+  readonly closed: boolean | "requested";
+  readonly closedOnThisDevice?: true;
+}): boolean {
+  return draft.closed === false && draft.closedOnThisDevice !== true;
+}
+
+/** `closedOnThisDevice` as an optional field: absent unless set. */
+function closedOnThisDeviceField(
+  value: unknown,
+): Pick<LandingDraftTab, "closedOnThisDevice"> {
+  return value === true ? { closedOnThisDevice: true } : {};
+}
+
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   return (
-    !draft.closed &&
+    landingDraftOpenHere(draft) &&
     landingDraftPresentation(draft.id, undefined) === "allowed" &&
     landingDraftShownNow(draft)
   );
@@ -587,6 +616,35 @@ function isDeviceOnlyLandingDraft(draft: {
   readonly intro?: LandingDraftIntro;
 }): boolean {
   return draft.intro !== undefined;
+}
+
+/**
+ * Whether a marker may be written on `draft`: only on a row the mirror never
+ * took. A mirrored row is the host's, and the host's next copy of it replaces
+ * the row whole, marker and all, so the environment a person chose for it
+ * would be lost and what they add to it offered to that host. A New task or
+ * New factory opened over a mirrored draft takes a fresh draft instead.
+ */
+export function landingDraftMayTakeMarker(draft: {
+  readonly adoption: LandingDraftAdoption;
+  readonly origin: "own" | "replica" | null;
+}): boolean {
+  return draft.adoption.state === "unadopted" && draft.origin !== "replica";
+}
+
+/**
+ * A draft the installed mobile app's New task or New factory does not take
+ * over: nothing of the person's in it or on its way into it (an unwritten
+ * edit, an upload, a send), and held by the mirror. The press opens a fresh
+ * draft instead (`landingDraftMayTakeMarker`). One with the person's work in
+ * it is resumed as it is and not marked.
+ */
+export function landingDraftLeftToMirror(draft: LandingDraftTab): boolean {
+  return (
+    !landingDraftMayTakeMarker(draft) &&
+    isLandingDraftEmpty(draft) &&
+    !draftRuntimeRegistry.workInFlight(draft.id)
+  );
 }
 
 function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
@@ -1148,6 +1206,7 @@ function readProjectedDrafts(
           ? {}
           : { runSettingsKey: draft.runSettingsKey }),
         closed: draft.closed === true,
+        ...closedOnThisDeviceField(draft.closedOnThisDevice),
         returnedSandbox: parseReturnedSandbox(draft.returnedSandbox),
         accountFollowsDefault: !desktop && followsDefault,
         namedHostId: parseNamedHostId(draft.namedHostId),
@@ -1210,7 +1269,9 @@ function readProjectedActiveDraftId(
 ): string | null {
   const activeDraftId = snapshot.activeLandingDraftId;
   if (activeDraftId === null) return null;
-  return drafts.some((draft) => draft.id === activeDraftId && !draft.closed)
+  return drafts.some(
+    (draft) => draft.id === activeDraftId && landingDraftOpenHere(draft),
+  )
     ? activeDraftId
     : null;
 }
@@ -1260,6 +1321,7 @@ function parsePersistedLandingDrafts(
             ? { runSettingsKey: raw.runSettingsKey }
             : {}),
           closed: raw.closed === true,
+          ...closedOnThisDeviceField(raw.closedOnThisDevice),
           pendingView:
             pendingView ?? (cleanMirror ? { kind: "cached" } : undefined),
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
@@ -1331,7 +1393,9 @@ function parsePersistedActiveDraftId(
   drafts: ReadonlyArray<LandingDraftTab>,
 ): string | null {
   if (typeof value !== "string") return null;
-  return drafts.some((draft) => draft.id === value && !draft.closed)
+  return drafts.some(
+    (draft) => draft.id === value && landingDraftOpenHere(draft),
+  )
     ? value
     : null;
 }
@@ -1549,7 +1613,152 @@ function newestDraft(drafts: ReadonlyArray<LandingDraftTab>): string | null {
   return newest === null ? null : newest.id;
 }
 
-export const useLandingDraftStore = create<LandingDraftStoreState>()(
+/**
+ * The draft this window last had in front. `activeDraftId` empties while a
+ * task or another tab is in front; this keeps the draft that was there.
+ */
+let lastFrontDraftId: string | null = null;
+
+/**
+ * The open draft the one-draft-tab rule keeps open: the one in front, else
+ * the one this window last had in front, else the one this device last
+ * opened by hand (`resumeDraftId`), else the newest.
+ */
+function keptOpenDraftId(
+  state: LandingDraftStoreState,
+  open: ReadonlyArray<LandingDraftTab>,
+): string | null {
+  for (const id of [
+    state.activeDraftId,
+    lastFrontDraftId,
+    state.resumeDraftId,
+  ]) {
+    if (id !== null && open.some((draft) => draft.id === id)) return id;
+  }
+  return newestDraft(open);
+}
+
+/**
+ * A draft whose close now would cut work short: anything its live editor
+ * holds that is not settled (a send, an unwritten edit, a paste or upload
+ * still being stored), the same in its stored body, or a send waiting for a
+ * sandbox that the draft owns. The one guard for what ends a draft here:
+ * the one-draft-tab rule's close and the Drafts list's delete.
+ */
+export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
+  return (
+    draftRuntimeRegistry.workInFlight(draft.id) ||
+    containsPendingInlineImageNode(draft.content) ||
+    containsPendingFileAttachment(draft.content) ||
+    Object.values(useStagedSandboxStore.getState().bySurface).some(
+      (stage) => stage?.ownerId === draft.id && stage.sendTaken,
+    )
+  );
+}
+
+let landingDraftStoreCreated = false;
+let closingExtraOpenDrafts = false;
+let replacingDrafts = 0;
+let checkedDrafts: ReadonlyArray<LandingDraftTab> | null = null;
+
+/**
+ * Run `replace`, which re-keys one open draft onto a successor (a fork, a
+ * host's re-mint): both are open until it retires the first, and they are
+ * one draft to the person, so the one-draft-tab rule waits for its end.
+ */
+export function replacingLandingDraft<T>(replace: () => T): T {
+  replacingDrafts += 1;
+  try {
+    return replace();
+  } finally {
+    replacingDrafts -= 1;
+    closeExtraOpenDrafts(false);
+  }
+}
+
+/**
+ * The one-draft-tab rule: every open draft but the kept one
+ * (`keptOpenDraftId`) is closed on this device only (`closedOnThisDevice`).
+ * Its stored `closed`, its content and the host are left as they are, so
+ * nothing is published, and no draft is dropped: each is in the Drafts
+ * control, an empty one stays stored out of sight. A draft with work in
+ * flight is left open until that settles. Runs inside every write of the
+ * store, so a write that opens a second draft (a restore, a synced draft,
+ * an open) leaves one open before it returns. `force` checks again though
+ * the drafts did not change: a send that just ended.
+ */
+function closeExtraOpenDrafts(force: boolean): void {
+  if (
+    !landingDraftStoreCreated ||
+    closingExtraOpenDrafts ||
+    replacingDrafts > 0
+  )
+    return;
+  const state = useLandingDraftStore.getState();
+  if (state.activeDraftId !== null) lastFrontDraftId = state.activeDraftId;
+  if (state.drafts.length === 0) lastFrontDraftId = null;
+  if (!force && state.drafts === checkedDrafts) return;
+  checkedDrafts = state.drafts;
+  const open = state.drafts.filter(isOpenLandingDraft);
+  if (open.length < 2) return;
+  const kept = keptOpenDraftId(state, open);
+  const closing = new Set(
+    open
+      .filter((draft) => draft.id !== kept && !draftHasWorkInFlight(draft))
+      .map((draft) => draft.id),
+  );
+  if (closing.size > 0) {
+    closingExtraOpenDrafts = true;
+    try {
+      useLandingDraftStore.setState((current) => ({
+        drafts: current.drafts.map((draft) =>
+          closing.has(draft.id)
+            ? { ...draft, closedOnThisDevice: true }
+            : draft,
+        ),
+        activeDraftId:
+          current.activeDraftId !== null && closing.has(current.activeDraftId)
+            ? null
+            : current.activeDraftId,
+      }));
+    } finally {
+      closingExtraOpenDrafts = false;
+    }
+  }
+  checkedDrafts = useLandingDraftStore.getState().drafts;
+}
+
+type StoreMutators = [StoreMutatorIdentifier, unknown][];
+
+/**
+ * The store, keeping one draft open on this device: every write, through
+ * its own actions or `setState`, ends with `closeExtraOpenDrafts`.
+ */
+function createKeepingOneOpenDraft<Mos extends StoreMutators>(
+  initialize: StateCreator<LandingDraftStoreState, [], Mos>,
+) {
+  return create<LandingDraftStoreState>()(keepingOneOpenDraft(initialize));
+}
+
+function keepingOneOpenDraft<Mos extends StoreMutators>(
+  initialize: StateCreator<LandingDraftStoreState, [], Mos>,
+): StateCreator<LandingDraftStoreState, [], Mos> {
+  return (set, get, api) => {
+    const guardedSet: typeof set = (...args) => {
+      set(...(args as Parameters<typeof set>));
+      closeExtraOpenDrafts(false);
+    };
+    const state = initialize(guardedSet, get, api);
+    const persistedSetState = api.setState;
+    api.setState = (...args) => {
+      persistedSetState(...(args as Parameters<typeof persistedSetState>));
+      closeExtraOpenDrafts(false);
+    };
+    return state;
+  };
+}
+
+export const useLandingDraftStore = createKeepingOneOpenDraft(
   persist(
     (set, get) => ({
       drafts: [],
@@ -1874,7 +2083,18 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // not handed back still closed.
         draftRuntimeRegistry.reopen(id);
         if (!draft.closed) {
-          set({ activeDraftId: id, resumeDraftId: id });
+          // Open on the host, closed here by the rule: the person's open
+          // only clears this device's close, which nothing publishes.
+          set((state) => ({
+            drafts:
+              draft.closedOnThisDevice === true
+                ? state.drafts.map((d) =>
+                    d.id === id ? { ...d, closedOnThisDevice: undefined } : d,
+                  )
+                : state.drafts,
+            activeDraftId: id,
+            resumeDraftId: id,
+          }));
           return;
         }
         // Reopening a replica is local view state, like closing one: looking
@@ -1887,6 +2107,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: false,
+                  closedOnThisDevice: undefined,
                   pendingView: pendingViewAfterTabGesture(d.pendingView, local),
                   generation: local ? d.generation : d.generation + 1,
                 }
@@ -2255,6 +2476,23 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
   ),
 );
 
+landingDraftStoreCreated = true;
+// The hydration above wrote its drafts before the store existed to check them.
+try {
+  closeExtraOpenDrafts(false);
+} catch (error: unknown) {
+  // A full origin cannot save the flags now. They hold in memory, and the
+  // next write that fits saves them; the store must load either way.
+  if (!(error instanceof DOMException && error.name === "QuotaExceededError"))
+    throw error;
+}
+// After the write that settled it: never in the middle of another action.
+draftRuntimeRegistry.onWorkSettled(() => {
+  queueMicrotask(() => {
+    closeExtraOpenDrafts(true);
+  });
+});
+
 // The registry intentionally has no import back into this persisted source.
 // Wiring it after store construction keeps the renderer-local runtime free of
 // store module cycles and makes recovery hydrate only this window's drafts.
@@ -2393,6 +2631,8 @@ function areLandingDraftsEqual(
       return false;
     }
     if (left[index].closed !== right[index].closed) return false;
+    if (left[index].closedOnThisDevice !== right[index].closedOnThisDevice)
+      return false;
     // Local provenance moves without a content edit: another window choosing
     // the Terminal login on purpose changes only this.
     if (
@@ -2718,6 +2958,7 @@ function projectLandingDraftForDesktop(
       ? {}
       : { workspaceSeedPending: draft.workspaceSeedPending }),
     closed: draft.closed,
+    ...closedOnThisDeviceField(draft.closedOnThisDevice),
     ...(draft.runSettingsKey === undefined
       ? {}
       : { runSettingsKey: draft.runSettingsKey }),
@@ -3909,6 +4150,9 @@ function landingRowFromHostDocument({
       ...incomingLandingView(document, existing, omitted),
       returnedSandbox: keptReturnedSandbox(existing),
       namedHostId: keptNamedHostId(existing),
+      // This device's own close by the one-draft-tab rule: the host's
+      // `closed` above is the host's, and does not reopen the draft here.
+      ...closedOnThisDeviceField(existing?.closedOnThisDevice),
     },
   };
 }
@@ -4514,7 +4758,7 @@ function persistedLandingMirrors({
       draft.adoption.state === "adopted" &&
       draft.origin === "own" &&
       draft.id !== activeDraftId &&
-      (draft.id !== resumeDraftId || draft.closed) &&
+      (draft.id !== resumeDraftId || !landingDraftOpenHere(draft)) &&
       draft.generation <= draft.syncedGeneration,
   );
   const overflow = adopted.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;

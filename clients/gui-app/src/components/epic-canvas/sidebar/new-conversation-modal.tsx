@@ -2069,8 +2069,6 @@ function ComputerNewConversationModalBody(
   // and must not travel; the §51 folder set stays, per the orchestrator's
   // ruling on the landing row. A modal resting on its pin or on the Epic's
   // host is not moved by the derivation and must not narrate a move.
-  // A move that reset nothing stays silent: the switch itself is
-  // `toastSelectionSwitched`'s to tell.
   useEffect(() => {
     return subscribeFollowingSurfaceReset(({ nextEffectiveHostId }) => {
       if (!composerFollowsEffective) return;
@@ -2227,7 +2225,6 @@ function ComputerNewConversationModalBody(
         records: browserAnnotations,
         crops,
       } = prepared;
-      applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
       const content = buildSubmittedChatJSONContent(
         appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
@@ -2293,6 +2290,7 @@ function ComputerNewConversationModalBody(
           });
           return;
         }
+        applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
         // Remember these settings as the epic's (and global) last-run so the next
         // new-chat carries them forward, mirroring the chat-tile composer's
         // on-send write. Keyed by the host the chat is actually created on

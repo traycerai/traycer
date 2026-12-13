@@ -324,6 +324,8 @@ export interface ReleaseRig {
   readonly acquireCompanionLease: () => void;
   /** The same edit, with the worker not yet told: typed and not sent. */
   readonly typeWithoutSending: (edit: BodyEdit) => void;
+  /** Set the mounted editor's Yjs identity before its next local edit. */
+  readonly setEditorClientId: (clientId: number) => void;
   /** The worker is told, and sends. */
   readonly send: () => Promise<void>;
   /** The other window's word, at the end of the line on the pool. */
@@ -1204,6 +1206,11 @@ export async function openReleaseRig(
       await flushAll();
     },
     typeWithoutSending: (edit) => edit(shownFragment()),
+    setEditorClientId: (clientId) => {
+      const fragment = shownFragment();
+      assertTestFixture(fragment.doc, "expected the editor's integrated body");
+      fragment.doc.clientID = clientId;
+    },
     send: async () => {
       await flushAll();
     },

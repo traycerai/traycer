@@ -962,3 +962,134 @@ describe("agentStoppedFailureStatus byte-identity pins", () => {
     expect(new Set(HOST_NOTIFICATION_STOPPED_REASONS)).toEqual(pinned);
   });
 });
+
+describe("a chat row's wording from its sender", () => {
+  const DOCS_BOT = { chatId: "bot-1", title: "Docs bot", appearance: null };
+  const approvalRow = (
+    chatTitle: string,
+    sender: unknown,
+  ): HostNotificationEntry => ({
+    ...BASE,
+    kind: "approval.requested",
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    payload: {
+      kind: "approval",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      chatTitle,
+      taskTitle: "Fix login",
+      approvalId: "approval-1",
+      sender,
+    },
+  });
+  const completedRow = (
+    agentName: string,
+    sender: unknown,
+  ): HostNotificationEntry => ({
+    ...BASE,
+    kind: "agent.stopped",
+    severity: "done",
+    outcome: "completed",
+    payload: {
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      agentName,
+      taskTitle: "Fix login",
+      outcome: "completed",
+      sender,
+    },
+  });
+  const bodyOf = (entry: HostNotificationEntry) =>
+    formatHostNotificationPresentation(entry).body;
+
+  it.each([
+    ["a named bot", "Docs bot", { chatKind: "bot", bot: DOCS_BOT }, "Docs bot"],
+    ["an unnamed bot", "New agent", { chatKind: "bot", bot: null }, "Bot"],
+    [
+      "a bot named like its task",
+      "Fix login",
+      { chatKind: "bot", bot: null },
+      "Bot",
+    ],
+    [
+      "a named thread",
+      "Release notes",
+      { chatKind: "thread", bot: DOCS_BOT },
+      "Release notes · Docs bot",
+    ],
+    [
+      "an unnamed thread",
+      "New agent",
+      { chatKind: "thread", bot: DOCS_BOT },
+      "Thread · Docs bot",
+    ],
+    [
+      "a thread of no known bot",
+      "New agent",
+      { chatKind: "thread", bot: null },
+      "Thread",
+    ],
+    [
+      "a named worker",
+      "Run tests",
+      { chatKind: "agent", bot: null },
+      "Run tests",
+    ],
+    [
+      "an unnamed worker",
+      "New agent",
+      { chatKind: "agent", bot: null },
+      "Worker",
+    ],
+    [
+      "a bot with no chat name, from its sender's name",
+      "",
+      { chatKind: "bot", bot: DOCS_BOT },
+      "Docs bot",
+    ],
+  ])("names %s in an approval row", (_name, chatTitle, sender, context) => {
+    expect(bodyOf(approvalRow(chatTitle, sender))).toBe(
+      `${context} • Approval requested`,
+    );
+  });
+
+  it.each([
+    ["a named bot", "Docs bot", { chatKind: "bot", bot: DOCS_BOT }, "Docs bot"],
+    [
+      "an unnamed thread",
+      "New agent",
+      { chatKind: "thread", bot: DOCS_BOT },
+      "Thread · Docs bot",
+    ],
+    [
+      "an unnamed worker",
+      "New agent",
+      { chatKind: "agent", bot: null },
+      "Worker",
+    ],
+  ])("names %s in a completed row", (_name, agentName, sender, context) => {
+    expect(bodyOf(completedRow(agentName, sender))).toBe(`${context} • Done`);
+  });
+
+  it("ignores a sender on a terminal agent's row", () => {
+    const entry: HostNotificationEntry = {
+      ...BASE,
+      kind: "agent.stopped",
+      severity: "done",
+      outcome: "completed",
+      payload: {
+        kind: "epic",
+        epicId: "epic-1",
+        tuiAgentId: "tui-1",
+        agentName: "Terminal agent",
+        taskTitle: "Fix login",
+        outcome: "completed",
+        sender: { chatKind: "thread", bot: DOCS_BOT },
+      },
+    };
+    expect(bodyOf(entry)).toBe("Terminal agent • Done");
+  });
+});

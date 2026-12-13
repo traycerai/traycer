@@ -360,6 +360,148 @@ describe("shared record sets", () => {
   });
 });
 
+describe("oversized turn continuity", () => {
+  const huge = makeUserMessage({
+    messageId: "huge-turn-message",
+    timestamp: 1,
+    text: "x".repeat(TRANSCRIPT_RANGE_MAX_BYTES + 1),
+  });
+  const decor = makeEvent({ eventId: "turn-decor", timestamp: 2 });
+  function turnSlice(
+    turnKey: string,
+    chunkIndex: number,
+  ): TranscriptRowDescriptor {
+    return {
+      rowId: `assistant:${turnKey}:part:${chunkIndex}`,
+      createdAt: 1,
+      source: {
+        kind: "assistant-slice",
+        turnKey,
+        messageIds: [huge.messageId],
+        blockIds: [],
+        chunkIndex,
+        split: true,
+        synthesizedBoundary: false,
+        decoratingEventIds: [decor.eventId],
+        steeredMessageIds: [M0.messageId],
+      },
+      context: {},
+    };
+  }
+  const turnSlices = Array.from({ length: 19 }, (_, i) =>
+    turnSlice("turn-1", i),
+  );
+  const steer: TranscriptRowDescriptor = {
+    rowId: M0.messageId,
+    createdAt: 1,
+    source: {
+      kind: "steer",
+      turnKey: "turn-1",
+      messageIds: [huge.messageId],
+      steeredMessageId: M0.messageId,
+      steeredMessageIds: [M0.messageId],
+      blockId: "block-1",
+      queueItemId: "queue-1",
+    },
+    context: {},
+  };
+  const request = {
+    fromOrdinal: 0,
+    toOrdinal: 99,
+    maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+  };
+
+  it("serves 20 contiguous rows starting with a steer, then stops at another turn", () => {
+    const rows = [steer, ...turnSlices, turnSlice("turn-2", 0)];
+    const result = slice(rows, [huge, M0], [decor], request);
+
+    expect(result.rowIds).toEqual(rows.slice(0, 20).map((row) => row.rowId));
+    expect(result.messages).toEqual([huge, M0]);
+    expect(result.events).toEqual([decor]);
+    expect(result.incompleteRowIds).toEqual([]);
+    expect(result.truncatedAtOrdinal).toBe(20);
+    expect(result.reachedEnd).toBe(false);
+  });
+
+  it("starts on an assistant slice and stops before a sibling introducing a message", () => {
+    const extra: TranscriptRowDescriptor = {
+      ...steer,
+      rowId: M1.messageId,
+      source: {
+        kind: "steer",
+        turnKey: "turn-1",
+        messageIds: [huge.messageId],
+        steeredMessageId: M1.messageId,
+        steeredMessageIds: [M0.messageId, M1.messageId],
+        blockId: "block-2",
+        queueItemId: "queue-2",
+      },
+    };
+    const result = slice(
+      [turnSlices[0], steer, extra],
+      [huge, M0, M1],
+      [decor],
+      request,
+    );
+
+    expect(result.rowIds).toEqual([turnSlices[0].rowId, steer.rowId]);
+    expect(result.messages).toEqual([huge, M0]);
+    expect(result.events).toEqual([decor]);
+    expect(result.truncatedAtOrdinal).toBe(2);
+  });
+
+  it("bounds the total extra bytes for sibling ids, context and decoration", () => {
+    const rows = turnSlices.slice(0, 3).map((row, index) => ({
+      ...row,
+      rowId: `${index}:${"x".repeat(8_000)}`,
+      context: { legacyRowAnchorAt: 7 },
+    }));
+    const result = slice([steer, ...rows], [huge, M0], [decor], request);
+
+    expect(result.rowIds).toEqual([steer.rowId, rows[0].rowId, rows[1].rowId]);
+    expect(result.rowContext).toEqual({
+      [rows[0].rowId]: rows[0].context,
+      [rows[1].rowId]: rows[1].context,
+    });
+    expect(result.events).toEqual([decor]);
+    expect(result.truncatedAtOrdinal).toBe(3);
+  });
+
+  it("does not extend an incomplete first row or include an incomplete sibling", () => {
+    const missingFirst = slice(
+      [steer, ...turnSlices],
+      [huge],
+      [decor],
+      request,
+    );
+    expect(missingFirst.rowIds).toEqual([steer.rowId]);
+    expect(missingFirst.incompleteRowIds).toEqual([steer.rowId]);
+    expect(missingFirst.truncatedAtOrdinal).toBe(1);
+
+    const missingDecor = slice([steer, ...turnSlices], [huge, M0], [], request);
+    expect(missingDecor.rowIds).toEqual([steer.rowId]);
+    expect(missingDecor.truncatedAtOrdinal).toBe(1);
+  });
+
+  it("keeps ordinary smaller client budgets strict after the first row", () => {
+    const result = slice([steer, ...turnSlices], [huge, M0], [decor], {
+      ...request,
+      maxBytes: 10_000,
+    });
+
+    expect(result.rowIds).toEqual([steer.rowId]);
+    expect(result.truncatedAtOrdinal).toBe(1);
+
+    const smallRows = sliceRows("small-turn", [M0.messageId], 1);
+    const small = slice(smallRows, [M0], [], {
+      ...request,
+      maxBytes: 10,
+    });
+    expect(small.rowIds).toEqual([smallRows[0].rowId]);
+    expect(small.truncatedAtOrdinal).toBe(1);
+  });
+});
+
 describe("the frame ceiling", () => {
   /**
    * Encodes the slice exactly as `chatRangeResponseSchema` puts it on the wire,
@@ -557,7 +699,7 @@ class InflatedByteLengthMemo extends RecordFingerprintMemo {
 /**
  * The tail is the one budgeted read with a HARD ceiling.
  *
- * `sliceTranscriptRange` serves an over-budget row alone rather than leave a
+ * `sliceTranscriptRange` serves an over-budget first row rather than leave a
  * permanent hole, because a `range` response is ordered against nothing. A
  * snapshot has no such protection - it is ordered against every delta after it,
  * and a re-snapshot is not even first on the wire - so the tail must be willing

@@ -1,8 +1,13 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { __resetOriginStreamNotServedForTests } from "@/stores/notifications/origin-stream-not-served";
 import { DialFailureLog } from "@traycer-clients/shared/host-transport/remote/dial-failure-log";
 import {
   noteDialInitiator,
@@ -24,17 +29,21 @@ import {
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import * as hostNotifications from "@/stores/notifications/host-notifications-store";
 
-/**
- * Which other-origin computers are eligible, and which of them already have
- * a ready session. Reachability is per computer so a test can drop one dial
- * and watch the next waiter take the slot.
- */
+interface TestDemand {
+  read: () => string;
+  request: () => void;
+  release: () => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
 const harness = vi.hoisted(() => ({
   entries: [] as ReadonlyArray<HostDirectoryEntry>,
   unreachable: new Set<string>(),
+  unsupported: new Set<string>(),
   ready: new Set<string>(),
   opened: [] as string[],
   disposed: [] as string[],
+  demands: new Map<string, TestDemand>(),
   userId: "user-1",
 }));
 
@@ -49,7 +58,14 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/stream-runtime-context", () => ({
-  useStreamMethodSchemaVersionFor: () => ({ major: 1, minor: 9 }),
+  useStreamMethodSupportFor: (client: { hostId: string } | null) =>
+    client !== null && harness.unsupported.has(client.hostId)
+      ? "unsupported"
+      : "unknown",
+  useStreamMethodSchemaVersionFor: (client: { hostId: string } | null) =>
+    client !== null && harness.unsupported.has(client.hostId)
+      ? null
+      : { major: 1, minor: 9 },
 }));
 
 vi.mock("@/hooks/host/use-host-directory-reading", () => ({
@@ -74,14 +90,30 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/hooks/host/use-host-stream-client-for", async () => {
   const { remoteAwareOwnerIdentityKey: ownerKey } =
     await import("@/lib/host/transport-key");
-  const streamClient = { kind: "test-stream-client" };
+  const streams = new WeakMap<
+    HostDirectoryEntry,
+    { hostId: string; isReady: () => boolean }
+  >();
   return {
-    useHostStreamClientBindingFor: (target: HostDirectoryEntry | null) => {
+    useHostStreamClientBindingWithDemand: (
+      target: HostDirectoryEntry | null,
+      _auth: unknown,
+      demand: TestDemand,
+    ) => {
       if (target === null) return null;
+      harness.demands.set(target.hostId, demand);
       const transportKey = ownerKey(target, harness.userId);
       if (transportKey === null) return null;
+      let client = streams.get(target);
+      if (client === undefined) {
+        client = {
+          hostId: target.hostId,
+          isReady: () => harness.ready.has(target.hostId),
+        };
+        streams.set(target, client);
+      }
       return {
-        client: streamClient,
+        client,
         transportKey,
         pin: () => undefined,
         unpin: () => undefined,
@@ -124,14 +156,24 @@ function showCopyDuringOutage(): void {
 }
 
 describe("other-origin copy-delta feed admission", () => {
+  beforeEach(() => {
+    vi.spyOn(remoteSessions, "hasReadyRemoteSession").mockImplementation(
+      (hostId: string) => harness.ready.has(hostId),
+    );
+  });
   afterEach(() => {
     cleanup();
     harness.entries = [];
     harness.unreachable.clear();
+    harness.unsupported.clear();
     harness.ready.clear();
     harness.opened.length = 0;
     harness.disposed.length = 0;
+    harness.demands.clear();
+    harness.userId = "user-1";
     resetOtherOriginFeedAdmissionForTests();
+    __resetOriginStreamNotServedForTests();
+    resetNegotiatedStreamVersions();
     resetDialInitiatorsForTests();
     useCloudNotificationsStore.getState().setConnectionState("connected");
     vi.restoreAllMocks();
@@ -150,9 +192,6 @@ describe("other-origin copy-delta feed admission", () => {
       originEntry(POOL_HOST_ID),
       ...origins,
     ];
-    vi.spyOn(remoteSessions, "hasReadyRemoteSession").mockImplementation(
-      (hostId: string) => harness.ready.has(hostId),
-    );
     vi.spyOn(
       hostNotifications,
       "openHostNotificationsStream",
@@ -217,8 +256,34 @@ describe("other-origin copy-delta feed admission", () => {
     stopPeak();
   });
 
-  it("gives a failed dial's slot to the computer that has been waiting longest, and readmits the failed computer only after that one has had its turn", async () => {
-    const readyId = "origin-28";
+  it("releases an unsupported binding until a handshake learns the method", async () => {
+    const hostId = "no-delta";
+    harness.entries = [originEntry(hostId)];
+    harness.unsupported.add(hostId);
+    watchStreams();
+    showCopyDuringOutage();
+    const view = render(
+      <OtherOriginCopyDeltaStreams servingHostId="serving-host" />,
+    );
+    const refused = demandFor(hostId);
+    expect(harness.opened).toEqual([]);
+    expect(otherOriginDialsInFlight()).toBe(0);
+    harness.unsupported.clear();
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="serving-host" />);
+    act(() => refused.request());
+    expect(otherOriginDialsInFlight()).toBe(0);
+    act(() =>
+      recordNegotiatedStreamMethodVersions(
+        hostId,
+        new Map([
+          ["host.notifications.feed.subscribe", { major: 1, minor: 9 }],
+        ]),
+      ),
+    );
+    await waitFor(() => expect(harness.opened).toEqual([hostId]));
+  });
+
+  it("rotates a failed attempt only on release and readmits it after backoff without reopening its stream", async () => {
     const dialIds = [
       "origin-00",
       "origin-01",
@@ -226,130 +291,95 @@ describe("other-origin copy-delta feed admission", () => {
       "origin-03",
       "origin-04",
     ];
-    harness.ready = new Set([readyId]);
     harness.entries = [
       originEntry("serving-host"),
-      originEntry(POOL_HOST_ID),
       ...dialIds.map(originEntry),
-      originEntry(readyId),
     ];
-    vi.spyOn(remoteSessions, "hasReadyRemoteSession").mockImplementation(
-      (hostId: string) => harness.ready.has(hostId),
-    );
-    let peakDials = 0;
-    const stopPeak = subscribeOtherOriginDialAdmission(() => {
-      peakDials = Math.max(peakDials, otherOriginDialsInFlight());
-    });
     watchStreams();
     showCopyDuringOutage();
-    try {
-      render(<OtherOriginCopyDeltaStreams servingHostId="serving-host" />);
-      await waitFor(() => {
-        expect(timesOpened("origin-00")).toBe(1);
-        expect(timesOpened("origin-03")).toBe(1);
-        expect(timesOpened("origin-04")).toBe(0);
-        expect(timesOpened(readyId)).toBe(1);
-        expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
-        expect(otherOriginDialWaiterCount()).toBe(1);
-      });
-      expect(holdsOtherOriginDial(readyId)).toBe(false);
-      expect(harness.opened).not.toContain("serving-host");
-      expect(harness.opened).not.toContain(POOL_HOST_ID);
-
-      // A local transport's refusal is not this dial. The waiting computer
-      // stays waiting.
-      const notesBeforeLocal = admissionNotes;
-      act(() => {
-        transportEvidenceRelay.reportDialRefusal(
-          "origin-00",
-          "attempt-local",
-          "local-ws",
-        );
-      });
-      expect(admissionNotes).toBe(notesBeforeLocal);
-      expect(holdsOtherOriginDial("origin-00")).toBe(true);
-      expect(timesOpened("origin-04")).toBe(0);
-
-      act(() => {
-        transportEvidenceRelay.reportDialRefusal(
-          "origin-00",
-          "attempt-00",
-          "remote-relay",
-        );
-      });
-      await waitFor(() => {
-        expect(timesOpened("origin-04")).toBe(1);
-        expect(harness.disposed).toContain("origin-00");
-      });
+    render(<OtherOriginCopyDeltaStreams servingHostId="serving-host" />);
+    await waitFor(() => {
+      expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+      expect(otherOriginDialWaiterCount()).toBe(1);
       expect(timesOpened("origin-00")).toBe(1);
-      expect(holdsOtherOriginDial("origin-00")).toBe(false);
-      expect(holdsOtherOriginDial("origin-04")).toBe(true);
-      expect(holdsOtherOriginDial(readyId)).toBe(false);
-      expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
-      expect(peakDials).toBeLessThanOrEqual(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+      expect(timesOpened("origin-04")).toBe(0);
+    });
+    const first = demandFor("origin-00");
+    const notesBeforeEvidence = admissionNotes;
+    act(() => {
+      transportEvidenceRelay.reportDialRefusal(
+        "origin-00",
+        "attempt-00",
+        "remote-relay",
+      );
+    });
+    expect(admissionNotes).toBe(notesBeforeEvidence);
+    expect(holdsOtherOriginDial("origin-00")).toBe(true);
+    expect(otherOriginDialWaiterCount()).toBe(1);
 
-      // The computer that failed is behind the one that just took its slot.
-      act(() => {
-        transportEvidenceRelay.reportDialRefusal(
-          "origin-04",
-          "attempt-04",
-          "remote-relay",
-        );
-      });
-      await waitFor(() => {
-        expect(timesOpened("origin-00")).toBe(2);
-      });
-      expect(timesOpened("origin-04")).toBe(1);
-      expect(harness.disposed).toContain("origin-04");
-      expect(holdsOtherOriginDial("origin-00")).toBe(true);
-      expect(holdsOtherOriginDial("origin-04")).toBe(false);
-      expect(holdsOtherOriginDial(readyId)).toBe(false);
-      expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
-      expect(peakDials).toBeLessThanOrEqual(OTHER_ORIGIN_FEED_DIAL_LIMIT);
-    } finally {
-      stopPeak();
-    }
+    act(() => first.release());
+    await waitFor(() => expect(timesOpened("origin-04")).toBe(1));
+    expect(holdsOtherOriginDial("origin-00")).toBe(false);
+    expect(holdsOtherOriginDial("origin-04")).toBe(true);
+    expect(otherOriginDialWaiterCount()).toBe(0);
+    expect(timesOpened("origin-00")).toBe(1);
+    expect(harness.disposed).not.toContain("origin-00");
+
+    // The session requests again only when its own backoff has expired.
+    act(() => first.request());
+    expect(otherOriginDialWaiterCount()).toBe(1);
+    expect(holdsOtherOriginDial("origin-00")).toBe(false);
+    act(() => demandFor("origin-04").release());
+    await waitFor(() => expect(holdsOtherOriginDial("origin-00")).toBe(true));
+    expect(otherOriginDialWaiterCount()).toBe(0);
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+    expect(timesOpened("origin-00")).toBe(1);
+    expect(timesOpened("origin-04")).toBe(1);
+    expect(harness.disposed).toEqual([]);
   });
 
-  it("keeps a failing computer's slot when nobody is waiting", async () => {
+  it("releases a permit with no waiters and keeps the feed mounted", async () => {
     const dialIds = ["origin-00", "origin-01", "origin-02", "origin-03"];
     harness.entries = [
       originEntry("serving-host"),
       ...dialIds.map(originEntry),
     ];
-    let notes = 0;
-    const stopNotes = subscribeOtherOriginDialAdmission(() => {
-      notes += 1;
-    });
     watchStreams();
     showCopyDuringOutage();
-    try {
-      render(<OtherOriginCopyDeltaStreams servingHostId="serving-host" />);
-      await waitFor(() => {
-        expect(harness.opened).toEqual(dialIds);
-        expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
-        expect(otherOriginDialWaiterCount()).toBe(0);
-      });
-      const notesAtRest = notes;
-      act(() => {
-        transportEvidenceRelay.reportDialRefusal(
-          "origin-00",
-          "attempt-00",
-          "remote-relay",
-        );
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(notes).toBe(notesAtRest);
-      expect(holdsOtherOriginDial("origin-00")).toBe(true);
-      expect(harness.disposed).toEqual([]);
+    render(<OtherOriginCopyDeltaStreams servingHostId="serving-host" />);
+    await waitFor(() => {
       expect(harness.opened).toEqual(dialIds);
       expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
       expect(otherOriginDialWaiterCount()).toBe(0);
-    } finally {
-      stopNotes();
-    }
+    });
+    act(() => demandFor("origin-00").release());
+    expect(holdsOtherOriginDial("origin-00")).toBe(false);
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT - 1);
+    expect(otherOriginDialWaiterCount()).toBe(0);
+    expect(harness.opened).toEqual(dialIds);
+    expect(harness.disposed).toEqual([]);
+  });
+
+  it("ignores a stale demand release after an account remount", async () => {
+    harness.entries = [originEntry("serving-host"), originEntry("origin-00")];
+    watchStreams();
+    showCopyDuringOutage();
+    const oldView = render(
+      <OtherOriginCopyDeltaStreams servingHostId="serving-host" />,
+    );
+    await waitFor(() => expect(holdsOtherOriginDial("origin-00")).toBe(true));
+    const oldDemand = demandFor("origin-00");
+    oldView.unmount();
+    harness.userId = "user-2";
+    render(<OtherOriginCopyDeltaStreams servingHostId="serving-host" />);
+    await waitFor(() => expect(holdsOtherOriginDial("origin-00")).toBe(true));
+    const currentDemand = demandFor("origin-00");
+    expect(currentDemand).not.toBe(oldDemand);
+    act(() => oldDemand.release());
+    expect(holdsOtherOriginDial("origin-00")).toBe(true);
+    expect(otherOriginDialsInFlight()).toBe(1);
+    act(() => currentDemand.release());
+    expect(otherOriginDialsInFlight()).toBe(0);
   });
 
   it("leaves no holder and no waiter after unmount or when the feed stops wanting a dial", async () => {
@@ -483,6 +513,12 @@ describe("other-origin copy-delta feed admission", () => {
   });
 });
 
+function demandFor(hostId: string): TestDemand {
+  const demand = harness.demands.get(hostId);
+  if (demand === undefined) throw new Error(`No demand for ${hostId}`);
+  return demand;
+}
+
 function timesOpened(hostId: string): number {
   return harness.opened.filter((openedId) => openedId === hostId).length;
 }
@@ -530,7 +566,6 @@ function watchStreams(): void {
 
 /**
  * How many times the admission store told feeds the slot set moved.
- * A failed dial with an empty queue does not move it.
  */
 let admissionNotes = 0;
 subscribeOtherOriginDialAdmission(() => {

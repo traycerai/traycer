@@ -28,7 +28,7 @@ import {
   useChatSort,
 } from "@/stores/epics/left-panel-store";
 
-export type SidebarBulkSelectionPanelId = "chats" | "artifacts";
+export type SidebarBulkSelectionPanelId = "artifacts";
 
 export type SidebarTreeFilterFn = (type: string | null | undefined) => boolean;
 
@@ -41,8 +41,6 @@ interface SidebarBulkSelectionState {
   readonly selectionMode: boolean;
   readonly selectedIds: ReadonlySet<string>;
   readonly selectableIds: readonly string[];
-  /** Settled mutation roots whose later projection may prune the last selection. */
-  readonly exitOnSelectablePruneIds: ReadonlySet<string>;
   readonly pendingDeleteIds: readonly string[] | null;
   readonly deletePending: boolean;
 }
@@ -58,10 +56,6 @@ type SidebarBulkSelectionAction =
   | { readonly type: "closeDelete" }
   | { readonly type: "setDeletePending"; readonly pending: boolean }
   | { readonly type: "clearSelected"; readonly ids: readonly string[] }
-  | {
-      readonly type: "armSelectablePruneExit";
-      readonly ids: readonly string[];
-    }
   | { readonly type: "reset" };
 
 export interface SidebarBulkSelectionValue {
@@ -85,21 +79,17 @@ export interface SidebarBulkSelectionValue {
   readonly closeDeleteDialog: () => void;
   readonly setDeletePending: (pending: boolean) => void;
   readonly clearSelectedIds: (ids: readonly string[]) => void;
-  /** Exit if projection of these mutation roots removes the final selection. */
-  readonly armSelectablePruneExit: (ids: readonly string[]) => void;
   readonly resetSelection: () => void;
 }
 
 const EMPTY_SELECTED_IDS: ReadonlySet<string> = new Set();
 const EMPTY_SELECTABLE_IDS: readonly string[] = Object.freeze([]);
-const EMPTY_SELECTABLE_PRUNE_IDS: ReadonlySet<string> = new Set();
 const EMPTY_TREE_IDS: readonly string[] = Object.freeze([]);
 
 const INITIAL_SELECTION_STATE: SidebarBulkSelectionState = {
   selectionMode: false,
   selectedIds: EMPTY_SELECTED_IDS,
   selectableIds: EMPTY_SELECTABLE_IDS,
-  exitOnSelectablePruneIds: EMPTY_SELECTABLE_PRUNE_IDS,
   pendingDeleteIds: null,
   deletePending: false,
 };
@@ -110,7 +100,7 @@ const SidebarBulkSelectionContext =
 export function isSidebarBulkSelectionPanelId(
   panelId: string,
 ): panelId is SidebarBulkSelectionPanelId {
-  return panelId === "chats" || panelId === "artifacts";
+  return panelId === "artifacts";
 }
 
 export function SidebarBulkSelectionProvider(
@@ -170,10 +160,6 @@ export function SidebarBulkSelectionProvider(
     dispatch({ type: "clearSelected", ids });
   }, []);
 
-  const armSelectablePruneExit = useCallback((ids: readonly string[]) => {
-    dispatch({ type: "armSelectablePruneExit", ids });
-  }, []);
-
   const resetSelection = useCallback(() => {
     dispatch({ type: "reset" });
   }, []);
@@ -202,7 +188,6 @@ export function SidebarBulkSelectionProvider(
       closeDeleteDialog,
       setDeletePending,
       clearSelectedIds,
-      armSelectablePruneExit,
       resetSelection,
     }),
     [
@@ -223,7 +208,6 @@ export function SidebarBulkSelectionProvider(
       closeDeleteDialog,
       setDeletePending,
       clearSelectedIds,
-      armSelectablePruneExit,
       resetSelection,
     ],
   );
@@ -645,9 +629,6 @@ function sidebarBulkSelectionReducer(
   if (action.type === "setSelectable") {
     return setSelectableSidebarIds(state, action.ids);
   }
-  if (action.type === "armSelectablePruneExit") {
-    return armSelectablePruneExit(state, action.ids);
-  }
   switch (action.type) {
     case "enter":
       return enterSidebarBulkSelection(state);
@@ -656,7 +637,6 @@ function sidebarBulkSelectionReducer(
         ...state,
         selectionMode: false,
         selectedIds: new Set(),
-        exitOnSelectablePruneIds: EMPTY_SELECTABLE_PRUNE_IDS,
         pendingDeleteIds: null,
       };
     case "toggle": {
@@ -666,10 +646,6 @@ function sidebarBulkSelectionReducer(
         ...state,
         selectionMode: true,
         selectedIds: nextSelectedIds,
-        exitOnSelectablePruneIds: retainSelectablePruneExitIds(
-          state.exitOnSelectablePruneIds,
-          nextSelectedIds,
-        ),
         pendingDeleteIds: null,
       };
     }
@@ -683,7 +659,6 @@ function sidebarBulkSelectionReducer(
       return {
         ...state,
         selectedIds: new Set(),
-        exitOnSelectablePruneIds: EMPTY_SELECTABLE_PRUNE_IDS,
       };
     case "requestDelete":
       if (action.ids.length === 0) return state;
@@ -699,33 +674,6 @@ function sidebarBulkSelectionReducer(
   }
 }
 
-function armSelectablePruneExit(
-  state: SidebarBulkSelectionState,
-  ids: readonly string[],
-): SidebarBulkSelectionState {
-  if (
-    !state.selectionMode ||
-    state.selectedIds.size === 0 ||
-    ids.length === 0
-  ) {
-    return state;
-  }
-  const selectableIdSet = new Set(state.selectableIds);
-  const nextIds = ids.reduce<Set<string>>((result, id) => {
-    if (selectableIdSet.has(id)) result.add(id);
-    return result;
-  }, new Set(state.exitOnSelectablePruneIds));
-  if (nextIds.size === state.exitOnSelectablePruneIds.size) return state;
-  return { ...state, exitOnSelectablePruneIds: nextIds };
-}
-
-function retainSelectablePruneExitIds(
-  ids: ReadonlySet<string>,
-  selectedIds: ReadonlySet<string>,
-): ReadonlySet<string> {
-  return selectedIds.size > 0 ? ids : EMPTY_SELECTABLE_PRUNE_IDS;
-}
-
 function setSelectableSidebarIds(
   state: SidebarBulkSelectionState,
   ids: readonly string[],
@@ -733,23 +681,10 @@ function setSelectableSidebarIds(
   if (sameStringArray(state.selectableIds, ids)) {
     return state;
   }
-  const nextSelectedIds = idsVisibleIn(ids, state.selectedIds);
-  const nextSelectablePruneIds = idsVisibleIn(
-    ids,
-    state.exitOnSelectablePruneIds,
-  );
-  const archiveProjectionSettled =
-    nextSelectablePruneIds.size < state.exitOnSelectablePruneIds.size;
-  const projectionPrunedLastSelection =
-    archiveProjectionSettled &&
-    state.selectedIds.size > 0 &&
-    nextSelectedIds.size === 0;
   return {
     ...state,
     selectableIds: ids,
-    selectedIds: nextSelectedIds,
-    selectionMode: projectionPrunedLastSelection ? false : state.selectionMode,
-    exitOnSelectablePruneIds: nextSelectablePruneIds,
+    selectedIds: idsVisibleIn(ids, state.selectedIds),
   };
 }
 
@@ -789,9 +724,6 @@ function clearSelectedIds(
     ...state,
     selectedIds: nextSelectedIds,
     selectionMode: nextSelectionMode,
-    exitOnSelectablePruneIds: nextSelectionMode
-      ? state.exitOnSelectablePruneIds
-      : EMPTY_SELECTABLE_PRUNE_IDS,
     pendingDeleteIds: null,
   };
 }

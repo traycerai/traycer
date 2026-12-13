@@ -46,7 +46,7 @@ Use this guide when a feature is big enough that you want to agree on what to bu
     Run `$traycer-ticket-breakdown`. The agent writes one **ticket** per piece of work, with its dependencies, under a `tickets` folder, and revises the set until you approve it.
   </Step>
   <Step title="Build from the tickets">
-    Run `$traycer-execute`. It orders the tickets into batches by dependency and starts a child agent for each ticket; the children appear under it in the **Agents** panel. It reviews each batch against the plan, marks the tickets that pass **Done**, and stops to ask you when the work drifts from the product plan. To follow progress, open **Filter artifacts** in the Artifacts panel and set **Type** to **Ticket**.
+    Run `$traycer-execute`. It orders the tickets into batches by dependency and starts a worker for each ticket; while they work, the workers show in the chips above its message box. It reviews each batch against the plan, marks the tickets that pass **Done**, and stops to ask you when the work drifts from the product plan. To follow progress, open **Filter artifacts** in the Artifacts panel and set **Type** to **Ticket**.
   </Step>
 </Steps>
 

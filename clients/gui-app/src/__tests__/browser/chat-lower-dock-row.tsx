@@ -20,7 +20,9 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
+  CourierBotDoingContext,
   CourierSkinContext,
   CourierWorkingContext,
 } from "@/components/courier/courier-skin-context";
@@ -53,6 +55,9 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -73,8 +78,21 @@ import "@/index.css";
  * the Todo are chips. Under the conversation skin (a bot's chat, Detailed view
  * off) with the bot working it has the working line; `window.__lowerDock.set`
  * changes any of:
- * - `working`: `none`, `plain` (Working) or `agents` (Working with N agents);
- * - `agents`: how many agents work, for `agents`;
+ * - `working`: `none`, `plain` (the bot's turn runs, no worker), `agents` (its
+ *   turn runs and N workers run) or `waiting` (its turn has ended while N
+ *   workers run: "Waiting on workers", the count on the chip);
+ * - `agents`: how many workers run, for `agents` and `waiting`;
+ * - `background`: how many of those workers only wait in the background (a
+ *   command, a monitor); the rest are in a turn;
+ * - `failed`: how many more workers of the bot show an unread failure;
+ * - `list`: `none`, `working` or `failed`, the worker list that is open;
+ * - `doing`: the bot's step, a `CourierBotDoing`, for `plain` and `agents`.
+ *   The line holds each wording 600 ms, so a change shows after that;
+ * - `titles`: `mixed` (only as a query parameter) gives the workers titles of
+ *   20, 60 and 120 characters and three kinds of harness mark;
+ * - `root`: the text size in pixels (the app's own setting; 15 by default),
+ *   only as a query parameter;
+ * - `theme`: `light` or `dark` (only as a query parameter);
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
  * - `view`: `bots` (conversation skin) or `detailed` (skin off);
@@ -93,13 +111,39 @@ const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
 const NOW = Date.now();
 
-type WorkingState = "none" | "plain" | "agents";
+type WorkingState = "none" | "plain" | "agents" | "waiting";
+
+const DOINGS = [
+  "thinking",
+  "writingToYou",
+  "messagingWorker",
+  "messagingBot",
+  "messagingThread",
+  "sendingMessage",
+  "reading",
+  "searching",
+  "editing",
+  "runningCommand",
+  "browsing",
+  "usingTool",
+  "runningSubagent",
+  "compacting",
+  "retrying",
+  "stopping",
+  "working",
+] as const satisfies ReadonlyArray<CourierBotDoing>;
+
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
+type ListState = "none" | "working" | "failed";
 
 interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
+  readonly background: number;
+  readonly failed: number;
+  readonly list: ListState;
+  readonly doing: CourierBotDoing;
   readonly chips: ChipsState;
   readonly view: ViewState;
   readonly question: boolean;
@@ -180,9 +224,47 @@ function agentIds(count: number): string[] {
   );
 }
 
+function failedIds(count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, index) => `failed-lower-dock-${String(index + 1)}`,
+  );
+}
+
+const MIXED_FILLER =
+  "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega ";
+/** `null`: a chat that records no settings, so its worker gets the generic mark. */
+const MIXED_HARNESSES = ["claude", "codex", null] as const;
+
+/**
+ * `?titles=mixed` only: titles of 20, 60 and 120 characters in turn, and
+ * Claude, Codex and a chat without settings (the generic worker mark). Without it every title
+ * is "Filler agent N" and the harnesses alternate Claude and Codex.
+ */
+function agentTitle(index: number, mixed: boolean): string {
+  if (!mixed) return `Filler agent ${String(index + 1)}`;
+  const text = `${String(index + 1)} ${MIXED_FILLER}`.slice(
+    0,
+    [20, 60, 120][index % 3],
+  );
+  return text.endsWith(" ") ? `${text.slice(0, -1)}x` : text;
+}
+
+function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
+  if (!mixed) {
+    return { ...SETTINGS, harnessId: index % 2 === 0 ? "claude" : "codex" };
+  }
+  const harnessId = MIXED_HARNESSES[index % 3];
+  return harnessId === null || harnessId === undefined
+    ? null
+    : { ...SETTINGS, harnessId };
+}
+
 /** The bot's chat and the agents it started, as the task's session holds them. */
-function seedTask(count: number): void {
-  const ids = agentIds(count);
+function seedTask(count: number, failed: number): void {
+  const ids = [...agentIds(count), ...failedIds(failed)];
+  const mixed =
+    new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
     chatProjection(CHAT_ID, {
       title: "Filler bot",
@@ -193,7 +275,9 @@ function seedTask(count: number): void {
     }),
     ...ids.map((id, index) =>
       chatProjection(id, {
-        title: `Filler agent ${String(index + 1)}`,
+        title: agentTitle(index, mixed),
+        // A mix of harnesses, so a row's icon is seen.
+        settings: agentSettings(index, mixed),
         parentId: CHAT_ID,
         chatKind: "agent",
         hostId: HOST_ID,
@@ -228,19 +312,34 @@ function seedTask(count: number): void {
   });
 }
 
-/** The agents the bot started that are at work now, as its host reports them. */
-function reportWorking(count: number): void {
+/**
+ * The agents the bot started that are at work now, as its host reports them:
+ * the last `background` of them only in the background, the rest in a turn.
+ */
+function reportWorking(count: number, background: number): void {
   const ids = agentIds(count);
   __setHostAgentActivityStateForTests(
     HOST_ID,
-    count === 0 ? {} : { [EPIC_ID]: { working: ids, turn: ids } },
+    count === 0
+      ? {}
+      : {
+          [EPIC_ID]: {
+            working: ids,
+            turn: ids.slice(0, Math.max(0, count - background)),
+          },
+        },
     "local",
     null,
   );
 }
 
+/** Whether the bot's own turn runs, as opposed to only its workers. */
+function botWorks(state: DockState): boolean {
+  return state.working === "plain" || state.working === "agents";
+}
+
 function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
-  const running = state.working !== "none";
+  const running = botWorks(state);
   return {
     epicId: EPIC_ID,
     viewTabId: "view-tab",
@@ -366,12 +465,20 @@ function startState(): DockState {
   const working = query.get("working");
   const chips = query.get("chips");
   const view = query.get("view");
+  const list = query.get("list");
   return {
     working:
-      working === "none" || working === "plain" || working === "agents"
+      working === "none" ||
+      working === "plain" ||
+      working === "agents" ||
+      working === "waiting"
         ? working
         : "agents",
     agents: Number(query.get("agents") ?? "3"),
+    background: Number(query.get("background") ?? "0"),
+    failed: Number(query.get("failed") ?? "0"),
+    list: list === "working" || list === "failed" ? list : "none",
+    doing: DOINGS.find((doing) => doing === query.get("doing")) ?? "thinking",
     chips:
       chips === "none" || chips === "one" || chips === "many" ? chips : "many",
     view: view === "detailed" ? "detailed" : "bots",
@@ -386,9 +493,35 @@ export function LowerDockRowFixture(): ReactElement {
   const { setElement, element, height } = useMeasuredElementHeight(false);
   const transcript = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    seedTask(state.agents);
-    reportWorking(state.working === "agents" ? state.agents : 0);
-  }, [state.agents, state.working]);
+    seedTask(state.agents, state.failed);
+    reportWorking(
+      state.working === "agents" || state.working === "waiting"
+        ? state.agents
+        : 0,
+      state.background,
+    );
+  }, [state.agents, state.background, state.failed, state.working]);
+  useEffect(() => {
+    // An unread failure this app had on each failed worker's chat.
+    const local = useAppLocalNotificationsStore.getState();
+    local.activateIdentity("viewer");
+    for (const id of failedIds(state.failed)) {
+      local.upsert({
+        id: `failure-${id}`,
+        originHostId: HOST_ID,
+        updatedAt: 10,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: id },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    }
+  }, [state.failed]);
+  useEffect(() => {
+    setWorkerListOpen(CHAT_ID, state.list === "none" ? null : state.list);
+  }, [state.list]);
   useEffect(() => {
     probeWindow.__lowerDock = {
       ready: true,
@@ -438,16 +571,18 @@ export function LowerDockRowFixture(): ReactElement {
           ))}
         </div>
         <CourierSkinContext value={state.view === "bots"}>
-          <CourierWorkingContext value={state.working !== "none"}>
-            <div
-              ref={setElement}
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-              data-chat-lower-surfaces-overlay=""
-            >
-              <div className="pointer-events-none">
-                <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+          <CourierWorkingContext value={botWorks(state)}>
+            <CourierBotDoingContext value={state.doing}>
+              <div
+                ref={setElement}
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+                data-chat-lower-surfaces-overlay=""
+              >
+                <div className="pointer-events-none">
+                  <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+                </div>
               </div>
-            </div>
+            </CourierBotDoingContext>
           </CourierWorkingContext>
         </CourierSkinContext>
       </div>
@@ -496,6 +631,18 @@ const EPIC_SESSION = openStoreForTest({
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
 useLayoutStore.getState().applyPreset("compact");
+const theme = new URLSearchParams(window.location.search).get("theme");
+if (theme === "light" || theme === "dark") {
+  useSettingsStore.getState().setTheme(theme);
+}
+const rootSize = Number(
+  new URLSearchParams(window.location.search).get("root"),
+);
+if (rootSize > 0) {
+  // The app's own text-size setting, which the theme provider writes to the
+  // root element: the page sizes its rems as the app does.
+  useSettingsStore.getState().setUiFontSize(rootSize);
+}
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");

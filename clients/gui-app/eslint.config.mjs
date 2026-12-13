@@ -1746,16 +1746,6 @@ const epicCanvasAppWideReadExemptions = [
   // app is now pointed at - a dead tile's chat is cloned onto the effective
   // host. Reading anything else here would clone onto a host nobody chose.
   "src/components/epic-canvas/renderers/use-chat-clone-on-host-switch.ts",
-  // The Agents panel's message hits. Everything this section ACTS on is the
-  // session's: it searches `useEpicSessionHostClient`'s index and opens each
-  // hit on `useEpicSessionHostId`. The app-wide read is not a host to act on -
-  // it is the answer to "would a hostless intent land on that same host", which
-  // is the condition `routeEpicChatNotification` parks a transcript jump under
-  // when it has to open a CLOSED chat's tile. Passing the session host in its
-  // place would assert an agreement that may not hold and let another host's
-  // tile consume the jump; passing null would silently drop the jump for every
-  // hit whose chat is not already open, which is most of them.
-  "src/components/epic-canvas/sidebar/epic-sidebar-message-hits.tsx",
 ];
 
 // `src/hooks/epic/**` hooks that resolve the app-wide client BY CALLER: each is
@@ -3261,6 +3251,21 @@ export default tseslint.config(
       "src/components/epic-canvas/mobile/switcher-category-tabs.tsx",
       "src/components/task-bots/task-panel/task-panel.tsx",
     ],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
+    // A bot's worker list above the message box: on touch each row is at
+    // least a REAL 44px, so the 44px hit-slop `mobile-shell-touch-targets.css`
+    // gives a row's title and Stop stays inside that row at every root font
+    // size. With `min-h-11` (41.25px at the default 15px root) adjacent rows'
+    // Stops overlapped and a tap could stop the next worker; a browser test
+    // checks the reach between adjacent rows.
+    files: ["src/components/courier/courier-working-line.tsx"],
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",

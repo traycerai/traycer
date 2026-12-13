@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 
 /**
  * The close of the phone's drawer the panel is drawn in, which the panel's own
@@ -9,4 +9,15 @@ export const TaskPanelDrawerContext = createContext<(() => void) | null>(null);
 
 export function useTaskPanelDrawerClose(): (() => void) | null {
   return useContext(TaskPanelDrawerContext);
+}
+
+/**
+ * What the drawer's menu offers for the tile behind the drawer, the phone's
+ * header having no menu of its own; `null` in the desktop's column, whose
+ * tiles carry their own.
+ */
+export const TaskPanelDrawerFrontItemsContext = createContext<ReactNode>(null);
+
+export function useTaskPanelDrawerFrontItems(): ReactNode {
+  return useContext(TaskPanelDrawerFrontItemsContext);
 }

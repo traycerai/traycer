@@ -1,7 +1,11 @@
 import "./stub-sweep-dialog-host-hooks";
 
 import userEvent from "@testing-library/user-event";
-import type { ListTasksCompleteness } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  ListTasksCompleteness,
+  ListTaskLight,
+  ListTasksResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
@@ -106,10 +110,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
+import { useCloudEpicTasksQueryForClient } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { ScopedEpicsListPanel } from "./scoped-panel-harness";
 import {
   PickerEpicsListPanel,
@@ -120,6 +130,7 @@ import { historyRowProvenanceLabel } from "@/components/epics/history-row-proven
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { buildHistoryItemsFromTasks } from "@/components/home/data/home-page.data";
 import type {
   HistoryFacets,
   UseHistoryQueryParams,
@@ -143,6 +154,42 @@ import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schem
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  __resetCloudEpicTasksClientsForTests,
+  LIST_CLOUD_TASKS_REQUEST,
+  cloudEpicTasksQueryKey,
+} from "@/lib/cloud-epic-tasks-query";
+import {
+  completeLocalHistoryRead,
+  computerLocalHomeRow,
+  computerPageWithLocalRowsAt16,
+  pendingLocalFirstCachePage,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
+import {
+  historyReplicaAddress,
+  historyReplicaService,
+  rememberHistoryFirstPage,
+} from "@/lib/view-replica/history-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
+import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 
 import {
   anyTooltipHasText,
@@ -258,8 +305,44 @@ interface DeleteEpicsVariables {
   } | null;
 }
 
+interface MountedHistoryQueryAdapterValue {
+  readonly items: ReadonlyArray<HistoryItem>;
+  readonly isPending: boolean;
+  readonly isFetching: boolean;
+  readonly cloudPagePending: boolean;
+  readonly isSettled: boolean;
+  readonly error: Error | null;
+  readonly hasNextPage: boolean;
+  readonly hasUnloadedItems: boolean;
+  readonly hostId: string;
+  readonly currentUserId: string;
+}
+
+const mountedHistoryQueryAdapter = vi.hoisted(() => ({
+  value: null as MountedHistoryQueryAdapterValue | null,
+  listeners: new Set<() => void>(),
+}));
+
+function subscribeMountedHistoryQueryAdapter(listener: () => void): () => void {
+  mountedHistoryQueryAdapter.listeners.add(listener);
+  return () => mountedHistoryQueryAdapter.listeners.delete(listener);
+}
+
+function readMountedHistoryQueryAdapter(): MountedHistoryQueryAdapterValue | null {
+  return mountedHistoryQueryAdapter.value;
+}
+
+function publishMountedHistoryQueryAdapter(
+  value: MountedHistoryQueryAdapterValue,
+): void {
+  mountedHistoryQueryAdapter.value = value;
+  for (const listener of mountedHistoryQueryAdapter.listeners) listener();
+}
+
 const testState = vi.hoisted(() => ({
   items: [] as HistoryItem[],
+  rootContent: null as ReactNode | null,
+  mountEpicAccessCoordinator: false,
   /** Rows the active-Task backfill adds on top of the durable pages. */
   backfillItems: [] as HistoryItem[],
   availableRepos: [] as string[],
@@ -388,37 +471,59 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/home/use-history-query", () => ({
-  useHistoryQuery: (params: UseHistoryQueryParams) => ({
-    data: {
-      items: testState.items,
-      availableRepos: testState.availableRepos,
-      availableWorkspaces: testState.availableWorkspaces,
-      totalCount: testState.items.length,
-      facets: testState.facets,
-      worktreesByEpicId: testState.worktreesByEpicId,
-      completeness: testState.completeness,
-      chatHostFilterUnsupported: testState.chatHostFilterUnsupported,
+vi.mock("@/hooks/home/use-history-query", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useHistoryQuery: (params: UseHistoryQueryParams) => {
+      const mountedHistory = useSyncExternalStore(
+        subscribeMountedHistoryQueryAdapter,
+        readMountedHistoryQueryAdapter,
+        readMountedHistoryQueryAdapter,
+      );
+      const history = mountedHistory ?? {
+        items: testState.items,
+        isPending: false,
+        isFetching: testState.isFetching,
+        cloudPagePending: testState.cloudPagePending,
+        isSettled: false,
+        error: null,
+        hasNextPage: testState.hasNextPage,
+        hasUnloadedItems: testState.hasUnloadedItems ?? testState.hasNextPage,
+        hostId: testState.hostId,
+        currentUserId: testState.currentUserId,
+      };
+      return {
+        data: {
+          items: history.items,
+          availableRepos: testState.availableRepos,
+          availableWorkspaces: testState.availableWorkspaces,
+          totalCount: history.items.length,
+          facets: testState.facets,
+          worktreesByEpicId: testState.worktreesByEpicId,
+          completeness: testState.completeness,
+          chatHostFilterUnsupported: testState.chatHostFilterUnsupported,
+        },
+        isPending: history.isPending,
+        isFetching: history.isFetching,
+        isCountPending: testState.isCountPending,
+        cloudPagePending: history.cloudPagePending,
+        error: history.error,
+        hostId: history.hostId,
+        sort: params.search.sort,
+        createdSortAvailable: testState.createdSortAvailable,
+        currentUserId: history.currentUserId,
+        localContextMatchKey: testState.localContextMatchKey,
+        refetch: testState.refetch,
+        refetchTasks: testState.refetch,
+        fetchNextPage: testState.fetchNextPage,
+        fetchAllItems: testState.fetchAllItems,
+        hasUnloadedItems: history.hasUnloadedItems,
+        hasNextPage: history.hasNextPage,
+        isFetchingNextPage: testState.isFetchingNextPage,
+      };
     },
-    isPending: false,
-    isFetching: testState.isFetching,
-    isCountPending: testState.isCountPending,
-    cloudPagePending: testState.cloudPagePending,
-    error: null,
-    hostId: testState.hostId,
-    sort: params.search.sort,
-    createdSortAvailable: testState.createdSortAvailable,
-    currentUserId: testState.currentUserId,
-    localContextMatchKey: testState.localContextMatchKey,
-    refetch: testState.refetch,
-    refetchTasks: testState.refetch,
-    fetchNextPage: testState.fetchNextPage,
-    fetchAllItems: testState.fetchAllItems,
-    hasUnloadedItems: testState.hasUnloadedItems ?? testState.hasNextPage,
-    hasNextPage: testState.hasNextPage,
-    isFetchingNextPage: testState.isFetchingNextPage,
-  }),
-}));
+  };
+});
 
 vi.mock(
   "@/hooks/epic/use-epic-batch-delete-mutation",
@@ -509,6 +614,97 @@ function deleteRequestShape(variables: DeleteEpicsVariables | undefined): {
   return {
     ids: variables?.ids,
     worktreeCleanup: variables?.worktreeCleanup,
+  };
+}
+
+const TEST_ACCESS_HOST_ID = "host-local-first-delete-race";
+const TEST_ACCESS_USER_ID = "user-1";
+const TEST_ACCESS_CANVAS: EpicCanvasState = createEmptyCanvas();
+
+const testAccessStreamFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => {},
+  awareness: () => {},
+  applyArtifactRoomUpdate: () => {},
+  artifactRoomAwareness: () => {},
+  retryMigration: () => {},
+  close: () => {},
+});
+
+function openAccessSession(epicId: string): OpenedStoreForTest {
+  const handle = openStoreForTest({
+    epicId,
+    userId: null,
+    factories: {
+      streamClientFactory: testAccessStreamFactory,
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
+  return handle;
+}
+
+function signInAccessTestUser(): void {
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: TEST_ACCESS_USER_ID,
+      userName: "Test User",
+      email: "test@example.com",
+      avatarUrl: null,
+    },
+    { userId: TEST_ACCESS_USER_ID, username: "test-user" },
+    [],
+  );
+}
+
+function seedAccessTabs(epicId: string, tabId: string): void {
+  const tab: EpicViewTab = { tabId, epicId, name: "Epic One" };
+  useEpicCanvasStore.setState({
+    tabsById: { [tabId]: tab },
+    canvasByTabId: { [tabId]: TEST_ACCESS_CANVAS },
+    openTabOrder: [tabId],
+    activeTabId: tabId,
+    mostRecentTabIdByEpicId: { [epicId]: tabId },
+    artifactTreeByEpicId: { [epicId]: [] },
+  });
+  useTabsStore.setState({
+    version: 2,
+    items: [
+      {
+        kind: "tab",
+        id: `tab:epic:${tabId}`,
+        ref: { kind: "epic", id: tabId },
+      },
+    ],
+    activeItemId: `tab:epic:${tabId}`,
+    stripOrder: [{ kind: "epic", id: tabId }],
+    systemTabs: { history: null, settings: null },
+  });
+}
+
+function accessListTask(epicId: string, title: string): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id: epicId,
+        title,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: TEST_ACCESS_USER_ID,
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
   };
 }
 
@@ -746,7 +942,11 @@ function RootOutlet(): ReactNode {
   const content = (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
+        {testState.mountEpicAccessCoordinator ? (
+          <EpicAccessCoordinator />
+        ) : null}
         <Outlet />
+        {testState.rootContent}
         <Toaster />
       </TooltipProvider>
     </QueryClientProvider>
@@ -765,6 +965,9 @@ describe("<EpicsListPanel />", () => {
   beforeEach(() => {
     window.localStorage.clear();
     testState.items = [historyItem({})];
+    testState.rootContent = null;
+    testState.mountEpicAccessCoordinator = false;
+    mountedHistoryQueryAdapter.value = null;
     testState.availableRepos = [];
     testState.availableWorkspaces = [];
     testState.facets = {
@@ -813,6 +1016,7 @@ describe("<EpicsListPanel />", () => {
     // that production precondition explicit here before exercising a row-open.
     __resetTabNavigationControllerForTesting();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
     // Pin is a cloud CAPABILITY, so the control is admitted only for a session
     // holding a verdict. The store defaults to `signed-out`, under which every
@@ -1281,6 +1485,11 @@ describe("<EpicsListPanel />", () => {
 
   afterEach(() => {
     cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    testState.rootContent = null;
+    testState.mountEpicAccessCoordinator = false;
+    mountedHistoryQueryAdapter.value = null;
+    mountedHistoryQueryAdapter.listeners.clear();
     // Sonner's queue is module scope, same as the Zustand stores below - a
     // toast left showing here would still be queued for the next test's
     // fresh <Toaster />.
@@ -1291,6 +1500,7 @@ describe("<EpicsListPanel />", () => {
     __resetTabNavigationControllerForTesting();
     setDesktopEpicOwnershipBridge(null);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
     resetImportedUnseenStore();
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -3471,6 +3681,653 @@ describe("<EpicsListPanel />", () => {
     expect(
       screen.getByTestId("epics-list-row-select").getAttribute("aria-checked"),
     ).toBe("true");
+  });
+
+  it("enables the real panel Select all after local-first History settles across deletion", async () => {
+    signInAccessTestUser();
+    const handle = openAccessSession("epic-1");
+    handleHostIds.set(handle, TEST_ACCESS_HOST_ID);
+    handle.store.setState({ durabilityStatus: null });
+    seedAccessTabs("epic-1", "tab-1");
+
+    const hostId = TEST_ACCESS_HOST_ID;
+    const hostEntry = { ...mockLocalHostEntry, hostId };
+    const localRow = computerLocalHomeRow({
+      id: "epic-local",
+      title: "Still on this computer",
+      recentAt: 10,
+      pinned: false,
+      userId: TEST_ACCESS_USER_ID,
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    const queryKey = cloudEpicTasksQueryKey(
+      hostId,
+      TEST_ACCESS_USER_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const revalidationResponse = Promise.withResolvers<ListTasksResponse>();
+    const revalidationStarted = Promise.withResolvers<void>();
+    const revalidationHandlerReturned = Promise.withResolvers<void>();
+    const primaryListResponse = Promise.withResolvers<ListTasksResponse>();
+    const primaryListStarted = Promise.withResolvers<void>();
+    const primaryListHandlerReturned = Promise.withResolvers<void>();
+    const pendingHistoryRendered = Promise.withResolvers<void>();
+    const settledHistoryRendered = Promise.withResolvers<void>();
+    const staleRevalidationPage = computerPageWithLocalRowsAt16(
+      [
+        accessListTask("epic-1", "Epic One"),
+        accessListTask("epic-2", "Epic Two"),
+      ],
+      [localRow],
+      { hasMore: false, nextCursor: undefined },
+      TEST_ACCESS_USER_ID,
+    );
+    const freshPage = computerPageWithLocalRowsAt16(
+      [accessListTask("epic-2", "Epic Two")],
+      [localRow],
+      { hasMore: false, nextCursor: undefined },
+      TEST_ACCESS_USER_ID,
+    );
+    let revalidationHandlerCompletion: Promise<void> | undefined;
+    let primaryListDispatchCount = 0;
+    let deletionSignaled = false;
+    let primaryListStartedAfterDeletion = false;
+    const lateRevalidationSettled = Promise.withResolvers<void>();
+    let stopWatchingRevalidation = (): void => {};
+    let stopWatchingTabs = (): void => {};
+    let stopWatchingRouter = (): void => {};
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "epics-list-panel-local-first-delete-race",
+      handlers: {
+        "epic.listTasks": (params) => {
+          if (params.localFirstPhase === "revalidate") {
+            revalidationHandlerCompletion = revalidationHandlerReturned.promise;
+            revalidationStarted.resolve();
+            return revalidationResponse.promise.then((page) => {
+              revalidationHandlerReturned.resolve();
+              return page;
+            });
+          }
+          primaryListDispatchCount += 1;
+          if (primaryListDispatchCount === 1) {
+            primaryListStartedAfterDeletion = deletionSignaled;
+            primaryListStarted.resolve();
+            return primaryListResponse.promise.then((page) => {
+              primaryListHandlerReturned.resolve();
+              return page;
+            });
+          }
+          return freshPage;
+        },
+        "epic.localHistory.read": () =>
+          completeLocalHistoryRead([localRow], [], []),
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => {} },
+      findHostById: (requestedHostId) =>
+        requestedHostId === hostId ? hostEntry : null,
+      messenger,
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        identity: {
+          userId: TEST_ACCESS_USER_ID,
+          username: TEST_ACCESS_USER_ID,
+          providerHandle: null,
+        },
+        origin: "renderer",
+      }),
+    );
+    const requester = client.createRequester(hostEntry);
+
+    function MountedLocalFirstHistoryPanel(): ReactNode {
+      const history = useCloudEpicTasksQueryForClient(
+        requester,
+        LIST_CLOUD_TASKS_REQUEST,
+        { enabled: true },
+      );
+      const adapterValue = useMemo(
+        (): MountedHistoryQueryAdapterValue => ({
+          items: buildHistoryItemsFromTasks(
+            history.tasks,
+            1_700_000_000_000,
+            TEST_ACCESS_USER_ID,
+            new Set(["epic-local"]),
+          ),
+          isPending: history.query.isPending,
+          isFetching: history.query.isFetching,
+          cloudPagePending: history.isCloudPagePending,
+          isSettled:
+            history.query.status === "success" &&
+            !history.query.isFetching &&
+            !history.isCloudPagePending,
+          error: history.firstPageError,
+          hasNextPage: false,
+          hasUnloadedItems: false,
+          hostId,
+          currentUserId: TEST_ACCESS_USER_ID,
+        }),
+        [
+          history.isCloudPagePending,
+          history.firstPageError,
+          history.query.isFetching,
+          history.query.isPending,
+          history.query.status,
+          history.tasks,
+        ],
+      );
+      const panelHistory = useSyncExternalStore(
+        subscribeMountedHistoryQueryAdapter,
+        readMountedHistoryQueryAdapter,
+        readMountedHistoryQueryAdapter,
+      );
+      useEffect(() => {
+        publishMountedHistoryQueryAdapter(adapterValue);
+      }, [adapterValue]);
+      useEffect(() => {
+        const taskIds = panelHistory?.items.map((item) => item.epicId) ?? [];
+        if (
+          panelHistory?.cloudPagePending === true &&
+          taskIds.includes("epic-local")
+        ) {
+          pendingHistoryRendered.resolve();
+        }
+        if (
+          panelHistory?.isSettled === true &&
+          taskIds.includes("epic-local") &&
+          taskIds.includes("epic-2") &&
+          !taskIds.includes("epic-1")
+        ) {
+          settledHistoryRendered.resolve();
+        }
+      }, [panelHistory]);
+      return (
+        <ScopedEpicsListPanel
+          initialScope="all"
+          onScopeSpy={null}
+          variant="page"
+          className={undefined}
+          onSelectEpic={null}
+          onOpenItem={null}
+          routeSearch={null}
+          historyNowMs={null}
+          autoFocusSearch={false}
+        />
+      );
+    }
+
+    testState.mountEpicAccessCoordinator = true;
+    testState.rootContent = <MountedLocalFirstHistoryPanel />;
+    queryClient.setQueryData(queryKey, pendingLocalFirstCachePage([localRow]));
+    stopWatchingRevalidation = queryClient
+      .getQueryCache()
+      .subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.query.queryHash.startsWith(
+            JSON.stringify([
+              "cloud-epic-tasks-local-first-revalidation",
+              hostId,
+            ]).slice(0, -1),
+          ) &&
+          event.query.state.status === "success" &&
+          event.query.state.fetchStatus === "idle"
+        ) {
+          stopWatchingRevalidation();
+          lateRevalidationSettled.resolve();
+        }
+      });
+    const rootRoute = createRootRoute({ component: () => <RootOutlet /> });
+    const landingRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <div data-testid="landing" />,
+    });
+    const epicRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/epics/$epicId/$tabId",
+      component: () => <div data-testid="epic" />,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([landingRoute, epicRoute]),
+      history: createMemoryHistory({
+        initialEntries: ["/epics/epic-1/tab-1"],
+      }),
+    });
+    try {
+      render(<RouterProvider router={router} />);
+      await act(async () => router.load());
+      await revalidationStarted.promise;
+      await pendingHistoryRendered.promise;
+
+      const tabClosed = Promise.withResolvers<void>();
+      const landingResolved = Promise.withResolvers<void>();
+      stopWatchingTabs = useEpicCanvasStore.subscribe((state) => {
+        if (state.openTabOrder.length === 0) {
+          stopWatchingTabs();
+          tabClosed.resolve();
+        }
+      });
+      stopWatchingRouter = router.subscribe("onResolved", () => {
+        if (router.state.location.pathname === "/") {
+          stopWatchingRouter();
+          landingResolved.resolve();
+        }
+      });
+      deletionSignaled = true;
+      act(() => {
+        handle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await Promise.all([tabClosed.promise, landingResolved.promise]);
+      await primaryListStarted.promise;
+      expect(primaryListStartedAfterDeletion).toBe(true);
+
+      await act(async () => {
+        primaryListResponse.resolve(freshPage);
+        await primaryListHandlerReturned.promise;
+      });
+      await settledHistoryRendered.promise;
+      fireEvent.click(
+        screen.getByRole("button", { name: "Select history items" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
+      ).toBe(false);
+      const visibleRows = screen.getByTestId("epics-list-rows").textContent;
+      expect(visibleRows).toContain("Still on this computer");
+      expect(visibleRows).toContain("Epic Two");
+
+      const settledPage = queryClient.getQueryData<ListTasksResponse>(queryKey);
+      if (settledPage === undefined) {
+        throw new Error("Expected the mounted History query to settle");
+      }
+      try {
+        await act(async () => {
+          revalidationResponse.resolve(staleRevalidationPage);
+          await Promise.all([
+            revalidationHandlerReturned.promise,
+            lateRevalidationSettled.promise,
+          ]);
+        });
+      } finally {
+        stopWatchingRevalidation();
+      }
+      await settledHistoryRendered.promise;
+      expect(screen.getByTestId("epics-list-rows").textContent).not.toContain(
+        "Epic One",
+      );
+      expect(screen.getByTestId("epics-list-rows").textContent).toContain(
+        "Epic Two",
+      );
+      expect(
+        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
+      ).toBe(false);
+      expect(queryClient.getQueryData<ListTasksResponse>(queryKey)).toEqual(
+        settledPage,
+      );
+    } finally {
+      revalidationResponse.resolve(staleRevalidationPage);
+      primaryListResponse.resolve(freshPage);
+      stopWatchingTabs();
+      stopWatchingRouter();
+      await revalidationHandlerCompletion;
+      if (primaryListDispatchCount > 0) {
+        await primaryListHandlerReturned.promise;
+      }
+      stopWatchingRevalidation();
+      __resetCloudEpicTasksClientsForTests();
+    }
+  });
+
+  it("keeps a sibling host's same-id History row through local-first deletion", async () => {
+    signInAccessTestUser();
+    const handle = openAccessSession("epic-1");
+    const deleteHostId = "host-local-first-delete-source";
+    handleHostIds.set(handle, deleteHostId);
+    handle.store.setState({ durabilityStatus: null });
+    seedAccessTabs("epic-1", "tab-1");
+
+    const hostId = "host-local-first-sibling-history";
+    const hostEntry = { ...mockLocalHostEntry, hostId };
+    const localRow = computerLocalHomeRow({
+      id: "epic-local",
+      title: "Still on this computer",
+      recentAt: 10,
+      pinned: false,
+      userId: TEST_ACCESS_USER_ID,
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    const queryKey = cloudEpicTasksQueryKey(
+      hostId,
+      TEST_ACCESS_USER_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const revalidationResponse = Promise.withResolvers<ListTasksResponse>();
+    const revalidationStarted = Promise.withResolvers<void>();
+    const revalidationHandlerReturned = Promise.withResolvers<void>();
+    const primaryListResponse = Promise.withResolvers<ListTasksResponse>();
+    const primaryListStarted = Promise.withResolvers<void>();
+    const primaryListHandlerReturned = Promise.withResolvers<void>();
+    const pendingHistoryRendered = Promise.withResolvers<void>();
+    const settledSiblingHistoryRendered = Promise.withResolvers<void>();
+    const pendingPage = pendingLocalFirstCachePage([localRow]);
+    const staleRevalidationPage = computerPageWithLocalRowsAt16(
+      [
+        accessListTask("epic-1", "Sibling Epic One"),
+        accessListTask("epic-2", "Sibling Epic Two"),
+      ],
+      [localRow],
+      { hasMore: false, nextCursor: undefined },
+      TEST_ACCESS_USER_ID,
+    );
+    const freshPage = computerPageWithLocalRowsAt16(
+      [
+        accessListTask("epic-1", "Sibling Epic One"),
+        accessListTask("epic-2", "Sibling Epic Two"),
+      ],
+      [localRow],
+      { hasMore: false, nextCursor: undefined },
+      TEST_ACCESS_USER_ID,
+    );
+    const previousReplicaPage = computerPageWithLocalRowsAt16(
+      [accessListTask("epic-replica", "Previous replica row")],
+      [localRow],
+      { hasMore: false, nextCursor: undefined },
+      TEST_ACCESS_USER_ID,
+    );
+    const replicaAddress = historyReplicaAddress(
+      TEST_ACCESS_USER_ID,
+      hostId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (replicaAddress === null) {
+      throw new Error(
+        "Expected the sibling History page to have a replica address",
+      );
+    }
+    let revalidationHandlerCompletion: Promise<void> | undefined;
+    let primaryListDispatchCount = 0;
+    let deletionSignaled = false;
+    let primaryListStartedAfterDeletion = false;
+    const lateRevalidationSettled = Promise.withResolvers<void>();
+    let stopWatchingRevalidation = (): void => {};
+    let stopWatchingTabs = (): void => {};
+    let stopWatchingRouter = (): void => {};
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "epics-list-panel-sibling-local-first-delete-race",
+      handlers: {
+        "epic.listTasks": (params) => {
+          if (params.localFirstPhase === "revalidate") {
+            revalidationHandlerCompletion = revalidationHandlerReturned.promise;
+            revalidationStarted.resolve();
+            return revalidationResponse.promise.then((page) => {
+              revalidationHandlerReturned.resolve();
+              return page;
+            });
+          }
+          primaryListDispatchCount += 1;
+          if (primaryListDispatchCount === 1) {
+            primaryListStartedAfterDeletion = deletionSignaled;
+            primaryListStarted.resolve();
+            return primaryListResponse.promise.then((page) => {
+              primaryListHandlerReturned.resolve();
+              return page;
+            });
+          }
+          return freshPage;
+        },
+        "epic.localHistory.read": () =>
+          completeLocalHistoryRead([localRow], [], []),
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => {} },
+      findHostById: (requestedHostId) =>
+        requestedHostId === hostId ? hostEntry : null,
+      messenger,
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        identity: {
+          userId: TEST_ACCESS_USER_ID,
+          username: TEST_ACCESS_USER_ID,
+          providerHandle: null,
+        },
+        origin: "renderer",
+      }),
+    );
+    await viewReplicaStore.warm(TEST_ACCESS_USER_ID);
+    rememberHistoryFirstPage({
+      accountId: TEST_ACCESS_USER_ID,
+      hostId,
+      request: LIST_CLOUD_TASKS_REQUEST,
+      page: previousReplicaPage,
+      observedAt: Date.now(),
+    });
+    const requester = client.createRequester(hostEntry);
+
+    function MountedSiblingHistoryPanel(): ReactNode {
+      const history = useCloudEpicTasksQueryForClient(
+        requester,
+        LIST_CLOUD_TASKS_REQUEST,
+        { enabled: true },
+      );
+      const adapterValue = useMemo(
+        (): MountedHistoryQueryAdapterValue => ({
+          items: buildHistoryItemsFromTasks(
+            history.tasks,
+            1_700_000_000_000,
+            TEST_ACCESS_USER_ID,
+            new Set(["epic-local"]),
+          ),
+          isPending: history.query.isPending,
+          isFetching: history.query.isFetching,
+          cloudPagePending: history.isCloudPagePending,
+          isSettled:
+            history.query.status === "success" &&
+            !history.query.isFetching &&
+            !history.isCloudPagePending,
+          error: history.firstPageError,
+          hasNextPage: false,
+          hasUnloadedItems: false,
+          hostId,
+          currentUserId: TEST_ACCESS_USER_ID,
+        }),
+        [
+          history.isCloudPagePending,
+          history.firstPageError,
+          history.query.isFetching,
+          history.query.isPending,
+          history.query.status,
+          history.tasks,
+        ],
+      );
+      const panelHistory = useSyncExternalStore(
+        subscribeMountedHistoryQueryAdapter,
+        readMountedHistoryQueryAdapter,
+        readMountedHistoryQueryAdapter,
+      );
+      useEffect(() => {
+        publishMountedHistoryQueryAdapter(adapterValue);
+      }, [adapterValue]);
+      useEffect(() => {
+        const taskIds = panelHistory?.items.map((item) => item.epicId) ?? [];
+        if (
+          panelHistory?.cloudPagePending === true &&
+          taskIds.includes("epic-local")
+        ) {
+          pendingHistoryRendered.resolve();
+        }
+        if (
+          panelHistory?.isSettled === true &&
+          taskIds.length === 3 &&
+          taskIds.includes("epic-local") &&
+          taskIds.includes("epic-1") &&
+          taskIds.includes("epic-2")
+        ) {
+          settledSiblingHistoryRendered.resolve();
+        }
+      }, [panelHistory]);
+      return (
+        <ScopedEpicsListPanel
+          initialScope="all"
+          onScopeSpy={null}
+          variant="page"
+          className={undefined}
+          onSelectEpic={null}
+          onOpenItem={null}
+          routeSearch={null}
+          historyNowMs={null}
+          autoFocusSearch={false}
+        />
+      );
+    }
+
+    testState.mountEpicAccessCoordinator = true;
+    testState.rootContent = <MountedSiblingHistoryPanel />;
+    queryClient.setQueryData(queryKey, pendingPage);
+    stopWatchingRevalidation = queryClient
+      .getQueryCache()
+      .subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.query.queryHash.startsWith(
+            JSON.stringify([
+              "cloud-epic-tasks-local-first-revalidation",
+              hostId,
+            ]).slice(0, -1),
+          ) &&
+          event.query.state.status === "success" &&
+          event.query.state.fetchStatus === "idle"
+        ) {
+          stopWatchingRevalidation();
+          lateRevalidationSettled.resolve();
+        }
+      });
+    const rootRoute = createRootRoute({ component: () => <RootOutlet /> });
+    const landingRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <div data-testid="landing" />,
+    });
+    const epicRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/epics/$epicId/$tabId",
+      component: () => <div data-testid="epic" />,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([landingRoute, epicRoute]),
+      history: createMemoryHistory({
+        initialEntries: ["/epics/epic-1/tab-1"],
+      }),
+    });
+    try {
+      render(<RouterProvider router={router} />);
+      await act(async () => router.load());
+      await revalidationStarted.promise;
+      await pendingHistoryRendered.promise;
+
+      const tabClosed = Promise.withResolvers<void>();
+      const landingResolved = Promise.withResolvers<void>();
+      stopWatchingTabs = useEpicCanvasStore.subscribe((state) => {
+        if (state.openTabOrder.length === 0) {
+          stopWatchingTabs();
+          tabClosed.resolve();
+        }
+      });
+      stopWatchingRouter = router.subscribe("onResolved", () => {
+        if (router.state.location.pathname === "/") {
+          stopWatchingRouter();
+          landingResolved.resolve();
+        }
+      });
+      deletionSignaled = true;
+      act(() => {
+        handle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await Promise.all([tabClosed.promise, landingResolved.promise]);
+      await primaryListStarted.promise;
+      expect(primaryListStartedAfterDeletion).toBe(true);
+
+      await act(async () => {
+        revalidationResponse.resolve(staleRevalidationPage);
+        await Promise.all([
+          revalidationHandlerReturned.promise,
+          lateRevalidationSettled.promise,
+        ]);
+      });
+      stopWatchingRevalidation();
+      expect(primaryListDispatchCount).toBe(1);
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+      expect(queryClient.getQueryData<ListTasksResponse>(queryKey)).toEqual(
+        pendingPage,
+      );
+      const pendingRows = screen.getByTestId("epics-list-rows");
+      expect(
+        pendingRows.querySelectorAll('[data-testid="epics-list-row"]'),
+      ).toHaveLength(1);
+      expect(pendingRows.textContent).toContain("Still on this computer");
+      expect(pendingRows.textContent).not.toContain("Sibling Epic One");
+      expect(pendingRows.textContent).not.toContain("Sibling Epic Two");
+      expect(
+        viewReplicaStore
+          .read(historyReplicaService, replicaAddress)
+          ?.page.tasks.map((task) => task.epic?.light?.id),
+      ).toEqual(["epic-local", "epic-1", "epic-2"]);
+
+      await act(async () => {
+        primaryListResponse.resolve(freshPage);
+        await primaryListHandlerReturned.promise;
+      });
+      await settledSiblingHistoryRendered.promise;
+      const finalRows = screen.getByTestId("epics-list-rows");
+      expect(
+        finalRows.querySelectorAll('[data-testid="epics-list-row"]'),
+      ).toHaveLength(3);
+      expect(finalRows.textContent).toContain("Still on this computer");
+      expect(finalRows.textContent).toContain("Sibling Epic One");
+      expect(finalRows.textContent).toContain("Sibling Epic Two");
+      const finalTaskIds = queryClient
+        .getQueryData<ListTasksResponse>(queryKey)
+        ?.tasks.map((task) => task.epic?.light?.id)
+        .filter((id) => id !== undefined)
+        .sort();
+      expect(finalTaskIds).toEqual(["epic-1", "epic-2", "epic-local"]);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Select history items" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
+      ).toBe(false);
+    } finally {
+      revalidationResponse.resolve(staleRevalidationPage);
+      primaryListResponse.resolve(freshPage);
+      stopWatchingTabs();
+      stopWatchingRouter();
+      await revalidationHandlerCompletion;
+      if (primaryListDispatchCount > 0) {
+        await primaryListHandlerReturned.promise;
+      }
+      stopWatchingRevalidation();
+      __resetCloudEpicTasksClientsForTests();
+    }
   });
 
   it("loads every history page before selecting all matching tasks", async () => {

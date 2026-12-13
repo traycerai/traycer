@@ -133,6 +133,10 @@ describe("chatSearchRoleLabels", () => {
       short: "Action",
       full: "Action",
     });
+    expect(chatSearchRoleLabels({ tier: "reply", interAgent: false })).toEqual({
+      short: "Bot",
+      full: "From the bot",
+    });
   });
 
   it("ignores interAgent for non-user tiers", () => {

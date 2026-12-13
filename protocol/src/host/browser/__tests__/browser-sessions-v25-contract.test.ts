@@ -18,6 +18,7 @@ import {
   browserSessionsServerFrameV24Schema,
   browserSessionsServerFrameV25Schema,
   browserSessionsV25,
+  browserSessionsV28,
   browserTabInfoV24Schema,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
@@ -126,8 +127,11 @@ const v25ClientFrames = [
 ] as const;
 
 describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
-  it("registers 2.5 contracts (latestMinor 7 for browser.sessions, 5 for browser.screencast)", () => {
-    expect(hostStreamRpcRegistry["browser.sessions"][2].latestMinor).toBe(7);
+  it("registers 2.5 contracts while browser.sessions has advanced to 2.8", () => {
+    expect(hostStreamRpcRegistry["browser.sessions"][2].latestMinor).toBe(8);
+    expect(
+      hostStreamRpcRegistry["browser.sessions"][2].versions[8].contract,
+    ).toBe(browserSessionsV28);
     expect(
       hostStreamRpcRegistry["browser.sessions"][2].versions[5].contract,
     ).toBe(browserSessionsV25);

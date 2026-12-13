@@ -16,6 +16,8 @@ import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
+import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
+import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
 import {
@@ -37,7 +39,14 @@ import type {
 } from "@/stores/composer/chat-store";
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
-import { use, useCallback, useMemo, useRef } from "react";
+import {
+  use,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
@@ -81,6 +90,10 @@ import {
   CourierBotBubble,
   CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
+import {
+  CourierBotReactionCallLine,
+  CourierSendReactions,
+} from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
@@ -89,7 +102,9 @@ import {
 } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
+import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import {
+  courierLiftedSendCard,
   courierSegmentQuote,
   courierSegmentTime,
 } from "@/components/courier/courier-transcript-projection";
@@ -97,8 +112,11 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
@@ -546,6 +564,13 @@ export function AssistantMessageBody({
                 segment={item.segment}
                 nextStepActions={nextStepActions}
                 sentAt={completedAt ?? elapsedStartedAt}
+                turnDetails={courierTurnDetails({
+                  meta,
+                  stopped,
+                  runState,
+                  elapsedStartedAt,
+                  completedAt,
+                })}
               />
             );
           }
@@ -631,9 +656,45 @@ export function AssistantMessageBody({
 }
 
 /**
- * A text block in a bot's conversation: the bot's bubble, the thread opened
- * from it, the pull requests opened just before it, and the line under them
- * with its time and its actions.
+ * The turn's card a bot's bubble shows under "Turn": the Detailed view's own
+ * turn card, or `null` when it would state nothing, so the bubble's card
+ * draws no heading over an empty card.
+ */
+function courierTurnDetails(input: {
+  readonly meta: AssistantTurnMeta | null;
+  readonly stopped: ChatMessageStoppedInfo | null;
+  readonly runState: ChatMessageRunState | null;
+  readonly elapsedStartedAt: number;
+  readonly completedAt: number | null;
+}): ReactNode {
+  const { meta, stopped, completedAt } = input;
+  // An earlier slice of a finished turn carries neither the turn's end nor a
+  // run state: its Timing would read as a turn still running, so it states
+  // none.
+  const startedAt =
+    completedAt === null && input.runState === null
+      ? null
+      : input.elapsedStartedAt;
+  // The card's three sections: the agent's rows, Timing, and a stop's reason.
+  const statesNothing =
+    meta === null &&
+    startedAt === null &&
+    (stopped === null || stopped.reason === null);
+  if (statesNothing) return null;
+  return (
+    <AssistantMetaTooltip
+      meta={meta}
+      stopped={stopped}
+      startedAt={startedAt}
+      completedAt={completedAt}
+    />
+  );
+}
+
+/**
+ * A text block in a bot's conversation: the bot's bubble with its time in
+ * its corner, the thread opened from it, the pull requests opened just before
+ * it, and the line under them with its actions.
  */
 function CourierTextItem({
   id,
@@ -641,6 +702,7 @@ function CourierTextItem({
   segment,
   nextStepActions,
   sentAt,
+  turnDetails,
 }: {
   readonly id: string;
   readonly messageId: string;
@@ -648,52 +710,99 @@ function CourierTextItem({
   readonly nextStepActions: NextStepActionHandler | null;
   /** The turn's time, for a bubble whose own send time is not recorded. */
   readonly sentAt: number;
+  /** The turn's details card, as the Detailed view's turn footer draws it. */
+  readonly turnDetails: ReactNode;
 }) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
+  const scrollToBlock = useScrollToChatBlock();
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const key = courierSegmentKey(messageId, segment.id);
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
   const copyText = useCopyTextEntry(segment.markdown);
+  const at = courierSegmentTime(segment) ?? sentAt;
+  const liftedFrom = courierLiftedSendCard(segment);
+  const touch = useCourierTouchLine();
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
         more={[copyText]}
-        anchor={{
-          messageId: segment.id,
-          at: courierSegmentTime(segment) ?? sentAt,
-          text: segment.markdown,
-        }}
+        anchor={{ messageId: segment.id, at, text: segment.markdown }}
         quoted={{ kind: "block", blockId: segment.id }}
+        details={
+          <CourierMessageDetailsButton
+            details={{
+              sentAt: at,
+              steered: false,
+              sentByStartedAgent: liftedFrom !== null,
+              turn: turnDetails,
+              openInDetailedView:
+                scrollToBlock === null
+                  ? null
+                  : () => {
+                      setCourierDetailedView(scope.chatId, true);
+                      // The bot's own send is the block the Detailed view
+                      // draws it from, with no collapsible of its own; a send
+                      // an agent it started made is inside that agent's card,
+                      // which the jump opens.
+                      if (liftedFrom === null) scrollToBlock(id, "plan");
+                      else scrollToBlock(liftedFrom, "subagent");
+                    },
+            }}
+          />
+        }
       />
     );
   return (
-    <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
+    <div
+      data-courier-bubble-group=""
+      className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
+    >
       {/* Stretched, not start-aligned: the bubble's width cap is a share of
           this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        <ChatBlockNavigationAnchor blockId={id}>
-          <CourierBotBubble focusable={actions !== null}>
-            {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-            <TextSegment
-              findUnitId={chatFindSegmentUnitId(id)}
-              markdown={segment.markdown}
-              isStreaming={segment.isStreaming}
-              nextStepActions={nextStepActions}
-              imageContext={segment.assistantImageContext}
-            />
-          </CourierBotBubble>
-        </ChatBlockNavigationAnchor>
+        {/* Holds just the bubble, as wide as the column: the line stands
+            beside the bubble in it, or on the bubble's edge. */}
+        <div ref={setColumn} className="relative">
+          <ChatBlockNavigationAnchor blockId={id}>
+            <CourierBotBubble
+              focusable={actions !== null}
+              besideActions={!touch}
+              ref={setBubble}
+            >
+              <CourierStampedBubble side="bot" stamp={time}>
+                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                <TextSegment
+                  findUnitId={chatFindSegmentUnitId(id)}
+                  markdown={segment.markdown}
+                  isStreaming={segment.isStreaming}
+                  nextStepActions={nextStepActions}
+                  imageContext={segment.assistantImageContext}
+                />
+              </CourierStampedBubble>
+            </CourierBotBubble>
+          </ChatBlockNavigationAnchor>
+          <CourierBubbleLine
+            place="edge"
+            align="start"
+            actions={actions}
+            bubble={bubble}
+            column={column}
+          />
+        </div>
+        <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
             anchorId={segment.id}
             anchorText={segment.markdown}
-            side="bot"
+            align="start"
           />
         )}
         {pullRequestCards === null
@@ -707,10 +816,11 @@ function CourierTextItem({
             ))}
       </div>
       <CourierBubbleLine
-        side="bot"
-        time={time}
+        place="below"
+        align="start"
         actions={actions}
-        actionsShown={false}
+        bubble={bubble}
+        column={column}
       />
     </div>
   );
@@ -1586,15 +1696,6 @@ function AssistantStoppedSection({
   );
 }
 
-function AssistantMetaRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <span className="text-background/65">{label}</span>
-      <span className="font-medium">{value}</span>
-    </div>
-  );
-}
-
 function AssistantRunIndicator({
   runState,
   createdAt,
@@ -1863,6 +1964,14 @@ export function AssistantSegment({
           <RequestQuestionCard
             stamp={segment.request}
             askedAt={segment.startedAt}
+          />
+        );
+      // The bot's reaction to the person's message: a plain line, never a card.
+      if (segment.personReaction !== undefined)
+        return (
+          <CourierBotReactionCallLine
+            messageId={segment.personReaction.messageId}
+            emoji={segment.personReaction.emoji}
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);

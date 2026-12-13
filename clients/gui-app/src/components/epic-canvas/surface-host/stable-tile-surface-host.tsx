@@ -58,7 +58,9 @@ import {
   PaneFocusProbeContext,
   PanePortalContainerContext,
   PaneSurfaceActivityContext,
+  PaneVisibilityContext,
   runPresentationLossBlur,
+  usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
 import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
@@ -591,6 +593,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
     restoreRequested,
   } = props;
   const dock = useHostedDockPresentation(props);
+  const paneVisible = usePaneVisible();
   useLayoutEffect(() => {
     // The binding was retired, or its claim arrived after the ordinary
     // body mounted and could no longer own a startup editor.
@@ -613,34 +616,40 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   if (!ownsDock) return body;
   const readOnly = environment?.presentation.readOnly === true;
   const inert = !presented || (readOnly && !props.composing);
+  // A dock whose chat is not presented is hidden, though it keeps its box:
+  // what asks whether the chat is shown (a message box taking a drop, a
+  // chat marked seen) reads it, also while a restore is pending and no live
+  // body says so.
   return (
-    <PaneSurfaceActivityContext value={dock.activity}>
-      <PaneFocusProbeContext value={dock.focusProbe}>
-        <PanePortalContainerContext value={dock.panePortal}>
-          <PaneActivationFocusIntentContext value={dock.focusIntent}>
-            <RestoredChatComposerOwner
-              binding={restored}
-              showPending={dock.activity.focused}
-              liveRouteMatches={dock.liveRouteMatches}
-              livePresented={presented}
-              maySettle={props.restoreMayConfirm}
-              liveReadOnly={readOnly}
-              composing={props.composing}
-              onSettled={onRestoreSettled}
-            >
-              <div
-                className={cn(
-                  "relative h-full min-h-0",
-                  !presented && "invisible",
-                )}
-                inert={inert}
+    <PaneVisibilityContext value={paneVisible && dock.activity.visible}>
+      <PaneSurfaceActivityContext value={dock.activity}>
+        <PaneFocusProbeContext value={dock.focusProbe}>
+          <PanePortalContainerContext value={dock.panePortal}>
+            <PaneActivationFocusIntentContext value={dock.focusIntent}>
+              <RestoredChatComposerOwner
+                binding={restored}
+                showPending={dock.activity.focused}
+                liveRouteMatches={dock.liveRouteMatches}
+                livePresented={presented}
+                maySettle={props.restoreMayConfirm}
+                liveReadOnly={readOnly}
+                composing={props.composing}
+                onSettled={onRestoreSettled}
               >
-                {body}
-              </div>
-            </RestoredChatComposerOwner>
-          </PaneActivationFocusIntentContext>
-        </PanePortalContainerContext>
-      </PaneFocusProbeContext>
-    </PaneSurfaceActivityContext>
+                <div
+                  className={cn(
+                    "relative h-full min-h-0",
+                    !presented && "invisible",
+                  )}
+                  inert={inert}
+                >
+                  {body}
+                </div>
+              </RestoredChatComposerOwner>
+            </PaneActivationFocusIntentContext>
+          </PanePortalContainerContext>
+        </PaneFocusProbeContext>
+      </PaneSurfaceActivityContext>
+    </PaneVisibilityContext>
   );
 }

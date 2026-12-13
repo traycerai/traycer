@@ -11,6 +11,10 @@ import {
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
+// Must keep one identity across renders: a new fetcher rebuilds the host runtime and remounts the page.
+const NO_REMOTE_HOSTS = () =>
+  Promise.resolve({ kind: "hosts" as const, entries: [] });
+
 /** The query client, runner host and host runtime around a tree page's own providers. */
 export function FixtureProviders(props: {
   readonly queryClient: QueryClient;
@@ -26,7 +30,7 @@ export function FixtureProviders(props: {
           messengerFactory={props.messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={NO_REMOTE_HOSTS}
           fallback={<div data-fixture-runtime-fallback />}
         >
           <LazyMotion features={domMax}>

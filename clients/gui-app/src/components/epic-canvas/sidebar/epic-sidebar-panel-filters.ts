@@ -26,12 +26,8 @@ import {
 import {
   artifactStatusesMatching,
   isArtifactFilterActive,
-  isChatFilterActive,
-  matchesChatOwnershipFilter,
   useArtifactFilter,
-  useChatFilter,
 } from "@/stores/epics/left-panel-store";
-import { CHATS_TREE_FILTER } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 
 /**
  * Heading for a surface whose list is empty only because a filter is on. It has
@@ -40,32 +36,6 @@ import { CHATS_TREE_FILTER } from "@/components/epic-canvas/sidebar/epic-sidebar
  */
 export const FILTERED_EMPTY_TITLE = "No matches for the current filters.";
 
-/** What the Agents filter empty state says: ownership is its only facet. */
-export const CHAT_FILTER_EMPTY_DESCRIPTION =
-  "The Ownership filter is hiding the other agents.";
-
-/**
- * What "No agents match your search." says underneath itself. Both clauses are
- * about where the search already looked and found nothing: the messages of this
- * task's agents, and - when a filter is on - rows that may never have been
- * offered to the query at all.
- *
- * `noMessageHits` is false while the message search is still running or was
- * never asked, so the line only ever appears once there is a settled answer to
- * report. See `epic-sidebar-message-hits-state.ts`.
- */
-export function chatSearchEmptyStateDescription(
-  filterActive: boolean,
-  noMessageHits: boolean,
-): string | null {
-  const clauses: Array<string> = [];
-  if (noMessageHits) clauses.push("…and no messages match.");
-  if (filterActive) {
-    clauses.push("The current filters may also be hiding matches.");
-  }
-  return clauses.length === 0 ? null : clauses.join(" ");
-}
-
 /**
  * The Artifacts counterpart. Named rather than derived because its three facets
  * combine freely - a status and a kind constraint routinely narrow together, so
@@ -73,28 +43,6 @@ export function chatSearchEmptyStateDescription(
  */
 export const ARTIFACT_FILTER_EMPTY_DESCRIPTION =
   "Status, Type, or Read state may be hiding artifacts.";
-
-/**
- * Nodes the active ownership filter MATCHES. Every local agent is owned by the
- * viewer; collaborators' agents arrive only as cloud rows, which are not in the
- * tree and answer the filter directly at their own call site. `null` when the
- * filter is not active.
- */
-export function useChatFilterMatchIds(
-  epicId: string,
-): ReadonlySet<string> | null {
-  const filter = useChatFilter(epicId);
-  const liveRecords = useEpicArtifactRecords();
-  return useMemo(() => {
-    if (!isChatFilterActive(filter)) return null;
-    const includeLocal = matchesChatOwnershipFilter(true, filter.ownership);
-    return new Set(
-      liveRecords.flatMap((record): string[] =>
-        includeLocal && CHATS_TREE_FILTER(record.type) ? [record.id] : [],
-      ),
-    );
-  }, [filter, liveRecords]);
-}
 
 /**
  * Artifacts the active status / kind / read filter MATCHES. Status and read are
