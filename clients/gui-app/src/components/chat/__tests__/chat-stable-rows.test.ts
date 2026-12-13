@@ -425,6 +425,27 @@ describe("computeStableChatTimelineRows", () => {
     expect(afterSame).toBe(afterPicture);
   });
 
+  it("treats a person's occurrence arriving or changing as a real change, and the same one as no change at all", () => {
+    const without: ChatMessage = makeMessage(0, "user");
+    const state = computeStableChatTimelineRows(
+      [without],
+      EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+    );
+
+    const named: ChatMessage = { ...without, occurrenceId: "occ-1" };
+    const afterNamed = computeStableChatTimelineRows([named], state);
+    expect(afterNamed.result[0]).toBe(named);
+
+    const replaced: ChatMessage = { ...named, occurrenceId: "occ-2" };
+    const afterReplaced = computeStableChatTimelineRows([replaced], afterNamed);
+    expect(afterReplaced.result[0]).toBe(replaced);
+
+    const same: ChatMessage = { ...replaced };
+    const afterSame = computeStableChatTimelineRows([same], afterReplaced);
+    expect(afterSame.result[0]).toBe(replaced);
+    expect(afterSame).toBe(afterReplaced);
+  });
+
   // A bot reply's choices are drawn from the row, so a row that gains them
   // must re-render and one that keeps the same ones must not.
   it("treats a bot reply's options arriving as a real change, and unchanged ones as no change at all", () => {

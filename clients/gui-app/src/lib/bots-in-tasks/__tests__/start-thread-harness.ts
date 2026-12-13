@@ -12,11 +12,14 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type {
-  CreateChatRequestV16,
+  CreateChatRequestV17,
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
+import type {
+  BotThreadAnchorAppearance,
+  SideConversation,
+} from "@/lib/bots-in-tasks/start-thread";
 import {
   BASE_COMPUTER_METHODS,
   manifestOf,
@@ -62,12 +65,14 @@ export function chatRow(
 
 interface ChatSessionFixture {
   readonly loadEmpty: () => void;
+  /** The session's snapshot holds these messages. */
+  readonly load: (messages: Chat["messages"]) => void;
 }
 
 export interface App {
   readonly tabId: string;
   /** Every `epic.createChat` the host was sent, in order. */
-  readonly createChatRequests: CreateChatRequestV16[];
+  readonly createChatRequests: CreateChatRequestV17[];
   /** Every `epic.setChatArchived` the host was sent, in order. */
   readonly archiveRequests: SetChatArchivedRequest[];
   /** Resolves every held `epic.createChat`, each with the chat id it asked for. */
@@ -95,8 +100,15 @@ export interface App {
    * the cached manifest says: a computer that rolled back since it was read.
    */
   readonly connectionNegotiatesCreateChat: (minor: number) => void;
-  /** The person branches a thread from the bot's message with `text`. */
-  readonly startThreadFrom: (messageId: string, text: string) => void;
+  /**
+   * The person branches a thread from the bubble `messageId` with `text`,
+   * which draws `appearance`.
+   */
+  readonly startThreadFrom: (
+    messageId: string,
+    text: string,
+    appearance: BotThreadAnchorAppearance,
+  ) => void;
   /** What a thread with `title`, branched from `anchorText`, is called. */
   readonly threadDisplayTitle: (
     title: string,
@@ -157,14 +169,15 @@ export type CreateChatAnswer = "answer" | "never" | "held" | CreateChatRefusal;
 
 /**
  * A create the host refuses and writes nothing for: a thread the task's chat
- * store cannot hold yet, or any thread while the task's chats are still being
- * updated.
+ * store cannot hold yet, any thread while the task's chats are still being
+ * updated, or a thread from a message the bot's chat no longer holds.
  */
-type CreateChatRefusal = "store-not-ready" | "task-updating";
+type CreateChatRefusal = "store-not-ready" | "task-updating" | "message-gone";
 
 const REFUSAL_CODES = {
   "store-not-ready": "CHAT_STORE_FEATURE_UNAVAILABLE",
   "task-updating": "TASK_UPDATING",
+  "message-gone": "E_INVALID_ARGUMENT",
 } as const;
 
 /** The task's host and `OTHER_HOST_ID`, the two computers this rig knows. */
@@ -232,7 +245,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   // The task's session is stamped with the harness's own host id.
   const hostId = "test-host";
   const hostEntry = { ...mockLocalHostEntry, hostId };
-  const createChatRequests: CreateChatRequestV16[] = [];
+  const createChatRequests: CreateChatRequestV17[] = [];
   const archiveRequests: SetChatArchivedRequest[] = [];
   const heldCreates: Array<() => void> = [];
   const handshake = new Map<string, SchemaVersion>([
@@ -247,12 +260,13 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
           rows: [],
           folderlessCwd: null,
         }),
-        "epic.createChat": (request: CreateChatRequestV16) => {
+        "epic.createChat": (request: CreateChatRequestV17) => {
           createChatRequests.push(request);
           if (createChat === "never") return new Promise(() => undefined);
           if (
             createChat === "store-not-ready" ||
-            createChat === "task-updating"
+            createChat === "task-updating" ||
+            createChat === "message-gone"
           ) {
             throw new HostRpcErrorClass({
               code: REFUSAL_CODES[createChat],
@@ -387,11 +401,12 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
         }),
       );
     },
-    startThreadFrom: (messageId, text) => {
+    startThreadFrom: (messageId, text, appearance) => {
       startThread.createBotThread(TASK_ID, BOT_ID, {
         messageId,
         at: 1_000,
         text,
+        appearance,
       });
     },
     threadDisplayTitle: startThread.threadDisplayTitle,
@@ -478,54 +493,58 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
               },
             }),
         );
+      const loadMessages = (messages: Chat["messages"]): void => {
+        const callbacks = captured.value;
+        if (callbacks === null) throw new Error("stream never opened");
+        const chat: Chat = {
+          id: chatId,
+          parentId: null,
+          userId: OWNER_ID,
+          hostId,
+          title: "",
+          createdAt: 1,
+          updatedAt: 1,
+          isTitleEditedByUser: false,
+          settings: null,
+          activeSessionChain: null,
+          claudePendingWakes: [],
+          messages,
+          events: [],
+          archivedAt: null,
+          pinnedUserProviderHandle: null,
+          lastDeliveredRolesDigest: null,
+        };
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onSnapshot({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          epicId: TASK_ID,
+          chatId,
+          snapshot: {
+            chat,
+            access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+            queue: { status: "idle", items: [] },
+            runStatus: "idle",
+            sendWouldQueue: false,
+            activeTurn: null,
+            pendingApprovals: [],
+            pendingInterviews: [],
+            pendingRequests: [],
+            worktreeBinding: null,
+            missingWorktreePaths: [],
+            pendingFileEditApprovals: [],
+            accumulatedFileChanges: [],
+            managedCommands: [],
+            heldUpdates: [],
+            portForwards: [],
+          },
+        });
+      };
       return {
         loadEmpty: () => {
-          const callbacks = captured.value;
-          if (callbacks === null) throw new Error("stream never opened");
-          const chat: Chat = {
-            id: chatId,
-            parentId: null,
-            userId: OWNER_ID,
-            hostId,
-            title: "",
-            createdAt: 1,
-            updatedAt: 1,
-            isTitleEditedByUser: false,
-            settings: null,
-            activeSessionChain: null,
-            claudePendingWakes: [],
-            messages: [],
-            events: [],
-            archivedAt: null,
-            pinnedUserProviderHandle: null,
-            lastDeliveredRolesDigest: null,
-          };
-          callbacks.onConnectionStatus("open", null, null, null);
-          callbacks.onSnapshot({
-            kind: "snapshot",
-            hasBinaryPayload: false,
-            epicId: TASK_ID,
-            chatId,
-            snapshot: {
-              chat,
-              access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-              queue: { status: "idle", items: [] },
-              runStatus: "idle",
-              sendWouldQueue: false,
-              activeTurn: null,
-              pendingApprovals: [],
-              pendingInterviews: [],
-              pendingRequests: [],
-              worktreeBinding: null,
-              missingWorktreePaths: [],
-              pendingFileEditApprovals: [],
-              accumulatedFileChanges: [],
-              managedCommands: [],
-              heldUpdates: [],
-              portForwards: [],
-            },
-          });
+          loadMessages([]);
         },
+        load: loadMessages,
       };
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),

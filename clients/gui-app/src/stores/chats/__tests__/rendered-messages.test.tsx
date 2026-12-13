@@ -1476,6 +1476,25 @@ describe("useRenderedMessages", () => {
     expect(result.current[1]).not.toHaveProperty("repliesTo");
   });
 
+  it("carries the occurrence a person's row was given, and leaves the key off a row that has none", () => {
+    const named = {
+      ...userMessageAt("message-named", 1000),
+      occurrenceId: "occ-1",
+    };
+    const plain = userMessageAt("message-unnamed", 2000);
+
+    const { result } = renderRenderedMessages({ messages: [named, plain] });
+
+    expect(result.current[0]).toMatchObject({
+      persistentMessageId: "message-named",
+      occurrenceId: "occ-1",
+    });
+    expect(result.current[1]).toMatchObject({
+      persistentMessageId: "message-unnamed",
+    });
+    expect(result.current[1]).not.toHaveProperty("occurrenceId");
+  });
+
   it("threads per-turn run metadata onto the assistant row's assistantMeta", () => {
     // Distinct turnId so this turn doesn't reuse another test's cached model
     // (the per-turn cache keys on the shared display context + turnKey).

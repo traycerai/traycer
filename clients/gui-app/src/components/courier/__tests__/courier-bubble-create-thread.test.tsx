@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -14,6 +15,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { BotThreadAnchorAppearance } from "@/lib/bots-in-tasks/start-thread";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   __getOpenEpicRegistryForTests,
@@ -36,6 +38,15 @@ const EPIC_ID = "epic-bubble-thread";
 const HOST = "host-bubble";
 const BOT = "bot-1";
 
+const createBotThread = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/bots-in-tasks/start-thread")
+  >()),
+  createBotThread,
+}));
+
 const CREATES_THREADS = { "epic.createChat": { major: 1, minor: 6 } };
 
 beforeEach(() => {
@@ -46,11 +57,14 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  createBotThread.mockReset();
   coolAllEpics();
   resetNegotiatedManifests();
 });
 
-function BubbleOfBot(): React.ReactNode {
+function BubbleOfBot(props: {
+  readonly appearance: BotThreadAnchorAppearance;
+}): React.ReactNode {
   // The tile's message-box answer for a bot whose computer states nothing on
   // its stream: its powers as the task reads them.
   const messageInput = useChatPowers(BOT, HOST) === "full";
@@ -60,7 +74,12 @@ function BubbleOfBot(): React.ReactNode {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      anchor={{
+        messageId: "m-1",
+        at: null,
+        text: "hello",
+        appearance: props.appearance,
+      }}
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
       more={[]}
@@ -68,7 +87,9 @@ function BubbleOfBot(): React.ReactNode {
   );
 }
 
-function renderBubble(): void {
+const BLOCK: BotThreadAnchorAppearance = { kind: "block" };
+
+function renderBubble(appearance: BotThreadAnchorAppearance): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "A bot",
@@ -84,7 +105,7 @@ function renderBubble(): void {
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <BubbleOfBot />
+          <BubbleOfBot appearance={appearance} />
         </EpicSessionContext>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -97,14 +118,14 @@ function offersCreateThread(): boolean {
 
 describe("a bot's bubble", () => {
   it("offers Create thread while the bot is a stated bot a person may write to", () => {
-    renderBubble();
+    renderBubble(BLOCK);
 
     expect(screen.getByRole("button", { name: "Reply" })).not.toBeNull();
     expect(offersCreateThread()).toBe(true);
   });
 
   it("offers it no more once its computer runs an older Traycer, though it states its kind, and offers it again once that computer serves the migration", () => {
-    renderBubble();
+    renderBubble(BLOCK);
     expect(offersCreateThread()).toBe(true);
 
     // Serves thread creation still, but not the migration: an older Traycer.
@@ -127,6 +148,33 @@ describe("a bot's bubble", () => {
   });
 });
 
+describe("Create thread on a bubble", () => {
+  it.each([
+    [
+      "a person's row passes its occurrence",
+      { kind: "person", occurrenceId: "occ-1" },
+    ],
+    [
+      "a person's row without one passes none",
+      { kind: "person", occurrenceId: null },
+    ],
+    ["a bot's bubble passes a block", { kind: "block" }],
+  ] as const)("%s", async (_what, appearance) => {
+    renderBubble(appearance);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Create thread" }),
+    );
+
+    expect(createBotThread).toHaveBeenCalledWith(EPIC_ID, BOT, {
+      messageId: "m-1",
+      at: null,
+      text: "hello",
+      appearance,
+    });
+  });
+});
+
 /**
  * A bubble of `chatId` in a task holding a bot and a thread of it, with the
  * tile's message-box answer for the chat the bubble is in given outright.
@@ -146,7 +194,12 @@ function BubbleOf(props: {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      anchor={{
+        messageId: "m-1",
+        at: null,
+        text: "hello",
+        appearance: { kind: "block" },
+      }}
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
       more={[]}

@@ -15,7 +15,12 @@ installStartThreadLifecycle();
 
 describe("reportThreadCreateRefusal", () => {
   async function refusal(
-    code: "CHAT_STORE_FEATURE_UNAVAILABLE" | "TASK_UPDATING" | "RPC_ERROR",
+    code:
+      | "CHAT_STORE_FEATURE_UNAVAILABLE"
+      | "TASK_UPDATING"
+      | "RPC_ERROR"
+      | "E_INVALID_ARGUMENT",
+    fromMessage: boolean,
   ): Promise<{
     readonly handled: boolean;
     readonly toasts: string[];
@@ -37,6 +42,7 @@ describe("reportThreadCreateRefusal", () => {
         method: "epic.createChat",
         fatalDetails: null,
       }),
+      fromMessage,
     );
     return {
       handled,
@@ -47,21 +53,38 @@ describe("reportThreadCreateRefusal", () => {
   }
 
   it("says the task can't hold threads yet", async () => {
-    expect(await refusal("CHAT_STORE_FEATURE_UNAVAILABLE")).toEqual({
+    expect(await refusal("CHAT_STORE_FEATURE_UNAVAILABLE", false)).toEqual({
       handled: true,
       toasts: ["This task can't hold threads yet."],
     });
   });
 
   it("handles a task whose chats are still being updated", async () => {
-    expect(await refusal("TASK_UPDATING")).toEqual({
+    expect(await refusal("TASK_UPDATING", false)).toEqual({
       handled: true,
       toasts: [TASK_UPDATING_MESSAGE],
     });
   });
 
   it("leaves any other code to the caller", async () => {
-    expect(await refusal("RPC_ERROR")).toEqual({ handled: false, toasts: [] });
+    expect(await refusal("RPC_ERROR", true)).toEqual({
+      handled: false,
+      toasts: [],
+    });
+  });
+
+  it("says the message was deleted when a thread started from a message is refused as invalid", async () => {
+    expect(await refusal("E_INVALID_ARGUMENT", true)).toEqual({
+      handled: true,
+      toasts: ["That message was deleted, so a thread can't start from it."],
+    });
+  });
+
+  it("leaves an invalid refusal of a fresh thread to the caller", async () => {
+    expect(await refusal("E_INVALID_ARGUMENT", false)).toEqual({
+      handled: false,
+      toasts: [],
+    });
   });
 });
 
@@ -79,7 +102,7 @@ describe("a thread sent to a computer that has rolled back since it was read", (
     ["the bot's +", (app: App) => app.startFreshThread()],
     [
       "a thread branched from a bubble",
-      (app: App) => app.startThreadFrom("m-1", "a sentence"),
+      (app: App) => app.startThreadFrom("m-1", "a sentence", { kind: "block" }),
     ],
   ] as const)(
     "%s sends nothing and says the computer is older, though its cached handshake read 1.6",
