@@ -615,8 +615,6 @@ recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   ...(WITH_SETTINGS_DIALOG
     ? {
-        "epic.setChatMemory": { major: 1, minor: 0 },
-        "epic.getChatMemory": { major: 1, minor: 0 },
         "epic.setChatAppearance": { major: 1, minor: 0 },
         "epic.renameChat": { major: 1, minor: 1 },
       }
