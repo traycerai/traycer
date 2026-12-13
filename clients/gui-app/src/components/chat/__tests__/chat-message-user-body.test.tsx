@@ -3590,6 +3590,8 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     }
 
     function stubReducedMotion(reduced: boolean): void {
+      // The shared clock keeps the media query it first read until reset.
+      resetStatusAnimationClockForTests();
       vi.stubGlobal("matchMedia", (query: string) => ({
         matches: query === REDUCED_MOTION_QUERY && reduced,
         media: query,
