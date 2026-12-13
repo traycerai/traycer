@@ -96,13 +96,12 @@ describe("useLandingComposerActions", () => {
       directory: string | null,
     ) {
       landingMocks.imagePartition = "w1";
-      const bound = await openBoundLandingWindow(
-        testSignal,
+      const bound = await openBoundLandingWindow(testSignal, {
         accountId,
-        "w1",
+        windowId: "w1",
         directory,
-        true,
-      );
+        bindSends: true,
+      });
       currentWindow = bound;
       return bound;
     }

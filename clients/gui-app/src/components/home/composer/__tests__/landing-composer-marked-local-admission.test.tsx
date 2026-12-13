@@ -435,7 +435,12 @@ async function makeAdmissionFixture(
     const windowId = `admission-${id}`;
     const bound = await wait(
       "main-start",
-      openBoundLandingWindow(signal, "user-a", windowId, null, true),
+      openBoundLandingWindow(signal, {
+        accountId: "user-a",
+        windowId,
+        directory: null,
+        bindSends: true,
+      }),
     );
     closeMain = (keepDirectory) => bound.close(keepDirectory);
     main = bound.desktop;

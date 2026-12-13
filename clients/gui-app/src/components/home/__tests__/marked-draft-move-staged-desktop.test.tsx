@@ -18,7 +18,10 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { toast } from "sonner";
 import { useDraftOpenInNewWindowFlow } from "@/components/layout/hooks/use-draft-open-in-new-window";
-import { returnedSandboxToJson, storeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import {
+  returnedSandboxToJson,
+  storeReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
 import {
   readStagedSandbox,
   stagedSandboxMoveInFlight,
@@ -35,15 +38,23 @@ vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
 }));
 
 // The next staging runs `fail` instead, once; otherwise the real staging runs.
-const staging = vi.hoisted((): { fail: (() => Promise<void>) | null } => ({ fail: null }));
+const staging = vi.hoisted((): { fail: (() => Promise<void>) | null } => ({
+  fail: null,
+}));
 vi.mock("@/lib/composer/landing-image-move", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/composer/landing-image-move")>();
+  const actual =
+    await importOriginal<typeof import("@/lib/composer/landing-image-move")>();
   return {
     ...actual,
-    stageDraftImageHandoff: (draftId: string, hashes: ReadonlyArray<string>): Promise<void> => {
+    stageDraftImageHandoff: (
+      draftId: string,
+      hashes: ReadonlyArray<string>,
+    ): Promise<void> => {
       const fail = staging.fail;
       staging.fail = null;
-      return fail === null ? actual.stageDraftImageHandoff(draftId, hashes) : fail();
+      return fail === null
+        ? actual.stageDraftImageHandoff(draftId, hashes)
+        : fail();
     },
   };
 });
@@ -53,123 +64,174 @@ const RETURNED_TOAST = "Couldn't open a new window. The draft was returned.";
 const HELD_TOAST = "Couldn't verify the draft move or save all edits.";
 
 function rowsOf(id: string) {
-  return useLandingDraftStore.getState().drafts.filter((draft) => draft.id === id);
+  return useLandingDraftStore
+    .getState()
+    .drafts.filter((draft) => draft.id === id);
 }
 
 describe("a marked draft move through the hook", () => {
   setupLandingComposerActions();
 
   it.for([
-    { name: "the rollback notice arrives before the answer", noticeFirst: true },
-    { name: "the answer arrives before the rollback notice", noticeFirst: false },
-  ])("returns the draft with its stage when $name, and a second move releases the stage", async ({ noticeFirst }, { signal }) => {
-    const at = guardPhases(signal);
-    landingMocks.imagePartition = SOURCE;
-    const bound = await openBoundLandingWindow(signal, ACCOUNT, SOURCE, null, true);
-    const { desktop } = bound;
-    const owned = ownedBy(bound, signal);
-    try {
-      at("stage");
-      const { id } = await seedMarkedDraft(bound, owned);
-      // Real store actions: `stage` picks the target and `begin` mints the
-      // create key. No create runs, so no tracked create is attached.
-      const surfaceKey = landingDraftOwnSurfaceKey(id);
-      onTestFinished(() => useStagedSandboxStore.getState().clear(surfaceKey));
-      useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
-      const clientRequestId = useStagedSandboxStore.getState().begin(surfaceKey, true, 1, false);
-      if (clientRequestId === null) throw new Error("the stage has no create key");
-      // The hold lives on this exact stage, so the stage must come back as the
-      // same object for "not in flight" to mean the hold was released.
-      const staged = readStagedSandbox(surfaceKey);
-      expect(staged).toMatchObject({ target: STAGED_NEW_TARGET, clientRequestId });
-      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
-      const destination = storeReturnedSandbox({ target: STAGED_NEW_TARGET, clientRequestId });
+    {
+      name: "the rollback notice arrives before the answer",
+      noticeFirst: true,
+    },
+    {
+      name: "the answer arrives before the rollback notice",
+      noticeFirst: false,
+    },
+  ])(
+    "returns the draft with its stage when $name, and a second move releases the stage",
+    async ({ noticeFirst }, { signal }) => {
+      const at = guardPhases(signal);
+      landingMocks.imagePartition = SOURCE;
+      const bound = await openBoundLandingWindow(signal, {
+        accountId: ACCOUNT,
+        windowId: SOURCE,
+        directory: null,
+        bindSends: true,
+      });
+      const { desktop } = bound;
+      const owned = ownedBy(bound, signal);
+      try {
+        at("stage");
+        const { id } = await seedMarkedDraft(bound, owned);
+        // Real store actions: `stage` picks the target and `begin` mints the
+        // create key. No create runs, so no tracked create is attached.
+        const surfaceKey = landingDraftOwnSurfaceKey(id);
+        onTestFinished(() =>
+          useStagedSandboxStore.getState().clear(surfaceKey),
+        );
+        useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
+        const clientRequestId = useStagedSandboxStore
+          .getState()
+          .begin(surfaceKey, true, 1, false);
+        if (clientRequestId === null)
+          throw new Error("the stage has no create key");
+        // The hold lives on this exact stage, so the stage must come back as the
+        // same object for "not in flight" to mean the hold was released.
+        const staged = readStagedSandbox(surfaceKey);
+        expect(staged).toMatchObject({
+          target: STAGED_NEW_TARGET,
+          clientRequestId,
+        });
+        expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+        const destination = storeReturnedSandbox({
+          target: STAGED_NEW_TARGET,
+          clientRequestId,
+        });
 
-      const transport = attachMoves(bound, [
-        { window: DESTINATION, fails: true, holdAnswer: noticeFirst },
-        { window: SECOND_DESTINATION, fails: false, holdAnswer: false },
-      ]);
-      const first = transport.attempts.at(0);
-      const second = transport.attempts.at(1);
-      if (first === undefined || second === undefined) throw new Error("missing planned move");
-      const bridge = windowsBridge(SOURCE, transport);
-      const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
-      bound.beforeClose(() => hook.unmount());
-      const [firstEnd, secondEnd] = watchMoveEnds();
-      const accepted = (attempt: typeof first, end: Promise<void>) =>
-        owned(Promise.race([
-          attempt.accepted,
-          end.then(() => { throw new Error("move ended before destination load"); }),
-        ]));
+        const transport = attachMoves(bound, [
+          { window: DESTINATION, fails: true, holdAnswer: noticeFirst },
+          { window: SECOND_DESTINATION, fails: false, holdAnswer: false },
+        ]);
+        const first = transport.attempts.at(0);
+        const second = transport.attempts.at(1);
+        if (first === undefined || second === undefined)
+          throw new Error("missing planned move");
+        const bridge = windowsBridge(SOURCE, transport);
+        const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
+        bound.beforeClose(() => hook.unmount());
+        const [firstEnd, secondEnd] = watchMoveEnds();
+        const accepted = (attempt: typeof first, end: Promise<void>) =>
+          owned(
+            Promise.race([
+              attempt.accepted,
+              end.then(() => {
+                throw new Error("move ended before destination load");
+              }),
+            ]),
+          );
 
-      at("first move");
-      desktop.hold(SOURCE);
-      hook.result.current.requestOpenInNewWindow({ draftId: id });
-      await accepted(first, firstEnd);
-      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
-      const forwardEpoch = desktop.disk.durableWindowSnapshots()?.[first.window]?.landingDrafts
-        .find((draft) => draft.id === id)?.ownershipEpoch;
-      expect(typeof forwardEpoch).toBe("string");
-      act(() => desktop.deliver(SOURCE));
-      if (!noticeFirst) desktop.hold(SOURCE);
-      first.release();
-      if (noticeFirst) {
-        await owned(first.replied);
-        expect(rowsOf(id)).toHaveLength(1);
+        at("first move");
+        desktop.hold(SOURCE);
+        hook.result.current.requestOpenInNewWindow({ draftId: id });
+        await accepted(first, firstEnd);
         expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
-        first.answer();
-      }
-      await owned(firstEnd);
-      if (!noticeFirst) {
-        expect(rowsOf(id)).toHaveLength(0);
+        const forwardEpoch = desktop.disk
+          .durableWindowSnapshots()
+          ?.[first.window]?.landingDrafts.find(
+            (draft) => draft.id === id,
+          )?.ownershipEpoch;
+        expect(typeof forwardEpoch).toBe("string");
+        act(() => desktop.deliver(SOURCE));
+        if (!noticeFirst) desktop.hold(SOURCE);
+        first.release();
+        if (noticeFirst) {
+          await owned(first.replied);
+          expect(rowsOf(id)).toHaveLength(1);
+          expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
+          first.answer();
+        }
+        await owned(firstEnd);
+        if (!noticeFirst) {
+          expect(rowsOf(id)).toHaveLength(0);
+          expect(readStagedSandbox(surfaceKey)).toBe(staged);
+          expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+          act(() => desktop.deliver(SOURCE));
+        }
+
+        at("rolled back");
+        expect(toast.error).toHaveBeenCalledTimes(1);
+        expect(toast.error).toHaveBeenCalledWith(RETURNED_TOAST);
         expect(readStagedSandbox(surfaceKey)).toBe(staged);
         expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+        const restored = rowsOf(id);
+        expect(restored).toHaveLength(1);
+        const restoredEpoch = restored[0]?.ownershipEpoch;
+        expect(typeof restoredEpoch).toBe("string");
+        expect(restoredEpoch).not.toBe(forwardEpoch);
+        expect(restored[0]?.returnedSandbox).toEqual(destination);
+
+        at("second move");
+        desktop.hold(SOURCE);
+        hook.result.current.requestOpenInNewWindow({ draftId: id });
+        await accepted(second, secondEnd);
+        expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
         act(() => desktop.deliver(SOURCE));
+        second.release();
+        await owned(secondEnd);
+
+        at("moved");
+        expect(transport.requests).toHaveLength(2);
+        expect(transport.requests.at(1)?.ownershipEpoch).toBe(restoredEpoch);
+        expect(toast.error).toHaveBeenCalledTimes(1);
+        expect(readStagedSandbox(surfaceKey)).toBeNull();
+        expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+        await owned(desktop.disk.flush());
+        expect(
+          desktop.disk
+            .durableWindowSnapshots()
+            ?.[SECOND_DESTINATION]?.landingDrafts.find(
+              (draft) => draft.id === id,
+            ),
+        ).toMatchObject({
+          returnedSandbox: returnedSandboxToJson(destination),
+        });
+        at("done");
+      } finally {
+        await bound.close(true);
       }
+    },
+  );
 
-      at("rolled back");
-      expect(toast.error).toHaveBeenCalledTimes(1);
-      expect(toast.error).toHaveBeenCalledWith(RETURNED_TOAST);
-      expect(readStagedSandbox(surfaceKey)).toBe(staged);
-      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
-      const restored = rowsOf(id);
-      expect(restored).toHaveLength(1);
-      const restoredEpoch = restored[0]?.ownershipEpoch;
-      expect(typeof restoredEpoch).toBe("string");
-      expect(restoredEpoch).not.toBe(forwardEpoch);
-      expect(restored[0]?.returnedSandbox).toEqual(destination);
-
-      at("second move");
-      desktop.hold(SOURCE);
-      hook.result.current.requestOpenInNewWindow({ draftId: id });
-      await accepted(second, secondEnd);
-      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
-      act(() => desktop.deliver(SOURCE));
-      second.release();
-      await owned(secondEnd);
-
-      at("moved");
-      expect(transport.requests).toHaveLength(2);
-      expect(transport.requests.at(1)?.ownershipEpoch).toBe(restoredEpoch);
-      expect(toast.error).toHaveBeenCalledTimes(1);
-      expect(readStagedSandbox(surfaceKey)).toBeNull();
-      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
-      await owned(desktop.disk.flush());
-      expect(desktop.disk.durableWindowSnapshots()?.[SECOND_DESTINATION]?.landingDrafts
-        .find((draft) => draft.id === id)).toMatchObject({ returnedSandbox: returnedSandboxToJson(destination) });
-      at("done");
-    } finally {
-      await bound.close(true);
-    }
-  });
-
-  it("releases the stage when staging throws before the request, and Send and the next move proceed", async ({ signal }) => {
+  it("releases the stage when staging throws before the request, and Send and the next move proceed", async ({
+    signal,
+  }) => {
     const at = guardPhases(signal);
     landingMocks.imagePartition = SOURCE;
-    const bound = await openBoundLandingWindow(signal, ACCOUNT, SOURCE, null, true);
+    const bound = await openBoundLandingWindow(signal, {
+      accountId: ACCOUNT,
+      windowId: SOURCE,
+      directory: null,
+      bindSends: true,
+    });
     const { desktop } = bound;
     const owned = ownedBy(bound, signal);
-    onTestFinished(() => { staging.fail = null; });
+    onTestFinished(() => {
+      staging.fail = null;
+    });
     try {
       at("stage");
       const { id } = await seedMarkedDraft(bound, owned);
@@ -178,14 +240,25 @@ describe("a marked draft move through the hook", () => {
       useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
       // Stays "creating": the release's owner-gone listener clears a "staged"
       // own stage whose draft has no open tab (`ownStageReleasable`).
-      const clientRequestId = useStagedSandboxStore.getState().begin(surfaceKey, true, 1, false);
-      if (clientRequestId === null) throw new Error("the stage has no create key");
+      const clientRequestId = useStagedSandboxStore
+        .getState()
+        .begin(surfaceKey, true, 1, false);
+      if (clientRequestId === null)
+        throw new Error("the stage has no create key");
       const staged = readStagedSandbox(surfaceKey);
-      expect(staged).toMatchObject({ target: STAGED_NEW_TARGET, clientRequestId });
+      expect(staged).toMatchObject({
+        target: STAGED_NEW_TARGET,
+        clientRequestId,
+      });
       const choiceBefore = rowsOf(id)[0]?.returnedSandbox;
-      const destination = storeReturnedSandbox({ target: STAGED_NEW_TARGET, clientRequestId });
+      const destination = storeReturnedSandbox({
+        target: STAGED_NEW_TARGET,
+        clientRequestId,
+      });
 
-      const transport = attachMoves(bound, [{ window: DESTINATION, fails: false, holdAnswer: false }]);
+      const transport = attachMoves(bound, [
+        { window: DESTINATION, fails: false, holdAnswer: false },
+      ]);
       const attempt = transport.attempts.at(0);
       if (attempt === undefined) throw new Error("missing planned move");
       const bridge = windowsBridge(SOURCE, transport);
@@ -197,7 +270,9 @@ describe("a marked draft move through the hook", () => {
       let heldWhileStaging: boolean | null = null;
       staging.fail = () => {
         heldWhileStaging = stagedSandboxMoveInFlight(surfaceKey);
-        return Promise.reject(new Error("the image handoff could not be staged"));
+        return Promise.reject(
+          new Error("the image handoff could not be staged"),
+        );
       };
       // The hook reports a throw after its settle has ended the move.
       const reported = Promise.withResolvers<void>();
@@ -217,15 +292,21 @@ describe("a marked draft move through the hook", () => {
       expect(rowsOf(id)[0]?.returnedSandbox).toEqual(choiceBefore);
 
       at("send begins");
-      expect(useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false)).toBe(clientRequestId);
+      expect(
+        useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false),
+      ).toBe(clientRequestId);
 
       at("next move");
       desktop.hold(SOURCE);
       hook.result.current.requestOpenInNewWindow({ draftId: id });
-      await owned(Promise.race([
-        attempt.accepted,
-        movedEnd.then(() => { throw new Error("move ended before destination load"); }),
-      ]));
+      await owned(
+        Promise.race([
+          attempt.accepted,
+          movedEnd.then(() => {
+            throw new Error("move ended before destination load");
+          }),
+        ]),
+      );
       expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
       act(() => desktop.deliver(SOURCE));
       attempt.release();
@@ -237,8 +318,11 @@ describe("a marked draft move through the hook", () => {
       expect(readStagedSandbox(surfaceKey)).toBeNull();
       expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
       await owned(desktop.disk.flush());
-      expect(desktop.disk.durableWindowSnapshots()?.[DESTINATION]?.landingDrafts
-        .find((draft) => draft.id === id)).toMatchObject({ returnedSandbox: returnedSandboxToJson(destination) });
+      expect(
+        desktop.disk
+          .durableWindowSnapshots()
+          ?.[DESTINATION]?.landingDrafts.find((draft) => draft.id === id),
+      ).toMatchObject({ returnedSandbox: returnedSandboxToJson(destination) });
       at("done");
     } finally {
       await bound.close(true);
