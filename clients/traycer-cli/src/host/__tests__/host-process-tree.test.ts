@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insideHostTree } from "../host-process-tree";
 import * as pidMetadataModule from "../pid-metadata";
-import { serviceLabelFor } from "../../service/label";
-import {
-  windowsHostIsAncestor,
-  type WindowsProcessTableRow,
-} from "../../service/platforms/windows";
-import type { ProcessRunner } from "../../service/platforms/windows";
+import * as processes from "../../service/process-runner";
 
+const reads = vi.hoisted(() => [] as number[]);
 const processParents = vi.hoisted(
   () => new Map<number, number | Error | string>(),
 );
@@ -19,6 +15,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     readFile: vi.fn(async (path: string | URL) => {
       const match = /^\/proc\/(\d+)\/stat$/u.exec(String(path));
       const pid = match === null ? -1 : Number(match[1]);
+      reads.push(pid);
       const parent = processParents.get(pid);
       if (parent instanceof Error) throw parent;
       if (parent === undefined) throw new Error("missing process stat");
@@ -42,6 +39,7 @@ describe("insideHostTree", () => {
   let originalPid: PropertyDescriptor | undefined;
 
   beforeEach(() => {
+    reads.length = 0;
     processParents.clear();
     originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
     originalPid = Object.getOwnPropertyDescriptor(process, "pid");
@@ -98,84 +96,61 @@ describe("insideHostTree", () => {
     await expect(insideHostTree("production")).resolves.toBe(false);
   });
 
-  it("bounds the ancestry walk and stops at cycles and pid 1", async () => {
-    for (let pid = 300; pid > 230; pid -= 1) processParents.set(pid, pid - 1);
+  it("stops before a host 65 parents up", async () => {
+    for (let pid = 300; pid > 236; pid -= 1) processParents.set(pid, pid - 1);
+    processParents.set(236, 100);
     await expect(insideHostTree("production")).resolves.toBe(false);
+    expect(reads).toHaveLength(64);
+  });
 
-    processParents.clear();
+  it("stops at a cycle without reading the same process twice", async () => {
     processParents.set(300, 200);
     processParents.set(200, 300);
     await expect(insideHostTree("production")).resolves.toBe(false);
+    expect(reads).toEqual([300, 200]);
+  });
 
-    processParents.clear();
+  it("never follows a parent link above pid 1", async () => {
     processParents.set(300, 1);
+    processParents.set(1, 100);
     await expect(insideHostTree("production")).resolves.toBe(false);
   });
-});
 
-describe("windowsHostIsAncestor", () => {
-  let originalPlatform: PropertyDescriptor | undefined;
-  let originalPid: PropertyDescriptor | undefined;
-
-  beforeEach(() => {
-    originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-    originalPid = Object.getOwnPropertyDescriptor(process, "pid");
+  it.each([
+    ["accepts an older parent", 2, true],
+    ["discards a reused parent pid", 4, false],
+  ] as const)("the Windows scan %s", async (_case, created, expected) => {
     Object.defineProperty(process, "platform", {
       ...originalPlatform,
       value: "win32",
     });
-    Object.defineProperty(process, "pid", { ...originalPid, value: 300 });
-  });
-
-  afterEach(() => {
-    if (originalPlatform !== undefined)
-      Object.defineProperty(process, "platform", originalPlatform);
-    if (originalPid !== undefined)
-      Object.defineProperty(process, "pid", originalPid);
-    vi.restoreAllMocks();
-  });
-
-  it("uses the validated Windows ancestor set from a fake process scan", async () => {
-    const rows: WindowsProcessTableRow[] = [
-      {
-        processId: 100,
-        parentProcessId: 1,
-        claimedParentProcessId: 1,
-        created: 1,
-        slot: true,
-      },
-      {
-        processId: 200,
-        parentProcessId: 100,
-        claimedParentProcessId: 100,
-        created: 2,
-        slot: false,
-      },
-      {
-        processId: 300,
-        parentProcessId: 200,
-        claimedParentProcessId: 200,
-        created: 3,
-        slot: false,
-      },
-    ];
-    const run: ProcessRunner = async () => ({
-      stdout: JSON.stringify(
-        rows.map((row) => ({
-          ProcessId: row.processId,
-          ParentProcessId: row.parentProcessId,
-          ClaimedParentProcessId: row.claimedParentProcessId,
-          Created: row.created,
-          CallerStartIdentity: null,
-          Slot: row.slot,
-        })),
-      ),
+    vi.spyOn(processes, "runCommand").mockResolvedValue({
+      stdout: JSON.stringify([
+        {
+          ProcessId: 100,
+          ParentProcessId: 0,
+          ClaimedParentProcessId: 0,
+          Created: 1,
+          Slot: true,
+        },
+        {
+          ProcessId: 200,
+          ParentProcessId: 100,
+          ClaimedParentProcessId: 100,
+          Created: created,
+          Slot: false,
+        },
+        {
+          ProcessId: 300,
+          ParentProcessId: 200,
+          ClaimedParentProcessId: 200,
+          Created: 3,
+          Slot: false,
+        },
+      ]),
       stderr: "",
       exitCode: 0,
     });
-
-    await expect(
-      windowsHostIsAncestor(serviceLabelFor("production"), 100, 64, run),
-    ).resolves.toBe(true);
+    await expect(insideHostTree("production")).resolves.toBe(expected);
   });
 });
