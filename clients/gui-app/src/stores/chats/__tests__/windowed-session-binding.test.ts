@@ -2300,7 +2300,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         })),
       },
     });
-    vi.advanceTimersByTime(31000);
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
     expect(harness.rangeRequests).toHaveLength(2);
     const retry = harness.rangeRequests[1];
     expect(retry.fromOrdinal).toBe(tail === "steer" ? 0 : 1);

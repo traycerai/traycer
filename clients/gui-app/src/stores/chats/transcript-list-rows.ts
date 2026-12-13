@@ -1414,7 +1414,7 @@ function invalidatedTranscriptListRows(
     window,
     (rowId) => staleSeatedRowIds.has(rowId) || tailRowIds.has(rowId),
   );
-  const greetingEndRowId = courierGreetingEndRowId(window.skeleton);
+  const greetingEndRowId = courierGreetingEndRowId(window);
   const rows: TranscriptListRow[] = [];
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = staleByOrdinal.get(ordinal);
@@ -1435,7 +1435,12 @@ function invalidatedTranscriptListRows(
     if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
     rows.push(placeholderAt(ordinal));
   }
-  appendRowsWithoutOrdinals(rows, displaced, live, rendered);
+  appendRowsWithoutOrdinals(
+    window,
+    rows,
+    { displaced, unplaced: live },
+    rendered,
+  );
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1727,7 +1732,7 @@ function unfoldedTranscriptListRows(
   );
 
   const rows: TranscriptListRow[] = [];
-  const greetingEndRowId = courierGreetingEndRowId(window.skeleton);
+  const greetingEndRowId = courierGreetingEndRowId(window);
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = modelByOrdinal.get(ordinal);
     if (model !== undefined) {
@@ -1748,7 +1753,7 @@ function unfoldedTranscriptListRows(
     if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
     rows.push(placeholderAt(ordinal));
   }
-  appendUnplacedRenderedRows(tail, rows, rendered);
+  appendUnplacedRenderedRows(window, tail, rows, rendered);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1887,6 +1892,7 @@ function unplacedRenderedRows(input: {
  * unit at its anchor, then the live tail after every ordinal.
  */
 function appendUnplacedRenderedRows(
+  window: TranscriptWindow,
   tail: UnplacedRenderedRows,
   rows: TranscriptListRow[],
   rendered: readonly ChatMessageModel[],
@@ -1929,13 +1935,13 @@ function appendUnplacedRenderedRows(
       mergedIndex += 1;
     }
   }
-  appendRowsWithoutOrdinals(rows, tail.displaced, tail.unplaced, rendered);
+  appendRowsWithoutOrdinals(window, rows, tail, rendered);
 }
 
 function appendRowsWithoutOrdinals(
+  window: TranscriptWindow,
   rows: TranscriptListRow[],
-  displaced: readonly ChatMessageModel[],
-  live: readonly ChatMessageModel[],
+  { displaced, unplaced }: Pick<UnplacedRenderedRows, "displaced" | "unplaced">,
   rendered: readonly ChatMessageModel[],
 ): void {
   const appendWithoutOrdinal = (model: ChatMessageModel): void => {
@@ -1955,27 +1961,29 @@ function appendRowsWithoutOrdinals(
     const order = new Map(rendered.map((model, index) => [model.id, index]));
     const precedes = (
       send: ChatMessageModel,
-      seated: ChatMessageModel,
-    ): boolean =>
-      send.createdAt === seated.createdAt
+      row: TranscriptListRow,
+    ): boolean => {
+      // A cold replacement has no model to compare yet. Use the former
+      // seat as an insertion point only, never as hydration coverage.
+      if (row.kind === "placeholder")
+        return carriedSendOrdinal(window, send) === row.ordinal;
+      if (row.kind !== "hydrated") return false;
+      const seated = row.model;
+      return send.createdAt === seated.createdAt
         ? (order.get(send.id) ?? Infinity) < (order.get(seated.id) ?? Infinity)
         : send.createdAt < seated.createdAt;
+    };
     const seated = rows.splice(0);
     let next = 0;
     for (const row of seated) {
-      if (row.kind === "hydrated") {
-        while (
-          next < displaced.length &&
-          precedes(displaced[next], row.model)
-        ) {
-          appendWithoutOrdinal(displaced[next++]);
-        }
+      while (next < displaced.length && precedes(displaced[next], row)) {
+        appendWithoutOrdinal(displaced[next++]);
       }
       rows.push(row);
     }
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
-  for (const model of live) appendWithoutOrdinal(model);
+  for (const model of unplaced) appendWithoutOrdinal(model);
 }
 
 /**

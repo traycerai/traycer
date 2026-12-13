@@ -514,9 +514,7 @@ function courierRowView({
   }
   // The row that ends the greeting turn decides how the rows after it are
   // drawn, so it loads even when it is a message the bot view hides.
-  const greetingEndRowId = courierGreetingEndRowId(
-    transcript?.skeleton ?? EMPTY_ROW_SKELETON,
-  );
+  const greetingEndRowId = courierGreetingEndRowId(transcript);
   // A complete index can otherwise make restore declare a saved row gone
   // before its body arrives. A saved part needs its owner too.
   const holdsSavedPlace = (entry: RowSkeletonEntry | null): boolean => {
@@ -5396,10 +5394,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // atomic frozen-target predicate (which performs the
         // pending-id/registry/gate clear as a side effect when it resolves)
         // never runs at all, leaving all three pieces armed after a
-        // pointer-driven reach-the-edge. Callers whose own predicate never
-        // has a resolving side effect (`() => false`, the hydration-retry
-        // and visibility-replay callers) are unaffected by the reorder -
-        // `false || X` and `X || false` are equivalent there.
+        // pointer-driven reach-the-edge.
         isAborted: () =>
           isAborted() ||
           readerPositionGenerationRef.current !== generationAtIssue,
@@ -6627,6 +6622,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     pendingHydrationRestoreAnchorIdRef.current = null;
     forgetPendingHydrationRestore(identity);
     restorePersistencePendingRef.current = false;
+    // The saved body can have arrived while its placement still waits on
+    // layout. Retire the retry before releasing that command's promise.
+    const active = activeNavigationSettleCleanupRef.current;
+    if (active?.owner !== "restore") return;
+    activeNavigationSettleCleanupRef.current = null;
+    active.cancel();
+    chatTimelineRef.current?.cancelPendingScroll();
   }, [
     identity,
     initialParkAtEnd,
@@ -6712,7 +6714,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         split.state.offset,
         {
           reading: null,
-          isAborted: () => false,
+          isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
           onValidated: () => {
             pendingHydrationRestoreAnchorIdRef.current = null;
             forgetPendingHydrationRestore(identity);
@@ -6737,7 +6739,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (revealRowInSlice(key, () => undefined, null) !== "unchanged") return;
       restorePersistedTimelineLocation(key, neighbor.offset, {
         reading: null,
-        isAborted: () => false,
+        isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
         onValidated: () => {
           pendingHydrationRestoreAnchorIdRef.current = null;
           forgetPendingHydrationRestore(identity);
@@ -6914,7 +6916,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     restoreSavedPosition(anchorId, rawSavedTabState, {
-      isAborted: () => false,
+      isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
       onValidated: () => {
         pendingHydrationRestoreAnchorIdRef.current = null;
         forgetPendingHydrationRestore(identity);
