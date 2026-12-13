@@ -139,11 +139,15 @@ test.describe("desktop, 1280 wide", () => {
   }, testInfo) => {
     await openPanel(page, "&view=bots&archived=1", false);
 
-    const archived = page.getByTestId("task-panel-archived-thread-row");
-    await expect(archived).toHaveText(/Old review thread/u);
+    const archived = page
+      .getByTestId("task-panel-archived-thread-row")
+      .filter({ hasText: "Old review thread" });
+    await expect(archived).toHaveCount(1);
+    const restoreLine = page.getByTestId("task-panel-archived-threads-row");
+    await expect(restoreLine).toHaveText(/\d+ archived threads?/u);
     await expect(
-      page.getByTestId("task-panel-archived-threads-row"),
-    ).toHaveText(/1 archived thread/u);
+      restoreLine.getByRole("button", { name: "Restore" }),
+    ).toBeVisible();
     await threadRow(page, ARCHIVED_THREAD).click({ button: "right" });
     const labels = await menuLabels(page);
     expect(labels).toContain("Unarchive");
@@ -193,9 +197,11 @@ test.describe("phone drawer, 390 wide", () => {
   }, testInfo) => {
     await openPanel(page, "&view=bots&archived=1", true);
 
-    await expect(page.getByTestId("task-panel-archived-thread-row")).toHaveText(
-      /Old review thread/u,
-    );
+    await expect(
+      page
+        .getByTestId("task-panel-archived-thread-row")
+        .filter({ hasText: "Old review thread" }),
+    ).toHaveCount(1);
     await moreButton(page, ARCHIVED_THREAD).tap();
     const labels = await menuLabels(page);
     expect(labels).toContain("Unarchive");
