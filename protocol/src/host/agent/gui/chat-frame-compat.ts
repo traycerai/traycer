@@ -1823,6 +1823,45 @@ export function chatSubscribeSupportsPersonWrite(
  */
 export const CHAT_SUBSCRIBE_REQUEST_MINOR = 54;
 
+/**
+ * A person's row carries `occurrenceId`, the id of this one appearance of the
+ * message, from this minor. Older peers receive the row without it, on tails,
+ * ranges and `messageAccepted`; the host deletes the key below it. Coupled to
+ * the host PR in the root repository that writes it. Do not advance the root
+ * pin across this commit without it.
+ */
+export const CHAT_SUBSCRIBE_OCCURRENCE_MINOR = 57;
+
+export function chatSubscribeSupportsOccurrence(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_OCCURRENCE_MINOR
+  );
+}
+
+function stripOccurrenceFromRow(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "user" || !("occurrenceId" in row)) {
+    return row;
+  }
+  const { occurrenceId: _occurrenceId, ...rest } = row;
+  return rest;
+}
+
+function projectOccurrenceFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsOccurrence(negotiated)) return frame;
+  if (frame.kind === "messageAccepted") {
+    const message = stripOccurrenceFromRow(frame.message);
+    return message === frame.message ? frame : { ...frame, message };
+  }
+  return projectTranscriptRows(frame, stripOccurrenceFromRow);
+}
+
 export const CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR = 55;
 
 export function chatSubscribeSupportsRetirementHold(
@@ -2221,7 +2260,10 @@ export function projectChatServerFrameForVersion(
           projectQueuedWorktreeIntentFrame(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
-                projectRemoteShellsFrame(frame, negotiated),
+                projectRemoteShellsFrame(
+                  projectOccurrenceFrame(frame, negotiated),
+                  negotiated,
+                ),
                 negotiated,
               ),
               negotiated,

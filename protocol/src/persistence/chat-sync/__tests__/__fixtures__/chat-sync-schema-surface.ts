@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 22
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 22
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 22
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 22
             }
           },
           "required": [
@@ -2580,6 +2580,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                             "additionalProperties": false
                           },
                           "repliesTo": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "occurrenceId": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 255

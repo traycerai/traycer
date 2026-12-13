@@ -227,7 +227,12 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // 1.21 carries the request stamp (`request`) on a tool call, an approval and
 // a file change block, and the `request.*` chat-event types. No reader floor: an
 // older reader keeps the raw block and event and re-emits them verbatim.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 21 } as const;
+// 1.22 carries `occurrenceId` on a person's row (a `chat.subscribe@1.57`
+// field that lands in a publication): the id of that one appearance of the
+// message, which a thread started on it names. No reader floor: an older
+// reader keeps the raw row and its preserved variant re-emits it verbatim.
+// The number follows landing order and may move above a sibling's.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 22 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

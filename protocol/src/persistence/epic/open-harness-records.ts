@@ -77,6 +77,7 @@ import {
   userMessageSchema,
   userMessageSchemaPreCanvas,
   userMessageSchemaPreConversation,
+  userMessageSchemaPreOccurrence,
   userMessageSchemaPreSlack,
   userMessageSenderTypeFor,
 } from "@traycer/protocol/persistence/epic/messages";
@@ -474,6 +475,25 @@ export const openUserMessageSchemaPreSlack = lazySchema(() =>
       });
     }),
 );
+/** The open user row `chat.subscribe@1.43` through `@1.56` ship: no `occurrenceId`. */
+export const openUserMessageSchemaPreOccurrence = lazySchema(() =>
+  z
+    .object({
+      ...userMessageSchemaPreOccurrence.shape,
+      sender: openUserMessageSenderSchema,
+    })
+    .superRefine((message, ctx) => {
+      if (
+        message.sender.type === userMessageSenderTypeFor(message.message.kind)
+      )
+        return;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["message", "kind"],
+        message: "User message sender.type must match message.kind.",
+      });
+    }),
+);
 export const openUserMessageSchema = lazySchema(() =>
   z
     .object({
@@ -586,14 +606,14 @@ export const openMessageSchemaPreNotApplied = lazySchema(() =>
 /** The open row `chat.subscribe@1.44` ships: images on a resume trigger, no feedback draft leaves. */
 export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchemaPreFeedbackOrigin,
   ]),
 );
 /** The open rows through chat.subscribe@1.47. */
 export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
     }),
@@ -602,7 +622,7 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
 /** The open rows `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
 export const openMessageSchemaPreSandbox = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreSandbox),
     }),
@@ -611,7 +631,7 @@ export const openMessageSchemaPreSandbox = lazySchema(() =>
 /** The open rows `chat.subscribe@1.50` ships: the shell stamp names no host, and no quoted person message. */
 export const openMessageSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreRemoteShell),
     }),
@@ -620,7 +640,7 @@ export const openMessageSchemaPreRemoteShell = lazySchema(() =>
 /** The open rows `chat.subscribe@1.51` ships: shell stamps that name their host, and no quoted person message. */
 export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreQuotedPerson),
     }),
@@ -629,7 +649,7 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
 /** The open rows `chat.subscribe@1.52` ships: the quoted person message, and no reaction stamp. */
 export const openMessageSchemaPrePersonReaction = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPrePersonReaction),
     }),
@@ -638,10 +658,17 @@ export const openMessageSchemaPrePersonReaction = lazySchema(() =>
 /** The open rows `chat.subscribe@1.53` ships: the reaction stamp, and no request stamp. */
 export const openMessageSchemaPreRequest = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreRequest),
     }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.54` through `@1.56` ship: the request stamp, and no `occurrenceId`. */
+export const openMessageSchemaPreOccurrence = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchemaPreOccurrence,
+    openAssistantMessageSchema,
   ]),
 );
 export const openMessageSchema = lazySchema(() =>
@@ -653,7 +680,7 @@ export const openMessageSchema = lazySchema(() =>
 /** The open row `chat.subscribe@1.43` ships: no images on a resume trigger. */
 export const openMessageSchemaPreConversationImages = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreOccurrence,
     openAssistantMessageSchemaPreConversationImages,
   ]),
 );

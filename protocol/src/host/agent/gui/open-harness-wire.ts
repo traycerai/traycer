@@ -144,6 +144,7 @@ export {
   openContentBlockSchema,
   openHarnessIdSchema,
   openMessageSchema,
+  openMessageSchemaPreOccurrence,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -168,6 +169,7 @@ export {
   openUserMessageSchema,
   openUserMessageSchemaPreCanvas,
   openUserMessageSchemaPreConversation,
+  openUserMessageSchemaPreOccurrence,
   openUserMessageSchemaPreSlack,
   openUserMessageSenderSchema,
 } from "@traycer/protocol/persistence/epic/open-harness-records";

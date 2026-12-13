@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openChatEventSchemaPreRequest,
   openMessageSchema,
+  openMessageSchemaPreOccurrence,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -941,11 +942,17 @@ export const openChatTranscriptWindowSchemaPreRequest = lazySchema(() =>
     messages: z.array(openMessageSchemaPreRequest),
   }),
 );
-/** The live tail: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.54` through `@1.56` ship: the request stamp and the `request.*` events, and no `occurrenceId`. */
+export const openChatTranscriptWindowSchemaPreOccurrence = lazySchema(() =>
   openChatTranscriptWindowSchemaPreRequest.extend({
-    messages: z.array(openMessageSchema),
+    messages: z.array(openMessageSchemaPreOccurrence),
     events: z.array(openChatEventSchema),
+  }),
+);
+/** The live tail: `chat.subscribe@1.57` adds the user row's `occurrenceId`. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreOccurrence.extend({
+    messages: z.array(openMessageSchema),
   }),
 );
 export type OpenChatTranscriptWindow = z.infer<
@@ -1443,11 +1450,17 @@ export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
     messages: z.array(openMessageSchemaPreRequest),
   }),
 );
-/** The live range response: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.54` through `@1.56` ship: the request stamp and the `request.*` events, and no `occurrenceId`. */
+export const openChatRangeResponseSchemaPreOccurrence = lazySchema(() =>
   openChatRangeResponseSchemaPreRequest.extend({
-    messages: z.array(openMessageSchema),
+    messages: z.array(openMessageSchemaPreOccurrence),
     events: z.array(openChatEventSchema),
+  }),
+);
+/** The live range response: `chat.subscribe@1.57` adds the user row's `occurrenceId`. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreOccurrence.extend({
+    messages: z.array(openMessageSchema),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

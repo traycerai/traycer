@@ -784,7 +784,11 @@ export const userMessageSchemaPreSlack = lazySchema(() =>
     })
     .superRefine(userMessageSenderKindRefine),
 );
-export const userMessageSchema = lazySchema(() =>
+/**
+ * The user row `chat.subscribe` lines `1.43` through `1.56` ship: no
+ * `occurrenceId`.
+ */
+export const userMessageSchemaPreOccurrence = lazySchema(() =>
   z
     .object({
       ...userMessageSchemaPreCanvas.shape,
@@ -811,6 +815,24 @@ export const userMessageSchema = lazySchema(() =>
        * `repliesTo`, which names the member's message the bot answers.
        */
       repliesTo: z.string().min(1).max(255).optional(),
+    })
+    .superRefine(userMessageSenderKindRefine),
+);
+export const userMessageSchema = lazySchema(() =>
+  z
+    .object({
+      ...userMessageSchemaPreOccurrence.shape,
+      /**
+       * This row's occurrence (`chat.subscribe@1.57`): an id the host mints
+       * when it accepts the row. An in-place edit keeps it; every insert of
+       * the row mints a new one, a resend under the same `messageId`
+       * included, so it names this one appearance of the message and never
+       * an earlier or later one. A thread started on the row names it, and a
+       * host refuses that thread once the occurrence is gone. Absent on a
+       * row written before the field existed; a peer below `1.57` strips it
+       * on decode.
+       */
+      occurrenceId: z.string().min(1).max(255).optional(),
     })
     .superRefine(userMessageSenderKindRefine),
 );
@@ -1129,7 +1151,7 @@ export const assistantMessageSchema = lazySchema(() =>
 );
 export const messageSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("role", [
-    userMessageSchema,
+    userMessageSchemaPreOccurrence,
     assistantMessageSchemaPreFeedbackOrigin,
   ]),
 );

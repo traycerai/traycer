@@ -143,6 +143,7 @@ import {
   openUserMessageSchemaPreCanvas,
   openUserMessageSchema,
   openUserMessageSchemaPreConversation,
+  openUserMessageSchemaPreOccurrence,
   openUserMessageSchemaPreSlack,
   openUserMessageSenderSchema,
   openMessageSchemaPreSlack,
@@ -186,6 +187,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaPreOccurrence,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -206,6 +208,7 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
+  openChatTranscriptWindowSchemaPreOccurrence,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -9386,7 +9389,7 @@ const openChatSubscribeWindowedServerFrameSchemaPreSlack = lazySchema(() =>
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
   buildChatSubscribeCommonServerFrameSchemas({
-    message: openUserMessageSchema,
+    message: openUserMessageSchemaPreOccurrence,
     queue: openChatQueueStateSchemaPreProfileBinding,
     event: openChatEventSchemaPreProviderSelection,
     action: chatActionSchemaV115ToV152,
@@ -9404,7 +9407,7 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
     },
   });
 const chatSubscribeCommonServerFrameOptionsOpenHarnessV144 = {
-  message: openUserMessageSchema,
+  message: openUserMessageSchemaPreOccurrence,
   queue: openChatQueueStateSchemaPreQueuedWorktreeIntent,
   event: openChatEventSchemaPreRequest,
   action: chatActionSchemaV115ToV152,
@@ -9467,6 +9470,17 @@ const chatSubscribeRequestServerFrameSchemas = [
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV154 = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
+    queue: openChatQueueStateSchema,
+    event: openChatEventSchema,
+    action: chatActionSchema,
+  }),
+  ...chatSubscribeRequestServerFrameSchemas,
+];
+// 1.57: the user row carries its `occurrenceId`.
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV157 = [
+  ...buildChatSubscribeCommonServerFrameSchemas({
+    ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
+    message: openUserMessageSchema,
     queue: openChatQueueStateSchema,
     event: openChatEventSchema,
     action: chatActionSchema,
@@ -9590,7 +9604,8 @@ function composeOpenChatWindowedServerFrameSchema<
     | typeof chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
   Common extends
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV147
-    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV157,
   SkeletonChunk extends
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153,
@@ -9769,12 +9784,12 @@ const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreOccurrence,
         ...personWriteFieldsV152,
         ...pendingRequestsFields,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
-      range: openChatRangeResponseSchema,
+      range: openChatRangeResponseSchemaPreOccurrence,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
@@ -9795,6 +9810,33 @@ const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
+        tail: openChatTranscriptWindowSchemaPreOccurrence,
+        ...personWriteFieldsV152,
+        ...pendingRequestsFields,
+        ...retirementHoldFieldsV155,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreOccurrence,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/**
+ * The open server frame from `CHAT_SUBSCRIBE_OCCURRENCE_MINOR`: 1.56's frames
+ * with the user row's `occurrenceId` on tails, ranges and `messageAccepted`.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaV147.extend({
+        managedCommands: z.array(chatManagedCommandSchema).default([]),
         tail: openChatTranscriptWindowSchema,
         ...personWriteFieldsV152,
         ...pendingRequestsFields,
@@ -9805,7 +9847,7 @@ const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV157,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
@@ -9825,7 +9867,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV157,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
@@ -10330,6 +10372,24 @@ export const chatSubscribeV156 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV155.openRequestSchema,
   serverFrameSchema: chatSubscribeV155.serverFrameSchema,
   clientFrameSchema: chatSubscribeV155.clientFrameSchema,
+});
+
+/**
+ * 1.57: a person's row carries `occurrenceId`, the id of this one appearance
+ * of the message, on tails, ranges and `messageAccepted`. Optional; the rest
+ * is 1.56's.
+ *
+ * 1.56 and every older line bind the frozen user row; the host strips the key
+ * below `CHAT_SUBSCRIBE_OCCURRENCE_MINOR`, and a client reading an older host
+ * never sees it. Coupled to the host PR in the root repository that writes
+ * it. Do not advance the root pin across this commit without it.
+ */
+export const chatSubscribeV157 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 57 } as const,
+  openRequestSchema: chatSubscribeV156.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV157,
+  clientFrameSchema: chatSubscribeV156.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.
