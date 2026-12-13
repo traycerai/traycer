@@ -86,10 +86,7 @@ import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
 } from "../../desktop-state/undelivered-sends-store";
-import {
-  LandingSendStore,
-  LANDING_SENDS_FILE_NAME,
-} from "../../desktop-state/landing-send-store";
+import { LandingSendStore } from "../../desktop-state/landing-send-store";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { PerWindowState } from "../../windows/per-window-state";
 import {
@@ -1015,45 +1012,23 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         },
       }),
     ).toEqual({ kind: "done" });
-    const stamp = {
-      epicId: "created-epic",
-      hostId: "owner-host",
-      accountId: IDENTITY.id,
-      sentAt: 1000,
-      fingerprint: "outgoing-fingerprint",
-    };
-    const copies = { fingerprint: () => stamp.fingerprint };
-    expect(
-      landing.call(
-        { kind: "stamp", draftId: "delivered-draft", stamp },
-        "w1",
-        copies,
-      ).response.kind,
-    ).toBe("stamped");
+    // A delivered landing Send leaves main one delivery owed to the
+    // account's host; sign-out must keep it.
+    const deleteTarget = { hostId: "owner-host", accountId: IDENTITY.id };
     expect(
       landing.call(
         {
-          kind: "settle",
+          kind: "retire-draft",
           draftId: "delivered-draft",
-          epicId: stamp.epicId,
-          sentAt: stamp.sentAt,
-          outcome: "landed",
+          clearRevision: 0,
+          deleteTarget,
+          hostDeleted: false,
+          hostDelivered: true,
         },
         "w1",
-        copies,
+        {},
       ).response.kind,
-    ).toBe("settled");
-    expect(
-      landing.call(
-        {
-          kind: "stamp",
-          draftId: "active-draft",
-          stamp: { ...stamp, epicId: "active-epic" },
-        },
-        "w1",
-        copies,
-      ).response.kind,
-    ).toBe("stamped");
+    ).toBe("draft-retired");
     const layout = {
       version: 2,
       items: [],
@@ -1102,20 +1077,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(
         readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
       ).not.toContain(`"${IDENTITY.id}"`);
-      expect(current.shared?.landing.view()?.stamps).not.toHaveProperty(
-        "active-draft",
-      );
       expect(current.shared?.landing.view()?.deliveries).toMatchObject([
-        {
-          draftId: "delivered-draft",
-          deleteTarget: { hostId: stamp.hostId, accountId: IDENTITY.id },
-        },
+        { draftId: "delivered-draft", deleteTarget },
       ]);
-      const landingFile = readFileSync(
-        join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME),
-        "utf8",
-      );
-      expect(landingFile).not.toContain("active-epic");
       const nextToken = "verified-again";
       await auth.signIn(
         { token: nextToken, refreshToken: "next-token" },
