@@ -302,9 +302,7 @@ export function markedPendingSendFacts(
     )
       return { current: false, claim: false };
     if (authority === "served") {
-      const served =
-        JSON.stringify(stored) ===
-        JSON.stringify(pendingSandboxSendStorageRecord(send));
+      const served = JSON.stringify(stored) === pendingSandboxSendRecordText(send);
       return {
         current: served,
         claim: served && (send.dispatch ?? null) !== null,
@@ -430,6 +428,15 @@ export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
     createdSandbox: sandboxPresenceForWrite(send),
     content: stripBase64ImageNodes(send.content),
   };
+}
+
+/**
+ * The exact text stored under this send's record key. A Retry request is a
+ * separate mailbox register that hydration merges in, never part of it.
+ */
+export function pendingSandboxSendRecordText(send: PendingSandboxSend): string {
+  const { retryRequest: _retryRequest, ...record } = pendingSandboxSendStorageRecord(send);
+  return JSON.stringify(record);
 }
 
 /** Presence is owner metadata; failed persistence never authorizes absence. */
@@ -1017,12 +1024,17 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const dispatch = send.dispatch ?? null;
+          // A marked claim is asked of with the record main serves; main
+          // checks the request against its own copy when it takes it.
+          const facts = Object.hasOwn(send, "landingSource")
+            ? markedPendingSendFacts(id, UNKNOWN_PENDING_SEND_FACTS, "served")
+            : pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
           if (
             dispatch === null ||
-            !pendingDecision(
-              send,
+            !transitionPendingSend(
+              pendingSendState(send, "none"),
               "request-dispatch-retry",
-              UNKNOWN_PENDING_SEND_FACTS,
+              facts,
             ).effects.includes("request-dispatch-retry")
           )
             return null;

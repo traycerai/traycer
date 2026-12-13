@@ -95,4 +95,12 @@ describe("marked pending driver record", () => {
     expect(read(pending, { ...stage, retryRequest: { id: "retry" } })).toBeNull();
     expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake" } })).toBeNull();
   });
+
+  it("keeps a claim provable after main consumed a Retry, and holds a malformed one", () => {
+    const retried = { ...pending, dispatch, observationRequestedAt: 2, retryHandledId: "retry-1" };
+    expect(read(retried)?.state).toBe("claimed");
+    expect(read({ ...retried, dispatch: { ...dispatch, status: "uncertain" } })?.state).toBe("claimed");
+    expect(read({ ...retried, retryHandledId: "" })).toBeNull();
+    expect(read({ ...retried, retryHandledId: 7 })).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@ import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
   UNDELIVERED_SEND_TOMBSTONE,
+  dispatchRetryHolds,
   undeliveredSendRecordKey,
   undeliveredSendImageHashes,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -25,7 +26,7 @@ import { pendingLandingRowMatch, type PendingLandingRowMatch } from "./pending-l
 import { pendingLandingRunExpectation } from "./pending-landing-run-match";
 import { pendingLandingImagesReadable } from "./pending-landing-image-proof";
 import { pendingLandingReturnProposal } from "./pending-landing-return-proposal";
-import { pendingLandingDriverRecord } from "./pending-landing-driver-record";
+import { pendingLandingDriverRecord, type PendingLandingDriverRecord } from "./pending-landing-driver-record";
 import { PendingReturnProofSlot, type ProofDocument } from "./pending-return-proof-slot";
 
 interface Admission {
@@ -83,6 +84,9 @@ interface DriverEvidence {
 }
 
 type Evidence = ReturnEvidence | DriverEvidence | SourceEvidence;
+
+/** A pending send's Retry mailbox register, as the undelivered store keeps it. */
+const DISPATCH_RETRY_PREFIX = "retry-request:";
 
 /** The bridge preserves the existing undelivered writer/other-window fanout. */
 export class PendingLandingReturnMain {
@@ -388,30 +392,106 @@ export class PendingLandingReturnMain {
   /** Record the exact claimed delivery only after its caller has received host acceptance. */
   recordDriverReceipt(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "record-driver-receipt" }>): "recorded" | "held" | "uncertain" {
+    return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original) =>
+      isFieldRecord(original.raw.dispatch)
+        ? { stageRaw: null, pendingRaw: JSON.stringify({ ...original.raw, dispatch: null, delivery: original.raw.dispatch.delivery }) }
+        : null);
+  }
+
+  /**
+   * A definite host refusal: the stage says not sent and the claim ends, as
+   * the legacy known refusal leaves them. The stage is written first: a batch
+   * is not atomic, and a claim left on a failed stage holds, while an
+   * unclaimed record on a clean stage could be claimed and sent again.
+   */
+  refuseDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "refuse-driver" }>): "recorded" | "held" | "uncertain" {
+    return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original, evidence) => {
+      if (!isFieldRecord(original.raw.dispatch) || original.raw.dispatch.status !== "sending") return null;
+      const stage: unknown = JSON.parse(evidence.stageRaw);
+      if (!isFieldRecord(stage) || stage.failure !== null) return null;
+      return {
+        stageRaw: JSON.stringify({ ...stage, failure: { kind: "not-sent" } }),
+        pendingRaw: JSON.stringify({ ...original.raw, dispatch: null }),
+      };
+    });
+  }
+
+  /** Any other failed create, or an accepted one whose receipt was not recorded. */
+  markDriverUncertain(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "uncertain-driver" }>): "recorded" | "held" | "uncertain" {
+    return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original) =>
+      isFieldRecord(original.raw.dispatch) && original.raw.dispatch.status === "sending"
+        ? { stageRaw: null, pendingRaw: JSON.stringify({ ...original.raw, dispatch: { ...original.raw.dispatch, status: "uncertain" } }) }
+        : null);
+  }
+
+  /**
+   * The person's Retry of an uncertain claim, for the exact request main
+   * holds in its mailbox now. The same request goes again, after a boundary
+   * strictly later than the last one.
+   */
+  retryDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "retry-driver" }>): "recorded" | "held" | "uncertain" {
+    return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original, evidence) => {
+      const { dispatch, observationRequestedAt: prior } = original.raw;
+      if (!isFieldRecord(dispatch) || dispatch.status !== "uncertain" || typeof prior !== "number" ||
+          original.raw.retryHandledId === request.requestId) return null;
+      const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], `${DISPATCH_RETRY_PREFIX}${request.pendingId}`);
+      const read = this.sends.call({ kind: "get", key }, { windowId }).response;
+      if (read.kind !== "value" || read.revision !== evidence.admission.clearRevision || read.value === null) return null;
+      const mailbox: unknown = JSON.parse(read.value);
+      if (!isFieldRecord(mailbox) || mailbox.id !== request.requestId || !dispatchRetryHolds(original.raw, mailbox)) return null;
+      // A clock that has not moved past the last boundary holds.
+      const at = Date.now();
+      if (at <= prior) return null;
+      return {
+        stageRaw: null,
+        pendingRaw: JSON.stringify({ ...original.raw, dispatch: { ...dispatch, status: "sending" },
+          retryHandledId: request.requestId, observationRequestedAt: at }),
+      };
+    });
+  }
+
+  /**
+   * One token-scoped write to a claimed record and, first, its stage. Only
+   * every put written and announced, with the new bytes still served,
+   * records; anything else that may have written is uncertain.
+   */
+  private writeClaimedDriver(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string,
+    next: (original: PendingLandingDriverRecord, evidence: DriverEvidence) =>
+      { readonly stageRaw: string | null; readonly pendingRaw: string } | null): "recorded" | "held" | "uncertain" {
     let attempted = false;
     try {
-      const evidence = this.slots.read(document, frame, request.pendingId, request.token);
+      const evidence = this.slots.read(document, frame, pendingId, token);
       if (evidence?.kind !== "driver" || evidence.state !== "claimed" ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
       const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
-        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
-      if (original?.state !== "claimed" || !isFieldRecord(original.raw.dispatch)) return "held";
-      const raw = JSON.stringify({ ...original.raw, dispatch: null, delivery: original.raw.dispatch.delivery });
+        pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+      if (original?.state !== "claimed") return "held";
+      const planned = next(original, evidence);
+      if (planned === null) return "held";
+      const writes: { readonly kind: "put"; readonly key: string; readonly expected: string; readonly value: string }[] = [];
+      if (planned.stageRaw !== null)
+        writes.push({ kind: "put", key: evidence.stageKey, expected: evidence.stageRaw, value: planned.stageRaw });
+      writes.push({ kind: "put", key: evidence.pendingKey, expected: evidence.pendingRaw, value: planned.pendingRaw });
       const notify = this.captureNotify(windowId);
       if (!this.driverCurrent(document, frame, windowId, evidence) ||
-          this.slots.take(document, frame, request.pendingId, request.token) !== evidence ||
+          this.slots.take(document, frame, pendingId, token) !== evidence ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
       attempted = true;
-      const answer = this.sends.call({ kind: "write", clearRevision: evidence.admission.clearRevision,
-        writes: [{ kind: "put", key: evidence.pendingKey, expected: evidence.pendingRaw, value: raw }] }, { windowId });
+      const answer = this.sends.call({ kind: "write", clearRevision: evidence.admission.clearRevision, writes }, { windowId });
       let notified = true;
       try { notify(answer); } catch { notified = false; }
-      if (answer.response.kind !== "written" || answer.response.revision !== evidence.admission.clearRevision ||
-          answer.response.outcomes[0] !== "written") return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
-      return notified && this.driverCurrent(document, frame, windowId, { ...evidence, pendingRaw: raw })
-        ? "recorded" : "uncertain";
+      const { response } = answer;
+      if (response.kind !== "written" || response.revision !== evidence.admission.clearRevision)
+        return response.kind === "undecided" || !notified ? "uncertain" : "held";
+      const written = writes.map((_, index) => response.outcomes[index] === "written");
+      if (!written.every(Boolean)) return written.some(Boolean) || !notified ? "uncertain" : "held";
+      const after: DriverEvidence = { ...evidence, pendingRaw: planned.pendingRaw, stageRaw: planned.stageRaw ?? evidence.stageRaw };
+      return notified && this.driverCurrent(document, frame, windowId, after) ? "recorded" : "uncertain";
     } catch { return attempted ? "uncertain" : "held"; }
-    finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation invalidated this proof. */ } }
+    finally { try { this.slots.take(document, frame, pendingId, token); } catch { /* Navigation invalidated this proof. */ } }
   }
 
   private driverCurrent(document: ProofDocument, frame: object, windowId: string, evidence: DriverEvidence): boolean {

@@ -1,5 +1,7 @@
 import {
   pendingDispatchInFlight,
+  recordObservedMarkedUncertainty,
+  retryMarkedPendingDispatch,
   runMarkedPendingDispatch,
   runPendingDispatch,
 } from "@/lib/sandboxes/pending-sandbox-dispatch";
@@ -285,6 +287,7 @@ import {
   type PendingSandboxSendRequest,
   pendingSandboxSendFacts,
   pendingSandboxDispatchCurrent,
+  pendingSandboxSendRecordText,
   markedPendingSendFacts,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
@@ -2026,17 +2029,80 @@ function MarkedPendingDispatchDriver(props: {
       liveClient.current = null;
     };
   }, [client]);
+  const stored = pendingSendState(send, "none");
+  const served = markedPendingSendFacts(
+    send.id,
+    { ...environment, inFlight: pendingDispatchInFlight(send.id) },
+    "served",
+  );
   const scheduled =
     client !== null &&
-    transitionPendingSend(
-      pendingSendState(send, "none"),
-      "observe",
-      markedPendingSendFacts(
-        send.id,
-        { ...environment, inFlight: pendingDispatchInFlight(send.id) },
-        "served",
-      ),
-    ).effects.includes("dispatch");
+    transitionPendingSend(stored, "observe", served).effects.includes("dispatch");
+  // What the legacy owner records for the same claim: the person's Retry of
+  // an uncertain claim, or uncertainty once its sandbox rests or its client
+  // is gone. Main records each; this window only asks.
+  const event = sandboxObservation(dispatch.blocker ?? "none", environment);
+  const retryId = send.retryRequest?.id;
+  const retryDue =
+    dispatch.status === "uncertain" &&
+    retryId !== undefined &&
+    retryId !== send.retryHandledId &&
+    transitionPendingSend(stored, "consume-retry", {
+      ...served,
+      retryAction: "send-again",
+      retryObservation: event,
+    }).effects.includes("retry");
+  const observed = transitionPendingSend(stored, event, served);
+  let recordDue: "retry" | "uncertain" | null = null;
+  if (retryDue) recordDue = "retry";
+  else if (
+    dispatch.status === "sending" &&
+    observed.state.phase === "uncertain" &&
+    observed.effects.includes("uncertain")
+  )
+    recordDue = "uncertain";
+  // Read at the write; a render alone must not ask main again.
+  const latestEnvironment = useRef(environment);
+  useLayoutEffect(() => {
+    latestEnvironment.current = environment;
+  }, [environment]);
+  // One ask per served record and outcome: an answer main may or may not
+  // have written reloads the record, and the same bytes are not asked again.
+  const askedRecord = useRef<string | null>(null);
+  useEffect(() => {
+    if (recordDue === null) return;
+    const asked = `${recordDue}:${event}:${pendingSandboxSendRecordText(send)}`;
+    if (askedRecord.current === asked) return;
+    let disposed = false;
+    const ownership = holdPendingSandboxSendOwnership(send.id);
+    void ownership.ready.then(async (granted) => {
+      if (disposed || !granted) return;
+      const reservation = capturePendingSandboxSendReservation(send.id);
+      if (reservation === null) return;
+      const answer =
+        recordDue === "retry"
+          ? await retryMarkedPendingDispatch(
+              send,
+              dispatch,
+              { ...latestEnvironment.current, retryObservation: event },
+              reservation,
+            )
+          : await recordObservedMarkedUncertainty(
+              send,
+              dispatch,
+              latestEnvironment.current,
+              event,
+              reservation,
+            );
+      if (answer !== "held") askedRecord.current = asked;
+    }).catch(() => {
+      appLogger.errorWithFields("[pending-send] marked outcome was not recorded", { pendingId: send.id });
+    });
+    return () => {
+      disposed = true;
+      ownership.release();
+    };
+  }, [dispatch, event, recordDue, send]);
   useEffect(() => {
     if (!scheduled || client === null) return;
     const captured = client;
@@ -2050,6 +2116,7 @@ function MarkedPendingDispatchDriver(props: {
       return runMarkedPendingDispatch(send, dispatch, {
         environment,
         operationCurrent: () => reservation() && clientCurrent(),
+        recordCurrent: reservation,
         create: (issueCurrent) =>
           createSandboxChat(send, dispatch.input, createChatAsync, (executing) =>
             executing === captured &&
@@ -2059,6 +2126,9 @@ function MarkedPendingDispatchDriver(props: {
           ),
         register: () => registerDispatchHandoff(send, dispatch),
         finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
+        refusal: pendingDispatchRefusal,
+        reportNotSent: () => reportMarkedDispatchNotSent(send, dispatch),
+        sayRefusal: (error) => sayPendingDispatchRefusal(send, error),
       });
     }).catch(() => {
       appLogger.errorWithFields("[pending-send] dispatch did not finish", { pendingId: send.id });
@@ -2622,6 +2692,53 @@ function handlePendingDispatchFailure(
   }
 }
 
+/** The same definite refusals `handlePendingDispatchFailure` refuses. */
+function pendingDispatchRefusal(error: unknown): boolean {
+  if (error instanceof OlderComputerError) return true;
+  return (
+    error instanceof HostRpcError &&
+    (CHAT_CLOSED_CODES.has(error.code) ||
+      error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED" ||
+      error.code === "removed-by-person")
+  );
+}
+
+/** What `handlePendingDispatchFailure` says of each definite refusal. */
+function sayPendingDispatchRefusal(
+  send: PendingSandboxSend,
+  error: unknown,
+): void {
+  if (error instanceof OlderComputerError) toast.error(error.message);
+  else if (error instanceof HostRpcError && CHAT_CLOSED_CODES.has(error.code))
+    sayChatClosed(error.code, pendingSendChatKind(send));
+  else if (error instanceof HostRpcError && error.code === "removed-by-person")
+    toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
+}
+
+/**
+ * `refusePendingDispatch`'s report of a known refusal for a marked send, once
+ * main recorded it. Main already wrote the stage's not-sent failure.
+ */
+function reportMarkedDispatchNotSent(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+): void {
+  useEpicCanvasStore.getState().clearChatTitlePending(dispatch.input.chatId);
+  const message = dispatch.input.initialMessage;
+  if (send.request.kind !== "chat" || message === undefined || message === null)
+    return;
+  useInitialChatHandoffStore.getState().markFailedByAction(
+    {
+      hostId: dispatch.input.hostId,
+      userId: send.userId,
+      epicId: send.epicId,
+    },
+    dispatch.input.chatId,
+    message.clientActionId,
+    "Couldn't create the agent.",
+  );
+}
+
 function registerDispatchHandoff(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
@@ -2773,7 +2890,10 @@ function PendingDispatchItem(props: {
     modelReady: true,
   });
   const stored = pendingSendState(send, "none");
-  const facts = pendingSandboxSendFacts(props.id, environment);
+  // A marked claim shows what main recorded and serves, as legacy shows its own.
+  const facts = Object.hasOwn(send, "landingSource")
+    ? markedPendingSendFacts(props.id, environment, "served")
+    : pendingSandboxSendFacts(props.id, environment);
   const { view } = transitionPendingSend(
     stored,
     sandboxObservation(props.dispatch.blocker ?? "none", environment),
@@ -3253,19 +3373,25 @@ function usePendingStagedSendRetry(
         retryAimsAtGoneSandbox(action, current)
       )
         return;
+      // A marked send only publishes: its owner takes the request under
+      // main's proof, never from this window's copy.
+      const marked = Object.hasOwn(sends[send.id], "landingSource");
       const publish =
-        action === "send-again" || !ownsPendingSandboxSend(send.id);
+        marked || action === "send-again" || !ownsPendingSandboxSend(send.id);
+      const environment: PendingSendFacts = {
+        ...UNKNOWN_PENDING_SEND_FACTS,
+        retryAction: action,
+        settingsReady: true,
+        stageStatus: current.phase,
+        stageGone: stagedSandboxProvedGone(current.failure),
+        wakeInFlight: stagedRunActive(surfaceKey),
+      };
       const plan = transitionPendingSend(
         pendingSendState(sends[send.id], stageBlocker(current)),
         publish ? "request-retry" : PENDING_STAGE_RETRY_EVENTS[action],
-        pendingSandboxSendFacts(send.id, {
-          ...UNKNOWN_PENDING_SEND_FACTS,
-          retryAction: action,
-          settingsReady: true,
-          stageStatus: current.phase,
-          stageGone: stagedSandboxProvedGone(current.failure),
-          wakeInFlight: stagedRunActive(surfaceKey),
-        }),
+        marked
+          ? markedPendingSendFacts(send.id, environment, "served")
+          : pendingSandboxSendFacts(send.id, environment),
       );
       if (plan.effects.includes("request-retry")) {
         void useStagedSandboxStore
@@ -3275,6 +3401,7 @@ function usePendingStagedSendRetry(
             if (id === null) toast.error("Couldn't retry this message.");
           });
       }
+      if (marked) return;
       executePendingStageDecision(
         {
           send: sends[send.id],

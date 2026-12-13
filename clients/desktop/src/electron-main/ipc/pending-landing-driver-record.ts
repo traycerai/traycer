@@ -90,7 +90,11 @@ export function pendingLandingDriverRecord(
         value.createdSandbox.sandboxId.trim().length === 0 || typeof value.createdSandbox.rowSeen !== "boolean")) return null;
     if (Object.hasOwn(value, "observationRequestedAt") &&
         (typeof value.observationRequestedAt !== "number" || !Number.isFinite(value.observationRequestedAt))) return null;
-    const { dispatch, createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt, ...rest } = value;
+    // The Retry a claim already took; main's retry-driver wrote it.
+    if (Object.hasOwn(value, "retryHandledId") &&
+        (typeof value.retryHandledId !== "string" || value.retryHandledId.trim().length === 0)) return null;
+    const { dispatch, createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt,
+      retryHandledId: _retryHandledId, ...rest } = value;
     const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify({ ...rest, dispatch: null }), id, accountId, clearRevision);
     if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId) ||
         (isFieldRecord(value.createdSandbox) && value.createdSandbox.sandboxId !== stage.createdSandboxId)) return null;

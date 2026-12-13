@@ -74,6 +74,12 @@ export function registerPendingLandingReturnIpc(
         return returns.recordDriverReceipt(event.sender, frame, windowId, request.data);
       case "observe-driver":
         return returns.observeDriver(event.sender, frame, windowId, request.data);
+      case "refuse-driver":
+        return returns.refuseDriver(event.sender, frame, windowId, request.data);
+      case "uncertain-driver":
+        return returns.markDriverUncertain(event.sender, frame, windowId, request.data);
+      case "retry-driver":
+        return returns.retryDriver(event.sender, frame, windowId, request.data);
       case "claim-driver":
         return returns.claimDriver(event.sender, frame, windowId, request.data);
       case "check-driver":
