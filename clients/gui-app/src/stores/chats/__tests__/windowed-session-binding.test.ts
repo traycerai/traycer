@@ -5116,7 +5116,7 @@ describe("a record that arrives with no ordinal", () => {
     }
   });
 
-  it("is dropped on a rebase, because the coordinate space changed", () => {
+  it("keeps an unplaced acceptance through a rebase until a later snapshot confirms omission", () => {
     const harness = createWindowedHarness();
     try {
       seatHydratedSnapshot(harness);
@@ -5142,12 +5142,44 @@ describe("a record that arrives with no ordinal", () => {
         changes: [{ type: "reindexed" }],
       });
 
-      // A `reindexed` says every ordinal now names a different row. Anything
-      // the client was holding unplaced says nothing about the new space, and
-      // the resnapshot re-delivers whatever is real.
-      expect(
-        harness.handle.store.getState().transcriptWindow.liveMessages,
-      ).toEqual([]);
+      // Acceptance can overtake the preceding index. An unplaced message
+      // has no old ordinal to invalidate and must survive the first snapshot.
+      const visibleIds = () =>
+        harness.handle.store
+          .getState()
+          .messages.map((message) => message.messageId);
+      expect(visibleIds()).toEqual(["m-0", "m-live"]);
+      const replacement = windowedSnapshot({
+        epoch: 5,
+        rowCount: 1,
+        tailFromOrdinal: 0,
+        tailMessages: [userMessage("m-0", 0)],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot(replacement);
+      harness.callbacks().onSkeletonChunk({
+        kind: "skeletonChunk",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chunk: {
+          epoch: 5,
+          fromOrdinal: 0,
+          entries: [
+            {
+              rowId: "m-0",
+              createdAt: 0,
+              role: "user",
+              byteLength: 10,
+              bodyDigest: "d0",
+            },
+          ],
+          isFinal: true,
+        },
+      });
+      expect(visibleIds()).toEqual(["m-0", "m-live"]);
+      harness.callbacks().onWindowedSnapshot(replacement);
+      expect(visibleIds()).toEqual(["m-0"]);
     } finally {
       harness.handle.dispose();
     }

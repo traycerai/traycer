@@ -5626,11 +5626,10 @@ export function isTailHydrated(window: TranscriptWindow): boolean {
  * whether everything after the turn's SECOND slice is held - and answer `true`
  * for a window missing the rows in between.
  *
- * A live record (accepted, not yet placed by the index) is newer than every
- * placed row by construction, so nothing in the transcript follows it except
- * other live records, which are held. It still needs the tail: the rows
- * between the last placed row and it must be there for the span to be
- * continuous with it.
+ * A newly accepted record follows the placed rows. Once a snapshot
+ * crosses it, the replacement can include later history. Until a range
+ * seats that message, its live copy is displayed after the span records
+ * and cannot prove their order for an edit.
  */
 export function holdsEveryRecordFrom(
   window: TranscriptWindow,
@@ -5638,7 +5637,9 @@ export function holdsEveryRecordFrom(
 ): boolean {
   if (!isTailHydrated(window)) return false;
   if (window.liveMessages.some((message) => message.messageId === messageId)) {
-    return true;
+    if (window.snapshotProvisionalMessageIds.includes(messageId)) return false;
+    const ordinal = skeletonOrdinalByRowId(window.skeleton).get(messageId);
+    return ordinal === undefined || ordinal === window.rowCount - 1;
   }
   const holder = window.spans.find((span) =>
     span.messageIds.includes(messageId),

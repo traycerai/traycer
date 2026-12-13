@@ -978,6 +978,11 @@ function isDisplacedSend(
   window: TranscriptWindow,
   model: ChatMessageModel,
 ): boolean {
+  if (
+    model.role === "user" &&
+    window.snapshotProvisionalMessageIds.includes(model.id)
+  )
+    return true;
   const ordinal = carriedSendOrdinal(window, model);
   return (
     ordinal !== undefined &&
@@ -1648,7 +1653,7 @@ function unfoldedTranscriptListRows(
 interface UnplacedRenderedRows {
   /** Held pre-split units by the unsplit turn's former ordinal. */
   readonly heldByOrdinal: ReadonlyMap<number, readonly ChatMessageModel[]>;
-  /** Sends whose former seats lie past the replacement end. */
+  /** Sends carried across a replacement without an available seat. */
   readonly displaced: readonly ChatMessageModel[];
   /** The live tail, in rendered order. */
   readonly unplaced: readonly ChatMessageModel[];

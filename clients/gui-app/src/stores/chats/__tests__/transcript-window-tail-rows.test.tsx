@@ -335,6 +335,27 @@ describe("the bots view during a void", () => {
     const voided = reindexedAt(accepted, 2, 6);
     expect(plan(botsRows(voided, true)).at(-1)).toBe("hydrated:accepted");
     expect(botsRows(reindexedAt(voided, 3, 0), true)).toEqual([]);
+    const later = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 6,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 5,
+          rowIds: ["later"],
+          messages: [personMsg("later", "Sent afterwards", 4000)],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    expect(plan(botsRows(later, true)).slice(-2)).toEqual([
+      "hydrated:accepted",
+      "hydrated:later",
+    ]);
+    expect(holdsEveryRecordFrom(later, "accepted")).toBe(false);
   });
 
   it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
