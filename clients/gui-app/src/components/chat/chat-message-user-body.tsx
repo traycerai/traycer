@@ -130,11 +130,7 @@ import type {
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
-import {
-  userRowStatus,
-  userRowStatusLabel,
-  type UserRowStatus,
-} from "./user-row-status-label";
+import { userRowStatus, userRowStatusLabel } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   createSentImageBytes,
@@ -317,7 +313,7 @@ export function UserMessageBody({
           agentMessage={message.agentMessage}
           agentSenderInfo={message.agentSenderInfo}
           sentAt={message.sentAt ?? message.createdAt}
-          status={userRowStatusLabel(message, actions, false)}
+          status={userRowStatusLabel(message, actions, null)}
         />
       </>
     );
@@ -356,7 +352,7 @@ function RequestAnswerBubble(props: {
     >
       <div className={userBubbleFrameClass(courierSkin, false)}>
         <UserMessageBubble>
-          <UserMessageStamp messageId={props.messageId} delivery={null}>
+          <UserMessageStamp messageId={props.messageId} faded={false}>
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
                 {group
@@ -777,7 +773,9 @@ function UserMessageDisplayView({
   // height, and its coming or going changes no box the observer sees once the
   // text is clamped: measured again whenever it can change, with the setting.
   const timesShown = useTimestampsShown();
-  const delivery = userRowStatus(message, actions);
+  // On its way to the model until the bot takes it: drawn with the thin bar
+  // on the bubble's edge, and fainter until the host has it.
+  const status = userRowStatus(message, actions);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -789,7 +787,7 @@ function UserMessageDisplayView({
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, [timesShown, delivery]);
+  }, [timesShown]);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);
@@ -874,8 +872,8 @@ function UserMessageDisplayView({
         style={{ "--qc": quoteColor } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, !touch)}
       >
-        <UserMessageBubble>
-          <UserMessageStamp messageId={message.id} delivery={delivery}>
+        <UserMessageBubble onItsWay={status !== null}>
+          <UserMessageStamp messageId={message.id} faded={status === "sending"}>
             <UserMessageAttachmentGallery
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
@@ -1005,17 +1003,22 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/**
+ * In a bot's conversation, the bubble's content with its time in the corner,
+ * drawn as a bot's bubble draws its own, from the first paint and whatever
+ * the message's way to the model; the content alone anywhere else. Until the
+ * host has the message its content is drawn fainter there (`faded`).
+ */
 function UserMessageStamp(props: {
   readonly messageId: string;
-  readonly delivery: UserRowStatus | null;
+  readonly faded: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
   if (!courierSkin) return props.children;
-  const delivery = props.delivery === "setting-up" ? null : props.delivery;
   return (
-    <CourierStampedBubble side="person" stamp={delivery ?? time ?? null}>
+    <CourierStampedBubble side="person" time={time ?? null} faded={props.faded}>
       {props.children}
     </CourierStampedBubble>
   );

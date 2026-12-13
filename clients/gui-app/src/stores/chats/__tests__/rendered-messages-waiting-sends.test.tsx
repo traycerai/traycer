@@ -24,8 +24,9 @@ import {
 /**
  * In a bot's or a thread's chat the person's messages sent while a turn ran
  * and not delivered yet are drawn as sent rows at the end of the transcript,
- * with the internal label "Sent" once the host accepts them,
- * and "Sending" only until then.
+ * with "Sent" under them (the row model's label for "waiting for the bot"),
+ * where the queue panel used to list them; "Sending" only until the host has
+ * the message.
  */
 
 const BINDING = {
