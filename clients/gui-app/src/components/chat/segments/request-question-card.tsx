@@ -1,7 +1,8 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRequestFieldValue,
   ChatRequestInput,
@@ -14,8 +15,15 @@ import {
 } from "@/components/chat/segments/interview-visuals";
 import {
   OptionRow,
-  OtherRow,
+  OTHER_ANSWER_LABEL,
+  OTHER_PLACEHOLDER,
+  OtherAnswerFrame,
+  OtherPickRow,
 } from "@/components/chat/segments/pending-interview/question-page";
+import {
+  RequestAnswerEditor,
+  type AnswerMentionRoots,
+} from "@/components/chat/segments/request-answer-editor";
 import {
   updateRequestDraft,
   useRequestSession,
@@ -51,7 +59,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { useMessageTime } from "@/lib/relative-time";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { shownPath } from "@/lib/path-display";
@@ -72,6 +79,7 @@ function draftFromValue(
   return {
     optionIds: value?.optionIds ?? [],
     text,
+    content: null,
     otherSelected: field.type !== "text" && text.length > 0,
   };
 }
@@ -195,6 +203,11 @@ function OpenQuestionCard(props: {
         input={input}
         draftOf={draftOf}
         disabled={!mayAnswer || session.busy}
+        mentionRoots={{
+          roots: mentionRootsFromWorktreeBinding(session.worktreeBinding),
+          fallbackToGlobal:
+            session.worktreeBinding?.workspaceMode !== "folderless",
+        }}
         onChange={(fieldId, next) => {
           updateRequestDraft(requestId, (current) => ({
             ...current,
@@ -459,6 +472,7 @@ function SettledQuestionCard(props: {
         draftFromValue(field, settledFieldValue(settlement, field))
       }
       disabled
+      mentionRoots={NO_MENTION_ROOTS}
       onChange={() => undefined}
       askedAt={props.askedAt}
       actions={FROZEN_ACTIONS}
@@ -496,6 +510,12 @@ function SettledQuestionCard(props: {
     />
   );
 }
+
+/** A frozen card draws its answers static and mounts no editor to mention in. */
+const NO_MENTION_ROOTS: AnswerMentionRoots = {
+  roots: [],
+  fallbackToGlobal: false,
+};
 
 /** A frozen card's footer does nothing. */
 const FROZEN_ACTIONS: CardActions = {
@@ -702,6 +722,7 @@ function QuestionCardBody(props: {
   readonly input: ChatRequestInput;
   readonly draftOf: (field: RequestField) => FieldDraft;
   readonly disabled: boolean;
+  readonly mentionRoots: AnswerMentionRoots;
   readonly onChange: (fieldId: string, next: FieldDraft) => void;
   readonly askedAt: number | null;
   readonly actions: CardActions;
@@ -727,6 +748,8 @@ function QuestionCardBody(props: {
   // is what the page asks.
   const titleIsLabel = input.title === null && shown.length === 1;
   const title = titleIsLabel ? shown[0].label : input.title;
+  const next = (): void => setPage(safePage + 1);
+  const onEnter = enterAction(props.disabled, isLast, actions, next);
   const sentence = bodySentence(
     settled?.outcomeLine ?? null,
     settled !== null,
@@ -746,7 +769,7 @@ function QuestionCardBody(props: {
             total={input.fields.length}
             disabled={false}
             onPrevious={() => setPage(safePage - 1)}
-            onNext={() => setPage(safePage + 1)}
+            onNext={next}
           />
         ) : null
       }
@@ -760,7 +783,7 @@ function QuestionCardBody(props: {
             disabled={props.disabled}
             actions={actions}
             frozen={settled?.frozen ?? null}
-            onNext={() => setPage(safePage + 1)}
+            onNext={next}
           />
         </QuestionFooter>
       }
@@ -773,7 +796,9 @@ function QuestionCardBody(props: {
           showLabel={!titleIsLabel}
           draft={props.draftOf(field)}
           disabled={props.disabled}
-          onChange={(next) => props.onChange(field.fieldId, next)}
+          mentionRoots={props.mentionRoots}
+          onEnter={onEnter}
+          onChange={(draft) => props.onChange(field.fieldId, draft)}
         />
       ))}
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
@@ -864,6 +889,18 @@ function CardActionsRow(props: {
   );
 }
 
+/** Enter in a typed answer presses the footer's primary button, while it is on. */
+function enterAction(
+  disabled: boolean,
+  isLast: boolean,
+  actions: CardActions,
+  next: () => void,
+): (() => void) | null {
+  if (disabled) return null;
+  if (!isLast) return next;
+  return actions.canSend ? actions.onSend : null;
+}
+
 /** The footer's actions, or who alone may answer when it is not this person. */
 function QuestionFooter(props: {
   readonly restrictedTo: string | null;
@@ -900,17 +937,16 @@ function FieldControl(props: {
   readonly showLabel: boolean;
   readonly draft: FieldDraft;
   readonly disabled: boolean;
+  readonly mentionRoots: AnswerMentionRoots;
+  readonly onEnter: (() => void) | null;
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
   const { field, draft, onChange } = props;
-  // The custom-answer field takes focus only when the person picks it, never
-  // because a card with a typed pick scrolled into view.
-  const focusOtherRef = useRef(false);
-  const otherInputRef = useCallback((node: HTMLTextAreaElement | null) => {
-    if (node === null || !focusOtherRef.current) return;
-    focusOtherRef.current = false;
-    node.focus({ preventScroll: true });
-  }, []);
+  // The custom-answer field opens for typing only when the person picks it,
+  // never because a card with a typed pick scrolled into view.
+  const [otherPicked, setOtherPicked] = useState(false);
+  const editText = (content: JsonContent, text: string): void =>
+    onChange({ ...draft, content, text });
   const pick = field.pick;
   const label = (
     <>
@@ -929,13 +965,24 @@ function FieldControl(props: {
     return (
       <div className="flex flex-col gap-1.5">
         {label}
-        <Input
-          variant="inset"
-          value={draft.text}
-          aria-label={field.label}
-          disabled={props.disabled}
-          onChange={(event) => onChange({ ...draft, text: event.target.value })}
-        />
+        <div
+          className={cn(
+            "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
+            props.disabled && "bg-input/50 dark:bg-input/80",
+          )}
+        >
+          <RequestAnswerEditor
+            content={draft.content}
+            text={draft.text}
+            accessibleName={field.label}
+            placeholder=""
+            disabled={props.disabled}
+            startLive={false}
+            mentionRoots={props.mentionRoots}
+            onChange={editText}
+            onEnter={props.onEnter}
+          />
+        </div>
         {/* Its own line under the field, wrapping: a long pick never squeezes
             the field it answers. */}
         {pick === null || pick.text === null ? null : (
@@ -994,24 +1041,63 @@ function FieldControl(props: {
         ))}
       </ul>
       {field.allowsCustomAnswer ? (
-        <OtherRow
-          selected={draft.otherSelected}
-          value={draft.text}
+        <OtherAnswer
+          draft={draft}
           disabled={props.disabled}
-          inputRef={otherInputRef}
+          startLive={otherPicked}
           pickTag={pick === null || pick.text === null ? null : <PickTag />}
+          mentionRoots={props.mentionRoots}
+          onEnter={props.onEnter}
           onSelect={() => {
-            focusOtherRef.current = true;
+            setOtherPicked(true);
             onChange(
               multi
                 ? { ...draft, otherSelected: true }
-                : { optionIds: [], text: draft.text, otherSelected: true },
+                : { ...draft, optionIds: [], otherSelected: true },
             );
           }}
-          onValueChange={(text) => onChange({ ...draft, text })}
+          onEdit={editText}
         />
       ) : null}
     </div>
+  );
+}
+
+/** The "Other" row: a pickable row, then the answer field in its frame. */
+function OtherAnswer(props: {
+  readonly draft: FieldDraft;
+  readonly disabled: boolean;
+  readonly startLive: boolean;
+  readonly pickTag: ReactNode;
+  readonly mentionRoots: AnswerMentionRoots;
+  readonly onEnter: (() => void) | null;
+  readonly onSelect: () => void;
+  readonly onEdit: (content: JsonContent, text: string) => void;
+}): ReactNode {
+  const { draft } = props;
+  if (!draft.otherSelected) {
+    return (
+      <OtherPickRow
+        disabled={props.disabled}
+        pickTag={props.pickTag}
+        onSelect={props.onSelect}
+      />
+    );
+  }
+  return (
+    <OtherAnswerFrame pickTag={props.pickTag}>
+      <RequestAnswerEditor
+        content={draft.content}
+        text={draft.text}
+        accessibleName={OTHER_ANSWER_LABEL}
+        placeholder={OTHER_PLACEHOLDER}
+        disabled={props.disabled}
+        startLive={props.startLive}
+        mentionRoots={props.mentionRoots}
+        onChange={props.onEdit}
+        onEnter={props.onEnter}
+      />
+    </OtherAnswerFrame>
   );
 }
 
