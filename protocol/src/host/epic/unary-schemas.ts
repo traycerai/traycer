@@ -3709,7 +3709,7 @@ export type CreateChatRequestV16 = z.infer<typeof createChatRequestSchemaV16>;
 
 /**
  * The one appearance of a message a thread starts on, as the person clicked
- * it: a person's row by its `occurrenceId` (`chat.subscribe@1.58`), or a bot
+ * it: a person's row by its `occurrenceId` (`chat.subscribe@1.57`), or a bot
  * block by the id of the bot message that holds it. The host binds the
  * thread to that appearance only while it is still in the bot chat, and
  * refuses the create otherwise with its ordinary invalid-argument refusal.
