@@ -28,9 +28,10 @@ export function useAddFolderAction(props: {
         requestAddFolder(bot.chat.id, Date.now());
         openBotTab(epicId, bot.chat, sessionHostId);
       },
-      // The box takes no folder while its bot runs a turn.
+      // The box takes no folder while its bot works, in a turn or in the
+      // background; Needs you or Failed alone leaves it free.
       disabledReason:
-        bot.state.kind === "working" ? "Wait for the bot to finish" : null,
+        bot.state.activity === "idle" ? null : "Wait for the bot to finish",
     };
   }, [bot, epicId, sessionHostId]);
 }

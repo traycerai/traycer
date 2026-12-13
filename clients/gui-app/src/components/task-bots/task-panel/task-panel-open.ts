@@ -48,7 +48,6 @@ import {
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 
 /**
@@ -76,16 +75,6 @@ export function openBotTab(
     sessionHostId,
   });
   openInBotsPane(taskId, node);
-}
-
-/** {@link openBotTab}, with the bot's working agents listed above its message box. */
-export function openBotAgents(
-  taskId: string,
-  bot: TaskChatRow,
-  sessionHostId: string,
-): void {
-  setWorkingAgentsOpen(bot.id, true);
-  openBotTab(taskId, bot, sessionHostId);
 }
 
 /**

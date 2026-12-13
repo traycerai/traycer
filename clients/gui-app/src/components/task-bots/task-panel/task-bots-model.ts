@@ -53,7 +53,12 @@ export interface BotGroup {
   readonly agents: ReadonlyArray<BotGroupMember>;
 }
 
-export type TaskBotState =
+/**
+ * One chat's state as a single winner: needs you, else working (in a turn or
+ * in the background), else failed, else idle. An agent's own state on its
+ * row, and how the selected Tasks-list row reads a bot ({@link botSlotState}).
+ */
+export type TaskChatState =
   | { readonly kind: "needs-you"; readonly reason: NeedsYouReason }
   | { readonly kind: "working"; readonly agents: number }
   /**
@@ -62,6 +67,61 @@ export type TaskBotState =
    */
   | { readonly kind: "failed" }
   | { readonly kind: "idle" };
+
+/**
+ * What a bot is doing across its own chat, its threads and every worker
+ * under them: `working` while any is in a turn, else `waiting` while any
+ * works only in the background (a command, a monitor, a timer), else `idle`.
+ */
+export type TaskBotActivity = "working" | "waiting" | "idle";
+
+/**
+ * A bot's state as three marks read together, each independent of the
+ * others: what it is doing, whether it needs the person, and whether a
+ * failure is unread.
+ */
+export interface TaskBotState {
+  readonly activity: TaskBotActivity;
+  /**
+   * Why the bot, a thread of it or a worker under them waits on the person:
+   * the first prompt in the order the bot's own chat, its workers, then each
+   * thread and its workers. `null` when nothing does.
+   */
+  readonly needsYou: NeedsYouReason | null;
+  /**
+   * Its own chat, a thread, or a worker under them shows the classic per-chat
+   * failure, each read under its own host. The workers are those its chat
+   * lists above the box ({@link chatWorkerRows}), not archived.
+   */
+  readonly failed: boolean;
+  /**
+   * Its own chat or a thread shows the failure, workers aside: what the
+   * selected Tasks-list row reads ({@link botSlotState}).
+   */
+  readonly ownFailed: boolean;
+  /**
+   * How many distinct workers under it work, in a turn or in the background.
+   * Read by the selected Tasks-list row alone ({@link botSlotState}); a bot's
+   * own row shows no count.
+   */
+  readonly activeWorkers: number;
+}
+
+/**
+ * A bot's state as the selected Tasks-list row's slots read it, one winner in
+ * the order they always have: needs you, else working (in a turn or in the
+ * background, with its workers' count), else failed, else idle.
+ */
+export function botSlotState(state: TaskBotState): TaskChatState {
+  if (state.needsYou !== null) {
+    return { kind: "needs-you", reason: state.needsYou };
+  }
+  if (state.activity !== "idle") {
+    return { kind: "working", agents: state.activeWorkers };
+  }
+  if (state.ownFailed) return { kind: "failed" };
+  return { kind: "idle" };
+}
 
 export interface TaskThreadSummary {
   readonly chat: TaskChatRow;
@@ -77,6 +137,14 @@ export interface TaskBotSummary {
   readonly threads: ReadonlyArray<TaskThreadSummary>;
   /** The bot's archived threads that were used, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
+  /**
+   * The hosts of the bot's own chat, its threads and its workers that show
+   * the failure behind `state.failed`, read over every thread it counts,
+   * before the threads nobody has written in are left out of `threads`. A
+   * surface bound to one host shows Failed only for a failure under that
+   * host.
+   */
+  readonly failedHostIds: ReadonlyArray<string>;
 }
 
 /**
@@ -216,15 +284,37 @@ export function summarizeTaskBots(input: {
         };
         return { summary, run };
       });
+    const runChats = [chat, ...threads.map((thread) => thread.summary.chat)];
+    // The workers its chat lists: under it or a thread, any depth, each
+    // once, an archived one left out with everything under it.
+    const workers = agentsUnder(
+      runChats.map((run) => run.id),
+      children,
+      byId,
+    ).map((worker) => worker.chat);
+    const failedChats = [...runChats, ...workers].filter((entry) =>
+      failedIds.has(entry.id),
+    );
     summaries.push({
       chat,
       state: botState(
         { id: chat.id, agentIds: subtreeOf(chat.id) },
         threads.map((thread) => thread.run),
-        { ...input, failedIds },
+        {
+          ...input,
+          failedIds,
+          workersFailed: workers.some((worker) => failedIds.has(worker.id)),
+        },
       ),
       threads: threads.map((thread) => thread.summary),
       archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
+      failedHostIds: [
+        ...new Set(
+          failedChats.flatMap((entry) =>
+            entry.hostId === null ? [] : [entry.hostId],
+          ),
+        ),
+      ],
     });
   }
   return summaries;
@@ -258,7 +348,7 @@ export interface TaskAgentRow {
    */
   readonly depth: number;
   /** Its own state; an agent has no agents counted on its row. */
-  readonly state: TaskBotState;
+  readonly state: TaskChatState;
 }
 
 /** A bot and its agents that are not archived, running or finished. */
@@ -397,7 +487,7 @@ function agentStateOf(
     readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
     readonly failures: ReadonlyMap<string, boolean>;
   },
-): TaskBotState {
+): TaskChatState {
   const reason = input.needsYou.get(chat.id);
   if (reason !== undefined) return { kind: "needs-you", reason };
   if (input.activity.working.has(chat.id)) {
@@ -567,10 +657,12 @@ interface BotRun {
 }
 
 /**
- * A bot's state across its own chat and its threads: it needs the person
- * when any of them or their agents does, its own chat first, and works while
- * any of them does. Each working agent counts once, wherever it runs. Resting,
- * it has failed while its chat or a thread shows the classic failure.
+ * A bot's state across its own chat, its threads and every worker under
+ * them, each mark read on its own: it works while any of them is in a turn,
+ * waits while any works only in the background, needs the person when any
+ * of them does (its own chat first), and has failed while its own chat, a
+ * thread or a worker it lists shows the classic failure, whatever it is
+ * doing. Its own chat and threads alone are kept apart as `ownFailed`.
  */
 function botState(
   bot: BotRun,
@@ -579,26 +671,45 @@ function botState(
     readonly activity: EpicAgentActivity;
     readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
     readonly failedIds: ReadonlySet<string>;
+    /** Whether a worker its chat lists shows the failure. */
+    readonly workersFailed: boolean;
   },
 ): TaskBotState {
   const runs = [bot, ...threads];
-  for (const run of runs) {
-    for (const id of [run.id, ...run.agentIds]) {
-      const reason = input.needsYou.get(id);
-      if (reason !== undefined) return { kind: "needs-you", reason };
+  const ids = runs.flatMap((run) => [run.id, ...run.agentIds]);
+  let needsYou: NeedsYouReason | null = null;
+  for (const id of ids) {
+    const reason = input.needsYou.get(id);
+    if (reason !== undefined) {
+      needsYou = reason;
+      break;
     }
   }
-  const agents = new Set(
+  const activity = runActivity(ids, input.activity);
+  // Each working worker counts once, wherever it runs.
+  const activeWorkers = new Set(
     runs
       .flatMap((run) => run.agentIds)
       .filter((id) => input.activity.working.has(id)),
   ).size;
-  if (agents > 0 || runs.some((run) => input.activity.working.has(run.id))) {
-    return { kind: "working", agents };
-  }
-  if (runs.some((run) => input.failedIds.has(run.id)))
-    return { kind: "failed" };
-  return { kind: "idle" };
+  const ownFailed = runs.some((run) => input.failedIds.has(run.id));
+  return {
+    activity,
+    needsYou,
+    failed: ownFailed || input.workersFailed,
+    ownFailed,
+    activeWorkers,
+  };
+}
+
+/** Working while any of `ids` is in a turn, else waiting while any works. */
+function runActivity(
+  ids: ReadonlyArray<string>,
+  activity: EpicAgentActivity,
+): TaskBotActivity {
+  if (ids.some((id) => activity.turn.has(id))) return "working";
+  if (ids.some((id) => activity.working.has(id))) return "waiting";
+  return "idle";
 }
 
 function roleOf(chat: TaskChatRow, census: TaskChatCensus): TaskChatRole {

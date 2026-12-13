@@ -1,5 +1,8 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import type { TaskBotSummary } from "@/components/task-bots/task-panel/task-bots-model";
+import {
+  botSlotState,
+  type TaskBotSummary,
+} from "@/components/task-bots/task-panel/task-bots-model";
 import {
   agentCountWords,
   botStateParts,
@@ -61,13 +64,10 @@ function BotLine(props: {
   const now = useSampledNow();
   const bot = lastMoved(bots);
   if (bot === null) return <FallbackLine at={props.fallbackAt} />;
-  const { word, detail } = botStateParts(
-    bot.state,
-    bot.chat,
-    { byChatId },
-    now,
-  );
-  if (bot.state.kind === "failed") {
+  // A task row reads one winner, in the order it always has.
+  const slot = botSlotState(bot.state);
+  const { word, detail } = botStateParts(slot, bot.chat, { byChatId }, now);
+  if (slot.kind === "failed") {
     return (
       <span className="inline-flex items-center gap-1.5 text-destructive">
         <FailedIcon />
@@ -111,7 +111,8 @@ function AgentCount(props: { readonly taskId: string }): ReactNode {
   const bots = useOpenTaskBots(props.taskId);
   let agents = 0;
   for (const bot of bots) {
-    if (bot.state.kind === "working") agents += bot.state.agents;
+    const slot = botSlotState(bot.state);
+    if (slot.kind === "working") agents += slot.agents;
   }
   if (agents === 0) return <WorkingWords />;
   return <span>{agentCountWords(agents)}</span>;

@@ -54,6 +54,7 @@ import {
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useOpenTaskBots } from "../use-task-bots";
+import { drawnByTestId } from "./bot-marks-queries";
 
 /**
  * The Bots panel with workers, through the real panel and the real chat tree
@@ -277,6 +278,35 @@ function setWorking(ids: readonly string[]): void {
   });
 }
 
+/** The host reports these chats as working with no turn: a command, monitor or timer. */
+function setBackground(ids: readonly string[]): void {
+  const working = new Set(ids);
+  act(() => {
+    useAgentActivityStore.setState((state) => {
+      const next = new Map(state.byHost);
+      next.set(HOST, {
+        servedBy: null,
+        connectionStatus: "open",
+        cloudSyncStatus: null,
+        byEpic: new Map([
+          [EPIC_ID, { working, turn: new Set<string>(), doing: new Map() }],
+        ]),
+        stateFrameSeenThisEpoch: true,
+        settled: true,
+      });
+      return { byHost: next };
+    });
+  });
+}
+
+function botRow(id: string): HTMLElement {
+  const row = screen
+    .getAllByTestId("task-panel-bot-row")
+    .find((candidate) => candidate.getAttribute("data-chat-id") === id);
+  if (row === undefined) throw new Error(`no row for ${id}`);
+  return row;
+}
+
 function ScrollerHolder(props: { readonly children: ReactNode }): ReactNode {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
@@ -426,14 +456,21 @@ function headings(): string[] {
 }
 
 function failedTagIds(): string[] {
-  return screen
-    .queryAllByTestId("side-tab-failed-chip")
-    .map(
-      (chip) =>
-        chip
-          .closest("[data-sidebar-node-id]")
-          ?.getAttribute("data-sidebar-node-id") ?? "",
-    );
+  return (
+    screen
+      .queryAllByTestId("side-tab-failed-chip")
+      .filter((chip) => chip.closest("[inert]") === null)
+      // A worker's tag; a bot's row carries its own chip, read apart.
+      .filter(
+        (chip) => chip.closest('[data-testid="task-panel-bot-row"]') === null,
+      )
+      .map(
+        (chip) =>
+          chip
+            .closest("[data-sidebar-node-id]")
+            ?.getAttribute("data-sidebar-node-id") ?? "",
+      )
+  );
 }
 
 function setView(showWorkers: boolean, workingOnly: boolean): void {
@@ -603,13 +640,17 @@ describe("the Bots panel with Show workers on", () => {
     expect(listedIds().slice(0, 5)).toEqual(["botA", "w1", "w3", "w2", "botB"]);
   });
 
-  it("tags a failed worker where it stands, and no bot's Failed line is added by it", () => {
+  it("tags a failed worker where it stands, and its bot's row says Failed too", () => {
     unreadFailures = new Set(["w3"]);
     mount(SEED);
 
     expect(failedTagIds()).toEqual(["w3"]);
-    const botRows = screen.getAllByTestId("task-panel-bot-row");
-    expect(botRows[0].textContent).not.toContain("Failed");
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      1,
+    );
+    expect(drawnByTestId(botRow("botB"), "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
   });
 
   it("lists a worker whose bot is gone under Without a bot, lifted out of its thread", () => {
@@ -1415,5 +1456,120 @@ describe("an unlabelled teammate bot", () => {
 
     expect(listedIdsWithTeammateBots()).toEqual(["botA", "tb", "tw"]);
     expect(headings()).toEqual([]);
+  });
+});
+
+describe("a bot's row reads what happens under it, in every list mode", () => {
+  const MODES = [
+    ["the plain list", false, false],
+    ["the tree", true, false],
+    ["the tree with Working only", true, true],
+  ] as const;
+
+  describe.each(MODES)("in %s", (_name, showWorkers, workingOnly) => {
+    beforeEach(() => {
+      setView(showWorkers, workingOnly);
+    });
+
+    it("says Working, with no count, while a worker of a thread of the bot is in a turn", () => {
+      mount(SEED);
+      setWorking(["w3"]);
+
+      const row = botRow("botA");
+      expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+        "Working",
+      );
+      expect(row.textContent).not.toMatch(/worker/i);
+      expect(
+        within(row).queryByRole("button", { name: /workers|open bot/i }),
+      ).toBeNull();
+      expect(
+        within(botRow("botB")).getByTestId("bot-activity-word").textContent,
+      ).toMatch(/^Idle/);
+    });
+
+    it("says Waiting while a worker only works in the background", () => {
+      mount(SEED);
+      setBackground(["w2x"]);
+
+      const marks = within(botRow("botA")).getByTestId("bot-state-marks");
+      expect(marks.getAttribute("data-bot-activity")).toBe("waiting");
+      expect(marks.querySelector(".working-dots")).toBeNull();
+      expect(within(marks).getByTestId("bot-activity-word").textContent).toBe(
+        "Waiting",
+      );
+    });
+
+    it("says Failed beside Working for a failed thread of a bot that works", () => {
+      unreadFailures = new Set(["th1"]);
+      mount(SEED);
+      setWorking(["w1"]);
+
+      const row = botRow("botA");
+      expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+        "Working",
+      );
+      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    ["directly under the bot", "w1"],
+    ["under a thread of the bot", "w3"],
+    ["under another worker", "w2x"],
+  ])(
+    "says Failed on a bot's row for a failed worker %s, whatever the workers' view",
+    (_where, workerId) => {
+      unreadFailures = new Set([workerId]);
+      mount(SEED);
+
+      expect(
+        drawnByTestId(botRow("botA"), "side-tab-failed-chip"),
+      ).toHaveLength(1);
+      expect(
+        drawnByTestId(botRow("botB"), "side-tab-failed-chip"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("says no Failed on a bot's row once the worker's failure is read", () => {
+    unreadFailures = new Set(["w1"]);
+    mount(SEED);
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      1,
+    );
+    cleanup();
+
+    unreadFailures = new Set();
+    mount(SEED);
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
+  });
+
+  it("says no Failed on a bot's row for an archived worker's failure, which its own row still lists", () => {
+    unreadFailures = new Set(["aw"]);
+    mount([...SEED, archived(worker("aw", "botA", 100))]);
+
+    expect(failedTagIds()).toEqual(["aw"]);
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
+  });
+
+  it("gives an archived bot's row its threads and no worker count", () => {
+    setView(true, false);
+    setShowArchived(true);
+    mount([
+      ...SEED,
+      archived(bot("botZ", 50)),
+      archived(worker("zw", "botZ", 40)),
+      archived(worker("zw2", "botZ", 30)),
+      archived(thread("zt", "botZ", 20)),
+    ]);
+
+    const row = screen.getByTestId("task-panel-archived-bot-row");
+    expect(row.textContent).toContain("1 thread");
+    expect(row.textContent).not.toMatch(/worker/i);
   });
 });

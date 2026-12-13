@@ -127,7 +127,20 @@ for (const form of [
 
       await expect(rowOf(page, "wp-glossary")).toBeVisible();
       await expect(rowOf(page, "wp-api-ref")).toHaveCount(0);
-      await expect(page.getByTestId("side-tab-failed-chip")).toHaveCount(1);
+      // The failed worker's own row carries its chip, and its bot's marks one
+      // Failed label (the chip, or its icon where the marks fold); the other
+      // bot has none.
+      await expect(
+        rowOf(page, "wp-glossary").getByTestId("side-tab-failed-chip"),
+      ).toHaveCount(1);
+      const label =
+        '[data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]';
+      await expect(
+        rowOf(page, DOCS_BOT).getByTestId("bot-state-marks").locator(label),
+      ).toHaveCount(1);
+      await expect(
+        rowOf(page, RELEASE_BOT).getByTestId("bot-state-marks").locator(label),
+      ).toHaveCount(0);
       await page.screenshot({
         path: testInfo.outputPath("a-workers-hidden-one-failed.png"),
       });
