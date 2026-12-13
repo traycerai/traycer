@@ -16,6 +16,8 @@ import {
 } from "@/lib/composer/landing-image-move";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
+import { toast } from "sonner";
+import { beginMarkedDraftMove, requestMarkedDraftMove } from "@/lib/windows/marked-draft-move";
 import { isRefGroupedInLayout } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { sameLandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -159,7 +161,19 @@ export function useDraftOpenInNewWindowFlow(
       // "the bytes are still ours to clean up" from "the destination owns them
       // now" - a throw AFTER the move (the local close, a navigation) must not
       // delete a handoff the new window has not adopted yet.
+      const markedSource = scoped && useLandingDraftStore.getState().drafts.some(
+        (draft) => draft.id === draftId && draft.intro !== undefined,
+      );
+      const finishMove = bridge.finishMarkedDraftMove?.bind(bridge);
+      const marked = markedSource ? beginMarkedDraftMove(draftId, bridge.windowId) : null;
+      if (markedSource && (marked === null || finishMove === undefined)) {
+        marked?.end();
+        toast.error("Couldn't move this draft.");
+        return;
+      }
+      const sourceCurrent = (): boolean => accountCurrent() && (marked === null || marked.sourceCurrent());
       let moveConfirmed = false;
+      let uncertain = false;
       let sandboxMove: LandingDraftSandboxMove | null = null;
       void (async () => {
         // Step 1: drain the live editor's debounced writer so the content the
@@ -167,7 +181,7 @@ export function useDraftOpenInNewWindowFlow(
         draftRuntimeRegistry.flush(draftId);
         // Step 2: wait out any attachment still ingesting. Before the tab is
         // separated, so a barrier that times out leaves the strip untouched.
-        if (!(await whenDraftImagesSettled(draftId)) || !accountCurrent())
+        if (!(await whenDraftImagesSettled(draftId)) || !sourceCurrent())
           return;
         // Step 3: a grouped draft cannot be handed over still paired -
         // separate first, and let step 5's revalidation catch a refused
@@ -183,7 +197,7 @@ export function useDraftOpenInNewWindowFlow(
           );
           if (!flushed) return;
         }
-        if (!accountCurrent()) return;
+        if (!sourceCurrent()) return;
         const draft = useLandingDraftStore
           .getState()
           .drafts.find((candidate) => candidate.id === draftId);
@@ -193,13 +207,13 @@ export function useDraftOpenInNewWindowFlow(
         const preparation = prepareLandingDraftSandboxMove(
           bridge.windowId,
           draftId,
-          accountCurrent,
+          sourceCurrent,
         );
         if (preparation === "already-moving") return;
         sandboxMove = preparation;
         const hashes = draftImageHashes(draft.content);
         await stageDraftImageHandoff(draftId, hashes);
-        if (!accountCurrent()) return;
+        if (!sourceCurrent()) return;
         // What the new window gets: the row as the flush below projects it,
         // which the main process hands over when the move IPC arrives.
         const moved = useLandingDraftStore
@@ -210,7 +224,7 @@ export function useDraftOpenInNewWindowFlow(
           () => false,
         );
         if (!projected) {
-          if (accountCurrent()) await discardDraftImageHandoff(draftId);
+          if (sourceCurrent()) await discardDraftImageHandoff(draftId);
           return;
         }
         // Step 5: revalidate after the awaits - still open, unlocked,
@@ -219,19 +233,52 @@ export function useDraftOpenInNewWindowFlow(
           .getState()
           .drafts.some((candidate) => candidate.id === draftId);
         if (
-          !accountCurrent() ||
+          !sourceCurrent() ||
           !live ||
           (sandboxMove !== null && !sandboxMove.current()) ||
           isTabStructurallyLocked(ref) ||
           isRefGroupedInLayout(ref)
         ) {
-          if (accountCurrent()) await discardDraftImageHandoff(draftId);
+          if (sourceCurrent()) await discardDraftImageHandoff(draftId);
           return;
         }
         // Step 6: the move IPC.
-        const result = await requestMove(draftId, admissionId);
+        if (marked !== null && finishMove !== undefined) {
+          // A lost reply can follow an accepted transfer. Only an explicit
+          // pre-transfer refusal makes these resources ours to discard.
+          uncertain = true;
+          const outcome = await requestMarkedDraftMove(marked, requestMove, finishMove);
+          if (outcome === "refused") {
+            if (!sourceCurrent()) return;
+            uncertain = false;
+            await discardDraftImageHandoff(draftId);
+            return;
+          }
+          if (outcome === "rolled-back") {
+            if (marked.accountCurrent()) {
+              // The source copy is a new incarnation. Leave its stage and
+              // restored choice intact and release only the old move hold.
+              sandboxMove?.releaseRollback();
+              toast.error("Couldn't open a new window. The draft was returned.");
+            }
+            return;
+          }
+          if (outcome === "held") {
+            if (accountCurrent()) toast.error("Couldn't verify the draft move or save all edits.");
+            return;
+          }
+          moveConfirmed = true;
+          sandboxMove?.finish(true);
+          // The source change already reconciled the tab strip. A rollback
+          // can have placed a new draft under the original ID.
+          if (accountCurrent() && router.state.location.pathname === draftPathname(draftId) &&
+              !useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId))
+            void navigate(LANDING_ROUTE);
+          return;
+        }
+        const result = await requestMove(draftId, admissionId, undefined);
         if (result.result !== "moved") {
-          if (accountCurrent()) await discardDraftImageHandoff(draftId);
+          if (sourceCurrent()) await discardDraftImageHandoff(draftId);
           return;
         }
         moveConfirmed = true;
@@ -267,7 +314,12 @@ export function useDraftOpenInNewWindowFlow(
         }
       })()
         .finally(() => {
-          if (!moveConfirmed) sandboxMove?.finish(false);
+          try {
+            if (!moveConfirmed && !uncertain && (marked === null || marked.sourceCurrent()))
+              sandboxMove?.finish(false);
+          } finally {
+            marked?.end();
+          }
         })
         .catch((error: unknown) => {
           appLogger.warn("[windows] open draft in new window failed", {
@@ -278,6 +330,10 @@ export function useDraftOpenInNewWindowFlow(
           // is the one path that would otherwise strand the staged bytes in a
           // handoff DB no window will ever adopt or delete.
           if (moveConfirmed || !accountCurrent()) return;
+          if (uncertain || marked !== null) {
+            toast.error("Couldn't verify the draft move or save all edits.");
+            return;
+          }
           void discardDraftImageHandoff(draftId).catch(
             (cleanupError: unknown) => {
               appLogger.warn("[windows] draft-move handoff cleanup failed", {

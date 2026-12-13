@@ -86,6 +86,7 @@ import {
 } from "@/lib/composer/host-storable-image-formats";
 import {
   importImagesIntoLanding,
+  type LandingImageImportInput,
   type LandingImageImportResult,
 } from "@/lib/composer/landing-image-import";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
@@ -354,20 +355,31 @@ async function resolveHandoffImages(
   readHashImage: HandoffImageResolver,
 ): Promise<ImportOutcome> {
   try {
-    const inline = await materializeInlineImages(content);
-    const readBlob = blobReaderFor(readHashImage, inline.bytesByHash);
-    const result = await importImagesIntoLanding({
-      content: inline.content,
-      blobHashes: blobHashesFromContent(inline.content),
-      readBlob,
-      draftId: null,
-    });
+    const { input, dropped } = await prepareLandingHandoffImages(content, readHashImage);
+    const result = await importImagesIntoLanding(input);
     return result === null
-      ? { kind: "refused", droppedInline: inline.dropped }
-      : { kind: "imported", result, droppedInline: inline.dropped };
+      ? { kind: "refused", droppedInline: dropped }
+      : { kind: "imported", result, droppedInline: dropped };
   } catch (error: unknown) {
     return { kind: "failed", error };
   }
+}
+
+/** Decode inline bytes before a closed draft loses its editor's paste writer. */
+export async function prepareLandingHandoffImages(
+  content: JsonContent,
+  readHashImage: HandoffImageResolver,
+): Promise<{ readonly input: LandingImageImportInput; readonly dropped: number }> {
+  const inline = await materializeInlineImages(content);
+  return {
+    input: {
+      content: inline.content,
+      blobHashes: blobHashesFromContent(inline.content),
+      readBlob: blobReaderFor(readHashImage, inline.bytesByHash),
+      draftId: null,
+    },
+    dropped: inline.dropped,
+  };
 }
 
 interface InlineMaterialization {

@@ -772,6 +772,7 @@ export function trackStagedCreate(
 }
 
 interface StagedSandboxMove {
+  readonly releaseRollback: () => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -804,7 +805,11 @@ export function holdStagedSandboxMove(
     current: () =>
       attached() &&
       readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId,
+    releaseRollback: () => {
+      if (creates.move === move) delete creates.move;
+    },
     finish: (transferred) => {
+      if (creates.move !== move) return;
       delete creates.move;
       if (!transferred) {
         void move.stopOnFailure?.();

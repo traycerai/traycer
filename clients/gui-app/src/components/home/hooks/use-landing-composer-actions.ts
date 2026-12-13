@@ -1133,7 +1133,7 @@ export function useLandingComposerActions(
         };
         const recordConfirmedDelivery = (): void => {
           const source = confirmedSource;
-          if (source === null || confirmedAccountId === null || !sameSendingAccount() ||
+          if (runtime.sourceWasTransferred() || source === null || confirmedAccountId === null || !sameSendingAccount() ||
               !clearPassed() || runtime.store.getState().contentRevision !== attempt.contentRevision ||
               useLandingDraftStore.getState().drafts.some((draft) => draft.id === attempt.draftId))
             return;

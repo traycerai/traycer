@@ -80,6 +80,7 @@ import {
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import type {
   DesktopJsonValue,
+  DesktopMarkedDraftMove,
   DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
@@ -119,6 +120,7 @@ import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-
 import {
   draftRuntimeRegistry,
   type DraftRuntime,
+  type DraftRuntimeState,
   type DraftSubmissionAttempt,
   type DraftRuntimeConsumeClaim,
 } from "./draft-runtime-registry";
@@ -1273,12 +1275,95 @@ function removeProjectedLandingDraftCopy(id: string): void {
   scheduleLandingImageReconcile();
 }
 
+// A notice can arrive before the move promise resolves or rolls back.
+interface DraftMoveReceiver {
+  readonly forward: (receipt: DesktopMarkedDraftMove) => void;
+  readonly delayRestore: (epoch: string, restore: () => void) => boolean;
+}
+const movingDrafts = new Map<string, DraftMoveReceiver>();
+
+export function receiveLandingDraftMove(
+  id: string,
+  receive: DraftMoveReceiver,
+): (() => void) | null {
+  if (movingDrafts.has(id)) return null;
+  movingDrafts.set(id, receive);
+  return () => {
+    if (movingDrafts.get(id) === receive) movingDrafts.delete(id);
+  };
+}
+
+/** Consume exactly the transferred source. A later edit gets its own closed row. */
+export function applyMarkedDraftTransfer(
+  row: LandingDraftTab,
+  runtime: DraftRuntime,
+  snapshot: DraftRuntimeState,
+  accountId: string,
+  recoveryId: string | null,
+  current: () => boolean,
+): { readonly recovery: LandingDraftTab | null } | null {
+  const bridge = desktopProjectionBridge;
+  const history = captureGuardedRecoveryDraftPrune(accountId, landingImagePartition(), row.id);
+  const exact = (state: LandingDraftStoreState): boolean =>
+    bridge !== null && bridge === desktopProjectionBridge && !applyingDesktopProjection &&
+    current() && draftRuntimeRegistry.isCurrentRuntime(runtime) &&
+    runtime.store.getState() === snapshot && state.drafts.includes(row) &&
+    state.drafts.every((draft) => draft === row || (draft.id !== row.id &&
+      (recoveryId === null || (draft.id !== recoveryId && draft.runSettingsKey !== recoveryId))));
+  if (row.intro === undefined || runtime.draftId !== row.id || history === null ||
+      (recoveryId !== null && (!landingDraftMayRestore(recoveryId) || draftRuntimeRegistry.hasRuntime(recoveryId))) ||
+      !exact(useLandingDraftStore.getState())) return null;
+  const recovery: LandingDraftTab | null = recoveryId === null ? null : {
+    id: recoveryId,
+    content: snapshot.content,
+    selection: snapshot.selection,
+    lastTouchedAt: Date.now(),
+    settings: null,
+    workspace: row.workspace,
+    workspaceSeedPending: row.workspaceSeedPending ?? false,
+    ...freshLandingMirrorState(),
+    ...installedLandingContent(),
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: row.namedHostId,
+    ...introFieldOf(row.intro),
+    ...(row.sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin: row.sandboxSetupOrigin }),
+    ...(row.sandboxSetupStage === undefined ? {} : { sandboxSetupStage: row.sandboxSetupStage }),
+    ...(row.sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile: row.sandboxSetupFixFile }),
+  };
+  if (!pruneGuardedRecoveryDraft(history)) return null;
+  let transferred = false;
+  stagedProjectionRemovals.add(row);
+  try {
+    useLandingDraftStore.setState((state) => {
+      if (!exact(state)) return state;
+      const drafts = state.drafts.filter((item) => item !== row);
+      if (recovery !== null) drafts.push(recovery);
+      if (!draftRuntimeRegistry.transferSource(runtime, snapshot)) return state;
+      transferred = true;
+      return { drafts, activeDraftId: state.activeDraftId === row.id ? null : state.activeDraftId };
+    });
+  } finally {
+    stagedProjectionRemovals.delete(row);
+    if (transferred) {
+      try { draftRuntimeRegistry.finishTransfer(runtime); }
+      finally { scheduleLandingImageReconcile(); }
+    }
+  }
+  return transferred ? { recovery } : null;
+}
+
 function applyLandingDraftOwnershipChange(
   snapshot: DesktopPerWindowSnapshot,
   draftId: string,
 ): void {
   const row = snapshot.landingDrafts.find((draft) => draft.id === draftId);
   if (row === undefined) {
+    const receive = movingDrafts.get(draftId);
+    if (snapshot.landingDraftMove !== undefined || receive !== undefined) {
+      if (snapshot.landingDraftMove !== undefined) receive?.forward(snapshot.landingDraftMove);
+      return;
+    }
     applyingDesktopProjection = true;
     try {
       removeProjectedLandingDraftCopy(draftId);
@@ -1293,6 +1378,11 @@ function applyLandingDraftOwnershipChange(
   }).at(0);
   const ownershipEpoch = restored?.ownershipEpoch;
   if (restored === undefined || ownershipEpoch === undefined) return;
+  // Never give the pre-transfer writer the rollback's fresh epoch, even
+  // when the two per-window notifications and the invoke answer race.
+  if (movingDrafts.get(draftId)?.delayRestore(ownershipEpoch, () => {
+    applyLandingDraftOwnershipChange(snapshot, draftId);
+  })) return;
   applyingDesktopProjection = true;
   try {
     useLandingDraftStore.setState((state) => ({

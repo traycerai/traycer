@@ -43,6 +43,7 @@ export function dismissNewTerminalSandboxStage(surfaceKey: string): void {
 }
 
 export interface LandingDraftSandboxMove {
+  readonly releaseRollback: () => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -100,5 +101,9 @@ export function prepareLandingDraftSandboxMove(
     finish(false);
     throw error;
   }
-  return { current: () => hold.current() && destinationStillCurrent(), finish };
+  return {
+    current: () => hold.current() && destinationStillCurrent(),
+    releaseRollback: hold.releaseRollback,
+    finish,
+  };
 }
