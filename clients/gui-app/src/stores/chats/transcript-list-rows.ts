@@ -978,15 +978,10 @@ function isDisplacedSend(
   window: TranscriptWindow,
   model: ChatMessageModel,
 ): boolean {
-  if (
-    model.role === "user" &&
-    window.snapshotProvisionalMessageIds.includes(model.id)
-  )
-    return true;
-  const ordinal = carriedSendOrdinal(window, model);
+  if (model.role !== "user" || window.rowCount === 0) return false;
+  if (window.snapshotProvisionalMessageIds.includes(model.id)) return true;
   return (
-    ordinal !== undefined &&
-    ordinal >= window.rowCount &&
+    carriedSendOrdinal(window, model) !== undefined &&
     holdsPersonRecord(window, model)
   );
 }
@@ -1724,18 +1719,13 @@ function unplacedRenderedRows(input: {
     ) {
       continue;
     }
-    let heldOrdinal = input.heldPreSplitRows.get(model.id);
+    const heldOrdinal = input.heldPreSplitRows.get(model.id);
     if (heldOrdinal === undefined && isDisplacedSend(window, model)) {
       displaced.push(model);
       rowIds.add(model.id);
       continue;
     }
     if (isStaleBacked(model)) {
-      // A new tail can take a send's old seat before the index names its
-      // replacement. Keep it immediately before the new occupant until the
-      // index can place it or confirm deletion. It never joins the live tail.
-      if (holdsPersonRecord(window, model))
-        heldOrdinal ??= carriedSendOrdinal(window, model);
       // The SAME live-backed question the invalidated merge asks, from the
       // same predicate. Asking a narrower one here - row ids only - suppresses
       // a streaming assistant, a projected setup card or a steer split whose
@@ -1810,7 +1800,7 @@ function appendUnplacedRenderedRows(
       part: null,
     });
   };
-  // A shorter index can already have supplied a newer suffix. Keep an
+  // A replacement can already have supplied a newer suffix. Keep an
   // older displaced send before it, without assigning a hydration ordinal.
   if (tail.displaced.length > 0) {
     const seated = rows.splice(0);

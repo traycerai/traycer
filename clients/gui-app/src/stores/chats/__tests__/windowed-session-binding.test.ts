@@ -2456,68 +2456,81 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
-  it("an echo naming a SIBLING slice still catches up the answer carrying the turn's records", () => {
-    // A turn's records are shared by every row it produces, so an answer for
-    // slice 0 carries exactly the record slice 1 renders from. An echo naming
-    // only slice 1 therefore stales a body being served under an ordinal it
-    // never mentioned - which an obligation keyed on the echoed ordinal misses
-    // entirely, because ordinal 12 is neither visible nor requested.
-    const harness = createWindowedHarness();
-    try {
-      seatedTail(harness);
-      harness.callbacks().onSkeletonChunk(splitTurnSkeleton());
-      raiseActiveTurn(harness.callbacks(), "t-9");
+  it.each([false, true])(
+    "repairs an answer predating a sibling write (turn completed before delivery %s)",
+    (completed) => {
+      // A turn's records are shared by every row it produces, so an answer for
+      // slice 0 carries exactly the record slice 1 renders from. An echo naming
+      // only slice 1 therefore stales a body being served under an ordinal it
+      // never mentioned - which an obligation keyed on the echoed ordinal misses
+      // entirely, because ordinal 12 is neither visible nor requested.
+      const harness = createWindowedHarness();
+      try {
+        seatedTail(harness);
+        harness.callbacks().onSkeletonChunk(splitTurnSkeleton());
+        raiseActiveTurn(harness.callbacks(), "t-9");
 
-      harness.handle.store
-        .getState()
-        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
-      const sliceRequestId = harness.lastRangeRequestId();
-      expect(harness.rangeRequests).toHaveLength(1);
+        harness.handle.store
+          .getState()
+          .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+        const sliceRequestId = harness.lastRangeRequestId();
+        expect(harness.rangeRequests).toHaveLength(1);
 
-      // Echoes the OTHER slice of the same turn.
-      harness.callbacks().onIndexChanged(
-        indexChangedFrame({
-          epoch: 1,
-          rowCount: 40,
-          indexRevision: 1,
-          changes: [
-            {
-              type: "updated",
-              entries: [
-                {
-                  ordinal: 12,
-                  entry: {
-                    rowId: assistantSliceRowId("t-9", 1, true),
-                    createdAt: 12,
-                    role: "assistant",
-                    byteLength: 8192,
-                    bodyDigest: "d12-echo",
+        // Echoes the OTHER slice of the same turn.
+        harness.callbacks().onIndexChanged(
+          indexChangedFrame({
+            epoch: 1,
+            rowCount: 40,
+            indexRevision: 1,
+            changes: [
+              {
+                type: "updated",
+                entries: [
+                  {
+                    ordinal: 12,
+                    entry: {
+                      rowId: assistantSliceRowId("t-9", 1, true),
+                      createdAt: 12,
+                      role: "assistant",
+                      byteLength: 8192,
+                      bodyDigest: "d12-echo",
+                    },
                   },
-                },
-              ],
-            },
-          ],
-        }),
-      );
+                ],
+              },
+            ],
+          }),
+        );
 
-      harness.callbacks().onRange(
-        rangeFrame({
-          requestId: sliceRequestId,
-          epoch: 1,
-          fromOrdinal: 10,
-          rowIds: [assistantSliceRowId("t-9", 0, true)],
-          messages: [turnBodyAt("slice body before the sibling write", 1)],
-        }),
-      );
+        if (completed) completeActiveTurn(harness.callbacks());
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId: sliceRequestId,
+            epoch: 1,
+            fromOrdinal: 10,
+            rowIds: [assistantSliceRowId("t-9", 0, true)],
+            messages: [turnBodyAt("slice body before the sibling write", 1)],
+          }),
+        );
 
-      // The catch-up is owed by the ANSWER, which carried the turn's records,
-      // not by the ordinal the echo happened to name.
-      expect(harness.rangeRequests).toHaveLength(2);
-      expect(harness.rangeRequests[1]?.fromOrdinal).toBe(10);
-    } finally {
-      harness.handle.dispose();
-    }
-  });
+        // The catch-up is owed by the ANSWER, which carried the turn's records,
+        // not by the ordinal the echo happened to name.
+        expect(harness.rangeRequests).toHaveLength(2);
+        expect(harness.rangeRequests[1]?.fromOrdinal).toBe(10);
+        if (completed) {
+          const window = harness.handle.store.getState().transcriptWindow;
+          expect(window.spans.some((span) => span.fromOrdinal === 10)).toBe(
+            false,
+          );
+          expect(
+            window.staleSpans.some((span) => span.fromOrdinal === 10),
+          ).toBe(false);
+        }
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
 
   it("an answer that seats no body leaves the catch-up owed for the row's next answer", () => {
     // A row can come back listed in `incompleteRowIds`: the host served the row

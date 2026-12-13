@@ -1599,6 +1599,13 @@ describe("chat session viewport hydration: a range answered out of order", () =>
       updated: 12,
     },
     {
+      label: "a previously seated slice across a missing steer",
+      partial: 11,
+      persisted: true,
+      updated: 12,
+      seated: true,
+    },
+    {
       label: "rewritten persisted agent steer",
       partial: null,
       persisted: true,
@@ -1606,7 +1613,8 @@ describe("chat session viewport hydration: a range answered out of order", () =>
     },
   ])(
     "discards an answer carrying records of a rewritten sibling: $label",
-    ({ partial, persisted, updated }) => {
+    (scenario) => {
+      const { partial, persisted, updated } = scenario;
       // The ordinals a request asked for are not the rows its answer can be stale
       // in. A range serves a row from its TURN's shared records, so an answer for
       // slice 0 carries the same message record slice 1 renders from - and an
@@ -1641,7 +1649,17 @@ describe("chat session viewport hydration: a range answered out of order", () =>
         harness.handle.store
           .getState()
           .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
-        const sliceRequestId = harness.lastRangeRequestId();
+        const reply = turnRangeAnswering(harness.lastRangeRequestId(), 10, 11, [
+          userMessage("shared-turn-record", 10),
+        ]);
+        const seated = "seated" in scenario && scenario.seated;
+        if (seated) {
+          harness.callbacks().onRange(reply);
+          const before = harness.handle.store.getState().transcriptWindow;
+          expect(before.spans.some((span) => span.fromOrdinal === 10)).toBe(
+            true,
+          );
+        }
 
         harness.callbacks().onIndexChanged(
           indexChanged({
@@ -1674,13 +1692,7 @@ describe("chat session viewport hydration: a range answered out of order", () =>
           });
         }
 
-        harness
-          .callbacks()
-          .onRange(
-            turnRangeAnswering(sliceRequestId, 10, 11, [
-              userMessage("shared-turn-record", 10),
-            ]),
-          );
+        if (!seated) harness.callbacks().onRange(reply);
 
         // Asserted on the WINDOW, not on a request count: the failure this pins
         // is a body that seats and then renders forever, and a count says

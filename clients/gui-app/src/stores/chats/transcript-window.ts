@@ -3675,33 +3675,37 @@ export function recordSharingOrdinals(
  * since the change. An unnamed row can still carry a shared assistant body,
  * but an ordinary user-only read outside the rewrite stays usable.
  */
-export function rangeSharesPartialRewrite(
+export function partialRewriteMatcher(
   window: TranscriptWindow,
-  response: OpenChatRangeResponse,
-  rewrites: ReadonlySet<number>,
-): boolean {
+  rewrites: ReadonlySet<number> | readonly number[],
+): (source: OpenChatRangeResponse | HydratedSpan) => boolean {
   const anchors = new Set<number>();
   const turns = new Set<string>();
   for (const ordinal of rewrites) {
     const entry = window.skeleton[ordinal];
-    if (entry === undefined) return true;
+    if (entry === undefined) return () => true;
     if (entry.role === "system") continue;
     anchors.add(entry.createdAt);
     const key = assistantRowTurnKey(entry.rowId);
     if (key !== null) turns.add(key);
   }
-  let unnamed = false;
-  for (const [offset, rowId] of response.rowIds.entries()) {
-    const entry = window.skeleton[response.fromOrdinal + offset];
-    const key = assistantRowTurnKey(rowId);
-    if (key !== null && (turns.has(key) || entry === undefined)) return true;
-    if (entry === undefined) unnamed = true;
-    else if (entry.role !== "system" && anchors.has(entry.createdAt))
-      return true;
-  }
-  return (
-    unnamed && response.messages.some((message) => message.role === "assistant")
-  );
+  return (source) => {
+    let unnamed = false;
+    for (const [offset, rowId] of source.rowIds.entries()) {
+      const entry = window.skeleton[source.fromOrdinal + offset];
+      const key = assistantRowTurnKey(rowId);
+      if (key !== null && (turns.has(key) || entry === undefined)) return true;
+      if (entry === undefined) unnamed = true;
+      else if (entry.role !== "system" && anchors.has(entry.createdAt))
+        return true;
+    }
+    if (!unnamed) return false;
+    return "messages" in source
+      ? source.messages.some((message) => message.role === "assistant")
+      : source.messageIds.some(
+          (id) => window.records.messages.get(id)?.record.role === "assistant",
+        );
+  };
 }
 
 /**
@@ -4549,10 +4553,14 @@ function reconcileUpdatedBodies(
   if (isActiveTurnStreamingEcho(input.changes, input.activeTurnId)) {
     return window;
   }
-  return dropSpansForUpdatedOrdinals(
-    window,
-    recordSharingOrdinals(window, invalidated),
-  );
+  const affected = recordSharingOrdinals(window, invalidated);
+  if (window.skeletonComplete || invalidated.length === 0)
+    return dropSpansForUpdatedOrdinals(window, affected);
+  // Before the index is complete a hole can also hide a sibling whose
+  // range already landed. Retire that span by the same rule as a late read.
+  const shares = partialRewriteMatcher(window, invalidated);
+  const held = window.spans.filter(shares).map((span) => span.fromOrdinal);
+  return dropSpansForUpdatedOrdinals(window, [...affected, ...held]);
 }
 
 /**

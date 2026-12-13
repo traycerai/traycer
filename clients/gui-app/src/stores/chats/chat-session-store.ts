@@ -179,7 +179,7 @@ import {
   rangeRecordsInstalled,
   rangeSeatsActiveTurn,
   recordSharingOrdinals,
-  rangeSharesPartialRewrite,
+  partialRewriteMatcher,
   refreshSeatedRows,
   skeletonOrdinalByRowId,
   streamWindowMessage,
@@ -6611,6 +6611,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     interface HydrationRequestMark {
       readonly write: number;
       readonly completeIndex: boolean;
+      readonly activeTurnId: string | null;
       partialRewrites: Set<number> | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
@@ -7194,6 +7195,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       const requestMark = {
         write: activeTurnWriteMark,
         completeIndex: transcriptWindow.skeletonComplete,
+        activeTurnId: get().activeTurn?.turnId ?? null,
         partialRewrites: null,
       };
       hydrationRequestMarks.set(requestId, requestMark);
@@ -7356,18 +7358,31 @@ export function createChatSessionStoreWithNotificationDependencies(
      * the request that replaced it in the slot cannot answer that.
      */
     const rangeResponseIsStale = (response: OpenChatRangeResponse): boolean => {
-      const rewrites = hydrationRequestMarks.get(
-        response.requestId,
-      )?.partialRewrites;
-      return (
+      if (
         recovery.rangeAnswerIsStale({
           requestId: response.requestId,
           fromOrdinal: response.fromOrdinal,
           servedCount: response.rowIds.length,
-        }) ||
-        (rewrites !== undefined &&
-          rewrites !== null &&
-          rangeSharesPartialRewrite(get().transcriptWindow, response, rewrites))
+        })
+      )
+        return true;
+      const mark = hydrationRequestMarks.get(response.requestId);
+      if (mark === undefined) return true;
+      // Once this turn settles, the streaming catch-up path no longer
+      // repairs a body that missed writes while its range was in flight.
+      if (
+        mark.write !== activeTurnWriteMark &&
+        mark.activeTurnId !== null &&
+        mark.activeTurnId !== get().activeTurn?.turnId &&
+        rangeSeatsActiveTurn(response, mark.activeTurnId)
+      )
+        return true;
+      return (
+        mark.partialRewrites !== null &&
+        partialRewriteMatcher(
+          get().transcriptWindow,
+          mark.partialRewrites,
+        )(response)
       );
     };
 

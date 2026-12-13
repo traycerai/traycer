@@ -391,14 +391,15 @@ describe("the bots view during a void", () => {
   });
 
   it.each([
-    { voidFirst: true, retained: true, rowCount: 3 },
-    { voidFirst: true, retained: false, rowCount: 3 },
-    { voidFirst: false, retained: true, rowCount: 3 },
-    { voidFirst: false, retained: false, rowCount: 3 },
-    { voidFirst: true, retained: true, rowCount: 2 },
+    { voidFirst: true, retained: true, rowCount: 3, multi: false },
+    { voidFirst: true, retained: false, rowCount: 3, multi: false },
+    { voidFirst: false, retained: true, rowCount: 3, multi: false },
+    { voidFirst: false, retained: false, rowCount: 3, multi: false },
+    { voidFirst: true, retained: true, rowCount: 2, multi: false },
+    { voidFirst: false, retained: true, rowCount: 3, multi: true },
   ])(
-    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained, rows $rowCount)",
-    ({ voidFirst, retained, rowCount }) => {
+    "only displays a previously indexed send if the new index retains it (void first $voidFirst, retained $retained, rows $rowCount, multi-row tail $multi)",
+    ({ voidFirst, retained, rowCount, multi }) => {
       const initial = chatWithLiveTail();
       const later = personMsg("v", "Later message", 4000);
       let win = applyWindowedSnapshot(
@@ -408,9 +409,11 @@ describe("the bots view during a void", () => {
           rowCount,
           indexRevision: null,
           tail: {
-            fromOrdinal: rowCount - 1,
-            rowIds: ["v"],
-            messages: [later],
+            fromOrdinal: rowCount - (multi ? 2 : 1),
+            rowIds: multi ? ["cold", "v"] : ["v"],
+            messages: multi
+              ? [personMsg("cold", "Middle message", 3000), later]
+              : [later],
             events: [],
           },
         },
@@ -419,8 +422,9 @@ describe("the bots view during a void", () => {
       );
       // The new tail has taken the old seat, but the replacement index
       // has not yet told us where the send moved or whether it was deleted.
-      expect(plan(botsRows(win, true)).slice(-2)).toEqual([
+      expect(plan(botsRows(win, true)).slice(multi ? -3 : -2)).toEqual([
         "hydrated:u-new",
+        ...(multi ? ["hydrated:cold"] : []),
         "hydrated:v",
       ]);
       win = applySkeletonChunk(win, {
@@ -450,7 +454,9 @@ describe("the bots view during a void", () => {
         ).toBe(true);
         expect(plan(rows)).toEqual([
           "hydrated:u-new",
-          ...(rowCount === 3 ? ["placeholder:cold"] : []),
+          ...(rowCount === 3
+            ? [multi ? "hydrated:cold" : "placeholder:cold"]
+            : []),
           "hydrated:v",
         ]);
         expect(rows[0].ordinal).toBe(0);
