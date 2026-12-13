@@ -268,6 +268,63 @@ export function pendingSandboxSendFacts(
   id: string,
   environment: PendingSendFacts,
 ): PendingSendFacts {
+  return sendFacts(id, environment, (send, stored, dispatch) => ({
+    current: durableSendMatches(send, stored, dispatch),
+    claim:
+      dispatch !== null
+        ? pendingSandboxDispatchCurrent(id, dispatch)
+        : pendingSandboxSendWithdrawalState(id) === "claimed",
+  }));
+}
+
+/**
+ * A marked send's record is written only by main. It is current under a main
+ * driver proof checked now, or after main recorded its receipt and this
+ * window reloaded the delivered bytes.
+ */
+export function markedPendingSendFacts(
+  id: string,
+  environment: PendingSendFacts,
+  authority:
+    | {
+        readonly state: "unclaimed" | "claimed";
+        readonly current: () => boolean;
+      }
+    | "recorded",
+): PendingSendFacts {
+  return sendFacts(id, environment, (send, stored) => {
+    if (
+      stored === null ||
+      !Object.hasOwn(stored, "landingSource") ||
+      !Object.hasOwn(send, "landingSource")
+    )
+      return { current: false, claim: false };
+    if (authority === "recorded")
+      return {
+        current:
+          send.delivery !== null &&
+          (send.dispatch ?? null) === null &&
+          stored.dispatch === null &&
+          JSON.stringify(stored.delivery) === JSON.stringify(send.delivery),
+        claim: false,
+      };
+    const proved = authority.current();
+    return {
+      current: proved,
+      claim: proved && authority.state === "claimed",
+    };
+  });
+}
+
+function sendFacts(
+  id: string,
+  environment: PendingSendFacts,
+  durable: (
+    send: PendingSandboxSend,
+    stored: Record<string, unknown> | null,
+    dispatch: PendingSandboxSendDispatch | null,
+  ) => { readonly current: boolean; readonly claim: boolean },
+): PendingSendFacts {
   const { sends } = usePendingSandboxSendStore.getState();
   if (!Object.hasOwn(sends, id)) return UNKNOWN_PENDING_SEND_FACTS;
   const send = sends[id];
@@ -291,11 +348,12 @@ export function pendingSandboxSendFacts(
     environment.host,
     environment.observation,
   );
+  const authority = durable(send, stored, dispatch);
   return {
     ...environment,
     host: observedHost,
     current:
-      durableSendMatches(send, stored, dispatch) &&
+      authority.current &&
       pendingSandboxOperationResultCurrent(
         authoritativeSend,
         environment.observation,
@@ -311,10 +369,7 @@ export function pendingSandboxSendFacts(
     owns: ownsPendingSandboxSend(id),
     exclusive: ownsPendingSandboxSendExclusively(id),
     origin: pendingSandboxSendHandedHere(id),
-    durableClaim:
-      dispatch !== null
-        ? pendingSandboxDispatchCurrent(id, dispatch)
-        : pendingSandboxSendWithdrawalState(id) === "claimed",
+    durableClaim: authority.claim,
   };
 }
 

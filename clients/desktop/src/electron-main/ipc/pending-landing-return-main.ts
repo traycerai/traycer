@@ -346,7 +346,11 @@ export class PendingLandingReturnMain {
     finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation already invalidated this proof. */ } }
   }
 
-  /** Write the dispatch observation boundary under the exact claimed proof. */
+  /**
+   * Write the dispatch observation boundary under the exact claimed proof. A
+   * same-millisecond repeat returns the unchanged boundary, so it cannot mark a
+   * distinct wake request.
+   */
   observeDriver(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "observe-driver" }>): PendingLandingDriverObservationResult {
     let attempted = false;
@@ -357,7 +361,12 @@ export class PendingLandingReturnMain {
       const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
         request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
       if (original?.state !== "claimed") return "held";
-      const raw = JSON.stringify({ ...original.raw, observationRequestedAt: Date.now() });
+      // The claim wrote the first boundary. A clock that went back holds, so
+      // older host evidence never qualifies; the same millisecond keeps it.
+      const at = Date.now();
+      const prior = original.raw.observationRequestedAt;
+      if (typeof prior !== "number" || at < prior) return "held";
+      const raw = JSON.stringify({ ...original.raw, observationRequestedAt: at });
       const notify = this.captureNotify(windowId);
       if (!this.driverCurrent(document, frame, windowId, evidence) ||
           this.slots.take(document, frame, request.pendingId, request.token) !== evidence ||

@@ -24,6 +24,8 @@ export interface MarkedPendingDriverProof {
   readonly current: () => boolean;
   readonly claim: (claimedRaw: string) => "claimed" | "held" | "uncertain";
   readonly observe: () => { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
+  /** Only after the host accepted this proof's exact claimed request. */
+  readonly receipt: () => "recorded" | "held" | "uncertain";
   readonly release: () => void;
 }
 
@@ -105,8 +107,17 @@ export function captureMarkedPendingDriverProof(
         return typeof result !== "string" && !authority() ? "uncertain" : result;
       } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
     };
+    const receipt = (): "recorded" | "held" | "uncertain" => {
+      if (prepared.state !== "claimed" || !current() || token === null) return "held";
+      const owned = token;
+      token = null;
+      try {
+        const result = port.recordDriverReceipt(send.id, owned);
+        return result === "recorded" && !authority() ? "uncertain" : result;
+      } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
+    };
     cancel = null;
-    return { state: prepared.state, raw, current, claim, observe, release };
+    return { state: prepared.state, raw, current, claim, observe, receipt, release };
   } catch { return null; }
   finally { cancel?.(); }
 }
