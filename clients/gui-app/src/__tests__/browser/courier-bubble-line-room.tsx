@@ -372,7 +372,7 @@ function conversation(): ChatMessage[] {
     },
     // The agent still working: three sends so far.
     runningRow(later + 4 * MINUTE_MS, 3),
-    // Sent, and waiting for the bot: its label stands in the bubble's corner.
+    // Sent, and waiting for the bot: its time is in the bubble's corner and the thin bar is on its edge.
     {
       ...personRow(
         WAITING_ROW_INDEX,

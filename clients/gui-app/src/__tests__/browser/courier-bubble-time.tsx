@@ -20,7 +20,11 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { deliveringUserMessageActionsFor } from "@/components/epic-canvas/renderers/use-chat-message-actions";
-import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  CommandSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -43,7 +47,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * has not accepted yet. `?timestamps=hidden` is the Layout setting that hides
  * message times. `window.__bubbleTime.accept()` is the host accepting the last
  * message, and `setLastText` gives that message another text, for a sweep
- * over lengths; `browser-tests/courier-bubble-time.spec.ts` drives it.
+ * over lengths; `?status=Sent` or `?status=Setting%20up` is the last message in
+ * those states, and `?cardRun` puts a bot run that ends on a card before it,
+ * whose time is drawn under the card; `browser-tests/courier-bubble-time.spec.ts` drives it.
  */
 
 interface BubbleTimeProbe {
@@ -167,6 +173,42 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
   ),
 ];
 
+const CARD_RUN = PARAMS.has("cardRun");
+
+const COMMAND_CARD: CommandSegment = {
+  id: "card-run-command",
+  kind: "command",
+  command: "bun run test",
+  cwd: null,
+  exitCode: 0,
+  isStreaming: false,
+  endState: null,
+  progress: null,
+  startedAt: START + 10 * MINUTE + 20_000,
+  backgroundTask: null,
+  stopped: false,
+  parentId: null,
+};
+
+/** A bot turn that says one thing, then ends on a command card. */
+const CARD_RUN_ROWS: ReadonlyArray<ChatMessage> = CARD_RUN
+  ? [
+      {
+        ...bot(8, START + 10 * MINUTE + 10_000, [
+          ["card-lead", "Running both suites now."],
+        ]),
+        segments: [
+          bubbleSend(
+            "card-lead",
+            "Running both suites now.",
+            START + 10 * MINUTE + 10_000,
+          ),
+          COMMAND_CARD,
+        ],
+      },
+    ]
+  : [];
+
 const LAST_ROW_ID = person(6, START + 11 * MINUTE, "").id;
 
 /** The person's last message, before or after the host accepts it. */
@@ -243,7 +285,7 @@ function Transcript(): ReactNode {
   const [accepted, setAccepted] = useState(false);
   const [lastText, setLastText] = useState("A short note");
   const messages = useMemo(
-    () => [...SETTLED_ROWS, lastRow(lastText, accepted)],
+    () => [...SETTLED_ROWS, ...CARD_RUN_ROWS, lastRow(lastText, accepted)],
     [accepted, lastText],
   );
   const subagentDrillIn = useSubagentDrillIn(true);

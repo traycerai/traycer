@@ -1,0 +1,438 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// In a bot's conversation the person's bubble shows its time in the corner
+// from the first paint and never a status, and a thin bar along its bottom
+// edge while the message is on its way. Whether the bubble keeps its box
+// through sending, setting up, waiting and taken, whether the bar takes any
+// room, and where the time sits next to a bot's, are claims about boxes and
+// pixels, so a real browser decides them. Screenshots, in the dark theme, are
+// saved beside each run's results for a person to look at.
+
+declare global {
+  interface Window {
+    __bubbleTime?: {
+      readonly ready: true;
+      readonly accept: () => void;
+      readonly setLastText: (text: string) => void;
+    };
+    __firstBubble?: { readonly width: number; readonly height: number };
+  }
+}
+
+interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+const SHORT_TEXT = "A short note";
+const LONG_TEXT =
+  "Looks good. Please apply it to both suites, run them once each, and tell me if anything takes longer than it used to before you open the pull request, and keep the two suites that set their own timeouts as they are.";
+
+/** The last message's state until the host accepts it. */
+const STATES = [
+  { name: "sending", query: "" },
+  { name: "setting-up", query: "?status=Setting%20up" },
+  { name: "waiting", query: "?status=Sent" },
+] as const;
+
+const VIEWPORTS = [
+  {
+    name: "desktop 1280",
+    shot: "1280",
+    use: {
+      viewport: { width: 1280, height: 900 },
+      colorScheme: "dark",
+      deviceScaleFactor: 1,
+    },
+  },
+  {
+    name: "phone 390",
+    shot: "390",
+    use: {
+      viewport: { width: 390, height: 844 },
+      colorScheme: "dark",
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    },
+  },
+] as const;
+
+/**
+ * Records the size of the last person's bubble on the first frame it is
+ * drawn, before the page's own scripts settle the list, so what a reader sees
+ * at first paint is compared with what stays.
+ */
+async function recordFirstPaint(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const look = (): void => {
+      const bubbles = document.querySelectorAll(
+        "[data-user-message-display] .rounded-4xl",
+      );
+      const last = bubbles[bubbles.length - 1];
+      if (last === undefined) {
+        requestAnimationFrame(look);
+        return;
+      }
+      const box = last.getBoundingClientRect();
+      window.__firstBubble = { width: box.width, height: box.height };
+    };
+    requestAnimationFrame(look);
+  });
+}
+
+async function open(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("courier-bubble-time")}${query}`);
+  await page.waitForFunction(() => window.__bubbleTime?.ready === true);
+  await page.evaluate(() => {
+    document.documentElement.classList.add("dark");
+  });
+  await expect(page.getByText("Sure, on it.")).toBeVisible();
+  await expect(page.getByText(SHORT_TEXT)).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await settle(page);
+}
+
+/** Frames until the list's rows stop changing height. */
+function settle(page: Page): Promise<void> {
+  return page.evaluate(async () => {
+    const read = (): string =>
+      [...document.querySelectorAll("[data-row-key]")]
+        .map((row) => row.getBoundingClientRect().height)
+        .join();
+    let previous = read();
+    for (let agreeing = 0, frames = 0; agreeing < 5; frames += 1) {
+      if (frames > 300) throw new Error("the rows never settled");
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+      const now = read();
+      agreeing = now === previous ? agreeing + 1 : 0;
+      previous = now;
+    }
+  });
+}
+
+/** The person's last bubble: the one the host has not accepted. */
+function personBubble(page: Page): Locator {
+  return page
+    .locator("[data-row-key]")
+    .last()
+    .locator("[data-user-message-display] .rounded-4xl")
+    .first();
+}
+
+async function sizeOf(target: Locator): Promise<Size> {
+  return target.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { width: box.width, height: box.height };
+  });
+}
+
+async function setLastText(page: Page, text: string): Promise<void> {
+  await page.evaluate((next) => {
+    window.__bubbleTime?.setLastText(next);
+  }, text);
+  await nextFrames(page, 6);
+  await settle(page);
+}
+
+async function accept(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__bubbleTime?.accept();
+  });
+  await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
+  await nextFrames(page, 4);
+  await settle(page);
+}
+
+function bar(page: Page): Locator {
+  return page.getByTestId("courier-sending-bar");
+}
+
+for (const { name, shot, use } of VIEWPORTS) {
+  test.describe(name, () => {
+    test.use(use);
+
+    for (const state of STATES) {
+      test(`${state.name}: the bubble keeps the same width and height from first paint to taken, for short and long text`, async ({
+        page,
+      }, testInfo) => {
+        await recordFirstPaint(page);
+        await open(page, state.query);
+        const firstPaint = await page.evaluate(() => window.__firstBubble);
+        expect(firstPaint).toBeDefined();
+
+        const sending = await sizeOf(personBubble(page));
+        expect(sending).toEqual(firstPaint);
+        await expect(bar(page)).toHaveCount(1);
+        await personBubble(page).scrollIntoViewIfNeeded();
+        await page.screenshot({
+          path: testInfo.outputPath(`state-${state.name}-${shot}.png`),
+        });
+        await accept(page);
+        const taken = await sizeOf(personBubble(page));
+        expect(taken).toEqual(sending);
+        await page.screenshot({
+          path: testInfo.outputPath(`state-settled-after-${state.name}-${shot}.png`),
+        });
+
+        // The same message, long, in the same state.
+        await open(page, state.query);
+        await setLastText(page, LONG_TEXT);
+        await expect(bar(page)).toHaveCount(1);
+        const longSending = await sizeOf(personBubble(page));
+        await accept(page);
+        expect(await sizeOf(personBubble(page))).toEqual(longSending);
+      });
+    }
+
+    test("the three states draw one box for the same text", async ({
+      page,
+    }) => {
+      const sizes: Size[] = [];
+      for (const state of STATES) {
+        await open(page, state.query);
+        sizes.push(await sizeOf(personBubble(page)));
+      }
+      await accept(page);
+      sizes.push(await sizeOf(personBubble(page)));
+      for (const size of sizes) expect(size).toEqual(sizes[0]);
+    });
+
+    test("the bar takes no room: the bubble's box is the same without it, and it is a 1px line at the bubble's bottom", async ({
+      page,
+    }) => {
+      await open(page, "");
+      const bubble = personBubble(page);
+      const withBar = await sizeOf(bubble);
+
+      const read = await bubble.evaluate((node) => {
+        const barNode = node.querySelector<HTMLElement>(
+          '[data-testid="courier-sending-bar"]',
+        );
+        if (barNode === null) throw new Error("no bar");
+        const style = getComputedStyle(barNode);
+        const bubbleBox = node.getBoundingClientRect();
+        const barBox = barNode.getBoundingClientRect();
+        const rowBefore = node
+          .closest("[data-row-key]")
+          ?.getBoundingClientRect().height;
+        barNode.remove();
+        const after = node.getBoundingClientRect();
+        return {
+          position: style.position,
+          bottomWidth: style.borderBottomWidth,
+          topWidth: style.borderTopWidth,
+          pointerEvents: style.pointerEvents,
+          ariaHidden: barNode.getAttribute("aria-hidden"),
+          barBottomGap: bubbleBox.bottom - barBox.bottom,
+          barTopGap: barBox.top - bubbleBox.top,
+          barLeftGap: barBox.left - bubbleBox.left,
+          barRightGap: bubbleBox.right - barBox.right,
+          afterSize: { width: after.width, height: after.height },
+          rowBefore,
+          rowAfter: node.closest("[data-row-key]")?.getBoundingClientRect()
+            .height,
+        };
+      });
+      expect(read.position).toBe("absolute");
+      expect(read.bottomWidth).toBe("1px");
+      expect(read.topWidth).toBe("0px");
+      expect(read.pointerEvents).toBe("none");
+      expect(read.ariaHidden).toBe("true");
+      // Inside the bubble's padding box, against its bottom edge.
+      expect(read.barBottomGap).toBeGreaterThanOrEqual(0);
+      expect(read.barBottomGap).toBeLessThanOrEqual(2);
+      expect(read.barLeftGap).toBeLessThanOrEqual(2);
+      expect(read.barRightGap).toBeLessThanOrEqual(2);
+      expect(read.afterSize).toEqual(withBar);
+      expect(read.rowAfter).toBe(read.rowBefore);
+    });
+
+    test("the person's time has a bot's time's type and sits in the corner the same way, from the first paint", async ({
+      page,
+    }, testInfo) => {
+      await recordFirstPaint(page);
+      await open(page, "");
+
+      const corner = (bubble: Locator): Promise<unknown> =>
+        bubble.evaluate((node) => {
+          const stamp = node.querySelector<HTMLElement>(
+            '[data-testid="courier-bubble-stamp"]',
+          );
+          const time = stamp?.querySelector("time");
+          if (stamp === null || stamp === undefined || !time) {
+            throw new Error("no time in the bubble");
+          }
+          const style = getComputedStyle(time);
+          const box = node.getBoundingClientRect();
+          const inner = time.getBoundingClientRect();
+          const border = parseFloat(getComputedStyle(node).borderRightWidth);
+          const borderBottom = parseFloat(
+            getComputedStyle(node).borderBottomWidth,
+          );
+          return {
+            fontSize: style.fontSize,
+            lineHeight: style.lineHeight,
+            variantNumeric: style.fontVariantNumeric,
+            insideRight: inner.right <= box.right - border + 0.5,
+            insideBottom: inner.bottom <= box.bottom - borderBottom + 0.5,
+            rightGap: Math.round((box.right - border - inner.right) * 2) / 2,
+            bottomGap:
+              Math.round((box.bottom - borderBottom - inner.bottom) * 2) / 2,
+          };
+        });
+
+      const person = await corner(personBubble(page));
+      const botBubble = page
+        .locator("[data-courier-bubble]")
+        .filter({ hasText: "Sure, on it." })
+        .first();
+      const bot = await corner(botBubble);
+      expect(person).toEqual(bot);
+      expect(person).toMatchObject({
+        insideRight: true,
+        insideBottom: true,
+        variantNumeric: expect.stringContaining("tabular-nums"),
+      });
+      // Drawn on the first frame the bubble exists, with the bubble's size.
+      await expect(
+        personBubble(page).getByTestId("courier-bubble-stamp").locator("time"),
+      ).toHaveCount(1);
+      expect(await page.evaluate(() => window.__firstBubble)).toEqual(
+        await sizeOf(personBubble(page)),
+      );
+
+      await personBubble(page).scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: testInfo.outputPath(`person-beside-bot-${shot}.png`),
+      });
+    });
+
+    test("with times hidden the corner draws nothing and keeps no room, in every state, and the bar still shows", async ({
+      page,
+    }) => {
+      for (const state of STATES) {
+        await open(
+          page,
+          `${state.query === "" ? "?" : `${state.query}&`}timestamps=hidden`,
+        );
+        const bubble = personBubble(page);
+        await expect(bar(page)).toHaveCount(1);
+        await expect(bubble.getByTestId("courier-bubble-stamp")).toHaveCount(0);
+        await expect(bubble.locator("time")).toHaveCount(0);
+        await expect(bubble.locator("[data-courier-stamp-frame]")).toHaveCount(
+          0,
+        );
+        expect(
+          await bubble.evaluate((node) =>
+            node.innerHTML.includes("--courier-stamp"),
+          ),
+        ).toBe(false);
+      }
+      await accept(page);
+      await expect(personBubble(page).locator("time")).toHaveCount(0);
+    });
+
+    test("a bot's run that ends on a card has its time under the card", async ({
+      page,
+    }, testInfo) => {
+      await open(page, "?cardRun");
+      const row = page
+        .locator("[data-message-id]")
+        .filter({ hasText: "Running both suites now." });
+      await expect(row).toHaveCount(1);
+      await row.scrollIntoViewIfNeeded();
+      const card = await row.evaluate((node) => {
+        const spans = [...node.querySelectorAll("span")].filter(
+          (span) =>
+            span.children.length === 0 &&
+            /^\d{1,2}:\d{2}(\s?[AP]M)?$/u.test(span.textContent ?? ""),
+        );
+        const last = spans[spans.length - 1];
+        const rowBox = node.getBoundingClientRect();
+        return {
+          found: last !== undefined,
+          bottomInRow:
+            last === undefined
+              ? false
+              : last.getBoundingClientRect().bottom <= rowBox.bottom + 0.5,
+        };
+      });
+      expect(card).toEqual({ found: true, bottomInRow: true });
+      await page.screenshot({
+        path: testInfo.outputPath(`card-run-time-${shot}.png`),
+      });
+    });
+  });
+}
+
+// The bar's motion: a sweep by default, a still line for reduced motion.
+test.describe("the bar's motion", () => {
+  test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
+
+  test("sweeps by default: the mask moves between frames", async ({ page }) => {
+    await open(page, "");
+    await expect(bar(page)).toHaveAttribute("data-motion", "sweep");
+    const first = await bar(page).evaluate((node) => node.style.maskPosition);
+    expect(first).not.toBe("");
+    await expect
+      .poll(() => bar(page).evaluate((node) => node.style.maskPosition))
+      .not.toBe(first);
+  });
+
+  test.describe("with reduced motion", () => {
+    test.use({ reducedMotion: "reduce" });
+
+    test("is a still line, with no mask", async ({ page }) => {
+      await open(page, "");
+      await expect(bar(page)).toHaveAttribute("data-motion", "still");
+      expect(
+        await bar(page).evaluate((node) => node.style.maskImage),
+      ).toBe("");
+      await nextFrames(page, 10);
+      expect(
+        await bar(page).evaluate((node) => node.style.maskPosition),
+      ).toBe("");
+    });
+  });
+});
+
+// The 1px line, drawn at twice the pixels so it can be seen.
+for (const { name, shot, use } of VIEWPORTS) {
+  test.describe(`${name}, zoomed`, () => {
+    test.use({ ...use, deviceScaleFactor: 2 });
+
+    test("the person's bubble in each state, and settled, at 2x", async ({
+      page,
+    }, testInfo) => {
+      for (const state of STATES) {
+        await open(page, state.query);
+        await personBubble(page).scrollIntoViewIfNeeded();
+        await personBubble(page).screenshot({
+          path: testInfo.outputPath(`zoom-${state.name}-${shot}.png`),
+        });
+      }
+      await setLastText(page, LONG_TEXT);
+      await personBubble(page).screenshot({
+        path: testInfo.outputPath(`zoom-waiting-long-${shot}.png`),
+      });
+      await accept(page);
+      await personBubble(page).screenshot({
+        path: testInfo.outputPath(`zoom-settled-${shot}.png`),
+      });
+      await page
+        .locator("[data-courier-bubble]")
+        .filter({ hasText: "Sure, on it." })
+        .first()
+        .screenshot({
+          path: testInfo.outputPath(`zoom-bot-bubble-${shot}.png`),
+        });
+    });
+  });
+}
