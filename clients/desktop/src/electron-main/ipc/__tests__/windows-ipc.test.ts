@@ -557,13 +557,13 @@ const PICK = {
 const EMPTY_IMPORT = { kind: "complete", values: {} } as const;
 
 function registerDurableDraftWindows(directory: string) {
-  return registerDraftWindows(directory, false);
+  return registerDraftWindows(directory, false, true);
 }
 
 async function registerDraftWindows(
   directory: string,
   followImportIndex: boolean,
-  verifiedSession = true,
+  verifiedSession: boolean,
 ) {
   const filePath = join(directory, "desktop-windows.json");
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -1208,7 +1208,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     "limits the accepted marked draft to the moving document (%s)",
     async (outcome) => {
       const directory = await mkdtemp(join(tmpdir(), "traycer-marked-move-"));
-      const windows = await registerDraftWindows(directory, true);
+      const windows = await registerDraftWindows(directory, true, true);
       const landing = installLandingStore(directory, windows);
       const { registry, source, snapshots, perWindowState } = windows;
       const { sender: contents, senderFrame } = movingDocument();
@@ -1586,7 +1586,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
 
   it("bounds lost move dispositions without evicting an active attempt", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-lost-move-"));
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     const landing = installLandingStore(directory, windows);
     const event = movingDocument();
     try {
@@ -1664,7 +1664,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     "retires only the submitted desktop incarnation (%s)",
     async (phase) => {
       const directory = await mkdtemp(join(tmpdir(), "traycer-confirmed-move-"));
-      const windows = await registerDraftWindows(directory, true);
+      const windows = await registerDraftWindows(directory, true, true);
       const { perWindowState: state, accounts, snapshots, preferences } = windows;
       const landing = installLandingStore(directory, windows);
       landing.bindDraftAccountSession(windows.session);
@@ -2111,7 +2111,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         await writeFile(windowPath, preClearWindows);
         windowRenameFault.unreadablePath = indexPath;
       }
-      const windows = await registerDraftWindows(directory, true);
+      const windows = await registerDraftWindows(directory, true, true);
       const store = installLandingStore(directory, windows);
       const imageDirectory = join(directory, "draft-images");
       const images = new DraftImageStore({
@@ -2414,7 +2414,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       "preferences",
       "import.json",
     );
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     const store = installLandingStore(directory, windows);
     const draft = buildDraft(allocateDraftId(101));
     const ownershipNotices: { windowId: string; ownsDraft: boolean }[] = [];
@@ -2482,7 +2482,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     const sourceSnapshotDirectory = await mkdtemp(
       join(tmpdir(), "traycer-displaced-source-snapshot-"),
     );
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     const landing = installLandingStore(directory, windows);
     const scope = {
       hostId: "host",
@@ -2586,6 +2586,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       sourceSnapshotWindows = await registerDraftWindows(
         sourceSnapshotDirectory,
         true,
+        true,
       );
       sourceSnapshotLanding = installLandingStore(
         sourceSnapshotDirectory,
@@ -2599,7 +2600,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       await closeDraftWindows(sourceSnapshotWindows);
       sourceSnapshotWindows = null;
 
-      reopenedWindows = await registerDraftWindows(directory, true);
+      reopenedWindows = await registerDraftWindows(directory, true, true);
       reopenedLanding = installLandingStore(directory, reopenedWindows);
       await loadDraftPicks(reopenedWindows, 101);
       expect(reopenedWindows.perWindowState.get("window-a")).toMatchObject({
@@ -2717,7 +2718,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
 
   it("keeps a delayed A route and draft label out of B after the window rebinds", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-account-route-"));
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     const initialAdmission = windows.accounts.current();
     const accountAWriteAdmission =
       initialAdmission.writeAdmissionId ?? initialAdmission.admissionId;
@@ -2877,7 +2878,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
 
   it("refuses A's admitted move after B binds during destination loading, even for the same draft ID", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-account-move-race-"));
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     const draftId = "same-id-across-account-move";
     const accountA = {
       ...buildDraft(draftId),
@@ -3537,7 +3538,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       await closeDraftWindows(windows);
       originalClosed = true;
 
-      const reopened = await registerDraftWindows(directory, true);
+      const reopened = await registerDraftWindows(directory, true, true);
       try {
         expect(
           initialRouteForRestoredWindow(
@@ -4512,7 +4513,7 @@ describe("quit while the import index is unreadable", () => {
         }
 
         windowRenameFault.unreadablePath = indexPath;
-        const first = await registerDraftWindows(directory, true);
+        const first = await registerDraftWindows(directory, true, true);
         const sends = installLandingStore(directory, first);
         const images = await installQuitTestImages(directory, first);
         await loadDraftPicks(first, 101);
@@ -4532,7 +4533,7 @@ describe("quit while the import index is unreadable", () => {
 
         if (restart !== "held on relaunch")
           windowRenameFault.unreadablePath = "";
-        const relaunched = await registerDraftWindows(directory, true);
+        const relaunched = await registerDraftWindows(directory, true, true);
         const relaunchedSends = installLandingStore(directory, relaunched);
         const relaunchedImages = await installQuitTestImages(
           directory,
@@ -4620,7 +4621,7 @@ describe("quit while the import index is unreadable", () => {
       "import.json",
     );
     try {
-      const first = await registerDraftWindows(directory, true);
+      const first = await registerDraftWindows(directory, true, true);
       const sends = installLandingStore(directory, first);
       const images = await installQuitTestImages(directory, first);
       await loadDraftPicks(first, 101);
@@ -4648,7 +4649,7 @@ describe("quit while the import index is unreadable", () => {
       await clearing.clear({ requestId: "clear-after-pending-write" });
       await clearing.flush();
 
-      const relaunched = await registerDraftWindows(directory, true);
+      const relaunched = await registerDraftWindows(directory, true, true);
       const relaunchedImages = await installQuitTestImages(
         directory,
         relaunched,
@@ -4753,7 +4754,7 @@ describe("locally closed account draft moves", () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-closed-account-return-"));
     let initial: FullDurableDraftWindows | null = null;
     try {
-      initial = await registerDraftWindows(directory, true);
+      initial = await registerDraftWindows(directory, true, true);
       await loadDraftPicks(initial, 101);
       const draftId = "locally-closed-account-draft";
       const content = {
@@ -4863,7 +4864,7 @@ describe("locally closed account draft moves", () => {
     const destinationLoading = Promise.withResolvers<void>();
     const continueLoading = Promise.withResolvers<void>();
     try {
-      fixture = await registerDraftWindows(directory, true);
+      fixture = await registerDraftWindows(directory, true, true);
       const windows = fixture;
       await expect(loadDraftPicks(windows, 101)).resolves.toMatchObject({
         kind: "loaded",
@@ -4950,7 +4951,7 @@ describe("locally closed account draft moves", () => {
     const destinationLoading = Promise.withResolvers<void>();
     const continueLoading = Promise.withResolvers<void>();
     try {
-      fixture = await registerDraftWindows(directory, true);
+      fixture = await registerDraftWindows(directory, true, true);
       const windows = fixture;
       await expect(loadDraftPicks(windows, 101)).resolves.toMatchObject({ kind: "loaded", accountId: ACCOUNT });
       const draftId = "closed-draft-rollback-source";
@@ -5028,7 +5029,7 @@ describe("locally closed account draft moves", () => {
 describe("account-aware per-window reset and organization projection", () => {
   it("clears neutral layout through IPC after Clear and rebind while retaining the new account draft", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-account-window-clear-"));
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     windows.perWindowState.followAcceptedClear(() =>
       windows.preferences.publishedClearRevision(),
     );
@@ -5151,7 +5152,7 @@ describe("account-aware per-window reset and organization projection", () => {
 
   it("withholds organization layout on unbound get and account-reset publication until retirement evidence is ready", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-org-layout-evidence-"));
-    const windows = await registerDraftWindows(directory, true);
+    const windows = await registerDraftWindows(directory, true, true);
     let evidenceReady = windows.preferences.sharedAccountRecordsReady();
     windows.snapshots.setAccountRetirementEvidence(() => evidenceReady);
     const stopEvidence = windows.preferences.onRetirementLifetimeChanged(() => {
