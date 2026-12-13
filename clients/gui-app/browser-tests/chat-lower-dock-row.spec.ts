@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 // The row above a bot's message box: the working line (what the bot is doing,
-// or "Waiting on workers…") at the left and the chips at the right end of
+// or "Waiting on workers") at the left and the chips at the right end of
 // the same row: the workers chip first, then the dock's (file changes,
 // background tasks, the Todo). The line truncates where the tile is too narrow,
 // and the chips stay on its row. The row has no band of its own: its container paints no
@@ -592,23 +592,23 @@ test.describe("the bots view, at desktop width", () => {
 
 /** What the line says for each of the bot's steps, and while it waits. */
 const STEPS: ReadonlyArray<readonly [string, string]> = [
-  ["thinking", "Thinking…"],
-  ["writingToYou", "Writing to you…"],
-  ["messagingWorker", "Messaging a worker…"],
-  ["messagingBot", "Messaging a bot…"],
-  ["messagingThread", "Messaging a thread…"],
-  ["sendingMessage", "Sending a message…"],
-  ["reading", "Reading files…"],
-  ["searching", "Searching…"],
-  ["editing", "Editing files…"],
-  ["runningCommand", "Running a command…"],
-  ["browsing", "Browsing…"],
-  ["usingTool", "Using a tool…"],
-  ["runningSubagent", "Running a subagent…"],
-  ["compacting", "Compacting…"],
-  ["retrying", "Retrying…"],
-  ["stopping", "Stopping…"],
-  ["working", "Working…"],
+  ["thinking", "Thinking"],
+  ["writingToYou", "Writing to you"],
+  ["messagingWorker", "Messaging a worker"],
+  ["messagingBot", "Messaging a bot"],
+  ["messagingThread", "Messaging a thread"],
+  ["sendingMessage", "Sending a message"],
+  ["reading", "Reading files"],
+  ["searching", "Searching"],
+  ["editing", "Editing files"],
+  ["runningCommand", "Running a command"],
+  ["browsing", "Browsing"],
+  ["usingTool", "Using a tool"],
+  ["runningSubagent", "Running a subagent"],
+  ["compacting", "Compacting"],
+  ["retrying", "Retrying"],
+  ["stopping", "Stopping"],
+  ["working", "Working"],
 ];
 
 const WORDINGS: ReadonlyArray<{
@@ -621,7 +621,7 @@ const WORDINGS: ReadonlyArray<{
   })),
   {
     patch: { working: "waiting", doing: "working" },
-    text: "Waiting on workers…",
+    text: "Waiting on workers",
   },
 ];
 

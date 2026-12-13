@@ -183,23 +183,23 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
-  thinking: "Thinking…",
-  writingToYou: "Writing to you…",
-  messagingWorker: "Messaging a worker…",
-  messagingBot: "Messaging a bot…",
-  messagingThread: "Messaging a thread…",
-  sendingMessage: "Sending a message…",
-  reading: "Reading files…",
-  searching: "Searching…",
-  editing: "Editing files…",
-  runningCommand: "Running a command…",
-  browsing: "Browsing…",
-  usingTool: "Using a tool…",
-  runningSubagent: "Running a subagent…",
-  compacting: "Compacting…",
-  retrying: "Retrying…",
-  stopping: "Stopping…",
-  working: "Working…",
+  thinking: "Thinking",
+  writingToYou: "Writing to you",
+  messagingWorker: "Messaging a worker",
+  messagingBot: "Messaging a bot",
+  messagingThread: "Messaging a thread",
+  sendingMessage: "Sending a message",
+  reading: "Reading files",
+  searching: "Searching",
+  editing: "Editing files",
+  runningCommand: "Running a command",
+  browsing: "Browsing",
+  usingTool: "Using a tool",
+  runningSubagent: "Running a subagent",
+  compacting: "Compacting",
+  retrying: "Retrying",
+  stopping: "Stopping",
+  working: "Working",
 };
 
 /**
@@ -230,7 +230,7 @@ export function courierWorkingLineText(
     case "bot":
       return DOING_TEXT[state.doing];
     case "waiting":
-      return "Waiting on workers…";
+      return "Waiting on workers";
     case "none":
       return null;
   }

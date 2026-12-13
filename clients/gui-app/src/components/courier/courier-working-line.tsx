@@ -45,9 +45,9 @@ const LIST_NAMES: Readonly<Record<WorkerList, string>> = {
 
 /**
  * Above a bot's or a thread's message box: on the left a line saying what
- * this chat is doing now ("Thinking…", "Running a command…"), or, once its
- * own turn has ended while its workers work, a quieter "Waiting on
- * workers…". On the right, at the head of the row's chips, one chip counting
+ * this chat is doing now ("Thinking", "Running a command", each followed by
+ * typing dots), or, once its own turn has ended while its workers work, a
+ * still "Waiting on workers". All of it in the muted text colour. On the right, at the head of the row's chips, one chip counting
  * its workers that are working or waiting, and one counting those that
  * failed, each absent at zero. A chip opens its list under the row, above the
  * box, closing the other's; Escape closes it. Each row of a list shows the
@@ -164,22 +164,24 @@ function CourierStatusLine(props: { readonly line: HeldLine }) {
           // own, so the transcript scrolls behind it. It takes the pointer as
           // every opaque piece of the row does, so a press on it never
           // reaches the conversation hidden behind it.
-          className={cn(
-            "pointer-events-auto flex min-w-0 max-w-full items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium",
-            line.waiting ? "text-muted-foreground" : "text-info-foreground",
-          )}
+          // Muted, as a chat app's typing indicator is: it says the chat is
+          // busy without asking to be read.
+          className="pointer-events-auto flex min-w-0 max-w-full items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground"
         >
-          {/* The chat's own work moves; waiting on its workers stands still. */}
+          {/* The chat's own work moves: its words, then typing dots after
+              them (the words carry no "…" of their own). Waiting on its
+              workers stands still, behind an hourglass. */}
           {line.waiting ? (
             <Hourglass className="size-3 shrink-0" aria-hidden />
-          ) : (
+          ) : null}
+          <span className="truncate">{line.text}</span>
+          {line.waiting ? null : (
             <AgentSpinningDots
-              className={undefined}
+              className="shrink-0"
               testId={undefined}
               variant="typing"
             />
           )}
-          <span className="truncate">{line.text}</span>
         </span>
       )}
     </div>
@@ -362,7 +364,7 @@ interface HeldLine {
 /**
  * The line as drawn: a new wording replaces one that has been up for
  * {@link COURIER_WORKING_LINE_HOLD_MS}, and waits out the rest of that time
- * otherwise, landing on whatever is latest by then. "Working…", the line
+ * otherwise, landing on whatever is latest by then. "Working", the line
  * between steps, has to last that long itself before it shows, so the gap
  * between two steps, or between the chat's last step and its wait on its
  * workers, never flashes it.

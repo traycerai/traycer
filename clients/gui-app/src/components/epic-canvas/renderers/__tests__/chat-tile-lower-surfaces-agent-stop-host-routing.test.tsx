@@ -1206,7 +1206,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
     const chip = screen.getByRole("button", { name: "1 working" });
     expect(chip.textContent).toBe("1");
     expect(screen.getByTestId("courier-working-status").textContent).toBe(
-      "Waiting on workers…",
+      "Waiting on workers",
     );
     fireEvent.click(chip);
     const list = screen.getByRole("group", { name: "Workers working" });
