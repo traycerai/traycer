@@ -4,6 +4,7 @@ import {
   epicCreateChatV16,
   epicCreateChatV17,
 } from "@traycer/protocol/host/epic/contracts";
+import { isRpcErrorCode } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { type CreateChatRequestV16 } from "@traycer/protocol/host/epic/unary-schemas";
 
@@ -115,5 +116,11 @@ describe("epic.createChat registry line", () => {
     expect(line.versions[7].upgradeFromPreviousVersion).toBe(
       epicCreateChatUpgradeV16ToV17,
     );
+  });
+});
+
+describe("epic.createChat@1.7 refusal of a removed anchor", () => {
+  it("names a wire error code for a thread whose appearance is gone", () => {
+    expect(isRpcErrorCode("E_THREAD_ANCHOR_REMOVED")).toBe(true);
   });
 });
