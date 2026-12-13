@@ -109,6 +109,9 @@ const BUBBLE_GROUP = "[data-courier-bubble-group]";
 const INTERACTIVE =
   'a[href], button, input, textarea, select, summary, [role="button"], [role="link"], [contenteditable="true"]';
 
+/** A card or menu opened from one of the actions, drawn outside the strip. */
+const POPPER = "[data-radix-popper-content-wrapper]";
+
 /** A press held this long is a long press, which selects text, not the message. */
 const LONG_PRESS_MS = 500;
 
@@ -226,10 +229,7 @@ function TouchLine(props: {
       if (!(target instanceof Node)) return;
       if (bubble.contains(target)) return;
       if (stripRef.current?.contains(target) === true) return;
-      if (
-        target instanceof Element &&
-        target.closest("[data-radix-popper-content-wrapper]") !== null
-      ) {
+      if (target instanceof Element && target.closest(POPPER) !== null) {
         return;
       }
       // A tap on another message takes the actions there at once.
@@ -240,8 +240,17 @@ function TouchLine(props: {
     const onScroll = (): void => {
       selection.release(key, "now");
     };
+    // Escape in the details card closes the card alone; the next takes the
+    // actions away.
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") selection.release(key, "fade");
+      if (event.key !== "Escape") return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(POPPER) !== null
+      ) {
+        return;
+      }
+      selection.release(key, "fade");
     };
     document.addEventListener("pointerdown", onOutside, true);
     document.addEventListener("keydown", onKey);
