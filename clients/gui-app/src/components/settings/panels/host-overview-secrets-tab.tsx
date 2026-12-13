@@ -3,6 +3,8 @@
  * Update that file whenever this settings surface changes.
  */
 import type { ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { SandboxSecretsPanel } from "@/components/hosts/sandbox-card";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
@@ -79,10 +81,28 @@ function EnvironmentInventory({
   const listed =
     host?.kind === "personal" &&
     !(ownerKind === "user" && host.hasLocalRow === true);
+  if (!listed)
+    return <InventoryWait query={hosts} unavailable={membership !== null} />;
+  return (
+    <InventoryNames environmentId={environmentId} viewer={viewer} host={host} />
+  );
+}
+
+// Losing membership must remove the observer so a queued retry cannot run
+// against an unconfirmed computer.
+function InventoryNames({
+  environmentId,
+  viewer,
+  host,
+}: {
+  readonly environmentId: string;
+  readonly viewer: string;
+  readonly host: EnvironmentHostRecordV12;
+}): ReactNode {
   const secrets = useSecretsRead({
     method: "environment.secrets.list",
     params: { environmentId },
-    enabled: listed,
+    enabled: true,
     poll: true,
   });
   const names = useInventoryAnswer(
@@ -93,41 +113,10 @@ function EnvironmentInventory({
       [],
     ).queryKey,
     secrets,
-    listed ? binding.hostId : null,
+    host.hostId,
   );
-  const current = listed ? secrets : hosts;
-  const read = useBoundedRead({
-    isPending: listed ? names === null : membership === null,
-    isError: current.isError,
-    refetch: current.refetch,
-  });
-  if (!current.isEnabled || (!listed && membership !== null)) {
-    return (
-      <p role="status" className="text-ui-sm text-muted-foreground">
-        Environment details are unavailable for this host.
-      </p>
-    );
-  }
-  if (read.failed) {
-    return (
-      <div
-        role="status"
-        className="flex flex-wrap items-center gap-2 text-ui-sm"
-      >
-        Couldn't load environment secrets and variables.
-        <Button type="button" variant="outline" size="sm" onClick={read.retry}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  if (!listed || names === null) {
-    return (
-      <p role="status" className="text-ui-sm text-muted-foreground">
-        Loading environment secrets and variables…
-      </p>
-    );
-  }
+  if (names === null)
+    return <InventoryWait query={secrets} unavailable={false} />;
 
   const removed = new Set(names.removed.map((entry) => entry.id));
   const live = names.secrets.filter(
@@ -186,5 +175,44 @@ function EnvironmentInventory({
         )}
       </section>
     </div>
+  );
+}
+
+function InventoryWait({
+  query,
+  unavailable,
+}: {
+  readonly query: Pick<UseQueryResult, "isEnabled" | "isError" | "refetch">;
+  readonly unavailable: boolean;
+}): ReactNode {
+  const read = useBoundedRead({
+    isPending: !unavailable && query.isEnabled,
+    isError: query.isError,
+    refetch: query.refetch,
+  });
+  if (!query.isEnabled || unavailable) {
+    return (
+      <p role="status" className="text-ui-sm text-muted-foreground">
+        Environment details are unavailable for this host.
+      </p>
+    );
+  }
+  if (read.failed) {
+    return (
+      <div
+        role="status"
+        className="flex flex-wrap items-center gap-2 text-ui-sm"
+      >
+        Couldn't load environment secrets and variables.
+        <Button type="button" variant="outline" size="sm" onClick={read.retry}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <p role="status" className="text-ui-sm text-muted-foreground">
+      Loading environment secrets and variables…
+    </p>
   );
 }

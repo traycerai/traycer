@@ -6791,8 +6791,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   the old inventory. The selected team must match the bound environment.
   This computer's independent ownership read must also agree, including
   its environment and sharing generation when present. A fresh binding and
-  membership answer must agree before a new names read. A cancelled binding
-  read gets one automatic retry and cannot restore access from the cache.
+  membership answer must agree before a new names read. The tab joins the
+  names request started for this visit. Losing membership confirmation
+  unmounts the reader and stops its queued retry. A cancelled binding read
+  gets one automatic retry and cannot restore access from the cache.
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants

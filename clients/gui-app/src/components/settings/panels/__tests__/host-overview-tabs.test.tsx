@@ -66,6 +66,7 @@ const cloudReads = vi.hoisted(() => ({
   requests: [] as string[],
   listRequests: [] as string[],
   authorized: true,
+  namesFailures: 0,
   environments: {} as Record<string, EnvironmentAnswer>,
   ownership: null as HostOwnership | null,
   park: null as {
@@ -116,6 +117,10 @@ vi.mock(
           ).queryKey,
           queryFn: () => {
             cloudReads.requests.push(call.params.environmentId);
+            if (cloudReads.namesFailures > 0) {
+              cloudReads.namesFailures -= 1;
+              throw new Error("503 Service Unavailable");
+            }
             const { secrets, removed } =
               cloudReads.environments[call.params.environmentId];
             return { secrets, removed };
@@ -438,6 +443,7 @@ afterEach(() => {
   cloudReads.requests = [];
   cloudReads.listRequests = [];
   cloudReads.authorized = true;
+  cloudReads.namesFailures = 0;
   cloudReads.environments = {};
   cloudReads.park = null;
   cloudReads.ownership = null;
@@ -1368,7 +1374,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     ]) {
       expect(pane.textContent).not.toContain(hidden);
     }
-    expect(new Set(cloudReads.requests)).toEqual(new Set(["env-personal"]));
+    expect(cloudReads.requests).toEqual(["env-personal"]);
 
     const body = screen.getByTestId("host-overview-tab-body");
     const sandbox: EnvironmentHostRecordV12 = {
@@ -1629,6 +1635,77 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await act(() => view.queryClient.cancelQueries({ queryKey: key }));
       expect(body.textContent).not.toContain("TEAM_KEY");
     });
+  });
+
+  it("sends no names retry while membership is held or conflicting, then exactly one read once it is reconfirmed", async () => {
+    const retryDelayMs = 150;
+    const environmentId = PERSONAL.environmentId;
+    const answer = named("LIVE_KEY", "LIVE_VAR");
+    cloudReads.environments[environmentId] = answer;
+    mountBound("host-a", PERSONAL);
+    const view = renderPanelPersistent();
+    const namesKey = environmentCloudQuery(
+      "environment.secrets.list",
+      { environmentId },
+      cloudReads.viewerId,
+      [],
+    ).queryKey;
+    view.queryClient.setQueryDefaults(namesKey, {
+      retry: 1,
+      retryDelay: retryDelayMs,
+    });
+    cloudReads.namesFailures = 1;
+    const trigger = await screen.findByTestId("host-overview-tab-secrets");
+    vi.useFakeTimers();
+    const advance = async (ms: number): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    try {
+      fireEvent.mouseDown(trigger, { button: 0 });
+      await advance(10);
+      expect(view.queryClient.getQueryState(namesKey)).toMatchObject({
+        fetchFailureCount: 1,
+        fetchStatus: "fetching",
+      });
+      expect(cloudReads.requests).toEqual([environmentId]);
+
+      // The retry is pending. Hold the membership refresh across it.
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      cloudReads.park = { environmentId, gate: gate.promise, entered };
+      const refresh = view.queryClient.invalidateQueries({
+        queryKey: membershipKey(environmentId),
+      });
+      await act(() => entered.promise);
+      cloudReads.park = null;
+      await advance(3 * retryDelayMs);
+      expect(cloudReads.requests).toEqual([environmentId]);
+
+      // The refresh answers with a conflicting sandbox row.
+      cloudReads.environments[environmentId] = {
+        ...answer,
+        hosts: [{ ...hostRow("host-a", "LIVE_VAR"), kind: "sandbox" }],
+      };
+      gate.resolve();
+      await act(() => refresh);
+      await advance(3 * retryDelayMs);
+      const body = screen.getByTestId("host-overview-tab-body");
+      expect(body.textContent).toContain(
+        "Environment details are unavailable for this host.",
+      );
+      expect(cloudReads.requests).toEqual([environmentId]);
+
+      // Reconfirmed as a computer: the read goes out again, once.
+      cloudReads.environments[environmentId] = answer;
+      await refetchCloud(view.queryClient, environmentId);
+      await advance(3 * retryDelayMs);
+      expect(body.textContent).toContain("LIVE_KEY");
+      expect(cloudReads.requests).toEqual([environmentId, environmentId]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts no inventory reads while the kind resolves or a sandbox wakes with an old report", async () => {

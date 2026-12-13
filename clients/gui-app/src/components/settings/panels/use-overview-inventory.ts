@@ -44,9 +44,24 @@ export function useInventoryAnswer<Data>(
   const client = useQueryClient();
   const hash = client.defaultQueryOptions({ queryKey: key }).queryHash;
   const enabled = query?.isEnabled === true && subject !== null;
+  const namesRead = hostQueryKeys.matchesMethodOnAnyHost(
+    key,
+    "environment.secrets.list",
+  );
   const request = useMemo(
-    () => (enabled ? { hash, subject } : null),
-    [enabled, hash, subject],
+    () =>
+      enabled
+        ? {
+            hash,
+            subject,
+            // Only work already in the cache before this visit can belong to an
+            // earlier subject. The mounted observer starts its own cold fetch.
+            previous: namesRead
+              ? client.getQueryCache().get(hash)?.promise
+              : undefined,
+          }
+        : null,
+    [client, enabled, hash, namesRead, subject],
   );
   const [answer, setAnswer] = useState<typeof request>(null);
   const [cancelled, setCancelled] = useState<typeof request>(null);
@@ -57,7 +72,12 @@ export function useInventoryAnswer<Data>(
   useEffect(() => {
     if (request === null || refetch === undefined) return;
     const cache = client.getQueryCache();
-    void cache.get(request.hash)?.cancel({ revert: true });
+    const entry = cache.get(request.hash);
+    if (
+      !namesRead ||
+      (request.previous !== undefined && request.previous === entry?.promise)
+    )
+      void entry?.cancel({ revert: true });
     let recovered = false;
     const unsubscribe = cache.subscribe((event) => {
       if (event.query.queryHash !== request.hash) return;
@@ -87,9 +107,9 @@ export function useInventoryAnswer<Data>(
         }
       }
     });
-    void refetch();
+    void refetch({ cancelRefetch: !namesRead });
     return unsubscribe;
-  }, [bindingRead, client, refetch, request]);
+  }, [bindingRead, client, namesRead, refetch, request]);
   useEffect(() => {
     if (cancelled === null || cancelled !== request || !refetch) return;
     void refetch({ cancelRefetch: false });
