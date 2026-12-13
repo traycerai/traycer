@@ -6,7 +6,6 @@ import {
   sharedComposerMocks,
   TYPED,
 } from "./landing-composer-real-actions-harness";
-import { rm } from "node:fs/promises";
 import {
   act,
   cleanup,
@@ -20,9 +19,8 @@ import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/ho
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   HELD_LANDING_SEND_DEADLINE_MS,
-  landingDraftContentFingerprint,
+  type LandingSendsRequest,
   type LandingSendsResponse,
-  type LandingSendSettlement,
 } from "@traycer-clients/shared/landing-send-operations";
 import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -33,14 +31,12 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import {
-  LandingSendsTestMain,
-} from "@/lib/persist/__tests__/landing-sends-test-main";
+import type { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import {
   installDesktopLandingSends,
   type LandingSendsBridge,
 } from "@/lib/persist/landing-sends-port";
-import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { openBoundLandingWindow } from "@/components/home/__tests__/bound-landing-window.fixture";
 import {
   markNewDraftAsNewTask,
   registerNewTaskTarget,
@@ -52,9 +48,7 @@ import type {
   IntroDraftSpec,
 } from "@/components/task-bots/intro-drafts";
 import {
-  applyLandingDraftDesktopProjection,
   flushLandingDraftProjection,
-  landingDraftFingerprint,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -90,7 +84,7 @@ type FixturePhase =
   | "admission-started"
   | "owner-answer-returned"
   | "admission-settled"
-  | "stamp-observed"
+  | "delivery-recorded"
   | "create-dispatched"
   | "draft-removed"
   | "runtime-settled"
@@ -100,7 +94,6 @@ type FixturePhase =
   | "owner-drain-incomplete"
   | "runtime-drain-incomplete"
   | "settlement-drain-incomplete"
-  | "projection-drain-incomplete"
   | "main-drain-incomplete"
   | "main-removed"
   | "disposal-finished";
@@ -110,7 +103,6 @@ type DrainPhase =
   | "owner-drain-incomplete"
   | "runtime-drain-incomplete"
   | "settlement-drain-incomplete"
-  | "projection-drain-incomplete"
   | "main-drain-incomplete";
 
 type AwaitedEvent =
@@ -132,20 +124,21 @@ type AwaitedEvent =
   | "admission-settled"
   | "deadline-terminal"
   | "owner-query-reset"
-  | "settle-reply"
+  | "delivery-recorded"
   | "runtime-idle"
   | "draft-removed";
 
-interface ObservedSettlement {
-  readonly kind: "settled" | "stale";
-  readonly outcome: LandingSendSettlement;
+/** Main's record of this draft's delivery, made once its create is accepted. */
+interface ObservedDelivery {
+  readonly request: Extract<LandingSendsRequest, { kind: "retire-draft" }>;
+  readonly answer: LandingSendsResponse["kind"];
 }
 
 interface AdmissionFixture {
   readonly wait: <T>(label: AwaitedEvent, work: Promise<T>) => Promise<T>;
-  readonly stampAnswerKind: () => LandingSendsResponse["kind"] | "not-called";
+  readonly deliveryRequests: () => readonly ObservedDelivery[];
   readonly actualHostCreateCount: () => number;
-  readonly settleReply: Promise<ObservedSettlement>;
+  readonly delivered: Promise<ObservedDelivery>;
   readonly runtimeIdle: Promise<void>;
   readonly drain: (work: Promise<unknown>, incomplete: DrainPhase) => Promise<boolean>;
   readonly phase: (name: FixturePhase) => void;
@@ -244,7 +237,7 @@ async function makeAdmissionFixture(
   let answerDirectory = (): void => undefined;
   let activeDeadline: LandingSendDeadline | null = null;
   let disposePromise: Promise<void> | null = null;
-  let stopStamp = (): void => undefined;
+  let closeMain = async (_keepDirectory: boolean): Promise<void> => undefined;
   let stopRuntime = (): void => undefined;
   let finishCreate = async (): Promise<void> => undefined;
   const createAnswer = Promise.withResolvers<unknown>();
@@ -280,9 +273,6 @@ async function makeAdmissionFixture(
       return false;
     }
   };
-  let projectionDispose = async (): Promise<void> => undefined;
-  let projectionDisposed = false;
-  let projectionFlushError: unknown = null;
   let originalFetchDescriptor: PropertyDescriptor | undefined;
   let fetchDescriptorCaptured = false;
   const ownerAnswer = Promise.withResolvers<HostOwnershipResult>();
@@ -320,29 +310,15 @@ async function makeAdmissionFixture(
       attempt(answerDirectory);
       attempt(unregister);
       attempt(__resetNewTaskActionsForTesting);
-      attempt(stopStamp);
       attempt(() => signIn?.dispose());
       try {
         try {
-          await drain(projectionDispose(), "projection-drain-incomplete");
-        } catch (error: unknown) {
-          cleanupError ??= error;
-        }
-        try {
           if (main !== null) {
-            main.stop();
-            if (!unfinished && !signal.aborted) {
-              const serviceDrained = await drain(main.service.flush(), "main-drain-incomplete");
-              const diskDrained = serviceDrained && !signal.aborted &&
-                await drain(main.disk.flush(), "main-drain-incomplete");
-              if (diskDrained && !signal.aborted && !unfinished) {
-                if (await drain(rm(main.directory, { recursive: true, force: true }), "main-drain-incomplete"))
-                  phase("main-removed");
-              } else if (signal.aborted) {
-                unfinished = true;
-                phase("main-drain-incomplete");
-              }
-            } else {
+            // Main keeps its files for inspection when teardown is incomplete.
+            const keepDirectory = unfinished || signal.aborted;
+            if (await drain(closeMain(keepDirectory), "main-drain-incomplete") && !keepDirectory)
+              phase("main-removed");
+            else {
               unfinished = true;
               phase("main-drain-incomplete");
             }
@@ -363,7 +339,6 @@ async function makeAdmissionFixture(
           fetchDescriptorCaptured = false;
         }
       }
-      if (projectionFlushError !== null) cleanupError ??= projectionFlushError;
       if (unfinished) {
         const incomplete = new Error(`Admission fixture teardown is incomplete; last awaited: ${lastAwait}`);
         if (cleanupError !== null)
@@ -404,71 +379,34 @@ async function makeAdmissionFixture(
     };
     host.binding = { auth: activeSignIn.auth, directory };
 
-    const mainStart = LandingSendsTestMain.start(null).then(async (started) => {
-      if (signal.aborted) {
-        started.stop();
-        throw signal.reason;
-      }
-      return started;
-    });
-    main = await wait("main-start", mainStart);
-    phase("main-started");
+    // A desktop Send is confirmed under main's preference admission for the
+    // signed-in account, so the window is bound as the app binds it.
     const windowId = `admission-${id}`;
-    const preload = main.openWindow(windowId);
-    let stamped: { readonly epicId: string; readonly sentAt: number } | null = null;
-    let stampAnswer: LandingSendsResponse["kind"] | "not-called" = "not-called";
-    const settledStamp = Promise.withResolvers<ObservedSettlement>();
+    const bound = await wait(
+      "main-start",
+      openBoundLandingWindow(signal, "user-a", windowId, null, true),
+    );
+    closeMain = (keepDirectory) => bound.close(keepDirectory);
+    main = bound.desktop;
+    phase("main-started");
+    const deliveries: ObservedDelivery[] = [];
+    const deliveryRecorded = Promise.withResolvers<ObservedDelivery>();
     const recordingBridge: LandingSendsBridge = {
-      ...preload.landingSends,
+      ...bound.sends,
       call: (request) => {
-        const answer = preload.landingSends.call(request);
-        if (request.kind === "stamp" && request.draftId === id)
-          stampAnswer = answer.kind;
-        if (request.kind === "stamp" && request.draftId === id && answer.kind === "stamped") {
-          if (stamped !== null) duplicateActivity();
-          else stamped = { epicId: request.stamp.epicId, sentAt: request.stamp.sentAt };
+        const answer = bound.sends.call(request);
+        if (request.kind === "retire-draft" && request.draftId === id) {
+          const observed: ObservedDelivery = { request, answer: answer.kind };
+          deliveries.push(observed);
+          if (request.hostDelivered === true && answer.kind === "draft-retired") {
+            phase("delivery-recorded");
+            deliveryRecorded.resolve(observed);
+          }
         }
-        if (
-          request.kind === "settle" && request.draftId === id &&
-          stamped !== null && request.epicId === stamped.epicId &&
-          request.sentAt === stamped.sentAt &&
-          (answer.kind === "settled" || answer.kind === "stale")
-        )
-          settledStamp.resolve({ kind: answer.kind, outcome: request.outcome });
         return answer;
       },
     };
     installDesktopLandingSends(recordingBridge);
-    const stampSubscription = preload.landingSends.onChange((view) => {
-      if (view !== null && Object.hasOwn(view.stamps, id)) {
-        phase("stamp-observed");
-      }
-    });
-    stopStamp = () => stampSubscription.dispose();
-    const projection = createDesktopPerWindowProjectionBridge({
-      update: preload.updateWindowState,
-    });
-    setLandingDraftDesktopProjectionBridge(projection);
-    projectionDispose = async () => {
-      if (projectionDisposed) return;
-      projectionDisposed = true;
-      setLandingDraftDesktopProjectionBridge(null);
-      if (signal.aborted) {
-        unfinished = true;
-        phase("projection-drain-incomplete");
-        projection.dispose();
-        return;
-      }
-      try {
-        await projection.flush();
-      } catch (error) {
-        projectionFlushError = error;
-      } finally {
-        projection.dispose();
-      }
-    };
-    applyLandingDraftDesktopProjection(preload.firstSnapshot());
-    preload.onSnapshot(applyLandingDraftDesktopProjection);
 
     const ownerReadStarted = Promise.withResolvers<void>();
     const provisionalHoldStarted = Promise.withResolvers<{ hold: Promise<void> }>();
@@ -606,12 +544,6 @@ async function makeAdmissionFixture(
     finishCreate = async () => {
       if (runtime.store.getState().isSubmitting)
         await drain(runtimeSettled.promise, "runtime-drain-incomplete");
-      if (createCalled && stamped === null) {
-        unfinished = true;
-        phase("settlement-drain-incomplete");
-      }
-      if (stamped !== null)
-        await drain(settledStamp.promise, "settlement-drain-incomplete");
     };
     unregister = registerNewTaskTarget({
       spec: TASK_SPEC,
@@ -656,9 +588,6 @@ async function makeAdmissionFixture(
       content: TYPED,
       intro: { kind: "task", environment: LOCAL_ENVIRONMENT },
     });
-    expect(landingDraftFingerprint(rendererDraft)).toBe(
-      landingDraftContentFingerprint(TYPED),
-    );
     phase("projection-saved");
     const queryClient = host.composerQueryClient;
     if (queryClient === null) throw new Error("composer QueryClient is missing");
@@ -681,10 +610,10 @@ async function makeAdmissionFixture(
       throw new Error("the real composer fixture did not finish mounting");
     return {
       wait,
-      stampAnswerKind: () => stampAnswer,
+      deliveryRequests: () => deliveries,
       actualHostCreateCount: () =>
         placement.messenger.calls.filter(({ method }) => method === "epic.create").length,
-      settleReply: settledStamp.promise,
+      delivered: deliveryRecorded.promise,
       runtimeIdle: runtimeSettled.promise,
       drain,
       phase,
@@ -721,6 +650,13 @@ async function makeAdmissionFixture(
     }
     throw error;
   }
+}
+
+/** What main holds of this draft's delivery, as every window hears it. */
+function mainDeliveries(fixture: AdmissionFixture) {
+  return fixture.main
+    .view()
+    .deliveries.filter(({ draftId }) => draftId === fixture.id);
 }
 
 function resetLocalOwnerQuery(fixture: AdmissionFixture): Promise<void> {
@@ -831,13 +767,13 @@ describe("a marked local task admitted before Send", () => {
         expect(
           queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
         ).toBe(true);
-        expect(fixture.main.stamps()).toEqual({});
+        expect(mainDeliveries(fixture)).toEqual([]);
         expect(createEpic).not.toHaveBeenCalled();
         act(() => fixture.answerDirectory());
         await fixture.wait("hold-release", hold);
         const { admission } = await fixture.wait("admission-start", fixture.admissionStarted);
         if (admission === null) throw new Error("expected asynchronous owner admission");
-        expect(fixture.main.stamps()).toEqual({});
+        expect(mainDeliveries(fixture)).toEqual([]);
         expect(createEpic).not.toHaveBeenCalled();
 
         signOut = fixture.signIn.auth.signOut();
@@ -862,7 +798,7 @@ describe("a marked local task admitted before Send", () => {
 
         expect(deadline.signal.aborted).toBe(false);
         expect(deadline.pastDeadline()).toBe(false);
-        expect(fixture.main.stamps()).toEqual({});
+        expect(mainDeliveries(fixture)).toEqual([]);
         expect(createEpic).not.toHaveBeenCalled();
         expect(
           Object.values(useInitialChatHandoffStore.getState().handoffs),
@@ -946,7 +882,7 @@ describe("a marked local task admitted before Send", () => {
         await fixture.wait("admission-settled", fixture.admissionSettled);
         await fixture.wait("owner-query-reset", reset);
 
-        expect(fixture.main.stamps()).toEqual({});
+        expect(mainDeliveries(fixture)).toEqual([]);
         expect(createEpic).not.toHaveBeenCalled();
         expect(
           useLandingDraftStore
@@ -1025,7 +961,6 @@ describe("a marked local task admitted before Send", () => {
         await fixture.wait("admission-settled", fixture.admissionSettled);
         await fixture.wait("owner-query-reset", reset);
         await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
-        expect(fixture.stampAnswerKind()).toBe("stamped");
         expect({
           mutationCalls: createEpic.mock.calls.length,
           mockDispatchCount: host.createDispatchHostIds.length,
@@ -1034,11 +969,9 @@ describe("a marked local task admitted before Send", () => {
 
         expect(originalSignIn.isCurrent()).toBe(true);
         expect(deadline.signal.aborted).toBe(false);
-        expect(fixture.main.stamps()[fixture.id]).toMatchObject({
-          hostId: LOCAL_HOST_ID,
-          accountId: "user-a",
-          fingerprint: landingDraftContentFingerprint(TYPED),
-        });
+        // Main records the delivery once the host has accepted the create.
+        expect(fixture.deliveryRequests()).toEqual([]);
+        expect(mainDeliveries(fixture)).toEqual([]);
         expect(payloadAt(createEpic.mock.calls[0]?.[0], ["owner"])).toBeNull();
         expect(
           useLandingDraftStore.getState().drafts.some(({ id }) => id === fixture.id),
@@ -1055,10 +988,18 @@ describe("a marked local task admitted before Send", () => {
           }
         });
         fixture.answerCreate({ roomInfo: null });
-        expect(await fixture.wait("settle-reply", fixture.settleReply)).toEqual({
-          kind: "settled",
-          outcome: "landed",
+        expect(
+          await fixture.wait("delivery-recorded", fixture.delivered),
+        ).toMatchObject({
+          request: {
+            draftId: fixture.id,
+            hostDelivered: true,
+            confirmedAccountId: "user-a",
+            confirmedSource: { kind: "row" },
+          },
+          answer: "draft-retired",
         });
+        expect(fixture.deliveryRequests()).toHaveLength(1);
         await fixture.wait("runtime-idle", fixture.runtimeIdle);
         expect(fixture.actualHostCreateCount()).toBe(0);
         await fixture.wait("draft-removed", draftRemoved.promise);
