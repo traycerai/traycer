@@ -93,12 +93,21 @@ type ViewChoice = "detailed" | "conversation";
 
 /**
  * This window's chat picks that storage has not taken yet: a write that
- * carried them was refused. Every later write and every re-read of the
- * stored record lays them over what is stored, so a stale stored choice
- * never replaces one the person made here. A write that lands carries all
- * of them, because the store always holds them, and so retires them all.
+ * carried them was refused. Each keeps what was stored for its chat when it
+ * was made. Every later write and every re-read of the stored record lays
+ * them over what is stored, so a stale stored choice never replaces one the
+ * person made here, until the record answers for that chat: holding the pick
+ * confirms it, and holding anything else that was not there when it was made
+ * is another window's later choice, which wins. Either retires the pick. A
+ * write that lands carries all of them, because the store always holds them,
+ * and so retires them all.
  */
-const unsavedPicks = new Map<string, ViewChoice>();
+interface UnsavedPick {
+  readonly choice: ViewChoice;
+  readonly storedThen: ViewChoice | null;
+}
+
+const unsavedPicks = new Map<string, UnsavedPick>();
 
 type ChatChoices = Pick<
   CourierDetailedViewState,
@@ -121,14 +130,27 @@ function withChoice(
       };
 }
 
-/** The stored choices with this window's unsaved picks laid over them. */
-function withUnsavedPicks(stored: unknown): ChatChoices {
-  let choices: ChatChoices = {
+function storedChoices(stored: unknown): ChatChoices {
+  return {
     detailedChatIds: persistedChatIds(stored, "detailedChatIds"),
     conversationChatIds: persistedChatIds(stored, "conversationChatIds"),
   };
-  for (const [chatId, choice] of unsavedPicks) {
-    choices = withChoice(choices, chatId, choice);
+}
+
+/**
+ * The stored choices with this window's unsaved picks laid over them, each
+ * pick the record has confirmed or overtaken retired first.
+ */
+function withUnsavedPicks(stored: unknown): ChatChoices {
+  const storedNow = storedChoices(stored);
+  let choices = storedNow;
+  for (const [chatId, pick] of unsavedPicks) {
+    const answer = viewChoiceOf(storedNow, chatId);
+    if (answer === pick.choice || answer !== pick.storedThen) {
+      unsavedPicks.delete(chatId);
+      continue;
+    }
+    choices = withChoice(choices, chatId, pick.choice);
   }
   return choices;
 }
@@ -256,7 +278,11 @@ function writeChatView(
   }
   const choice: ViewChoice = detailed ? "detailed" : "conversation";
   // Unsaved until the write below lands, which retires it.
-  unsavedPicks.set(chatId, choice);
+  unsavedPicks.set(chatId, {
+    choice,
+    storedThen:
+      stored === null ? null : viewChoiceOf(storedChoices(stored), chatId),
+  });
   useCourierDetailedViewStore.setState({
     ...withChoice(fresh, chatId, choice),
     botsSince:
