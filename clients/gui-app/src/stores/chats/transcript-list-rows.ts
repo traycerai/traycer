@@ -1323,7 +1323,7 @@ function invalidatedTranscriptListRows(
         : { kind: "hydrated", key: model.id, ordinal, model, part: null },
     );
   }
-  appendRowsWithoutOrdinals(rows, displaced, live);
+  appendRowsWithoutOrdinals(rows, displaced, live, rendered);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1640,7 +1640,7 @@ function unfoldedTranscriptListRows(
     if (suppressedOrdinals.has(ordinal)) continue;
     rows.push(placeholderAt(ordinal));
   }
-  appendUnplacedRenderedRows(tail, rows);
+  appendUnplacedRenderedRows(tail, rows, rendered);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1752,6 +1752,7 @@ function unplacedRenderedRows(input: {
 function appendUnplacedRenderedRows(
   tail: UnplacedRenderedRows,
   rows: TranscriptListRow[],
+  rendered: readonly ChatMessageModel[],
 ): void {
   const heldUnits = [...tail.heldByOrdinal].sort(
     ([left], [right]) => left - right,
@@ -1791,13 +1792,14 @@ function appendUnplacedRenderedRows(
       mergedIndex += 1;
     }
   }
-  appendRowsWithoutOrdinals(rows, tail.displaced, tail.unplaced);
+  appendRowsWithoutOrdinals(rows, tail.displaced, tail.unplaced, rendered);
 }
 
 function appendRowsWithoutOrdinals(
   rows: TranscriptListRow[],
   displaced: readonly ChatMessageModel[],
   live: readonly ChatMessageModel[],
+  rendered: readonly ChatMessageModel[],
 ): void {
   const appendWithoutOrdinal = (model: ChatMessageModel): void => {
     rows.push({
@@ -1811,13 +1813,23 @@ function appendRowsWithoutOrdinals(
   // A replacement can already have supplied a newer suffix. Keep an
   // older displaced send before it, without assigning a hydration ordinal.
   if (displaced.length > 0) {
+    // Steers and slices from one turn share a timestamp. Only the
+    // projection knows which side of a sibling a displaced steer belongs on.
+    const order = new Map(rendered.map((model, index) => [model.id, index]));
+    const precedes = (
+      send: ChatMessageModel,
+      seated: ChatMessageModel,
+    ): boolean =>
+      send.createdAt === seated.createdAt
+        ? (order.get(send.id) ?? Infinity) < (order.get(seated.id) ?? Infinity)
+        : send.createdAt < seated.createdAt;
     const seated = rows.splice(0);
     let next = 0;
     for (const row of seated) {
       if (row.kind === "hydrated") {
         while (
           next < displaced.length &&
-          displaced[next].createdAt < row.model.createdAt
+          precedes(displaced[next], row.model)
         ) {
           appendWithoutOrdinal(displaced[next++]);
         }

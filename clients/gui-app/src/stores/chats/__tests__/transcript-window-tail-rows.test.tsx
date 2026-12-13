@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { editClearsQuotedMessage } from "@/lib/chat/person-edit-gate";
+import { model, windowOf } from "./transcript-list-rows-fixtures";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -444,6 +446,36 @@ describe("the bots view during a void", () => {
     expect(holdsEveryRecordFrom(placed, "u-new")).toBe(false);
   });
 
+  it("keeps an unseated steer between its equal-time siblings", () => {
+    const steer = (id: string): ChatMessage => ({ ...model(id), role: "user" });
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: 2,
+        spans: [
+          {
+            fromOrdinal: 0,
+            rowIds: ["first", "last"],
+            messages: [personMsg("middle", "Steered", 1000)],
+          },
+        ],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+        carriedSkeleton: ["first", "middle", "last"].map((id) =>
+          skelUser(id, 1000, id, 128),
+        ),
+      }),
+      rendered: ["first", "middle", "last"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows)).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
+      "hydrated:last",
+    ]);
+  });
+
   it.each([
     { voidFirst: true, retained: true, rowCount: 3, multi: false },
     { voidFirst: true, retained: false, rowCount: 3, multi: false },
@@ -514,6 +546,15 @@ describe("the bots view during a void", () => {
           "hydrated:v",
         ]);
         expect(rows[0].ordinal).toBe(0);
+        const clears = (editedMessageId: string, messageId: string) =>
+          editClearsQuotedMessage({
+            messages: records.messages,
+            transcriptWindow: win,
+            editedMessageId,
+            quoted: { kind: "message", messageId },
+          });
+        expect(clears("u-new", "v")).toBe(true);
+        expect(clears("v", "u-new")).toBe(false);
       } else {
         expect(
           records.messages.some((message) => message.messageId === "u-new"),

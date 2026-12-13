@@ -8,6 +8,7 @@ import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
 import {
   holdsEveryRecordFrom,
+  skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -106,7 +107,15 @@ export function editClearsQuotedMessage(input: {
   readonly editedMessageId: string;
   readonly quoted: CourierQuotedMessage;
 }): boolean {
-  const { messages, quoted } = input;
+  const { messages, quoted, transcriptWindow } = input;
+  // A held send can still be stored at its old ordinal after a shrink.
+  // The replacement index knows the order even while bodies are pending.
+  if (quoted.kind === "message" && transcriptWindow !== null) {
+    const positions = skeletonOrdinalByRowId(transcriptWindow.skeleton);
+    const from = positions.get(input.editedMessageId);
+    const target = positions.get(quoted.messageId);
+    if (from !== undefined && target !== undefined) return target >= from;
+  }
   const edited = messages.findIndex(
     (message) =>
       message.role === "user" && message.messageId === input.editedMessageId,
