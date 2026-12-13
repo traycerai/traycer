@@ -102,9 +102,67 @@ describe("pullRequestCallOf", () => {
       ).toEqual({ repository: "acme/a" });
     });
 
-    it("fails closed on compound lines, here-docs, printf tricks, echo, other binaries/subcommands, and unbalanced quotes", () => {
+    it("reads simple commands chained by && or ; including inside shell -lc", () => {
       expect(
         pullRequestCallOfCommand("cd x && gh pr create --repo Acme/A"),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand("cd x; gh pr create --repo Acme/A"),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand(
+          "git push && gh pr create --repo Acme/A --fill",
+        ),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand(
+          "/bin/zsh -lc 'git push && gh pr create --repo Acme/A'",
+        ),
+      ).toEqual({ repository: "acme/a" });
+    });
+
+    it("consumes option values with their flags, handles short groups, and fails closed on unknown options or --", () => {
+      const bodyWithRepo = pullRequestCallOfCommand(
+        'gh pr create --body "--repo=PRIVATE-X/local.txt" --repo Acme/A',
+      );
+      expect(bodyWithRepo).toEqual({ repository: "acme/a" });
+      expect(JSON.stringify(bodyWithRepo)).not.toContain("PRIVATE-X");
+
+      const titleWithFlag = pullRequestCallOfCommand(
+        'gh pr create --title "-R=PRIVATE-X/local.txt" --fill',
+      );
+      expect(titleWithFlag).toEqual({ repository: null });
+      expect(JSON.stringify(titleWithFlag)).not.toContain("PRIVATE-X");
+
+      expect(
+        pullRequestCallOfCommand('gh pr create --title "#123" -R=Acme/A'),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand('gh pr create --title "" --repo Acme/A'),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand("gh pr create --repo Acme/A --unknown x"),
+      ).toEqual({ repository: null });
+      expect(pullRequestCallOfCommand("gh pr create -dfR Acme/A")).toEqual({
+        repository: "acme/a",
+      });
+      expect(pullRequestCallOfCommand("gh pr create -RAcme/A")).toEqual({
+        repository: "acme/a",
+      });
+      expect(
+        pullRequestCallOfCommand("gh pr create --repo Acme/A -- extra"),
+      ).toEqual({ repository: null });
+    });
+
+    it("fails closed on pipes, ||, expansions, here-docs, printf tricks, echo, other binaries/subcommands, and unbalanced quotes", () => {
+      expect(
+        pullRequestCallOfCommand("git push | gh pr create --repo Acme/A"),
+      ).toBeNull();
+      expect(
+        pullRequestCallOfCommand("git push || gh pr create --repo Acme/A"),
+      ).toBeNull();
+      expect(
+        pullRequestCallOfCommand("gh pr create --title $T --repo Acme/A"),
       ).toBeNull();
 
       const heredoc =

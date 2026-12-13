@@ -855,4 +855,54 @@ describe("pull request placement using the shared protocol rule", () => {
       "private-x/local.txt#9": bubbleOf(1),
     });
   });
+
+  it("places a PR opened by a chained git push && gh pr create command under its own turn's bubble", () => {
+    query.items = [repoPullRequest("acme", "a", 1)];
+    const rows = [
+      person(0, "push and open PR"),
+      bot(
+        1,
+        [
+          createCommand(
+            "open-chained",
+            "git push && gh pr create --repo Acme/A --fill",
+          ),
+          send("s", "PR is up."),
+        ],
+        false,
+      ),
+      person(2, "thanks"),
+      bot(3, [send("u-send", "Done.")], false),
+    ];
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#1": `bubble:${rows[1].id}:s`,
+    });
+  });
+
+  it("pairs a chained call for A and a quoted-# title call for B with their respective bubbles", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 99),
+      repoPullRequest("acme", "b", 2),
+    ];
+    const rows = [
+      person(0, "open both"),
+      bot(
+        1,
+        [
+          createCommand(
+            "open-a",
+            "git push && gh pr create --repo Acme/A --fill",
+          ),
+          send("s", "A is up."),
+          createCommand("open-b", 'gh pr create --title "#123" -R=Acme/B'),
+          send("t", "B is up."),
+        ],
+        false,
+      ),
+    ];
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#99": `bubble:${rows[1].id}:s`,
+      "acme/b#2": `bubble:${rows[1].id}:t`,
+    });
+  });
 });
