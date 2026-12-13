@@ -1553,6 +1553,341 @@ function foldedWidthFixture(source: string) {
   return fixture;
 }
 
+/** Exercises the installed scroll report, size batch and deferred handoff together. */
+function tallRowScenario(source: string, mode: string): unknown {
+  const factory: unknown = runInNewContext(
+    String.raw`(function (source, mode) {
+    function assert(value, message) { if (!value) throw new Error(message || "fixture invariant"); }
+    assert.equal = (actual, expected, message) => { if (actual !== expected) throw new Error(message || "unexpected fixture value"); };
+const functions = [
+  'onScroll', 'updateScroll', 'clearEdgeAnchorRetake', 'recordEdgeAnchor', 'isEdgeAnchorAtEdge',
+  'requestEdgeAnchorRetake', 'scheduleEdgeAnchorRetake', 'invalidateEdgeAnchorRetake', 'setPaddingTop',
+  'readMeasuredListCross', 'releaseAnchorLockForReaderScroll', 'getDeferredSizePassBaseline',
+  'runOrScheduleMVCPRecalculate', 'flushItemSizeUpdates', 'hasActiveMVCPAnchorLock', 'isInMVCPActiveMode',
+  'getStartOffsetAdjustment', 'commandHoldingScroller', 'commandPlacedAtItsTarget',
+  'resolvePendingNativeMVCPAdjust', 'clampScrollOffset', 'shouldDeferPublicOnScroll',
+  'cloneScrollEvent', 'clearFinishedBootstrapInitialScrollTargetIfMovedAway',
+  'deferredSizePassWaits', 'resolveAnchorLock', 'updateAnchorLock', 'getId',
+  'claimStaleEdgeAnchorRow', 'prepareMVCP', 'updateItemPositions',
+  'applyItemSize', 'updateOneItemSize', 'updateOtherAxisSizeIfNeeded', 'requestAdjust',
+  'findPositionIndexAtOrBeforeOffset', 'isEdgeAnchorUnderReader', 'findEdgeContainer',
+  'findEdgeElement', 'findEdgeChild', 'getEdgeAnchorRowRect', 'edgeAnchorHead',
+  'claimEdgeAnchorRow', 'measureEdgeAnchorShift',
+];
+
+function readFunction(source, name) {
+  const start = source.indexOf('function ' + name + '(');
+  const end = source.indexOf('\n}\n', start);
+  assert(start >= 0 && end >= 0, name);
+  return source.slice(start, end + 2);
+}
+
+function fold(runtime, ctx, options = {}) {
+  runtime.updateItemPositions(ctx, false, {
+    doMVCP: !!options.doMVCP,
+    scrollBottomBuffered: 3000,
+    scrollVelocity: 0,
+    startIndex: 0,
+  });
+}
+
+function loadRuntime(source) {
+  const tolerance = source.match(/\nvar CROSS_WIDTH_CHANGE_PX = ([\d.]+);/)?.[1];
+  const runtime = runInNewContext(
+    functions.map((name) => readFunction(source, name)).join('\n') +
+      '\n({ onScroll, updateScroll, recordEdgeAnchor, deferredSizePassWaits, runOrScheduleMVCPRecalculate, applyItemSize, flushItemSizeUpdates, updateAnchorLock, updateItemPositions, prepareMVCP, getDeferredSizePassBaseline, requestAdjust, setPaddingTop })',
+    {
+      peek$: (ctx, signal) => ctx.values.get(signal),
+      set$: (ctx, signal, value) => ctx.values.set(signal, value),
+      getItemSize: (ctx, key) => ctx.state.sizesKnown.get(key) ?? ctx.state.sizes.get(key),
+      setSize: (ctx, key, size) => ctx.state.sizes.set(key, size),
+      isItemSizeOscillating: () => false,
+      roundSize: Math.round,
+      getScrollVelocity: () => 0,
+      updateTotalSize: () => {},
+      getContentSize: (ctx) => ctx.contentHeight,
+      calculateItemsInView: (ctx, options) => {
+        ctx.layouts.push({
+          anchored: !!options?.doMVCP,
+          follows: ctx.state.mvcpAnchorLock?.followsEdge ?? null,
+          handoff: !!ctx.state.mvcpAnchorLock?.readerScrollHandoff,
+        });
+        const duringLayout = ctx.duringLayout;
+        if (duringLayout) {
+          ctx.duringLayout = undefined;
+          duringLayout();
+        }
+        const pass = options?.doMVCP ? runtime.prepareMVCP(ctx, false, undefined, options.deferredReplaced) : undefined;
+        fold(runtime, ctx, options);
+        pass?.();
+      },
+      getReaderAnchor: () => undefined,
+      maybeUpdateAnchoredEndSpace: () => {},
+      resumeReaderAnchor: (ctx) => { ctx.resumes++; },
+      updateAdaptiveRender: (ctx) => { ctx.adaptiveReports++; },
+      checkThresholds: (ctx) => { ctx.thresholdChecks++; },
+      checkFinishedScroll: (ctx) => { ctx.commandChecks++; },
+      beginReachedEdgeUserScroll: () => undefined,
+      scrollTo: (ctx, args) => ctx.commandWrites.push(args.offset),
+      trackInitialScrollNativeProgress: () => {},
+      shouldQueueNativeMVCPAdjust: () => false,
+      scheduleFullDrawDistancePrewarm: () => {},
+      ReactDOM: { flushSync: (run) => run() },
+      Platform: { OS: 'web' },
+      IS_DEV: false,
+      CROSS_WIDTH_CHANGE_PX: Number(tolerance),
+      NATIVE_END_CLAMP_EPSILON: 1,
+      EDGE_POSITION_EPSILON: 1,
+      MVCP_POSITION_EPSILON: 0.1,
+      MVCP_ANCHOR_LOCK_TTL_MS: 300,
+      MVCP_ANCHOR_LOCK_QUIET_PASSES_TO_RELEASE: 2,
+    },
+  );
+  return runtime;
+}
+
+function freshContext(runtime) {
+  const data = ['before', 'edge', 'next', 'after'];
+  const work = new Map();
+  const values = new Map([
+    ['numColumns', 1], ['readyToRender', true], ['stylePaddingTop', 0],
+    ['headerSize', 0], ['alignItemsAtEndPadding', 0], ['scrollAdjustPending', 0],
+  ]);
+  const scroller = {
+    scrollTop: 800,
+    offsetWidth: 600,
+    getBoundingClientRect: () => ({ top: 0, bottom: 400, height: 400, width: 600 }),
+  };
+  const ctx = {
+    values, scroller, contentHeight: 4450, layouts: [], adjustments: [], publicReports: [],
+    commandChecks: 0, thresholdChecks: 0, resumes: 0, adaptiveReports: 0, commandWrites: [],
+    positionListeners: new Map(),
+    runFrame(key) {
+      const callback = work.get(key);
+      assert(callback, key);
+      work.delete(key);
+      callback();
+    },
+  };
+  const state = ctx.state = {
+    props: {
+      data, keyExtractor: (key) => key, horizontal: false,
+      maintainVisibleContentPosition: { data: true, size: true },
+      onScroll: (event) => ctx.publicReports.push(event.nativeEvent.contentOffset.y),
+    },
+    positions: [0, 700, 1350, 1450],
+    columns: [], columnSpans: [], idCache: data.slice(),
+    indexByKey: new Map(data.map((item, index) => [item, index])),
+    sizes: new Map(), sizesKnown: new Map([['before', 700], ['edge', 650], ['next', 100], ['after', 3000]]),
+    measuredItemTypeByKey: new Map(), averagedSizeByKey: new Map(), averageSizes: {},
+    itemFirstMeasuredInBatch: new Set(), itemTypeChangedInBatch: new Set(),
+    scheduledWork: {
+      has: (key) => work.has(key),
+      cancel: (key) => work.delete(key),
+      frame: (callback, key) => work.set(key, callback),
+    },
+    mvcpAnchorLock: { id: 'next', position: 1350, quietPasses: 0, expiresAt: Infinity },
+    idsInView: ['edge', 'next'],
+    didContainersLayout: true,
+    containerItemKeys: new Map([['edge', 1]]),
+    refScroller: { current: {
+      getScrollableNode: () => scroller,
+      getCurrentScrollOffset: () => scroller.scrollTop,
+    } },
+    scroll: 800, scrollLength: 400,
+    scrollLastCalculate: 800, scrollHistory: [], otherAxisSize: 600,
+    startBuffered: 0, endBuffered: 3,
+    scrollAdjustHandler: {
+      getAdjust: () => 0,
+      requestAdjust: (delta) => {
+        ctx.adjustments.push(delta);
+        const max = ctx.maxLanding ?? (ctx.contentHeight - state.scrollLength);
+        scroller.scrollTop = Math.max(0, Math.min(max, scroller.scrollTop + delta));
+        state.listMoveTo = scroller.scrollTop;
+        state.listMoveIsClamp = false;
+      },
+    },
+    triggerCalculateItemsInView: (options) => ctx.triggerLayout(options),
+  };
+  // The viewport and the connected edge elements are modeled. The installed
+  // functions choose their element and own all scroll/anchor transitions.
+  let growth = 0;
+  let beforeGrowth = 0;
+  const makeNode = (name, range, key = 'edge') => ({
+    name, isConnected: true, hasAttribute: () => false, ownerDocument: {
+      createTreeWalker: (node) => {
+        let text = { data: node.name };
+        return { nextNode: () => { const result = text; text = null; return result; } };
+      },
+    },
+    getBoundingClientRect: () => {
+      const rowTop = state.positions[state.indexByKey.get(key)] + values.get('stylePaddingTop') - scroller.scrollTop;
+      const [start, end] = range();
+      return { top: rowTop + start, bottom: rowTop + end, height: end - start };
+    },
+  });
+  let split = false;
+  const prefix = makeNode('prefix', () => [0, 20 + growth - (split ? 60 : 0)]);
+  const middle = makeNode('middle', () => [20 + growth - 60, 20 + growth]);
+  const reading = makeNode('reading', () => [20 + growth, 140 + growth]);
+  const row = makeNode('edge', () => [0, 650 + growth]);
+  let replacement;
+  prefix.nextElementSibling = reading;
+  row.firstElementChild = prefix;
+  row.contains = (node) => node === prefix || (node === middle && split) || (node === reading && reading.isConnected) || node === replacement || node === row;
+  ctx.viewRefs = new Map([[1, { current: row }]]);
+  const beforeBody = makeNode('before-body', () => [630 + beforeGrowth, 700 + beforeGrowth], 'before');
+  const beforeRow = makeNode('before-row', () => [0, 700 + beforeGrowth], 'before');
+  beforeRow.firstElementChild = beforeBody;
+  beforeRow.contains = (node) => node === beforeBody || node === beforeRow;
+  state.containerItemKeys.set('before', 0);
+  ctx.viewRefs.set(0, { current: beforeRow });
+  ctx.splitPrefix = () => {
+    split = true;
+    prefix.nextElementSibling = middle;
+    middle.nextElementSibling = reading;
+  };
+  ctx.replaceOldElement = () => {
+    reading.isConnected = false;
+    replacement = makeNode('replacement', () => [20 + growth, 140 + growth]);
+    (split ? middle : prefix).nextElementSibling = replacement;
+  };
+  ctx.grow = (delta, key = 'edge') => {
+    if (key === 'edge') growth = delta;
+    if (key === 'before') beforeGrowth += delta;
+    const previous = key === 'edge' ? 650 : state.sizesKnown.get(key);
+    runtime.applyItemSize(ctx, key, { height: previous + delta, width: 600 }, undefined, 600);
+    runtime.runOrScheduleMVCPRecalculate(ctx);
+  };
+  ctx.report = (y, contentInset) => {
+    scroller.scrollTop = y;
+    runtime.onScroll(ctx, { nativeEvent: {
+      contentOffset: { x: 0, y },
+      contentSize: { height: ctx.contentHeight, width: 600 },
+      contentInset,
+    } });
+  };
+  ctx.triggerLayout = (options) => {
+    ctx.layouts.push({ anchored: !!options.doMVCP, follows: null, handoff: false });
+    const pass = options.doMVCP ? runtime.prepareMVCP(ctx, false) : undefined;
+    fold(runtime, ctx, options);
+    pass?.();
+  };
+  runtime.recordEdgeAnchor(ctx);
+  assert.equal(state.edgeAnchor?.node.name, 'reading');
+  return ctx;
+}
+
+function snapshot(ctx) {
+  const { state } = ctx;
+  return {
+    edge: state.edgeAnchor?.node.name ?? null,
+    edgeOffset: state.edgeAnchor?.offset ?? null,
+    edgeRemeasured: !!state.remeasuredKeys?.has('edge'),
+    pending: state.scheduledWork.has('mvcpRecalculate'),
+    lock: state.mvcpAnchorLock?.id ?? null,
+    calc: ctx.layouts.length,
+    public: ctx.publicReports.length,
+    thresholds: ctx.thresholdChecks,
+    dataNeedsScrollUpdate: !!state.dataChangeNeedsScrollUpdate,
+    readerJumpReset: !!state.userScrollAnchorReset,
+    native: state.lastNativeScroll ?? null,
+    logical: state.scroll,
+    physical: ctx.scroller.scrollTop,
+    listMoveTo: state.listMoveTo ?? null,
+    isListMove: state.scrollReportIsListMove ?? null,
+    isClamp: state.scrollReportIsClamp ?? null,
+  };
+}
+
+function review(runtime, mode) {
+  const ctx = freshContext(runtime);
+  const state = ctx.state;
+  const insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  state.nativeContentInset = insets;
+  if (mode === 'padding-off-edge') {
+    state.mvcpAnchorLock.id = 'edge';
+    state.mvcpAnchorLock.position = 700;
+    ctx.grow(100);
+    runtime.setPaddingTop(ctx, { stylePaddingTop: 150 });
+    assert.equal(ctx.viewRefs.get(1).current.getBoundingClientRect().top, 50);
+    ctx.report(800, insets);
+    const afterReport = snapshot(ctx);
+    ctx.runFrame('mvcpRecalculate');
+    runtime.updateAnchorLock(state, { dataChanged: true, anchorId: 'edge', anchorPosition: 700, now: Date.now(), positionDiff: 0 });
+    ctx.grow(15, 'before');
+    ctx.report(805, insets);
+    return { afterReport, adjustments: ctx.adjustments };
+  }
+  if (mode === 'landing-next-size') {
+    state.scroll = ctx.scroller.scrollTop = 740;
+    ctx.maxLanding = 770;
+    runtime.requestAdjust(ctx, 60, false);
+    assert.equal(state.scroll, 800);
+    assert.equal(state.listMoveTo, 770);
+    ctx.splitPrefix();
+    ctx.adjustments.length = 0;
+  }
+  ctx.grow(100);
+  if (mode === 'two-sizes') ctx.grow(100, 'next');
+  if (mode === 'detached-next-size') {
+    state.mvcpAnchorLock.id = 'edge';
+    state.mvcpAnchorLock.position = 700;
+    ctx.splitPrefix();
+    ctx.replaceOldElement();
+  }
+  if (mode === 'first-measured-in-callback') {
+    state.sizesKnown.delete('next');
+    state.sizes.set('next', 100);
+    let inside;
+    state.props.onItemSizeChanged = ({ itemKey }) => {
+      assert.equal(itemKey, 'next');
+      assert.equal(state.remeasuredKeys.size, 1);
+      assert(state.itemFirstMeasuredInBatch.has('next'));
+      assert.equal(state.mvcpDeferredFirstMeasured, undefined);
+      ctx.report(800, insets);
+      inside = snapshot(ctx);
+    };
+    const result = runtime.applyItemSize(ctx, 'next', { height: 150, width: 600 }, undefined, 600);
+    runtime.flushItemSizeUpdates(ctx, result);
+    assert(state.mvcpDeferredFirstMeasured.has('next'));
+    return { inside, after: snapshot(ctx), adjustments: ctx.adjustments, layouts: ctx.layouts };
+  }
+  if (mode === 'running') {
+    let inside;
+    ctx.duringLayout = () => {
+      const waits = runtime.deferredSizePassWaits(state);
+      assert(!state.scheduledWork.has('mvcpRecalculate'));
+      ctx.report(800);
+      inside = { ...snapshot(ctx), waits, runningMVCP: !!state.mvcpDeferredSizePassRunning, runningReader: !!state.readerAnchorDeferredPass };
+    };
+    ctx.runFrame('mvcpRecalculate');
+    return { inside, after: snapshot(ctx), adjustments: ctx.adjustments, layouts: ctx.layouts };
+  }
+  assert(state.scheduledWork.has('mvcpRecalculate'));
+  const beforeReport = snapshot(ctx);
+  ctx.report(800, insets);
+  const afterReport = snapshot(ctx);
+  if (mode === 'two-sizes') ctx.report(825);
+  if (mode === 'landing-next-size' || mode === 'detached-next-size') {
+    if (mode === 'detached-next-size') ctx.runFrame('mvcpRecalculate');
+    runtime.updateAnchorLock(state, { dataChanged: true, anchorId: 'next', anchorPosition: state.positions[2], now: Date.now(), positionDiff: 0 });
+    ctx.maxLanding = undefined;
+    ctx.grow(115);
+    ctx.report(805);
+  }
+  return { beforeReport, afterReport, after: snapshot(ctx), adjustments: ctx.adjustments, layouts: ctx.layouts };
+}
+    return review(loadRuntime(source), mode);
+  })`,
+    { runInNewContext },
+  );
+  if (typeof factory !== "function")
+    throw new Error("missing tall-row runtime");
+  const result: unknown = Reflect.apply(factory, undefined, [source, mode]);
+  return result;
+}
+
 describe("@legendapp/list web patch", () => {
   const require = createRequire(import.meta.url);
   // The package's `exports` map hides `package.json` and has no main entry;
@@ -4554,6 +4889,67 @@ recheckReaderAnchor(ctx);`,
       expect(state.edgeAnchor).toBeUndefined();
     });
 
+    it.each([
+      {
+        mode: "landing-next-size",
+        expected: {
+          beforeReport: { logical: 800, physical: 770, listMoveTo: 770 },
+          afterReport: { edge: "middle", isListMove: false },
+          adjustments: [15],
+        },
+      },
+      {
+        mode: "detached-next-size",
+        expected: { afterReport: { edge: "middle" }, adjustments: [15] },
+      },
+      {
+        mode: "padding-off-edge",
+        expected: { afterReport: { edge: "before-body" }, adjustments: [15] },
+      },
+      {
+        mode: "two-sizes",
+        expected: {
+          afterReport: { edge: "reading", pending: true },
+          adjustments: [100],
+        },
+      },
+      {
+        mode: "first-measured-in-callback",
+        expected: {
+          inside: { calc: 1, pending: true },
+          adjustments: [],
+          layouts: [{ anchored: false }],
+        },
+      },
+    ])(
+      `${file} preserves tall-reader behavior for $mode`,
+      ({ mode, expected }) => {
+        const result = tallRowScenario(
+          readFileSync(join(packageDir, file), "utf8"),
+          mode,
+        );
+        expect(result).toMatchObject(expected);
+      },
+    );
+
+    it(`${file} keeps the deferred pass visible during its running layout`, () => {
+      const result = tallRowScenario(
+        readFileSync(join(packageDir, file), "utf8"),
+        "running",
+      );
+      const nativeWeb = file.startsWith("react-native.");
+      expect(result).toMatchObject({
+        inside: {
+          waits: !nativeWeb,
+          calc: 1,
+          runningMVCP: !nativeWeb,
+          runningReader: nativeWeb,
+        },
+        adjustments: [100],
+        layouts: [{ anchored: true }],
+      });
+    });
+
     it(`${file} writes the scroll adjustment as an absolute offset`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
@@ -4589,7 +4985,7 @@ recheckReaderAnchor(ctx);`,
     it(`${file} anchors a re-measured row at the element on the top edge`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        "updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true });\n  recordEdgeAnchor(ctx);",
+        "updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true, preserveDeferredEdge: keepDeferredEdge });\n  if (!keepDeferredEdge) recordEdgeAnchor(ctx);",
       );
       expect(source).toContain("positionDiff += edgeAnchorShift;");
     });
