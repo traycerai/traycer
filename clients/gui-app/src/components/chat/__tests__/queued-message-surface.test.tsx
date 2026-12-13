@@ -1627,21 +1627,24 @@ describe("<QueuedMessagePanel />", () => {
   it.each([
     ["read-only mode", { readOnly: true, canAct: true }],
     ["a viewer who cannot act", { readOnly: false, canAct: false }],
-  ])("hides the memory-curation Dismiss notice action in %s", (_name, access) => {
-    renderPanel({
-      queue: queueState([
-        memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
-      ]),
-      ...access,
-      onReorder: null,
-    });
+  ])(
+    "hides the memory-curation Dismiss notice action in %s",
+    (_name, access) => {
+      renderPanel({
+        queue: queueState([
+          memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
+        ]),
+        ...access,
+        onReorder: null,
+      });
 
-    expect(
-      within(screen.getByTestId("queued-message-row")).queryByRole("button", {
-        name: "Dismiss notice",
-      }),
-    ).toBeNull();
-  });
+      expect(
+        within(screen.getByTestId("queued-message-row")).queryByRole("button", {
+          name: "Dismiss notice",
+        }),
+      ).toBeNull();
+    },
+  );
 
   it("does not label a received A2A response with the user steer affordance", () => {
     renderPanel({
