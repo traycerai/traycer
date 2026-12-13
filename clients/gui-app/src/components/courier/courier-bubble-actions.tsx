@@ -61,14 +61,14 @@ const OPEN_ON_POINT =
  * it closes. They fade in over 150ms and out over 100ms, and stop taking the
  * pointer at once.
  */
-const SHOWN_WHILE_POINTED = [
+const SHOWN_WHILE_POINTED = cn(
   "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
   "group-has-[[data-courier-bubble-box]:hover]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-out",
   "hover:pointer-events-auto hover:opacity-100 hover:duration-150 hover:ease-out",
   "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-out",
   "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-150 has-[:focus-visible]:ease-out",
   "has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-150 has-data-[state=open]:ease-out",
-].join(" ");
+);
 
 /**
  * The touch line: no room while its bubble holds no focus and none of its
@@ -226,8 +226,11 @@ function CourierBubbleEdgeLine(props: {
     const observer = new ResizeObserver(placeNow);
     observer.observe(bubble);
     observer.observe(column);
-    // Its buttons change with what the message offers (Edit comes and goes).
-    observer.observe(line);
+    // Its buttons change with what the message offers (Edit comes and goes):
+    // watched by which buttons it holds, not by its size, which a change of
+    // place itself changes inside the size observer's own notification.
+    const buttons = new MutationObserver(placeNow);
+    buttons.observe(line, { childList: true, subtree: true });
     // While it shows, a tall bubble's strip keeps to the part of the bubble
     // in view as the list scrolls, resizes or changes the message box over
     // its foot (`--transcript-end-inset` on the list).
@@ -261,8 +264,12 @@ function CourierBubbleEdgeLine(props: {
     box?.addEventListener("pointerenter", begin);
     box?.addEventListener("focusin", begin);
     line.addEventListener("focusin", begin);
+    // Drawn while they already show, as when a bubble finishes streaming
+    // under the pointer: no pointer enters, so it follows from here.
+    if (showing(group, line)) begin();
     return () => {
       observer.disconnect();
+      buttons.disconnect();
       box?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("focusin", begin);
       line.removeEventListener("focusin", begin);

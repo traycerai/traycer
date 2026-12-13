@@ -91,7 +91,10 @@ import {
   CourierBubbleMore,
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
+import {
+  useCourierBesideActions,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -769,7 +772,7 @@ function UserMessageDisplayView({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
-  const touch = useCourierTouchLine();
+  const besideActions = useCourierBesideActions();
   const otherPerson = useCourierOtherPerson();
   const quoteColor = useCourierBubbleQuoteColor();
 
@@ -872,7 +875,7 @@ function UserMessageDisplayView({
         data-courier-bubble-box=""
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
-        className={userBubbleFrameClass(courierSkin, !touch)}
+        className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble>
           <UserMessageStamp messageId={message.id} delivery={delivery}>
