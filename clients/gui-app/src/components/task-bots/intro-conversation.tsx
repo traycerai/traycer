@@ -6,6 +6,7 @@ import {
 } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import { CourierBotColumn } from "@/components/courier/courier-row-author";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
   courierClockLabel,
@@ -142,14 +143,17 @@ function ChatGreetingIntro(props: {
 
 /**
  * The greeting's bubble, which in a chat more than one person writes in sits
- * beside the bot's mascot, as the bot's first run of bubbles does.
+ * beside the bot's mascot, as the bot's first run of bubbles does. It has no
+ * actions, but keeps the width the bot's bubbles keep beside theirs, so it is
+ * never wider than they are.
  */
 function ChatGreetingBubble(props: {
   readonly script: IntroScript;
 }): ReactNode {
   const group = useCourierThreadMarks()?.group === true;
+  const touch = useCourierTouchLine();
   const bubble = (
-    <CourierBotBubble focusable={false} ref={null} besideActions={false}>
+    <CourierBotBubble focusable={false} ref={null} besideActions={!touch}>
       <IntroGreetingText script={props.script} />
     </CourierBotBubble>
   );

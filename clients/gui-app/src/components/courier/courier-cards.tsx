@@ -97,8 +97,9 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
  * Its text is set closer than the transcript's prose, and its inline code is
  * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The
  * chat's column is its measure: a long reply reaches the column's edge rather
- * than stopping at prose's own line cap, less the room its actions stand in
- * beside it where they do (`besideActions`).
+ * than stopping at prose's own line cap, less the room the bot's actions stand
+ * in beside its bubbles where they do (`besideActions`), which the greeting
+ * keeps too so it is no wider than the bubbles under it.
  */
 export function CourierBotBubble(props: {
   readonly ref: Ref<HTMLDivElement> | null;
