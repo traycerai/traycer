@@ -13,7 +13,7 @@ it("offers the app-wide menu the personal computer first, then only the authoriz
       state: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId: "team-burst", burst: true }),
-      ownerKind: "unknown",
+      ownerKind: "team",
       teamOwned: true,
     },
   });
@@ -26,7 +26,7 @@ it("offers the app-wide menu the personal computer first, then only the authoriz
       state: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId: "own-burst", burst: true }),
-      ownerKind: "unknown",
+      ownerKind: "user",
       teamOwned: false,
     },
   });

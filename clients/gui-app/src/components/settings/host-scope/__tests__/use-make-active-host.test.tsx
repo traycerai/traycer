@@ -273,7 +273,7 @@ describe("useMakeActiveHost", () => {
           state: "awake",
           frozen: false,
           summary,
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       });

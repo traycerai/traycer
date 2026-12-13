@@ -28,6 +28,7 @@ import {
   isHostOptionSelectable,
   isSleepingSandboxPick,
   burstPickerLine,
+  hostForNewWork,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -69,14 +70,19 @@ import type {
 } from "@/lib/commands/types";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
+interface TerminalLaunch {
+  readonly hostClient: HostClient<HostRpcRegistry>;
+  readonly readHosts: () => readonly HostScopeOption[];
+}
+
 function terminalWorkspaceLeaf(props: {
   readonly ctx: CommandContext;
   readonly target: { readonly hostId: string; readonly cwd: string };
   readonly label: string;
-  readonly hostClient: HostClient<HostRpcRegistry>;
+  readonly launch: TerminalLaunch;
   readonly status: WorktreeFolderRowBadge | null;
 }): CommandItem {
-  const { ctx, target, label, hostClient, status } = props;
+  const { ctx, target, label, launch, status } = props;
   // Cmdk can invoke a selected row twice before its view rerenders. Keep this
   // synchronous per-leaf latch so one workspace selection creates one terminal.
   let hasLaunched = false;
@@ -86,7 +92,9 @@ function terminalWorkspaceLeaf(props: {
     keywords: [target.cwd, "new", "terminal", "workspace"],
     run: () => {
       if (hasLaunched) return;
-      const liveEntry = hostClient.resolveHostById(target.hostId);
+      const host = hostForNewWork(launch.readHosts(), target.hostId);
+      if (host === null || isSleepingSandboxPick(host)) return;
+      const liveEntry = launch.hostClient.resolveHostById(target.hostId);
       // Coarse, through the canonical rule: this is the launch gate for a
       // terminal on a named host — a pure "can we dial it" with nothing to
       // explain to anyone, and it must give the same answer the tile's own
@@ -180,7 +188,7 @@ function terminalWorkspaceLeaves(
     readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
     readonly folderlessCwd: string | null;
   },
-  hostClient: HostClient<HostRpcRegistry>,
+  launch: TerminalLaunch,
 ): ReadonlyArray<CommandItem> {
   const rowsWithoutResolvedMissing = withoutResolvedMissingRows(
     workspace.rows,
@@ -201,7 +209,7 @@ function terminalWorkspaceLeaves(
       ctx,
       target: { hostId: row.hostId, cwd: row.runningDir },
       label: row.runningDir,
-      hostClient,
+      launch,
       status: worktreeFolderRowBadge(row),
     }),
   );
@@ -226,7 +234,7 @@ function terminalWorkspaceLeaves(
         ctx,
         target: { hostId, cwd: workspace.folderlessCwd },
         label: workspace.folderlessCwd,
-        hostClient,
+        launch,
         status: null,
       }),
     ];
@@ -274,7 +282,7 @@ function terminalWorkspaceQueryItems(
   ctx: CommandContext,
   hostId: string,
   query: TerminalWorkspaceQueryState,
-  hostClient: HostClient<HostRpcRegistry>,
+  launch: TerminalLaunch,
 ): ReadonlyArray<CommandItem> {
   if (query.isPending || (query.isFetching && !query.isError)) {
     return [terminalWorkspaceStatusHint(hostId, "loading")];
@@ -285,7 +293,7 @@ function terminalWorkspaceQueryItems(
         ctx,
         hostId,
         { rows: query.rows ?? [], folderlessCwd: query.folderlessCwd ?? null },
-        hostClient,
+        launch,
       );
   const hasUnverifiedRows = (query.rows ?? []).some(
     (row) => !isBrowsable(row) && row.isGitResolvePending,
@@ -309,84 +317,62 @@ function terminalWorkspaceQueryItems(
   ];
 }
 
-function useHostTerminalWorkspaceItems(
+/** The pin is retained when a host disappears, but cannot authorize a new terminal. */
+function useHostWorkspaceSubpageItems(
   ctx: CommandContext,
-  hostId: string,
-  enabled: boolean,
+  hostId: string | null,
 ): ReadonlyArray<CommandItem> {
+  const { hosts, readHosts } = useHostOptions();
+  const host = hostForNewWork(hosts, hostId);
+  const sleeping = host !== null && isSleepingSandboxPick(host);
   const hostClient = useHostClient();
   const client = useHostClientForHostId(hostId);
   const retryDisabled = usePoolComputerUnavailable(hostId);
   const bindings = useTerminalWorkspaceBindingsForClient({
     client,
     epicId: ctx.activeEpicId ?? "",
-    enabled: enabled && ctx.activeEpicId !== null,
+    enabled: host !== null && !sleeping && ctx.activeEpicId !== null,
   });
-  const retryBindings = bindings.refetch;
-  return useMemo(
-    () =>
-      terminalWorkspaceQueryItems(
-        ctx,
-        hostId,
-        {
-          rows: bindings.data?.rows,
-          folderlessCwd: bindings.data?.folderlessCwd,
-          isPending: bindings.isPending,
-          isError: bindings.isError,
-          isFetching: bindings.isFetching,
-          retryDisabled,
-          retry: () => {
-            void retryBindings({ cancelRefetch: false });
+  if (host === null) return [];
+  if (sleeping) {
+    const cost = burstPickerLine(host, false);
+    return [
+      {
+        ...openerActionLeaf({
+          id: `open:terminals:new:wake:${host.hostId}`,
+          label: `Wake ${host.name}`,
+          keywords: [host.name, "wake", "terminal"],
+          run: () => {
+            const current = hostForNewWork(readHosts(), hostId);
+            if (
+              current !== null &&
+              isSleepingSandboxPick(current) &&
+              burstPickerLine(current, false) === cost
+            )
+              wakeSandboxOnPick(current, "open-terminal");
           },
-        },
-        hostClient,
-      ),
-    [
-      bindings.data,
-      bindings.isError,
-      bindings.isFetching,
-      bindings.isPending,
-      retryBindings,
-      retryDisabled,
-      ctx,
-      hostClient,
-      hostId,
-    ],
-  );
-}
-
-/** Opening the folder list must never start a billable wake. */
-function useHostWorkspaceSubpageItems(
-  ctx: CommandContext,
-  hostId: string,
-): ReadonlyArray<CommandItem> {
-  const options = useHostOptions();
-  const host = pickableHostOptions(options.hosts).find(
-    (row) => row.hostId === hostId,
-  );
-  const available =
-    host !== undefined &&
-    isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE);
-  const sleeping = host !== undefined && isSleepingSandboxPick(host);
-  const items = useHostTerminalWorkspaceItems(
+        }),
+        keepOpen: true,
+        statusBadge: cost ?? undefined,
+      },
+    ];
+  }
+  return terminalWorkspaceQueryItems(
     ctx,
-    hostId,
-    available && !sleeping,
-  );
-  if (!available) return [];
-  if (!sleeping) return items;
-  return [
+    host.hostId,
     {
-      ...openerActionLeaf({
-        id: `open:terminals:new:wake:${hostId}`,
-        label: `Wake ${host.name}`,
-        keywords: [host.name, "wake", "terminal"],
-        run: () => wakeSandboxOnPick(host, "open-terminal"),
-      }),
-      keepOpen: true,
-      statusBadge: burstPickerLine(host, false) ?? undefined,
+      rows: bindings.data?.rows,
+      folderlessCwd: bindings.data?.folderlessCwd,
+      isPending: bindings.isPending,
+      isError: bindings.isError,
+      isFetching: bindings.isFetching,
+      retryDisabled,
+      retry: () => {
+        void bindings.refetch({ cancelRefetch: false });
+      },
     },
-  ];
+    { hostClient, readHosts },
+  );
 }
 
 function makeHostWorkspaceSubpage(host: HostScopeOption): CommandSubpage {
@@ -437,65 +423,25 @@ function useNewTerminalWorkspaceItems(
     surfaceKey,
     ctx.activeEpicId,
   );
-  const client = useHostClientForHostId(resolvedHostId);
-  const retryDisabled = usePoolComputerUnavailable(resolvedHostId);
-  const hostClient = useHostClient();
-  const bindings = useTerminalWorkspaceBindingsForClient({
-    client,
-    epicId: ctx.activeEpicId ?? "",
-    enabled: ctx.activeEpicId !== null && resolvedHostId !== null,
-  });
+  const selectedHostLeaves = useHostWorkspaceSubpageItems(ctx, resolvedHostId);
   const binding = useHostBinding();
   // Command subpages mount only when selected, so this refresh gives the
   // workspace chooser the same freshly-reachable host list as the old dialog.
   useRefreshHostDirectoryOnOpen(true, binding?.directory ?? null);
   const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId);
-  const retryBindings = bindings.refetch;
-  return useMemo(() => {
-    const selectedHostLeaves =
-      resolvedHostId === null
-        ? []
-        : terminalWorkspaceQueryItems(
-            ctx,
-            resolvedHostId,
-            {
-              rows: bindings.data?.rows,
-              folderlessCwd: bindings.data?.folderlessCwd,
-              isPending: bindings.isPending,
-              isError: bindings.isError,
-              isFetching: bindings.isFetching,
-              retryDisabled,
-              retry: () => {
-                void retryBindings({ cancelRefetch: false });
-              },
-            },
-            hostClient,
-          );
-    return [
-      ...selectedHostLeaves,
-      ...otherHosts.map((host) => {
-        const item = openerSubpageLeaf({
-          id: `open:terminals:new:host:${host.hostId}`,
-          label: host.name,
-          keywords: [host.hostId, host.name, "host", "computer", "machine"],
-          subpage: makeHostWorkspaceSubpage(host),
-        });
-        const cost = burstPickerLine(host, false);
-        return cost === null ? item : { ...item, statusBadge: cost };
-      }),
-    ];
-  }, [
-    resolvedHostId,
-    bindings.data,
-    bindings.isError,
-    bindings.isFetching,
-    bindings.isPending,
-    retryBindings,
-    retryDisabled,
-    ctx,
-    hostClient,
-    otherHosts,
-  ]);
+  return [
+    ...selectedHostLeaves,
+    ...otherHosts.map((host) => {
+      const item = openerSubpageLeaf({
+        id: `open:terminals:new:host:${host.hostId}`,
+        label: host.name,
+        keywords: [host.hostId, host.name, "host", "computer", "machine"],
+        subpage: makeHostWorkspaceSubpage(host),
+      });
+      const cost = burstPickerLine(host, false);
+      return cost === null ? item : { ...item, statusBadge: cost };
+    }),
+  ];
 }
 
 const NEW_TERMINAL_WORKSPACE_SUBPAGE: CommandSubpage = {

@@ -19,6 +19,7 @@ import {
   pickableHostOptions,
   sandboxStateWord,
 } from "@/components/settings/host-scope/host-option-model";
+import { restingTargetFor } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
@@ -274,7 +275,7 @@ describe("sandbox grouping predicates", () => {
       state: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId: "n", burst: false }),
-      ownerKind: "unknown",
+      ownerKind: "user",
       teamOwned: false,
     },
   });
@@ -285,7 +286,7 @@ describe("sandbox grouping predicates", () => {
       state: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId: "b", burst: true }),
-      ownerKind: "unknown",
+      ownerKind: "user",
       teamOwned: false,
     },
   });
@@ -296,7 +297,7 @@ describe("sandbox grouping predicates", () => {
       state: "awake",
       frozen: false,
       summary: null,
-      ownerKind: "unknown",
+      ownerKind: "user",
       teamOwned: false,
     },
   });
@@ -318,7 +319,7 @@ describe("sandbox grouping predicates", () => {
         state: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({ hostId: "a", kind: "automation" }),
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       },
     });
@@ -336,20 +337,29 @@ describe("sandbox grouping predicates", () => {
       false,
       "team",
     ],
-  ] as const)("never offers Activate for %s", (_name, teamOwned, ownerKind) => {
-    const row = hostScopeOptionFixture({
-      hostId: "t",
-      kind: "sandbox",
-      sandbox: {
-        state: "suspended",
-        frozen: false,
-        summary: sandboxSummaryFixture({ hostId: "t", state: "suspended" }),
-        ownerKind,
-        teamOwned,
-      },
-    });
-    expect(hostOptionCanActivate(row)).toBe(false);
-  });
+    [
+      "a row whose owner no registry row or environment proves",
+      false,
+      "unknown",
+    ],
+  ] as const)(
+    "never offers Activate or a wake for %s",
+    (_name, teamOwned, ownerKind) => {
+      const row = hostScopeOptionFixture({
+        hostId: "t",
+        kind: "sandbox",
+        sandbox: {
+          state: "suspended",
+          frozen: false,
+          summary: sandboxSummaryFixture({ hostId: "t", state: "suspended" }),
+          ownerKind,
+          teamOwned,
+        },
+      });
+      expect(hostOptionCanActivate(row)).toBe(false);
+      expect(restingTargetFor(row)).toBeNull();
+    },
+  );
 
   it.each([
     ["awake", "stopped", true],
@@ -369,7 +379,7 @@ describe("sandbox grouping predicates", () => {
             idleMinutes: 30,
             state: summaryState,
           }),
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       });
@@ -421,7 +431,7 @@ describe("sleeping sandbox picks", () => {
           frozen: input.frozen,
           kind: input.kind,
         }),
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       },
     });
@@ -500,7 +510,7 @@ describe("sleeping sandbox picks", () => {
         state: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({ hostId: "b", burst: true }),
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       },
     });
@@ -511,7 +521,7 @@ describe("sleeping sandbox picks", () => {
         state: "awake",
         frozen: false,
         summary: null,
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       },
     });
@@ -549,7 +559,7 @@ describe("sandbox row words", () => {
         state: "suspended",
         frozen: true,
         summary: null,
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       }),
     ).toBe("Suspended");
@@ -558,7 +568,7 @@ describe("sandbox row words", () => {
         state: "stopped",
         frozen: false,
         summary: null,
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       }),
     ).toBe("Stopped");
@@ -567,7 +577,7 @@ describe("sandbox row words", () => {
         state: null,
         frozen: false,
         summary: null,
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
       }),
     ).toBe("Status unknown");
@@ -584,7 +594,7 @@ describe("sandbox row words", () => {
             state: "awake",
             frozen: false,
             summary: null,
-            ownerKind: "unknown",
+            ownerKind: "user",
             teamOwned: false,
           },
         }),

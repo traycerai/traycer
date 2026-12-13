@@ -586,47 +586,52 @@ vi.mock("@/hooks/host/use-surface-host-pin", () => ({
     };
   },
 }));
-vi.mock("@/components/settings/host-scope/use-host-options", () => ({
-  useHostOptions: () => ({
-    hosts: [
-      hostScopeOptionFixture({
-        hostId: "default-host",
-        name: "Default Mac",
-        isLocalMachine: false,
-        isActive: true,
-        connectable: true,
-        settingUp: false,
-        terminalRunNote: null,
-        registered: false,
-        platform: null,
-        version: null,
-        updateState: null,
-        sandbox: null,
-        kind: null,
-      }),
-      hostScopeOptionFixture({
-        hostId: "browser-host",
-        name: "Browser Mac",
-        isLocalMachine: false,
-        isActive: false,
-        connectable: true,
-        settingUp: false,
-        terminalRunNote: null,
-        registered: false,
-        platform: null,
-        version: null,
-        updateState: null,
-        sandbox: null,
-        kind: null,
-      }),
-      ...extraHostsMock.options,
-    ],
-    activeHostId: "default-host",
-    isLoading: false,
-    listsFailed: false,
-    retryLists: spies.retryBrowserHosts,
-  }),
-}));
+vi.mock("@/components/settings/host-scope/use-host-options", () => {
+  // Dispatch rereads the same rows, as the real hook's readHosts does.
+  const currentHosts = () => [
+    hostScopeOptionFixture({
+      hostId: "default-host",
+      name: "Default Mac",
+      isLocalMachine: false,
+      isActive: true,
+      connectable: true,
+      settingUp: false,
+      terminalRunNote: null,
+      registered: false,
+      platform: null,
+      version: null,
+      updateState: null,
+      sandbox: null,
+      kind: null,
+    }),
+    hostScopeOptionFixture({
+      hostId: "browser-host",
+      name: "Browser Mac",
+      isLocalMachine: false,
+      isActive: false,
+      connectable: true,
+      settingUp: false,
+      terminalRunNote: null,
+      registered: false,
+      platform: null,
+      version: null,
+      updateState: null,
+      sandbox: null,
+      kind: null,
+    }),
+    ...extraHostsMock.options,
+  ];
+  return {
+    useHostOptions: () => ({
+      hosts: currentHosts(),
+      readHosts: currentHosts,
+      activeHostId: "default-host",
+      isLoading: false,
+      listsFailed: false,
+      retryLists: spies.retryBrowserHosts,
+    }),
+  };
+});
 vi.mock("@/components/epic-canvas/renderers/use-browser-sessions", () => ({
   useBrowserSessionsForHost: (args: { readonly hostId: string | null }) =>
     browserSessionsStateFor(args.hostId),
@@ -996,6 +1001,35 @@ function renderBrowserItemsWithQuery(
       createElement(PaletteQueryProvider, { value: query }, children),
   }).result.current;
 }
+
+/** A personal sandbox row, whose summary a later read may take away or turn into a pod. */
+function sandboxRowWith(
+  hostId: string,
+  summary: SandboxSummary | null,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name: "Task box",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: true,
+    kind: "sandbox",
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      summary,
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
+}
+
+const BURST_SUMMARY = (hostId: string) =>
+  sandboxSummaryFixture({ hostId, burst: true, idleMinutes: 30 });
+const LOST_ELIGIBILITY = [
+  ["a lost summary", null],
+  ["an Automations summary", sandboxSummaryFixture({ kind: "automation" })],
+] as const;
 
 function runById(items: ReadonlyArray<CommandItem>, id: string): void {
   const item = items.find((entry) => entry.id === id);
@@ -1519,6 +1553,34 @@ describe("Terminals opener sub-page", () => {
     expect(launchedTerminalCwd(opened.ref)).toBe("/remote/feature-worktree");
   });
 
+  it.each(LOST_ELIGIBILITY)(
+    "gates a terminal workspace launch at dispatch when its host turns into %s",
+    (_name, summary) => {
+      extraHostsMock.options = [
+        sandboxRowWith("terminal-host", BURST_SUMMARY("terminal-host")),
+      ];
+      const newTerminal = renderItems(useTerminalsOpenerItems)[0];
+      if (newTerminal.subpage === null) {
+        throw new Error("expected terminal workspace subpage");
+      }
+      const host = renderItems(newTerminal.subpage.useItems).find(
+        (item) => item.label === "Task box",
+      );
+      if (host?.subpage === null || host?.subpage === undefined) {
+        throw new Error("expected the host's workspace page");
+      }
+      const workspaces = renderItems(host.subpage.useItems);
+      const workspace = workspaces.find(
+        (item) => item.label === "/remote/feature-worktree",
+      );
+      extraHostsMock.options = [sandboxRowWith("terminal-host", summary)];
+
+      runById(workspaces, workspace?.id ?? "missing");
+
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+    },
+  );
+
   it("offers other hosts as fuzzy subpages and launches through their transient client", () => {
     const items = renderItems(useTerminalsOpenerItems);
     const newTerminal = items[0];
@@ -1577,7 +1639,7 @@ describe("Terminals opener sub-page", () => {
           state: "awake",
           frozen: false,
           summary,
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       });
@@ -1655,7 +1717,7 @@ describe("Terminals opener sub-page", () => {
             state: "suspended",
             burst: false,
           }),
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       }),
@@ -1704,7 +1766,7 @@ describe("Terminals opener sub-page", () => {
             state: "suspended",
             burst: false,
           }),
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       });
@@ -2281,7 +2343,7 @@ describe("Browser opener sub-page", () => {
             state: "suspended",
             frozen: true,
           }),
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       }),
@@ -2313,7 +2375,7 @@ describe("Browser opener sub-page", () => {
             burst: true,
             idleMinutes: 30,
           }),
-          ownerKind: "unknown",
+          ownerKind: "user",
           teamOwned: false,
         },
       }),
@@ -2497,6 +2559,28 @@ describe("Browser opener sub-page", () => {
       disabled: true,
     });
   });
+
+  it.each(LOST_ELIGIBILITY)(
+    "gates New browser and a pasted URL at dispatch when the pinned host turns into %s, leaving the pin and rows alone",
+    (_name, summary) => {
+      browserHostIdMock.current = "burst-host";
+      browserPinSelectionMock.current = "burst-host";
+      extraHostsMock.options = [
+        sandboxRowWith("burst-host", BURST_SUMMARY("burst-host")),
+      ];
+      const items = renderBrowserItemsWithQuery(
+        [],
+        "https://example.com/stale",
+      );
+      extraHostsMock.options = [sandboxRowWith("burst-host", summary)];
+
+      runById(items, "open:browser:new");
+      runById(items, "open:browser:url");
+
+      expect(spies.openBrowserTab).not.toHaveBeenCalled();
+      expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+    },
+  );
 
   it("opens New browser through the host and places its session pointer", async () => {
     spies.openBrowserTab.mockResolvedValueOnce({

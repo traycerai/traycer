@@ -92,7 +92,7 @@ function sandboxRow(
         hostId,
         ...summary,
       }),
-      ownerKind: "unknown",
+      ownerKind: owner?.kind ?? "unknown",
       teamOwned: owner?.kind === "team",
     },
   });

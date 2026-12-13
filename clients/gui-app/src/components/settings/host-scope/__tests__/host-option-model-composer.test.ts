@@ -37,7 +37,7 @@ function sandboxRow(
         hostId,
         ...input.summary,
       }),
-      ownerKind: "unknown",
+      ownerKind: input.teamOwned ? "team" : "user",
       teamOwned: input.teamOwned,
     },
   });

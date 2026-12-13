@@ -54,7 +54,7 @@ const LOCAL_ROW = {
 };
 
 /** A listed remote sandbox; `summary: null` is one the control plane stopped confirming. */
-function remoteRow(summary: SandboxSummary | null) {
+function remoteRow(summary: SandboxSummary | null, frozen: boolean) {
   return {
     ...LOCAL_ROW,
     hostId: REMOTE_HOST,
@@ -62,9 +62,9 @@ function remoteRow(summary: SandboxSummary | null) {
     kind: "sandbox",
     sandbox: {
       state: "awake",
-      frozen: false,
+      frozen,
       summary,
-      ownerKind: "unknown",
+      ownerKind: "user",
       teamOwned: false,
     },
   };
@@ -817,46 +817,62 @@ describe("SimulatorCreatePicker", () => {
     expect(reads.list).toBe(0);
   });
 
-  it("drops a remote machine that loses its sandbox summary: no reads, boot or Turn on, and no fall back to this machine", async () => {
-    world.localRuns = false;
-    world.pinHostId = REMOTE_HOST;
-    world.readHosts = () => [
-      LOCAL_ROW,
-      remoteRow(sandboxSummaryFixture({ hostId: REMOTE_HOST, burst: true })),
-    ];
-    const picker = () => (
-      <SimulatorCreatePicker
-        epicId={EPIC}
-        tabId="tab-1"
-        onOpened={null}
-        testId="add"
-      />
-    );
-    const view = render(wrap(picker()));
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId("add"));
-    const cold = await screen.findByTestId("simulator-picker-cold-udid-cold");
+  it.each([
+    [
+      "loses its sandbox summary",
+      null,
+      false,
+      "No machine to run simulators on.",
+    ],
+    ["is frozen", sandboxSummaryFixture({ hostId: REMOTE_HOST }), true, null],
+  ] as const)(
+    "drops a remote machine that %s: a stale Boot sends nothing, then no reads, Turn on or fall back to this machine",
+    async (_change, changedSummary, frozen, note) => {
+      world.localRuns = false;
+      world.pinHostId = REMOTE_HOST;
+      const summary = sandboxSummaryFixture({
+        hostId: REMOTE_HOST,
+        burst: true,
+      });
+      world.readHosts = () => [LOCAL_ROW, remoteRow(summary, false)];
+      const picker = () => (
+        <SimulatorCreatePicker
+          epicId={EPIC}
+          tabId="tab-1"
+          onOpened={null}
+          testId="add"
+        />
+      );
+      const view = render(wrap(picker()));
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId("add"));
+      const cold = await screen.findByTestId("simulator-picker-cold-udid-cold");
 
-    // The row vanishes between the render and the press: the stale Boot sends nothing.
-    world.readHosts = () => [LOCAL_ROW, remoteRow(null)];
-    await user.click(within(cold).getByRole("button", { name: "Boot" }));
-    expect(opens).toEqual([]);
-    expect(world.openTile).not.toHaveBeenCalled();
+      // The row changes between the render and the press: the stale Boot sends nothing.
+      world.readHosts = () => [LOCAL_ROW, remoteRow(changedSummary, frozen)];
+      await user.click(within(cold).getByRole("button", { name: "Boot" }));
+      expect(opens).toEqual([]);
+      expect(world.openTile).not.toHaveBeenCalled();
 
-    view.rerender(wrap(picker()));
-    expect(
-      await screen.findByText("No machine to run simulators on."),
-    ).toBeTruthy();
-    const readsBefore = reads.list;
-    await tickDeviceRead();
-    await tickPackPoll();
+      view.rerender(wrap(picker()));
+      if (note !== null) {
+        expect(await screen.findByText(note)).toBeTruthy();
+      }
+      const readsBefore = reads.list;
+      await tickDeviceRead();
+      await tickPackPoll();
 
-    expect(reads.list).toBe(readsBefore);
-    expect(screen.queryByTestId("simulator-picker-cold-udid-cold")).toBeNull();
-    expect(screen.queryByTestId("simulator-create-picker-turn-on")).toBeNull();
-    expect(opens).toEqual([]);
-    expect(pack.state).toBe(READY_PACK);
-  });
+      expect(reads.list).toBe(readsBefore);
+      expect(
+        screen.queryByTestId("simulator-picker-cold-udid-cold"),
+      ).toBeNull();
+      expect(
+        screen.queryByTestId("simulator-create-picker-turn-on"),
+      ).toBeNull();
+      expect(opens).toEqual([]);
+      expect(pack.state).toBe(READY_PACK);
+    },
+  );
 
   it("disables Boot another toward a 1.0 host, says why, and sends nothing for it", async () => {
     world.negotiated = { major: 1, minor: 0 };

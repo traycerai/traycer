@@ -5,7 +5,11 @@ import {
   hostOptionsFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import type {
+  HostScopeOption,
+  HostScopeSandbox,
+} from "@/components/settings/host-scope/host-scope-model";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
 import {
   readStagedSandbox,
@@ -37,19 +41,48 @@ const TASK = "task";
 const SURFACE = "new-terminal";
 const HOST = "sandbox-host";
 const SUMMARY = sandboxSummaryFixture({ hostId: HOST, state: "stopped" });
-const STOPPED = hostScopeOptionFixture({
-  hostId: HOST,
-  isLocalMachine: false,
-  connectable: false,
-  kind: "sandbox",
-  sandbox: {
-    state: "stopped",
-    frozen: false,
-    teamOwned: false,
-    ownerKind: "unknown",
-    summary: SUMMARY,
-  },
-});
+const FACTS = { state: "stopped", frozen: false, summary: SUMMARY } as const;
+function stopped(
+  sandbox: Pick<HostScopeSandbox, "ownerKind" | "teamOwned">,
+  owner: HostOwnerPrincipal | undefined,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId: HOST,
+    isLocalMachine: false,
+    connectable: false,
+    kind: "sandbox",
+    item:
+      owner === undefined
+        ? null
+        : {
+            hostId: HOST,
+            displayName: HOST,
+            platform: "linux",
+            kind: "sandbox",
+            publicKey: "pk",
+            createdAt: "2026-10-01T00:00:00.000Z",
+            updatePolicy: "manual",
+            status: {
+              connectivity: "connectable",
+              viewerReachability: "unknown",
+              clientCloud: "ok",
+              updateState: "current",
+              appVersion: "1.5.0",
+              lastSeenAt: null,
+            },
+            owner,
+          },
+    sandbox: { ...FACTS, ...sandbox },
+  });
+}
+// Personal is proven, never assumed: the positive fixture names its owner.
+const STOPPED = stopped({ ownerKind: "user", teamOwned: false }, undefined);
+const UNRESOLVED = stopped(
+  { ownerKind: "unknown", teamOwned: false },
+  undefined,
+);
+const teamStopped = (id: string, name: string) =>
+  stopped({ ownerKind: "team", teamOwned: true }, { kind: "team", id, name });
 
 afterEach(() => {
   useStagedSandboxStore.getState().clear(SURFACE);
@@ -107,6 +140,55 @@ describe("the task's sandbox placement", () => {
     });
     unmount();
     expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("stages nothing for a sandbox whose owner is not proven, then Personal once it is", () => {
+    const initialProps: { host: HostScopeOption } = { host: UNRESOLVED };
+    const { rerender } = renderHook(
+      ({ host }: { host: HostScopeOption }) =>
+        useStageTaskSandboxDefault(SURFACE, host),
+      { initialProps },
+    );
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+
+    rerender({ host: STOPPED });
+    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
+      sandboxId: SUMMARY.id,
+      configuration: { kind: "personal" },
+    });
+  });
+
+  it("restages the default under the new payer when the same sandbox and verb resolve to another team, and keeps an explicit choice", () => {
+    const initialProps: { host: HostScopeOption } = {
+      host: teamStopped("team-a", "Alpha"),
+    };
+    const { rerender } = renderHook(
+      ({ host }: { host: HostScopeOption }) =>
+        useStageTaskSandboxDefault(SURFACE, host),
+      { initialProps },
+    );
+    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
+      configuration: { kind: "team", teamId: "team-a" },
+    });
+
+    rerender({ host: teamStopped("team-b", "Bravo") });
+    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
+      sandboxId: SUMMARY.id,
+      verb: "start",
+      configuration: { kind: "team", teamId: "team-b" },
+    });
+
+    const explicit: StagedSandboxTarget = {
+      kind: "existing",
+      hostId: "other-sandbox",
+      sandboxId: "other-sandbox-id",
+      name: "Explicit pick",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    };
+    act(() => useStagedSandboxStore.getState().stage(SURFACE, explicit));
+    rerender({ host: teamStopped("team-c", "Charlie") });
+    expect(readStagedSandbox(SURFACE)?.target).toBe(explicit);
   });
 
   it("keeps an explicit choice when the task default becomes unavailable", () => {

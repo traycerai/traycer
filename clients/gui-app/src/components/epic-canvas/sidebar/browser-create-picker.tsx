@@ -19,8 +19,9 @@ import {
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   burstPickerLine,
+  hostForNewWork,
   pickableHostOptions,
-  unresolvedTeamSandbox,
+  sandboxPayerUnknown,
   isSleepingSandboxPick,
 } from "@/components/settings/host-scope/host-option-model";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
@@ -97,7 +98,7 @@ function canCreateBrowserOn(
   return (
     host.health.state !== "removed" &&
     host.sandbox?.frozen !== true &&
-    !(isSleepingSandboxPick(host) && unresolvedTeamSandbox(host)) &&
+    !(isSleepingSandboxPick(host) && sandboxPayerUnknown(host)) &&
     (onPool ? canDialOwner(host.hostId) : !isBrowserDeviceOffline(host))
   );
 }
@@ -125,6 +126,13 @@ export function BrowserCreatePicker(props: {
   const queryClient = useQueryClient();
   const key = browserMutationKeys.createOnDevice(props.epicId);
   const capturePress = useWritePress();
+  const canStartNow = (hostId: string): boolean => {
+    const current = hostForNewWork(options.readHosts(), hostId);
+    return (
+      current !== null &&
+      canCreateBrowserOn(current, readPoolServing(), canDialOwner)
+    );
+  };
   const mutation = usePressCapturedMutation<void, Error, string, WritePress>(
     capturePress,
     {
@@ -135,6 +143,7 @@ export function BrowserCreatePicker(props: {
       mutationFn: async (hostId, write) =>
         failedOnPress(write, "browser.sessions", null, () =>
           withOwner(hostId, async (sessions) => {
+            if (!canStartNow(hostId)) return;
             if (sessions.hostId !== hostId || sessions.lifecycle !== "live")
               throw new Error(
                 "Couldn't connect to the selected device. Try again.",
@@ -284,7 +293,7 @@ export function BrowserCreatePicker(props: {
               }
               onSelect={() => {
                 if (
-                  canCreateBrowserOn(host, readPoolServing(), canDialOwner) &&
+                  canStartNow(host.hostId) &&
                   queryClient.isMutating({ mutationKey: key }) === 0
                 )
                   mutation.mutate(host.hostId);

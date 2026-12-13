@@ -63,7 +63,7 @@ function listed(
       frozen,
       burst,
     }),
-    ownerKind: "unknown",
+    ownerKind: "user",
     teamOwned: false,
   };
 }
@@ -114,7 +114,7 @@ const UNKNOWN_BURST = sandboxOption({
     state: "awake",
     frozen: false,
     summary: null,
-    ownerKind: "unknown",
+    ownerKind: "user",
     teamOwned: false,
   },
 });
@@ -131,7 +131,7 @@ const POD_AWAKE = sandboxOption({
       hostId: "pod-awake",
       kind: "automation",
     }),
-    ownerKind: "unknown",
+    ownerKind: "user",
     teamOwned: false,
   },
 });
@@ -148,7 +148,7 @@ const POD_RELEASED = sandboxOption({
       state: "released",
       kind: "automation",
     }),
-    ownerKind: "unknown",
+    ownerKind: "user",
     teamOwned: false,
   },
 });

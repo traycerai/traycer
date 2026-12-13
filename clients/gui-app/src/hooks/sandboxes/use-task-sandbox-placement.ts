@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
+import { stageConfigurationKey } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionTeamOwner,
   hostOptionPickerGroup,
-  unresolvedTeamSandbox,
+  sandboxPayerUnknown,
   isHostOptionSelectable,
 } from "@/components/settings/host-scope/host-option-model";
 import type {
@@ -61,7 +62,7 @@ export function restingTargetFor(
     sandbox === null ||
     sandbox.frozen ||
     sandbox.summary === null ||
-    unresolvedTeamSandbox(host) ||
+    sandboxPayerUnknown(host) ||
     hostOptionPickerGroup(host, false, null) !== "sandbox"
   )
     return null;
@@ -94,8 +95,14 @@ export function useStageTaskSandboxDefault(
     const target = host === null ? null : restingTargetFor(host);
     const previous = applied.current;
     if (
-      previous?.sandboxId === target?.sandboxId &&
-      previous?.verb === target?.verb
+      previous === target ||
+      (previous !== null &&
+        target !== null &&
+        previous.hostId === target.hostId &&
+        previous.sandboxId === target.sandboxId &&
+        previous.verb === target.verb &&
+        stageConfigurationKey(previous.configuration) ===
+          stageConfigurationKey(target.configuration))
     ) {
       return;
     }

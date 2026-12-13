@@ -79,7 +79,7 @@ function sandboxRow(
       frozen: false,
       summary:
         summary === null ? null : sandboxSummaryFixture({ hostId, ...summary }),
-      ownerKind: "unknown",
+      ownerKind: owner?.kind ?? "unknown",
       teamOwned: owner?.kind === "team",
     },
   });

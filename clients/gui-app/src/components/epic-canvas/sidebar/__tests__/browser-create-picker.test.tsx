@@ -83,6 +83,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: state.hosts,
+    readHosts: () => state.hosts,
     isLoading: false,
     listsResolved: true,
     listsFailed: false,
@@ -143,6 +144,26 @@ function fakeHost(
     item: null,
     ...overrides,
   };
+}
+
+/** Acme's temporary sandbox; `listed: false` is the control plane no longer confirming it. */
+function burstHost(listed: boolean): FakeHost {
+  return fakeHost("host-burst", "Task box", "online", {
+    item: { owner: { kind: "team", id: "team-a", name: "Acme" } },
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      summary: listed
+        ? sandboxSummaryFixture({
+            hostId: "host-burst",
+            burst: true,
+            idleMinutes: 30,
+          })
+        : null,
+      ownerKind: "team",
+      teamOwned: true,
+    },
+  });
 }
 
 const queryClient = new QueryClient({
@@ -237,23 +258,7 @@ describe("BrowserCreatePicker", () => {
   });
 
   it("shows a burst sandbox's payer, rate and idle suspension before it is picked, and acts on nothing by opening", async () => {
-    state.hosts = [
-      ...state.hosts,
-      fakeHost("host-burst", "Task box", "online", {
-        item: { owner: { kind: "team", id: "team-a", name: "Acme" } },
-        sandbox: {
-          state: "awake",
-          frozen: false,
-          summary: sandboxSummaryFixture({
-            hostId: "host-burst",
-            burst: true,
-            idleMinutes: 30,
-          }),
-          ownerKind: "team",
-          teamOwned: true,
-        },
-      }),
-    ];
+    state.hosts = [...state.hosts, burstHost(true)];
     await openPicker();
 
     const text = screen.getByRole("menuitem", { name: /Task box/ }).textContent;
@@ -263,6 +268,30 @@ describe("BrowserCreatePicker", () => {
     expect(state.withOwner).not.toHaveBeenCalled();
     expect(state.openTile).not.toHaveBeenCalled();
     expect(state.setSelection).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing when the chosen sandbox loses its summary while the device stream is awaited", async () => {
+    state.hosts = [...state.hosts, burstHost(true)];
+    state.liveDialableHostIds = [...state.liveDialableHostIds, "host-burst"];
+    state.withOwner.mockImplementation(
+      (
+        hostId: string,
+        run: (sessions: BrowserSessionsState) => Promise<unknown>,
+      ) => {
+        state.hosts = state.hosts.map((host) =>
+          host.hostId === hostId ? burstHost(false) : host,
+        );
+        return run(fakeBrowserSessionsState(hostId));
+      },
+    );
+    const user = await openPicker();
+
+    await user.click(screen.getByRole("menuitem", { name: /Task box/ }));
+
+    await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
+    expect(state.openTab).not.toHaveBeenCalled();
+    expect(state.openTile).not.toHaveBeenCalled();
+    expect(vi.mocked(reportableErrorToast)).not.toHaveBeenCalled();
   });
 
   it("suggests this machine's host over the task's", async () => {

@@ -119,7 +119,7 @@ export function isHostOptionSelectable(
   if (surfaceState.kind !== "available") return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
-  if (isSleepingSandboxPick(host) && unresolvedTeamSandbox(host)) return false;
+  if (isSleepingSandboxPick(host) && sandboxPayerUnknown(host)) return false;
   return host.connectable || isSleepingSandboxPick(host);
 }
 
@@ -488,15 +488,40 @@ function isTeamSandbox(host: HostScopeOption): boolean {
   return host.sandbox?.teamOwned === true || host.sandbox?.ownerKind === "team";
 }
 
-export function unresolvedTeamSandbox(host: HostScopeOption): boolean {
-  return isTeamSandbox(host) && hostOptionTeamOwner(host) === null;
+function personalSandbox(host: HostScopeOption): boolean {
+  return host.sandbox?.ownerKind === "user" && !host.sandbox.teamOwned;
+}
+
+export function sandboxPayerUnknown(host: HostScopeOption): boolean {
+  return (
+    host.sandbox !== null &&
+    !personalSandbox(host) &&
+    hostOptionTeamOwner(host) === null
+  );
 }
 
 export function hostConfigurationLabel(host: HostScopeOption): string {
-  return (
-    hostOptionTeamOwner(host)?.teamName ??
-    (isTeamSandbox(host) ? "Team credits" : "Personal")
-  );
+  const team = hostOptionTeamOwner(host);
+  if (team !== null) return team.teamName;
+  if (personalSandbox(host)) return "Personal";
+  return isTeamSandbox(host) ? "Team credits" : "Payer unavailable";
+}
+
+/** Existing pins can outlive the evidence needed to start new work. */
+export function hostForNewWork(
+  hosts: readonly HostScopeOption[],
+  hostId: string | null,
+): HostScopeOption | null {
+  const row = hosts.find((candidate) => candidate.hostId === hostId);
+  if (
+    row === undefined ||
+    row.health.state === "removed" ||
+    row.sandbox?.frozen === true ||
+    (isSleepingSandboxPick(row) && sandboxPayerUnknown(row)) ||
+    hostOptionPickerGroup(row, false, null) === "hidden"
+  )
+    return null;
+  return row;
 }
 
 /** The displayed state can already reflect a wake while the price row is stale. */
@@ -505,7 +530,11 @@ export function burstPickerIdleLine(host: HostScopeOption): string | null {
   const summary = sandbox?.summary;
   if (!summary?.burst || !sandbox?.state || sandbox.state === "failed")
     return null;
-  if (!sandboxIdleClockRuns({ state: sandbox.state, burst: true })) return null;
+  if (
+    !isSleepingSandboxPick(host) &&
+    !sandboxIdleClockRuns({ state: sandbox.state, burst: true })
+  )
+    return null;
   return idleLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES);
 }
 
@@ -522,9 +551,7 @@ export function burstPickerLine(
       ? "Billed by the hour while awake"
       : `${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`;
   if (composer) return rate;
-  const idle = isSleepingSandboxPick(host)
-    ? idleLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)
-    : burstPickerIdleLine(host);
+  const idle = burstPickerIdleLine(host);
   return [hostConfigurationLabel(host), rate, idle].filter(Boolean).join(" · ");
 }
 
@@ -596,7 +623,7 @@ function viewerStartedOrKept(
 export function hostOptionCanActivate(host: HostScopeOption): boolean {
   return (
     host.sandbox?.frozen !== true &&
-    !isTeamSandbox(host) &&
+    (host.sandbox === null || personalSandbox(host)) &&
     hostOptionPickerGroup(host, false, null) !== "hidden"
   );
 }
@@ -791,6 +818,6 @@ export function appWideHostOptions(
         (host) => !isTeamComputerElsewhere(host) || host.hostId === keepHostId,
       ),
     ),
-    ...groups.sandboxes.filter((host) => !isTeamSandbox(host)),
+    ...groups.sandboxes.filter(personalSandbox),
   ];
 }

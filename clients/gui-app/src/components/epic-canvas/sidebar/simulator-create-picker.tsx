@@ -33,6 +33,7 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { SimulatorAgentBadge } from "@/components/simulator-tile/simulator-agent-badge";
 import {
   burstPickerLine,
+  hostForNewWork,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -240,7 +241,8 @@ export function SimulatorCreatePickerBody(props: {
   const hosts = useMemo(
     () =>
       pickableHostOptions(options.hosts).filter(
-        (host) => host.health.state !== "removed",
+        (host) =>
+          host.health.state !== "removed" && host.sandbox?.frozen !== true,
       ),
     [options.hosts],
   );
@@ -284,14 +286,8 @@ function SimulatorHostDevices(props: {
   const cost = burstPickerLine(host, false);
   const client = useHostClientForHostId(hostId);
   const canDispatch = (): boolean => {
-    const current = pickableHostOptions(props.readHosts()).find(
-      (row) => row.hostId === hostId,
-    );
-    return (
-      current !== undefined &&
-      current.health.state !== "removed" &&
-      !isBrowserDeviceOffline(current)
-    );
+    const current = hostForNewWork(props.readHosts(), hostId);
+    return current !== null && !isBrowserDeviceOffline(current);
   };
   const v11 = simulatorVerbsAreV11(
     useHostNegotiatedMethodVersion(client, "simulator.open"),

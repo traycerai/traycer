@@ -334,7 +334,7 @@ function sandboxHost(
     sandbox: {
       frozen: false,
       summary: sandboxSummaryFixture({ id: `sbx-${hostId}`, hostId }),
-      ownerKind: "unknown",
+      ownerKind: item === null ? "user" : "team",
       teamOwned: item !== null,
       ...sandbox,
     },
@@ -2181,7 +2181,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
   });
 
   it.each(["suspended", "stopped"] as const)(
-    "says nothing about idle destruction of a %s agent sandbox",
+    "shows the post-wake idle period for a %s agent sandbox",
     (state) => {
       const resting = agentSandbox("box-resting", "epic-1", state, {
         burst: true,
@@ -2190,7 +2190,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       render(<InTask hosts={[LAPTOP, resting]} />);
 
       expect(staging().composer.subLinesFor("box-resting")).toEqual([
-        "Agent sandbox · created by Create Sandbox e2e-sbx-agent26",
+        "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · Suspends after 30 idle min",
       ]);
     },
   );

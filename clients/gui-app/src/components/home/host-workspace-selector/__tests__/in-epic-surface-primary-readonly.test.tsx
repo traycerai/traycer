@@ -1677,9 +1677,9 @@ describe("the chat chip is the composer's picker", () => {
       connectable: true,
       kind: "sandbox",
       sandbox: {
-        state: "awake",
+        state: summary.state ?? "awake",
         frozen: false,
-        ownerKind: "unknown",
+        ownerKind: "user",
         teamOwned: false,
         summary: sandboxSummaryFixture({
           id: `sbx-${hostId}`,
@@ -1993,6 +1993,27 @@ describe("the chat chip is the composer's picker", () => {
     });
     expect(useStagedSandboxStore.getState().bySurface).toEqual({});
     expect(onForkOnHost).not.toHaveBeenCalled();
+  });
+
+  it("shows a suspended agent sandbox's price and its idle suspension after a wake before the fork is picked", () => {
+    chipMocks.hosts = [
+      COMPUTER,
+      sandboxRow("box-sleeper", "e2e-sbx-sleeper", {
+        state: "suspended",
+        burst: true,
+        idleMinutes: 30,
+        createdByAgentId: "agent-2",
+        createdByTaskId: "epic-1",
+        createdBy: { userId: "u1", displayName: "Ada" },
+      }),
+    ];
+    openChip();
+
+    const text = openHostDetails(
+      screen.getByTestId("settings-host-switcher-option-box-sleeper"),
+    ).textContent;
+    expect(text).toContain("$0.12 an hour while awake");
+    expect(text).toContain("Suspends after 30 idle min");
   });
 
   it("forks onto the host a host row names", () => {

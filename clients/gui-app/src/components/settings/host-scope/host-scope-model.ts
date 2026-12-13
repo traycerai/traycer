@@ -391,22 +391,35 @@ function sandboxOwnership(
   const teamOwned =
     owner?.kind === "team" || (facts !== null && facts.ownerTeamName !== null);
   if (owner !== null) return { teamOwned, ownerKind: owner.kind };
+  return legacySandboxOwnership(summary, environments, teamOwned);
+}
+
+function legacySandboxOwnership(
+  summary: SandboxSummary | null,
+  environments: readonly EnvironmentDescriptor[] | undefined,
+  teamOwned: boolean,
+): Pick<HostScopeSandbox, "teamOwned" | "ownerKind" | "environmentTeam"> {
   if (summary === null || summary.kind === "automation")
     return { teamOwned, ownerKind: "unknown" };
-  const team = environments?.find(
-    (row) =>
-      row.environmentId === summary.environmentId &&
-      row.ownerKind === "organization",
+  const environment = environments?.find(
+    (row) => row.environmentId === summary.environmentId,
   );
-  if (team === undefined)
+  if (environment?.ownerKind === "organization") {
     return {
       teamOwned,
-      ownerKind: summary.createdBy === null ? "unknown" : "team",
+      ownerKind: "team",
+      environmentTeam: {
+        teamId: environment.ownerId,
+        teamName: environment.label,
+      },
     };
+  }
+  // A deleted creator leaves no evidence of personal ownership.
+  if (summary.createdBy !== null || teamOwned)
+    return { teamOwned, ownerKind: "team" };
   return {
     teamOwned,
-    ownerKind: "team",
-    environmentTeam: { teamId: team.ownerId, teamName: team.label },
+    ownerKind: environment === undefined ? "unknown" : "user",
   };
 }
 

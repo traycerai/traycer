@@ -20,7 +20,7 @@ import {
   burstPickerIdleLine,
   hostConfigurationLabel,
   hostOptionPickerGroup,
-  unresolvedTeamSandbox,
+  sandboxPayerUnknown,
   hostOptionTeamOwner,
 } from "@/components/settings/host-scope/host-option-model";
 import type {
@@ -486,7 +486,7 @@ export function useSandboxStaging(input: {
         );
         const lines =
           localLine === null ? sandboxLines : [localLine, ...sandboxLines];
-        if (task === null || unresolvedTeamSandbox(host)) return lines;
+        if (task === null || sandboxPayerUnknown(host)) return lines;
         const owner = hostOptionTeamOwner(host);
         const principal: TaskHostPrincipal =
           owner === null

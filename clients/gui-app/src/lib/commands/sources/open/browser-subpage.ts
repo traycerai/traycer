@@ -22,6 +22,8 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   burstPickerLine,
+  hostForNewWork,
+  isSleepingSandboxPick,
   hostOptionStatusWord,
   isHostOptionSelectable,
   pickableHostOptions,
@@ -89,8 +91,20 @@ function useBrowserHostItems(
         label: host.name,
         keywords: ["browser", "host", host.name],
         run: () => {
-          wakeSandboxOnPick(host, null);
-          hostPin.setSelection(host.hostId);
+          const current = hostForNewWork(options.readHosts(), host.hostId);
+          if (
+            current === null ||
+            !isHostOptionSelectable(
+              current,
+              "pin",
+              AVAILABLE_HOST_ROW_SURFACE_STATE,
+            )
+          )
+            return;
+          if (burstPickerLine(current, false) !== burstPickerLine(host, false))
+            return;
+          wakeSandboxOnPick(current, null);
+          hostPin.setSelection(current.hostId);
         },
       }),
       disabled: !isHostOptionSelectable(
@@ -202,10 +216,17 @@ export function useBrowserOpenerItems(
     unavailable ||
     inventory?.lifecycle !== "live" ||
     inventory.hostId !== targetHostId;
-  const createDisabled = onPool && createBlocked(noComputer, sessions);
+  const options = useHostOptions();
+  const target = hostForNewWork(options.hosts, targetHostId);
+  const createDisabled =
+    target === null ||
+    isSleepingSandboxPick(target) ||
+    (onPool && createBlocked(noComputer, sessions));
   const readInventoryForCreate = (): BrowserSessionsState | null => {
+    const host = hostForNewWork(options.readHosts(), targetHostId);
+    if (host === null || isSleepingSandboxPick(host)) return null;
     if (useSelectionAuthorityStore.getState().servingPeer?.kind !== "pool") {
-      return sessions;
+      return sessions.hostId === targetHostId ? sessions : null;
     }
     const current = readState();
     return createBlocked(readPoolComputerUnavailable(targetHostId), current)
