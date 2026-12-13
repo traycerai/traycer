@@ -17,12 +17,14 @@ export interface MarksRead {
 
 /**
  * Room beside the marks that a neighbour gives up for them: a name's width
- * above its floor. `target` finds, from the marks' box, the element whose
- * size changes it, and `read` says how many pixels it would give.
+ * above its floor. Both are found afresh from the marks' box on every read,
+ * so a neighbour that was replaced (a name swapped for its rename input and
+ * back) is never read stale. `observed` names the elements whose size
+ * changes it, and `read` says how many pixels it would give.
  */
 export interface MarksSlack {
-  readonly target: (box: HTMLElement) => HTMLElement | null;
-  readonly read: (target: HTMLElement) => number;
+  readonly observed: (box: HTMLElement) => ReadonlyArray<HTMLElement>;
+  readonly read: (box: HTMLElement) => number;
 }
 
 const UNREAD: MarksRead = { fit: "full", minWidth: null };
@@ -69,7 +71,7 @@ export function useMarksFit(
       return undefined;
     }
     const lead = leadRef?.current ?? null;
-    const neighbour = slack?.target(box) ?? null;
+    const neighbours = slack?.observed(box) ?? [];
     const update = (): void => {
       const leadWidth = lead === null ? 0 : lead.offsetWidth + columnGapOf(box);
       const widths = Array.from(measure.children, (line) =>
@@ -78,10 +80,7 @@ export function useMarksFit(
       const full = widths.at(0) ?? 0;
       // Nothing measured yet: the lines are not laid out.
       if (full - leadWidth <= 0) return;
-      const given =
-        slack === null || neighbour === null
-          ? 0
-          : Math.max(0, slack.read(neighbour));
+      const given = slack === null ? 0 : Math.max(0, slack.read(box));
       const margin = slack !== null && drawn.current !== "full" ? 1 : 0;
       const fit = marksFitFor(
         box.clientWidth + given - margin,
@@ -101,7 +100,7 @@ export function useMarksFit(
     observer.observe(box);
     observer.observe(measure);
     if (lead !== null) observer.observe(lead);
-    if (neighbour !== null) observer.observe(neighbour);
+    for (const neighbour of neighbours) observer.observe(neighbour);
     return () => {
       observer.disconnect();
     };
@@ -140,7 +139,13 @@ export function useNameFloor(
   ref: RefObject<HTMLSpanElement | null>,
   title: string,
 ): number | null {
-  const [floor, setFloor] = useState<number | null>(null);
+  // The floor is kept with the title it was read for: a new title draws with
+  // none until it is read, so a shorter name is measured free of the old
+  // name's floor rather than inside it.
+  const [read, setRead] = useState<{
+    readonly title: string;
+    readonly floor: number;
+  } | null>(null);
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null || typeof ResizeObserver === "undefined") {
@@ -150,7 +155,11 @@ export function useNameFloor(
       const natural = element.scrollWidth;
       if (natural === 0) return;
       const next = nameFloorFor(natural);
-      setFloor((previous) => (previous === next ? previous : next));
+      setRead((previous) =>
+        previous !== null && previous.title === title && previous.floor === next
+          ? previous
+          : { title, floor: next },
+      );
     };
     update();
     const observer = new ResizeObserver(update);
@@ -159,5 +168,5 @@ export function useNameFloor(
       observer.disconnect();
     };
   }, [ref, title]);
-  return floor;
+  return read !== null && read.title === title ? read.floor : null;
 }

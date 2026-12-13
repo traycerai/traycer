@@ -128,6 +128,7 @@ export function TaskListRow(props: {
   const markNode = props.withFailed((failed) => (
     <RowState
       onMarksMin={setMarksMin}
+      named={typeof props.title === "string"}
       contentId={contentId}
       selected={props.selected}
       agents={props.agents}
@@ -254,12 +255,12 @@ function RowTitle(props: {
         )}
       >
         {typeof props.title === "string" ? (
-          <span
-            ref={ref}
-            data-task-row-name-text
-            className="header-tab-title-text min-w-0 flex-1"
-          >
-            {props.title}
+          <span className="header-tab-title-text min-w-0 flex-1">
+            {/* As wide as the text alone, whatever room the name is given:
+                the floor and the room the name gives up are read from it. */}
+            <span ref={ref} data-task-row-name-text className="inline-block">
+              {props.title}
+            </span>
           </span>
         ) : (
           props.title
@@ -615,6 +616,8 @@ function needsYouWords(count: number | null, selected: boolean): string | null {
 function RowState(props: {
   /** Told the marks' least width, or `null` while no label shows. */
   readonly onMarksMin: (width: number | null) => void;
+  /** The name shows its text, not its rename input. */
+  readonly named: boolean;
   /** The id the drawer's card opener is described by. */
   readonly contentId: string;
   readonly selected: boolean;
@@ -630,6 +633,7 @@ function RowState(props: {
     return (
       <TaskRowMarks
         onMarksMin={props.onMarksMin}
+        named={props.named}
         id={props.contentId}
         agents={props.agents}
         needsYou={needsYou}
@@ -681,6 +685,11 @@ function RowState(props: {
  */
 function TaskRowMarks(props: {
   readonly onMarksMin: (width: number | null) => void;
+  /**
+   * The name shows its text: a rename swaps it for an input and back, and
+   * the marks then watch the name drawn now.
+   */
+  readonly named: boolean;
   readonly id: string;
   readonly agents: SideTabLiveAgents;
   readonly needsYou: string | null;
@@ -699,6 +708,7 @@ function TaskRowMarks(props: {
     agents.coverage,
     needsYou ?? "",
     String(failed),
+    String(props.named),
   ].join("\n");
   const { fit, minWidth } = useMarksFit(
     {
@@ -763,18 +773,36 @@ function TaskRowMarks(props: {
  * so whether they would fit in full is their width plus this.
  */
 const NAME_SLACK: MarksSlack = {
-  target: (box) =>
-    box
-      .closest("[data-task-list-row]")
-      ?.querySelector<HTMLElement>("[data-task-row-name-text]") ?? null,
-  read: (text) => {
-    const name = text.closest<HTMLElement>(
-      '[data-testid="task-list-row-name"]',
+  observed: (box) => {
+    const parts = rowNameOf(box);
+    return parts === null ? [] : [parts.name, parts.text];
+  },
+  read: (box) => {
+    const parts = rowNameOf(box);
+    if (parts === null) return 0;
+    return (
+      parts.name.getBoundingClientRect().width -
+      nameFloorFor(parts.text.scrollWidth)
     );
-    if (name === null) return 0;
-    return name.getBoundingClientRect().width - nameFloorFor(text.scrollWidth);
   },
 };
+
+/**
+ * The row's name around the marks' `box`, and its text; `null` while the
+ * name is its rename input.
+ */
+function rowNameOf(
+  box: HTMLElement,
+): { readonly name: HTMLElement; readonly text: HTMLElement } | null {
+  const name =
+    box
+      .closest("[data-task-list-row]")
+      ?.querySelector<HTMLElement>('[data-testid="task-list-row-name"]') ??
+    null;
+  const text =
+    name?.querySelector<HTMLElement>("[data-task-row-name-text]") ?? null;
+  return name === null || text === null ? null : { name, text };
+}
 
 /**
  * The labels drawn in full and as glyphs, out of sight and one line each, so
