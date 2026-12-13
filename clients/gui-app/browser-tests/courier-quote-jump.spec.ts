@@ -158,8 +158,9 @@ async function scrollTopOf(page: Page): Promise<number> {
 
 /**
  * A keyboard jump hands focus to the bubble it landed on, so the next Tab
- * goes to that bubble's own Reply, not to the top of the conversation, and
- * the list does not move under the reader.
+ * goes to that bubble's own Reply, not to the top of the conversation (on a
+ * phone, Enter on the bubble opens its actions with Reply focused), and the
+ * list does not move under the reader.
  */
 async function expectFocusLandedOn(
   page: Page,
@@ -170,7 +171,7 @@ async function expectFocusLandedOn(
   await expect(bubble).toBeFocused();
   const before = await scrollTopOf(page);
 
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(touch ? "Enter" : "Tab");
   await nextFrames(page, 10);
 
   if (touch) {

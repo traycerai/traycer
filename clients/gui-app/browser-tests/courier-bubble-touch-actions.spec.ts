@@ -575,54 +575,164 @@ for (const phone of PHONES) {
       deviceScaleFactor: 1,
     });
 
-    test("Tab from a focused message shows its actions and lands on Reply, and Shift+Tab goes back to the message", async ({
+    test("Enter on a focused message opens its actions with Reply focused, and Enter on the message again closes them", async ({
       page,
     }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Bot one:");
       await subject.bubble.focus();
 
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
 
       await expect(strips(page)).toHaveCount(1);
       await expect(
         strips(page).getByRole("button", { name: "Reply" }),
       ).toBeFocused();
 
-      await page.keyboard.press("Shift+Tab");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
 
-      await expect(subject.bubble).toBeFocused();
+      await expectNoStrip(page);
     });
 
-    test("Tab from the last action goes on to what follows the message and takes the strip away", async ({
+    test("Space opens the actions too, and closes them from the message", async ({
       page,
     }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Bot one:");
       await subject.bubble.focus();
-      await page.keyboard.press("Tab");
-      for (let press = 1; press < NAMES.length; press += 1) {
-        await page.keyboard.press("Tab");
-      }
+
+      await page.keyboard.press("Space");
+
       await expect(
-        strips(page).getByRole("button", { name: "Copy text" }),
+        strips(page).getByRole("button", { name: "Reply" }),
       ).toBeFocused();
+
+      await subject.bubble.focus();
+      await page.keyboard.press("Space");
+
+      await expectNoStrip(page);
+    });
+
+    test("the strip is a toolbar named 'Message actions' that arrow keys, Home and End move along", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      const toolbar = page.getByRole("toolbar", { name: "Message actions" });
+      await expect(toolbar).toHaveCount(1);
+      const focused = async (name: string): Promise<void> => {
+        await expect(toolbar.getByRole("button", { name })).toBeFocused();
+      };
+      await focused("Reply");
+
+      await page.keyboard.press("ArrowRight");
+      await focused("Create thread");
+      await page.keyboard.press("ArrowRight");
+      await focused("Message details");
+      await page.keyboard.press("End");
+      await focused("Copy text");
+      await page.keyboard.press("ArrowRight");
+      await focused("Reply");
+      await page.keyboard.press("ArrowLeft");
+      await focused("Copy text");
+      await page.keyboard.press("Home");
+      await focused("Reply");
+    });
+
+    test("Tab on a message does not open its actions", async ({ page }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
 
       await page.keyboard.press("Tab");
 
       await expectNoStrip(page);
-      const after = await subject.group.evaluate((group) => {
+      expect((await focusedNow(page)).inLayer).toBe(false);
+    });
+
+    test("Tab from inside the strip lands on the message's own link, and the strip is closed", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Linked:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(strips(page)).toHaveCount(1);
+
+      await page.keyboard.press("Tab");
+
+      await expect(
+        subject.group.getByRole("link", { name: "the notes" }),
+      ).toBeFocused();
+      await expectNoStrip(page);
+    });
+
+    test("Tab from inside the strip lands on the message's own thread chip", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Threaded:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(strips(page)).toHaveCount(1);
+
+      await page.keyboard.press("Tab");
+
+      await expect(
+        subject.group.getByTestId("courier-thread-chip"),
+      ).toBeFocused();
+      await expectNoStrip(page);
+    });
+
+    test("Shift+Tab from inside the strip lands on what precedes the message, and the strip is closed", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(strips(page)).toHaveCount(1);
+
+      await page.keyboard.press("Shift+Tab");
+
+      await expectNoStrip(page);
+      const before = await subject.group.evaluate((group) => {
         const active = document.activeElement;
         return (
           active !== null &&
           !group.contains(active) &&
           (group.compareDocumentPosition(active) &
-            Node.DOCUMENT_POSITION_FOLLOWING) !==
+            Node.DOCUMENT_POSITION_PRECEDING) !==
             0
         );
       });
-      expect(after).toBe(true);
-      expect((await focusedNow(page)).inLayer).toBe(false);
+      expect(before).toBe(true);
+    });
+
+    test("Tab from the last message's strip never lands on the hidden 'Jump to latest' pill", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Tail:");
+      await page.locator(SCROLLER).evaluate((el) => el.scrollBy({ top: -40 }));
+      await expect(page.getByText("Jump to latest")).toBeVisible();
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(strips(page)).toHaveCount(1);
+
+      await page.keyboard.press("Tab");
+
+      await expectNoStrip(page);
+      const onPill = await page.evaluate(() => {
+        const active = document.activeElement;
+        return active
+          ?.closest("button")
+          ?.textContent.includes("Jump to latest");
+      });
+      expect(onPill).not.toBe(true);
     });
 
     test("Escape in the strip takes it away, returns to the message and leaves the list where it is", async ({
@@ -631,7 +741,7 @@ for (const phone of PHONES) {
       await openTouch(page);
       const subject = await subjectOf(page, "Bot one:");
       await subject.bubble.focus();
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
       await expect(strips(page)).toHaveCount(1);
       const before = await scrollTopOf(page);
 
@@ -644,31 +754,98 @@ for (const phone of PHONES) {
       );
     });
 
-    test("Enter and Space on a focused message show and hide its actions", async ({
-      page,
-    }) => {
-      await openTouch(page);
-      const subject = await subjectOf(page, "Bot one:");
-      await subject.bubble.focus();
-
-      for (const key of ["Enter", "Space"]) {
-        await page.keyboard.press(key);
-        await expect(strips(page)).toHaveCount(1);
-        await page.keyboard.press(key);
-        await expectNoStrip(page);
-      }
-    });
-
     test("a person's own message is reached the same way", async ({ page }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Own one:");
       await subject.bubble.focus();
 
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
 
       await expect(
         strips(page).getByRole("button", { name: "Reply" }),
       ).toBeFocused();
+    });
+
+    for (const [label, text] of [
+      ["a bot's", "Bot one:"],
+      ["a person's", "Own one:"],
+    ] as const) {
+      test(`${label} bubble a key focused shows a focus ring, and one a tap focused does not`, async ({
+        page,
+      }) => {
+        await openTouch(page);
+        const subject = await subjectOf(page, text);
+        const ring = (): Promise<string> =>
+          subject.group.evaluate((group) => {
+            const frame =
+              group.querySelector("[data-courier-bubble]") ??
+              group.querySelector(":scope > [tabindex]");
+            if (frame === null) throw new Error("no bubble");
+            // The bot's bubble itself, or a person's bubble inside its frame.
+            return [frame, ...frame.querySelectorAll(":scope > *")]
+              .map((el) => getComputedStyle(el).boxShadow)
+              .join("|");
+          });
+        const rest = await ring();
+
+        // A key was the last input, so the focus is a key's.
+        await page.keyboard.press("Shift");
+        await subject.bubble.focus();
+        const keyed = await ring();
+        expect(
+          await subject.bubble.evaluate((el) => el.matches(":focus-visible")),
+        ).toBe(true);
+        expect(keyed).not.toBe(rest);
+        expect(keyed).toContain("rgb");
+
+        await subject.bubble.evaluate((el) => {
+          el.blur();
+        });
+        await tapBubble(subject);
+        expect(
+          await subject.bubble.evaluate((el) => el.matches(":focus-visible")),
+        ).toBe(false);
+        // What a tap shows is the selection's ring, not the focus ring.
+        expect(await ring()).not.toBe(keyed);
+      });
+    }
+
+    test("the first click after a drag that scrolled the list selects the message", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      const client = await page.context().newCDPSession(page);
+      const view = await visibleTranscript(page);
+      const x = 200;
+      const y0 = view.bottom - 40;
+      const before = await scrollTopOf(page);
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y: y0 }],
+      });
+      for (let step = 1; step <= 8; step += 1) {
+        await client.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y0 - step * 12 }],
+        });
+      }
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await expect.poll(() => scrollTopOf(page)).not.toBe(before);
+      await subjectOf(page, "Bot one:");
+      // The press that began the drag was cancelled; once past the long-press
+      // time (500ms) a click a key or assistive technology makes has no press
+      // of its own to be measured from, and must still select.
+      await page.waitForTimeout(650);
+
+      await subject.bubble.evaluate((el) => {
+        if (el instanceof HTMLElement) el.click();
+      });
+
+      await expect(strips(page)).toHaveCount(1);
     });
   });
 }
@@ -699,7 +876,7 @@ test.describe("a narrow window with a mouse", () => {
     await expectNoStrip(page);
 
     await subject.bubble.focus();
-    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
 
     await expect(
       strips(page).getByRole("button", { name: "Reply" }),

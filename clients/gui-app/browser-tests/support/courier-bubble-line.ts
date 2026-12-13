@@ -228,3 +228,41 @@ export async function contentUnder(
     return { textBoxes: texts.length, timeBoxes: times.length, hits };
   }, box);
 }
+
+/**
+ * The text of any message in the list that `box` meets: every text node's
+ * line rects (what a clip of an ancestor cuts away paints nothing and is left
+ * out), outside the strips drawn in the touch layer.
+ */
+export async function textLinesUnder(page: Page, box: Box): Promise<string[]> {
+  return page.evaluate(
+    ({ scroller, l }) => {
+      const root = document.querySelector(scroller);
+      if (root === null) throw new Error("no list");
+      const view = root.getBoundingClientRect();
+      const hits: string[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+        if ((t.textContent ?? "").trim() === "") continue;
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        for (const r of Array.from(range.getClientRects())) {
+          const top = Math.max(r.top, view.top);
+          const bottom = Math.min(r.bottom, view.bottom);
+          if (
+            r.width > 0 &&
+            bottom - top > 0.5 &&
+            r.right > l.left + 0.5 &&
+            r.left < l.right - 0.5 &&
+            bottom > l.top + 0.5 &&
+            top < l.bottom - 0.5
+          ) {
+            hits.push((t.textContent ?? "").trim().slice(0, 30));
+          }
+        }
+      }
+      return hits;
+    },
+    { scroller: SCROLLER, l: box },
+  );
+}

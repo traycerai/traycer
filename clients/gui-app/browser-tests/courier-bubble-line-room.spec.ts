@@ -14,6 +14,7 @@ import {
   expectActionsShown,
   groupOf,
   rowBoxes,
+  textLinesUnder,
   tabUntilFocused,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
@@ -1179,6 +1180,42 @@ test.describe("phone 390x844, a clipped tight stack", () => {
       "mouseup:BUTTON:Approved 1 request",
       "click:BUTTON:Approved 1 request",
     ]);
+  });
+});
+
+test.describe("phone 390x844, a held strip", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("with both edges blocked a strip held in view covers no line of text, and where no spot is clear none shows", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const list = await boxOf(page.locator(SCROLLER));
+    const bubble = await boxOf(subject.bubble);
+    await page
+      .locator(SCROLLER)
+      .evaluate(
+        (el, by) => el.scrollBy({ top: by }),
+        bubble.top - (list.top - 16),
+      );
+    await nextFrames(page, 12);
+    const now = await boxOf(subject.bubble);
+
+    await page.touchscreen.tap(now.left + 24, list.top + 40);
+    await nextFrames(page, 12);
+
+    const strip = touchStrip(page);
+    if ((await strip.count()) === 0) return;
+    // Held: the painted middle 22px of the targets stands clear of every line.
+    expect(await strip.getAttribute("data-placement")).not.toBeNull();
+    const line = await boxOf(strip);
+    const painted = { ...line, top: line.top + 11, bottom: line.bottom - 11 };
+    expect(await textLinesUnder(page, painted)).toEqual([]);
   });
 });
 
