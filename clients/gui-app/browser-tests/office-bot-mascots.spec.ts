@@ -124,9 +124,9 @@ test("paints bots in their saved mascot colors, repaints live on appearance upda
   expect(greenAfter.matching).toBeGreaterThan(0);
   expect(blueAfter.matching).toBe(0);
 
-  await page
-    .getByTestId("comm-graph-office-agent-bot-blue")
-    .click({ force: true });
+  const agentButton = page.getByTestId("comm-graph-office-agent-bot-blue");
+  await agentButton.focus();
+  await page.keyboard.press("Enter");
   const panel = page.getByTestId("comm-graph-agent-panel");
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId("bot-mascot-bot-blue")).toBeVisible();
