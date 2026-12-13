@@ -42,6 +42,7 @@ import {
   type RecordTable,
 } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import { landedAnchorRemovedAt } from "../anchor-removed";
 import {
   createProvisionalRecordRows,
   type ProvisionalEntry,
@@ -265,6 +266,7 @@ function preserveEqualRevisionCreatorOwnership(
     ...held,
     origin: "own",
     docResident: held.docResident ?? candidate.docResident,
+    anchorRemovedAt: candidate.anchorRemovedAt,
   };
 }
 
@@ -325,10 +327,42 @@ function fillsMissingKind(
 }
 
 /**
+ * Whether `candidate` fills a thread's missing `anchorRemovedAt` at the held
+ * revision: the removal is confirmed without moving the row's revision. The
+ * candidate arrives already merged against the held row
+ * ({@link landedAnchorRemovedAt}), so the only difference it can carry is a
+ * fill.
+ */
+function fillsAnchorRemoved(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.anchorRemovedAt !== held.anchorRemovedAt
+  );
+}
+
+/** A row the table holds with its `anchorRemovedAt` merged per {@link landedAnchorRemovedAt}. */
+function withLandedAnchorRemoved<TRow extends HeldChatRecordRow>(
+  row: TRow,
+  held: HeldChatRecordRow | null,
+): TRow {
+  return {
+    ...row,
+    anchorRemovedAt: landedAnchorRemovedAt(
+      row.anchorRemovedAt,
+      held?.anchorRemovedAt,
+    ),
+  };
+}
+
+/**
  * An admitted `candidate` as it lands on `held`. A chat's kind is written
  * once, so a held kind survives every replacement. A row admitted only to
- * state a missing kind at the held revision ({@link fillsMissingKind}) fills
- * it and moves no other held field.
+ * state a missing kind ({@link fillsMissingKind}) or a removed start
+ * ({@link fillsAnchorRemoved}) at the held revision lands those two facts and
+ * moves no other held field.
  */
 function landedChatRow(
   candidate: HeldChatRecordRow,
@@ -340,20 +374,29 @@ function landedChatRow(
 ): HeldChatRecordRow {
   if (held === undefined) return candidate;
   if (!replacesHeld(candidate, held)) {
-    return { ...held, chatKind: candidate.chatKind };
+    return {
+      ...held,
+      chatKind: held.chatKind ?? candidate.chatKind,
+      anchorRemovedAt: candidate.anchorRemovedAt,
+    };
   }
   return held.chatKind === undefined || held.chatKind === candidate.chatKind
     ? candidate
     : { ...candidate, chatKind: held.chatKind };
 }
 
-/** {@link snapshotReplacesHeld}, or a same-revision row filling a missing kind. */
+/**
+ * {@link snapshotReplacesHeld}, or a same-revision row filling a missing kind
+ * or a removed start.
+ */
 function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
   return (
-    snapshotReplacesHeld(candidate, held) || fillsMissingKind(candidate, held)
+    snapshotReplacesHeld(candidate, held) ||
+    fillsMissingKind(candidate, held) ||
+    fillsAnchorRemoved(candidate, held)
   );
 }
 
@@ -597,12 +640,14 @@ export function createChatRecordTable(
        * waiver above survives here: both rest on "a later ANSWER is a fresher
        * read of the same map", and a delta is not a read of that map at all.
        * See {@link snapshotReplacesHeld}'s closing section. A same-revision
-       * row that fills a missing kind lands on both paths: it arrives merged
-       * into the held row and moves nothing else.
+       * row that fills a missing kind or a removed start lands on both
+       * paths: it arrives merged into the held row and moves nothing
+       * else.
        */
       supersedesOnUpsert: (candidate, held) =>
         upsertReplacesHeld(candidate, held) ||
-        fillsMissingKind(candidate, held),
+        fillsMissingKind(candidate, held) ||
+        fillsAnchorRemoved(candidate, held),
       landedRow: (candidate, held, rule) =>
         landedChatRow(
           candidate,
@@ -762,7 +807,12 @@ export function createChatRecordTable(
               recordKey(record.ownerUserId, record.chatId),
             );
             if (!confirmedDeletions.has(identityKey(record))) {
-              return [preserveEqualRevisionCreatorOwnership(record, held)];
+              return [
+                preserveEqualRevisionCreatorOwnership(
+                  withLandedAnchorRemoved(record, held),
+                  held,
+                ),
+              ];
             }
             // A stale deleted-host row says nothing about a same-id peer's omission.
             return held !== null && held.originHostId !== record.originHostId
@@ -797,7 +847,10 @@ export function createChatRecordTable(
         }
         return published(
           table.applyPointRead(
-            preserveEqualRevisionCreatorPointRead(mutation.record, held),
+            preserveEqualRevisionCreatorPointRead(
+              withLandedAnchorRemoved(mutation.record, held),
+              held,
+            ),
           ),
         );
       }
@@ -863,7 +916,10 @@ export function createChatRecordTable(
       return published(
         table.applyUpsert(
           preserveEqualRevisionCreatorOwnership(
-            { ...delta.record, docResident: heldHome },
+            withLandedAnchorRemoved(
+              { ...delta.record, docResident: heldHome },
+              held,
+            ),
             held,
           ),
           // A chat this table has never held, and the stream row cannot state

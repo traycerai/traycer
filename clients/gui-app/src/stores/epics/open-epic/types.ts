@@ -26,6 +26,7 @@ import type {
   ChatOldHistory,
   ChatRecordSummary,
   ChatRecordSummaryV111,
+  ChatRecordSummaryV112,
 } from "@traycer/protocol/host/epic/chat-records";
 
 import type {
@@ -109,6 +110,12 @@ export interface ChatProjection {
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
   readonly chatKind?: ChatKind | undefined;
+  /**
+   * On a thread whose starting message was removed from its bot's chat by an
+   * edit or a delete: the host's clock when it first knew. Never shown and
+   * never an order. Absent while the start is there or its fate is unknown.
+   */
+  readonly anchorRemovedAt?: number | undefined;
   /**
    * Where a conversation from before bots in tasks ends, as the chat's host
    * recorded it (`chatOldHistorySchema`). Absent when the host stated nothing.
@@ -214,7 +221,8 @@ export interface HeldChatRecordRow
       | "chatKind"
       | "oldHistory"
       | "description"
-    > {
+    >,
+    Pick<ChatRecordSummaryV112, "anchorRemovedAt"> {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;
