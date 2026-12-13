@@ -16130,7 +16130,7 @@ describe("<ChatTile />", () => {
       await openWith([NEXT_TURN_WAITING, shellOutput("shell-a", {})]);
 
       await waitFor(() => {
-        expect(waitingLines()).toHaveLength(1);
+        expect(waitingBars()).toHaveLength(1);
       });
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
