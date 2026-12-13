@@ -221,6 +221,34 @@ describe("<SandboxAccessRequestCard /> on an azure_independent row", () => {
     );
   });
 
+  it("says Azure couldn't verify it on verify_failed, and keeps the answers to try again", async () => {
+    decide.mockResolvedValueOnce({
+      kind: "conflict",
+      status: "pending",
+      code: "verify_failed",
+      decidedBy: null,
+    });
+    const entry = renderRow(AZURE, null);
+
+    fireEvent.click(screen.getByText("Approve access again"));
+
+    await waitFor(() =>
+      expect(
+        within(entry).getByTestId("sandbox-access-request-outcome").textContent,
+      ).toBe(
+        "Azure couldn't verify this access. Nothing was approved; try again.",
+      ),
+    );
+    fireEvent.click(screen.getByText("Approve access again"));
+
+    await waitFor(() =>
+      expect(
+        within(entry).getByTestId("sandbox-access-request-outcome").textContent,
+      ).toBe("Approved for this sandbox on its own."),
+    );
+    expect(decide).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["an unknown access", { ...AZURE, access: "gcp_independent" }],
     [

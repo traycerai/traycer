@@ -42,7 +42,9 @@ export function SandboxAccessRequestCard(props: {
   const endpoint = azureIndependentEndpoint(detail);
   const reason = secretGrantRequestReason(detail.reason);
   const outcome = decide.data ?? null;
-  const answerable = !props.resolved && outcome === null;
+  // A refused verification leaves the request open: the answers stay.
+  const answerable =
+    !props.resolved && (outcome === null || outcome.kind === "unverified");
   const answers: readonly {
     readonly decision: SandboxAccessDecision;
     readonly label: string;
@@ -155,6 +157,8 @@ function outcomeText(outcome: SandboxAccessDecideOutcome): string {
         secretRequestDecidedByLine(outcome.status, outcome.decidedBy) ??
         azureAccessStatusLine(outcome.status)
       }`;
+    case "unverified":
+      return "Azure couldn't verify this access. Nothing was approved; try again.";
     case "gone":
       return "This request is no longer open.";
   }

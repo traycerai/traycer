@@ -5,7 +5,10 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import type { SandboxAccessDecision } from "@traycer/protocol/host/sandbox-secrets";
+import {
+  SANDBOX_ACCESS_CODE_VERIFY_FAILED,
+  type SandboxAccessDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -17,6 +20,8 @@ import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
  *    the same one made a moment ago).
  *  - `already`: it had been decided otherwise, or had expired; `decidedBy`
  *    names who settled it when the broker says. Nothing this click changed.
+ *  - `unverified`: Azure could not verify the access, so nothing was
+ *    approved and the request is still open to answer again.
  *  - `gone`: the broker has no such request for this person.
  */
 export type SandboxAccessDecideOutcome =
@@ -26,6 +31,7 @@ export type SandboxAccessDecideOutcome =
       readonly status: string;
       readonly decidedBy: string | null;
     }
+  | { readonly kind: "unverified" }
   | { readonly kind: "gone" };
 
 /**
@@ -62,11 +68,13 @@ export function useSandboxAccessDecide(
             case "ok":
               return { kind: "decided", status: result.status };
             case "conflict":
-              return {
-                kind: "already",
-                status: result.status,
-                decidedBy: result.decidedBy,
-              };
+              return result.code === SANDBOX_ACCESS_CODE_VERIFY_FAILED
+                ? { kind: "unverified" }
+                : {
+                    kind: "already",
+                    status: result.status,
+                    decidedBy: result.decidedBy,
+                  };
             case "not-found":
               return { kind: "gone" };
             case "unauthorized":

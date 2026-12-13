@@ -321,10 +321,18 @@ export const secretRequestDecideBodySchema: z.ZodType<SecretRequestDecideBody> =
 
 /**
  * A grant request's `access` for Azure storage the sandbox reaches with the
- * person's own key: approved for that sandbox on its own, with no key stored
- * in Traycer, and Azure charges the storage account as before.
+ * person's own key: approved and verified for that sandbox on its own, with
+ * no extra key, and Azure charges the storage account as before.
  */
 export const SANDBOX_ACCESS_AZURE_INDEPENDENT = "azure_independent";
+
+/**
+ * The `409` code `sandbox-access/requests/:id/decide` answers an approval
+ * with when Azure could not verify the person's key for that storage
+ * account: nothing was approved and the request stays `pending`, so the
+ * person can approve again.
+ */
+export const SANDBOX_ACCESS_CODE_VERIFY_FAILED = "verify_failed";
 
 /**
  * The `409` code the secrets decide route answers when asked to approve an
