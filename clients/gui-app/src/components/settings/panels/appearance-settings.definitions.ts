@@ -378,11 +378,11 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: ["whitespace", "spaces", "indentation"],
   },
-  // What sits inside a task: which agent office view a task opens in, and how
+  // What sits inside a task: which worker office view a task opens in, and how
   // its chats, agents, terminals and artifacts are colored. Its OWN area
   // rather than rows under Interface: Interface is app-wide chrome - zoom, the
   // pointer cursor, how panels move - and a default that only a task's
-  // comm-graph tile reads would be misfiled there. Agent office and Icon
+  // comm-graph tile reads would be misfiled there. Worker office and Icon
   // colors were each a heading over one row.
   tasks: {
     kind: "group",
@@ -393,6 +393,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: [
       "office",
+      "workers",
       "agents",
       "comm graph",
       "task canvas",
@@ -407,13 +408,13 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     kind: "row",
     group: "tasks",
     search: { anchor: "appearance-agent-office-default-view" },
-    label: "Agent office default view",
+    label: "Worker office default view",
     description: "For tasks you have not chosen a view in.",
     availableWhen: alwaysAvailable,
     // The view NAMES are deliberately not listed: they come from the office
     // view registry, and a second copy here would drift from it the moment a
     // view is added or renamed. "Auto" is the choice, not a view.
-    keywords: ["office", "view", "auto", "floor", "layout", "default"],
+    keywords: ["office", "agent", "view", "auto", "floor", "layout", "default"],
   },
   artifactIconColors: {
     kind: "row",

@@ -2103,8 +2103,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Interface** holds zoom, the pointer cursor, panel animations, animation
     duration and contrast. Motion and readability was a group of its own;
     both were app-wide chrome and neither was long.
-  - **Tasks** holds the agent office default view and Color icons by type.
-    Agent office and Icon colors were each a heading over one row.
+  - **Tasks** holds the worker office default view and Color icons by type.
+    Worker office and Icon colors were each a heading over one row.
     Settings apply immediately; the theme editor previews a draft until Save
     theme or Cancel. `themes/appearance-details.tsx` supplies the prompt font
     and ligature rows of Fonts and text, and the motion and contrast rows of
@@ -2257,7 +2257,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       visually distinct. `TerminalPreview` reflects the chosen shape/blink with a
       CSS-only cursor (reads the store directly, no xterm instance) so the effect
       is visible without spawning a real terminal.
-  - **Agent office default view** (a row of the Tasks area; a `Select` over
+  - **Worker office default view** (a row of the Tasks area; a `Select` over
     `agentOfficeDefaultView`, `"auto"` plus every id in `OFFICE_VIEW_IDS`,
     default `"auto"`) - which office view an epic's comm-graph tile opens on
     when nobody has picked one for that tile. The options are read from the
