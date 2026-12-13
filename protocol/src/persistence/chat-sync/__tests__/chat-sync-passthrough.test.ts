@@ -531,6 +531,20 @@ describe("chat-sync writer helpers", () => {
     expect(resumeAbsent.deliveryPlacement).toBeNull();
   });
 
+  it("keeps a user row's occurrenceId through sync decode and re-encode", () => {
+    const parsed = parse({
+      ...persistedMessageShard,
+      messages: [{ ...userMessage, occurrenceId: "occ-1" }],
+    }).messages[0].value;
+    if (parsed === null || parsed.role !== "user") {
+      throw new Error("expected an interpreted user message");
+    }
+    expect(parsed.occurrenceId).toBe("occ-1");
+    expect(preserveChatMessage(parsed).raw).toMatchObject({
+      occurrenceId: "occ-1",
+    });
+  });
+
   it("round-trips an event through the writer helper", () => {
     const domainEvent = parse(persistedEventShard).events[0].value;
     if (domainEvent === null) throw new Error("expected an interpreted event");
