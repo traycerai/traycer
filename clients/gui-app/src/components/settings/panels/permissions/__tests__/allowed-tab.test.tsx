@@ -408,6 +408,34 @@ describe("<AllowedTab />", () => {
     expect(page.lists.count).toBe(2);
   });
 
+  it("shows the read failure, not the checking line, when a re-read fails while the host is still filling", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    notifyManager.setScheduler(queueMicrotask);
+    let next = 0;
+    renderPage({
+      negotiated: true,
+      list: () =>
+        next++ === 0
+          ? Promise.resolve(answer([allow({ requestId: "req-a" })], false))
+          : Promise.reject(failure("permissionAllows.list")),
+      remove: neverRemoved,
+    });
+
+    await advance(0);
+    expect(
+      screen.getByText(/Still checking this host's conversations/),
+    ).toBeTruthy();
+
+    await advance(3_000);
+    expect(
+      screen.getByText(
+        "Couldn't read what's allowed on this host. Reopen Settings to try again.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Still checking/)).toBeNull();
+    expect(screen.getByText("git push origin main")).toBeTruthy();
+  });
+
   describe("rows", () => {
     it.each<{
       readonly name: string;

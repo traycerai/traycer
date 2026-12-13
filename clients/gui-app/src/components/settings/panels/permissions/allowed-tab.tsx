@@ -56,12 +56,14 @@ export function AllowedTab(): ReactNode {
 }
 
 /**
- * One grid per row from `sm`, so the last two columns are fixed widths: that
- * is what lines them up from row to row. On a phone the first two cells take
+ * One grid per row from `sm`, so every column is a fixed share of the row
+ * (`fr` tracks, no content-sized track): that is what lines them up from row
+ * to row, and keeps Remove from moving when its spinner shows. On a phone the first two cells take
  * the whole row, and the time and Remove share the last line while they fit:
  * Remove wraps below the time, never over it.
  */
-const ROW_GRID = "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_5.5rem_4.125rem]";
+const ROW_GRID =
+  "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,0.5fr)_minmax(0,0.35fr)]";
 
 function AllowedList(): ReactNode {
   const query = usePermissionAllowsQuery();
@@ -78,21 +80,20 @@ function AllowedList(): ReactNode {
   const navigate = useNavigate();
   const { close } = useSystemTabModalActions();
   const data = query.data;
-  if (data === undefined) {
-    return query.isError ? (
-      <HostReadFailure
-        scope="picked"
-        error={query.error}
-        form="notice"
-        retry={null}
-      >
-        <p className="px-1 text-ui-sm text-warning-foreground">
-          Couldn&apos;t read what&apos;s allowed on this host. Reopen Settings
-          to try again.
-        </p>
-      </HostReadFailure>
-    ) : null;
-  }
+  const readFailure = query.isError ? (
+    <HostReadFailure
+      scope="picked"
+      error={query.error}
+      form="notice"
+      retry={null}
+    >
+      <p className="px-1 text-ui-sm text-warning-foreground">
+        Couldn&apos;t read what&apos;s allowed on this host. Reopen Settings to
+        try again.
+      </p>
+    </HostReadFailure>
+  ) : null;
+  if (data === undefined) return readFailure;
   const openChat =
     hostId === null
       ? null
@@ -116,7 +117,10 @@ function AllowedList(): ReactNode {
           Nothing is allowed without asking on this host.
         </p>
       ) : null}
-      {data.complete ? null : (
+      {/* A failed re-read keeps the rows already loaded; the window-focus
+          re-read recovers it. */}
+      {readFailure}
+      {data.complete || query.isError ? null : (
         <p
           role="status"
           className="flex gap-1.5 px-1 text-ui-sm text-muted-foreground"
