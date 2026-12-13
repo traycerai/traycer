@@ -58,7 +58,10 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import { installedAccountPreferences, subscribeAccountPreferences } from "@/lib/persist/preference-storage";
+import {
+  installedAccountPreferences,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
@@ -376,23 +379,43 @@ function returnStoppedMarkedSend(
   rowState: HostSandboxState | null,
 ): void {
   const accountId = send.userId;
-  const here = attention !== undefined && attention.userId === (useAuthStore.getState().profile?.userId ?? null);
+  const here =
+    attention !== undefined &&
+    attention.userId === (useAuthStore.getState().profile?.userId ?? null);
   let destination: ReturnedSandbox | null = null;
   if (stage !== undefined && (here || rowState === "suspended")) {
     const pick = returnedSandboxPick(send, stage, rowState);
-    destination = { target: pick.target, clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null };
+    destination = {
+      target: pick.target,
+      clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
+    };
   }
   void returnMarkedPendingSandboxSend(
     send.id,
     { ended: null, destination },
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
-  ).then((returned) => {
-    if (!returned || Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)) return;
-    const attempt = stopsInFlight.get(send.id);
-    if (attempt !== undefined) attempt.returned = true;
-    if (stage !== undefined)
-      recordStopReceipt(send, stage, { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(send.id) }, rowState);
-  }, () => undefined);
+  ).then(
+    (returned) => {
+      if (
+        !returned ||
+        Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
+      )
+        return;
+      const attempt = stopsInFlight.get(send.id);
+      if (attempt !== undefined) attempt.returned = true;
+      if (stage !== undefined)
+        recordStopReceipt(
+          send,
+          stage,
+          {
+            kind: "landing-draft",
+            draftId: pendingSandboxRecoveryDraftId(send.id),
+          },
+          rowState,
+        );
+    },
+    () => undefined,
+  );
 }
 
 function giveBackStopped(
@@ -529,16 +552,26 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
     return <PendingMessageReturnDriver send={send} />;
   // An unconfirmed marked record waits for its landing to confirm it. A
   // confirmed one is driven, and main writes its record under a fresh proof.
-  if (send !== null && Object.hasOwn(send, "landingSource") && (send.dispatch ?? null) === null &&
-      !send.epicConfirmed)
+  if (
+    send !== null &&
+    Object.hasOwn(send, "landingSource") &&
+    (send.dispatch ?? null) === null &&
+    !send.epicConfirmed
+  )
     return null;
   return <ActivePendingSendDriver {...props} />;
 }
 
-function awaitsLandingReturnAdmission(send: PendingSandboxSend | null): boolean {
-  if (send === null || !landingGiveBackShape(send) || send.ended === true) return false;
+function awaitsLandingReturnAdmission(
+  send: PendingSandboxSend | null,
+): boolean {
+  if (send === null || !landingGiveBackShape(send) || send.ended === true)
+    return false;
   // A confirmed marked send may carry the Stop that gave it back.
-  return send.stopRequested !== true || (send.epicConfirmed && Object.hasOwn(send, "landingSource"));
+  return (
+    send.stopRequested !== true ||
+    (send.epicConfirmed && Object.hasOwn(send, "landingSource"))
+  );
 }
 
 function PendingMessageReturnDriver(props: {
@@ -560,15 +593,25 @@ function PendingMessageReturnDriver(props: {
     const accountId = props.send.userId;
     const eligible = (): boolean => {
       const current = readPendingSandboxSend(id);
-      return !disposed && accountId !== null && installedAccountPreferences() === accountId &&
-        ownsPendingSandboxSendExclusively(id) && current?.userId === accountId && awaitsLandingReturnAdmission(current);
+      return (
+        !disposed &&
+        accountId !== null &&
+        installedAccountPreferences() === accountId &&
+        ownsPendingSandboxSendExclusively(id) &&
+        current?.userId === accountId &&
+        awaitsLandingReturnAdmission(current)
+      );
     };
     const runWake = (witness: PendingLandingReturnWake): void => {
       if (!eligible() || !witness.sourceCurrent()) return;
-      if (running) { owed = witness; return; }
+      if (running) {
+        owed = witness;
+        return;
+      }
       running = true;
       void resumePendingSandboxMessageReturnAfterCurrent(id, witness, eligible)
-        .catch(() => undefined).finally(() => {
+        .catch(() => undefined)
+        .finally(() => {
           running = false;
           const next = owed;
           owed = null;
@@ -582,15 +625,24 @@ function PendingMessageReturnDriver(props: {
     };
     const stop = subscribeAccountPreferences(wake);
     // Mount can observe an intent while its original owner is still settling.
-    void resumePendingSandboxMessageReturnOnMount(id, eligible).catch(() => undefined);
-    return () => { disposed = true; stop(); };
+    void resumePendingSandboxMessageReturnOnMount(id, eligible).catch(
+      () => undefined,
+    );
+    return () => {
+      disposed = true;
+      stop();
+    };
   }, [id, needsLandingAdmission, props.send.userId]);
   let observedIntent: unknown = returnRequested;
   if (needsLandingAdmission && desktopUndeliveredSends()) {
-    try { observedIntent = JSON.stringify(returnRequested); } catch { observedIntent = null; }
+    try {
+      observedIntent = JSON.stringify(returnRequested);
+    } catch {
+      observedIntent = null;
+    }
   }
   useEffect(() => {
-    if (observedIntent == null) return;
+    if (observedIntent === null || observedIntent === undefined) return;
     // As it was decided when it began, sandbox and all.
     void resumePendingSandboxMessageReturn(id).catch(() => undefined);
   }, [id, observedIntent, mainCoverage, mainDraftRevision]);
@@ -701,8 +753,11 @@ function usePendingSendRecovery(
     ) {
       // A confirmed marked send whose stage is gone goes back through main, with no sandbox.
       const accountId = send.userId;
-      void returnMarkedPendingSandboxSend(id, { ended: null, destination: null },
-        () => (useAuthStore.getState().profile?.userId ?? null) === accountId);
+      void returnMarkedPendingSandboxSend(
+        id,
+        { ended: null, destination: null },
+        () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+      );
       return;
     }
     if (
@@ -944,8 +999,9 @@ function executePendingStageDecision(
     decision.effects.includes("retry") &&
     (Object.hasOwn(send, "landingSource")
       ? holdMarkedPendingObservation(send, decision)
-      : usePendingSandboxSendStore.getState().holdObservation(send.id, decision)) ===
-      null
+      : usePendingSandboxSendStore
+          .getState()
+          .holdObservation(send.id, decision)) === null
   )
     return true;
   const running = decision.effects.includes("run-stage");
@@ -1515,15 +1571,25 @@ function returnMarkedWatchedSend(
     send.id,
     destination === undefined ? { ended } : { ended, destination },
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
-  ).then((returned) => {
-    if (returned && stage !== null && !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
-      recordSandboxStateSend(
-        send,
-        stage,
-        { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(send.id) },
-        resting ? "rested" : "ended",
-      );
-  }, () => undefined);
+  ).then(
+    (returned) => {
+      if (
+        returned &&
+        stage !== null &&
+        !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
+      )
+        recordSandboxStateSend(
+          send,
+          stage,
+          {
+            kind: "landing-draft",
+            draftId: pendingSandboxRecoveryDraftId(send.id),
+          },
+          resting ? "rested" : "ended",
+        );
+    },
+    () => undefined,
+  );
 }
 
 function returnedSandboxPick(
@@ -2051,7 +2117,6 @@ function claimPendingDispatch(
   }
 }
 
-
 /**
  * A marked send's claim: main writes it under a fresh proof, in the owner's
  * reservation. A claim main refused is reported not sent, as legacy reports
@@ -2067,16 +2132,19 @@ function claimMarkedPendingSend(
   const latest = readPendingSandboxSend(send.id);
   const reservation = capturePendingSandboxSendReservation(send.id);
   if (latest === null || reservation === null) return;
-  void claimMarkedPendingDispatch(latest, input, delivery, reservation).then((claimed) => {
-    if (claimed !== "held") return;
-    const decision = transitionPendingSend(
-      pendingSendState(latest, stageBlocker(stage)),
-      "claim-write-failed",
-      pendingSendFactsFor(latest, UNKNOWN_PENDING_SEND_FACTS),
-    );
-    if (decision.effects.includes("report-not-sent"))
-      notSent(pendingSendSurfaceKey(send.id));
-  }, () => undefined);
+  void claimMarkedPendingDispatch(latest, input, delivery, reservation).then(
+    (claimed) => {
+      if (claimed !== "held") return;
+      const decision = transitionPendingSend(
+        pendingSendState(latest, stageBlocker(stage)),
+        "claim-write-failed",
+        pendingSendFactsFor(latest, UNKNOWN_PENDING_SEND_FACTS),
+      );
+      if (decision.effects.includes("report-not-sent"))
+        notSent(pendingSendSurfaceKey(send.id));
+    },
+    () => undefined,
+  );
 }
 
 function PendingDispatchDriver(props: {
@@ -2126,20 +2194,27 @@ function PendingCreateDispatchDriver(props: {
     if (!policy.dispatchAllowed) return;
     let disposed = false;
     const ownership = holdPendingSandboxSendOwnership(send.id);
-    void ownership.ready.then((granted) => {
-      if (!disposed && granted) {
-        return runPendingDispatch(send, dispatch, {
-          environment: policy.environment,
-          create: () => createSandboxChat(send, dispatch.input, createChatAsync, null),
-          register: () => registerDispatchHandoff(send, dispatch),
-          refuse: () => refusePendingDispatch(send, dispatch),
-          finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
-          fail: (error) => handlePendingDispatchFailure(send, dispatch, error),
+    void ownership.ready
+      .then((granted) => {
+        if (!disposed && granted) {
+          return runPendingDispatch(send, dispatch, {
+            environment: policy.environment,
+            create: () =>
+              createSandboxChat(send, dispatch.input, createChatAsync, null),
+            register: () => registerDispatchHandoff(send, dispatch),
+            refuse: () => refusePendingDispatch(send, dispatch),
+            finish: (response) =>
+              finishDispatchUi(send, dispatch, response, navigateNestedFocus),
+            fail: (error) =>
+              handlePendingDispatchFailure(send, dispatch, error),
+          });
+        }
+      })
+      .catch(() => {
+        appLogger.errorWithFields("[pending-send] dispatch did not finish", {
+          pendingId: send.id,
         });
-      }
-    }).catch(() => {
-      appLogger.errorWithFields("[pending-send] dispatch did not finish", { pendingId: send.id });
-    });
+      });
     return () => {
       disposed = true;
       ownership.release();
@@ -2164,7 +2239,9 @@ const WAKE_BOUNDARY_RETRY_MS = 2;
  * strictly after it; an awake answer reads the row again, so the claim's run
  * is scheduled; a refused wake is recorded by main with the server's code.
  */
-async function wakeMarkedClaim(claim: MarkedClaimWake): Promise<"awake" | "settled"> {
+async function wakeMarkedClaim(
+  claim: MarkedClaimWake,
+): Promise<"awake" | "settled"> {
   const { id, reservation, refetchRows } = claim;
   const boundary = await holdFreshMarkedWakeBoundary(id, reservation);
   if (boundary === null) return "settled";
@@ -2177,8 +2254,16 @@ async function wakeMarkedClaim(claim: MarkedClaimWake): Promise<"awake" | "settl
   const dispatch = after?.dispatch ?? null;
   if (after === null || dispatch === null || !reservation()) return "settled";
   await recordMarkedWakeFailure(
-    { send: after, dispatch, environment: claim.environment(), recordCurrent: reservation },
-    { requestedAt: boundary, failureCode: outcome?.kind === "failed" ? outcome.failureCode : undefined },
+    {
+      send: after,
+      dispatch,
+      environment: claim.environment(),
+      recordCurrent: reservation,
+    },
+    {
+      requestedAt: boundary,
+      failureCode: outcome?.kind === "failed" ? outcome.failureCode : undefined,
+    },
   );
   void refetchRows();
   return "settled";
@@ -2197,11 +2282,18 @@ interface MarkedClaimWake {
  * Main holds a boundary in the millisecond of the Retry's own: the wake's
  * must be strictly later, so it is asked again once the clock has moved.
  */
-async function holdFreshMarkedWakeBoundary(id: string, reservation: () => boolean): Promise<number | null> {
+async function holdFreshMarkedWakeBoundary(
+  id: string,
+  reservation: () => boolean,
+): Promise<number | null> {
   for (let attempt = 0; attempt < WAKE_BOUNDARY_ATTEMPTS; attempt += 1) {
-    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, WAKE_BOUNDARY_RETRY_MS));
+    if (attempt > 0)
+      await new Promise((resolve) =>
+        setTimeout(resolve, WAKE_BOUNDARY_RETRY_MS),
+      );
     const send = readPendingSandboxSend(id);
-    if (send === null || (send.dispatch ?? null) === null || !reservation()) return null;
+    if (send === null || (send.dispatch ?? null) === null || !reservation())
+      return null;
     const boundary = holdMarkedWakeBoundary(send);
     if (boundary !== null) return boundary;
   }
@@ -2217,8 +2309,10 @@ function markedRecordDue(
   // Its sandbox ended: legacy ends the claim and gives the message back.
   if (observed.effects.includes("end-host")) return "end";
   if (retryDue) return "retry";
-  return dispatch.status === "sending" && dispatch.blocker === undefined &&
-    observed.state.phase === "uncertain" && observed.effects.includes("uncertain")
+  return dispatch.status === "sending" &&
+    dispatch.blocker === undefined &&
+    observed.state.phase === "uncertain" &&
+    observed.effects.includes("uncertain")
     ? "uncertain"
     : null;
 }
@@ -2250,12 +2344,19 @@ async function askMarkedRecord(ask: MarkedRecordAsk): Promise<boolean> {
     return returnMarkedPendingSandboxSend(
       send.id,
       { ended: environment() },
-      () => reservation() && (useAuthStore.getState().profile?.userId ?? null) === accountId,
+      () =>
+        reservation() &&
+        (useAuthStore.getState().profile?.userId ?? null) === accountId,
     );
   }
   if (ask.due === "uncertain") {
     const answer = await recordObservedMarkedUncertainty(
-      { send, dispatch, environment: environment(), recordCurrent: reservation },
+      {
+        send,
+        dispatch,
+        environment: environment(),
+        recordCurrent: reservation,
+      },
       event,
     );
     return answer !== "held";
@@ -2269,7 +2370,13 @@ async function askMarkedRecord(ask: MarkedRecordAsk): Promise<boolean> {
     reservation,
   );
   const woke = retried.wake
-    ? await wakeMarkedClaim({ id: send.id, reservation, environment, wake: ask.wake, refetchRows: ask.refetchRows })
+    ? await wakeMarkedClaim({
+        id: send.id,
+        reservation,
+        environment,
+        wake: ask.wake,
+        refetchRows: ask.refetchRows,
+      })
     : "settled";
   // An awake answer keeps the wake marked until the row reads it awake,
   // as legacy's does; anything else ends it now.
@@ -2323,7 +2430,9 @@ function MarkedPendingDispatchDriver(props: {
   );
   const scheduled =
     client !== null &&
-    transitionPendingSend(stored, "observe", served).effects.includes("dispatch");
+    transitionPendingSend(stored, "observe", served).effects.includes(
+      "dispatch",
+    );
   // What the legacy owner records for the same claim: the person's Retry of
   // an uncertain or wake-held claim, or uncertainty once its sandbox rests or
   // its client is gone. Main records each; this window only asks.
@@ -2340,10 +2449,14 @@ function MarkedPendingDispatchDriver(props: {
         })
       : null;
   const retryDue = retryDecision?.effects.includes("retry") === true;
-  const retryWakes = retryDecision !== null && retryDue && retryDecision.effects.includes("wake");
+  const retryWakes =
+    retryDecision !== null &&
+    retryDue &&
+    retryDecision.effects.includes("wake");
   const observed = transitionPendingSend(stored, event, served);
   // Legacy ends its wake once the row leaves rest or the wake was refused.
-  if (waking && (environment.host !== "resting" || dispatch.blocker === "wake")) setWaking(false);
+  if (waking && (environment.host !== "resting" || dispatch.blocker === "wake"))
+    setWaking(false);
   // Polls while the kernel asks, as the legacy lifecycle does.
   const polling = observed.effects.includes("poll");
   useEffect(() => {
@@ -2371,63 +2484,92 @@ function MarkedPendingDispatchDriver(props: {
     if (askedRecord.current === asked) return;
     let disposed = false;
     const ownership = holdPendingSandboxSendOwnership(send.id);
-    void ownership.ready.then(async (granted) => {
-      if (disposed || !granted) return;
-      const reservation = capturePendingSandboxSendReservation(send.id);
-      if (reservation === null) return;
-      const answered = await askMarkedRecord({
-        due: recordDue,
-        send,
-        dispatch,
-        event,
-        reservation,
-        environment: () => latestEnvironment.current,
-        retryWakes,
-        setWaking,
-        wake: () => startSandboxWake(queryClient, binding, dispatch.input.hostId, "send"),
-        refetchRows,
+    void ownership.ready
+      .then(async (granted) => {
+        if (disposed || !granted) return;
+        const reservation = capturePendingSandboxSendReservation(send.id);
+        if (reservation === null) return;
+        const answered = await askMarkedRecord({
+          due: recordDue,
+          send,
+          dispatch,
+          event,
+          reservation,
+          environment: () => latestEnvironment.current,
+          retryWakes,
+          setWaking,
+          wake: () =>
+            startSandboxWake(
+              queryClient,
+              binding,
+              dispatch.input.hostId,
+              "send",
+            ),
+          refetchRows,
+        });
+        if (answered) askedRecord.current = asked;
+      })
+      .catch(() => {
+        appLogger.errorWithFields(
+          "[pending-send] marked outcome was not recorded",
+          { pendingId: send.id },
+        );
       });
-      if (answered) askedRecord.current = asked;
-    }).catch(() => {
-      appLogger.errorWithFields("[pending-send] marked outcome was not recorded", { pendingId: send.id });
-    });
     return () => {
       disposed = true;
       ownership.release();
     };
-  }, [binding, dispatch, event, queryClient, recordDue, refetchRows, retryWakes, send]);
+  }, [
+    binding,
+    dispatch,
+    event,
+    queryClient,
+    recordDue,
+    refetchRows,
+    retryWakes,
+    send,
+  ]);
   useEffect(() => {
     if (!scheduled) return;
     const captured = client;
     let disposed = false;
     const ownership = holdPendingSandboxSendOwnership(send.id);
-    void ownership.ready.then((granted) => {
-      if (disposed || !granted) return;
-      const reservation = capturePendingSandboxSendReservation(send.id);
-      if (reservation === null) return;
-      const clientCurrent = (): boolean => liveClient.current === captured;
-      return runMarkedPendingDispatch(send, dispatch, {
-        environment,
-        operationCurrent: () => reservation() && clientCurrent(),
-        recordCurrent: reservation,
-        create: (issueCurrent) =>
-          createSandboxChat(send, dispatch.input, createChatAsync, (executing) =>
-            executing === captured &&
-            clientCurrent() &&
-            captured.getActiveHostId() === dispatch.input.hostId &&
-            issueCurrent(),
-          ),
-        register: () => registerDispatchHandoff(send, dispatch),
-        finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
-        refusal: pendingDispatchRefusal,
-        reportRefusal: (error, reportNotSent) => {
-          if (reportNotSent) reportMarkedDispatchNotSent(send, dispatch);
-          if (error !== null) sayPendingDispatchRefusal(send, error);
-        },
+    void ownership.ready
+      .then((granted) => {
+        if (disposed || !granted) return;
+        const reservation = capturePendingSandboxSendReservation(send.id);
+        if (reservation === null) return;
+        const clientCurrent = (): boolean => liveClient.current === captured;
+        return runMarkedPendingDispatch(send, dispatch, {
+          environment,
+          operationCurrent: () => reservation() && clientCurrent(),
+          recordCurrent: reservation,
+          create: (issueCurrent) =>
+            createSandboxChat(
+              send,
+              dispatch.input,
+              createChatAsync,
+              (executing) =>
+                executing === captured &&
+                clientCurrent() &&
+                captured.getActiveHostId() === dispatch.input.hostId &&
+                issueCurrent(),
+            ),
+          register: () => registerDispatchHandoff(send, dispatch),
+          finish: (response) =>
+            finishDispatchUi(send, dispatch, response, navigateNestedFocus),
+          refusal: pendingDispatchRefusal,
+          reportRefusal: (error, reportNotSent) => {
+            if (reportNotSent) reportMarkedDispatchNotSent(send, dispatch);
+            if (error !== null) sayPendingDispatchRefusal(send, error);
+          },
+        });
+      })
+      .catch(() => {
+        appLogger.errorWithFields("[pending-send] dispatch did not finish", {
+          pendingId: send.id,
+        });
       });
-    }).catch(() => {
-      appLogger.errorWithFields("[pending-send] dispatch did not finish", { pendingId: send.id });
-    });
     return () => {
       disposed = true;
       ownership.release();
@@ -3577,21 +3719,27 @@ function cancelMarkedPendingSend(send: PendingSandboxSend): void {
     send.id,
     { ended: null },
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
-  ).then((returned) => {
-    const left = readPendingSandboxSend(send.id);
-    if (returned && left === null)
-      recordCancelledSandboxSend(send, {
-        kind: "landing-draft",
-        draftId: pendingSandboxRecoveryDraftId(send.id),
-      });
-    // Main kept the message here: the row and its Cancel stay.
-    else if (!returned && left !== null && left.returnRequested === undefined)
-      toast.error("Couldn't cancel this message.");
-  }, () => undefined);
+  ).then(
+    (returned) => {
+      const left = readPendingSandboxSend(send.id);
+      if (returned && left === null)
+        recordCancelledSandboxSend(send, {
+          kind: "landing-draft",
+          draftId: pendingSandboxRecoveryDraftId(send.id),
+        });
+      // Main kept the message here: the row and its Cancel stay.
+      else if (!returned && left !== null && left.returnRequested === undefined)
+        toast.error("Couldn't cancel this message.");
+    },
+    () => undefined,
+  );
 }
 
 /** Opens a marked send's returned Start-page draft, where legacy opens the task composer. */
-function openMarkedReturnedDraft(id: string, router: KeybindingRouter | null): void {
+function openMarkedReturnedDraft(
+  id: string,
+  router: KeybindingRouter | null,
+): void {
   const draftId = pendingSandboxRecoveryDraftId(id);
   useLandingDraftStore.getState().openDraft(draftId);
   router?.navigateToTabIntent(draftTabIntent(draftId));
@@ -3600,7 +3748,11 @@ function openMarkedReturnedDraft(id: string, router: KeybindingRouter | null): v
 const RETURNED_DRAFT_SETTLE_MS = 10_000;
 
 /** Runs `then` once the Start page has staged `target` from the returned draft, or gives up. */
-function whenStartPageStaged(surfaceKey: string, target: StagedSandboxTarget, then: () => void): void {
+function whenStartPageStaged(
+  surfaceKey: string,
+  target: StagedSandboxTarget,
+  then: () => void,
+): void {
   const staged = (): boolean => {
     const stage = useStagedSandboxStore.getState().bySurface[surfaceKey];
     return stage !== undefined && jsonValuesEqual(stage.target, target);
@@ -3622,7 +3774,11 @@ function whenStartPageStaged(surfaceKey: string, target: StagedSandboxTarget, th
 function whenStartPagePicker(surfaceKey: string): void {
   const deadline = Date.now() + RETURNED_DRAFT_SETTLE_MS;
   const attempt = (): void => {
-    if (openActiveModelPickerForHarness("traycer", surfaceKey) || Date.now() > deadline) return;
+    if (
+      openActiveModelPickerForHarness("traycer", surfaceKey) ||
+      Date.now() > deadline
+    )
+      return;
     setTimeout(attempt, 100);
   };
   attempt();
@@ -3638,7 +3794,10 @@ function stagedSendGiveBacks(input: {
   /** A marked send's own actions, built only for a marked send. */
   readonly markedActions: () => MarkedGiveBackActions;
   readonly chooseModel: (() => void) | null;
-  readonly backToComposer: (restage: boolean, pick: ReturnedSandboxPick | null) => ReturnedPendingSandboxSend;
+  readonly backToComposer: (
+    restage: boolean,
+    pick: ReturnedSandboxPick | null,
+  ) => ReturnedPendingSandboxSend;
 }): {
   readonly canWithdraw: boolean;
   readonly onChooseModel: (() => void) | null;
@@ -3656,7 +3815,8 @@ function stagedSendGiveBacks(input: {
   }
   const markedActions = input.markedActions();
   // As legacy's model recovery: a confirmed chat this window may withdraw.
-  const modelRecovery = withdrawal.marked && send.epicConfirmed && send.ended !== true;
+  const modelRecovery =
+    withdrawal.marked && send.epicConfirmed && send.ended !== true;
   return {
     canWithdraw: withdrawal.marked,
     onChooseModel: modelRecovery ? markedActions.onChooseModel : null,
@@ -3687,29 +3847,50 @@ function markedGiveBackActions(input: {
 }): MarkedGiveBackActions {
   const { send, stage, rowState, router, startPageKey } = input;
   const accountId = send.userId;
-  const current = (): boolean => (useAuthStore.getState().profile?.userId ?? null) === accountId;
-  const giveBack = (destination: ReturnedSandbox | null, opened: () => void): void => {
-    void returnMarkedPendingSandboxSend(send.id, { ended: null, destination }, current).then((returned) => {
-      if (!returned) {
-        if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
-          toast.error("Couldn't give this message back.");
-        return;
-      }
-      openMarkedReturnedDraft(send.id, router);
-      opened();
-    }, () => undefined);
+  const current = (): boolean =>
+    (useAuthStore.getState().profile?.userId ?? null) === accountId;
+  const giveBack = (
+    destination: ReturnedSandbox | null,
+    opened: () => void,
+  ): void => {
+    void returnMarkedPendingSandboxSend(
+      send.id,
+      { ended: null, destination },
+      current,
+    ).then(
+      (returned) => {
+        if (!returned) {
+          if (
+            Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
+          )
+            toast.error("Couldn't give this message back.");
+          return;
+        }
+        openMarkedReturnedDraft(send.id, router);
+        opened();
+      },
+      () => undefined,
+    );
   };
   return {
     onChangeShape: () => {
       const destination = { target: stage.target, clientRequestId: null };
       giveBack(destination, () =>
-        whenStartPageStaged(startPageKey, stage.target, () => openStagedShapeSheet(startPageKey)));
+        whenStartPageStaged(startPageKey, stage.target, () =>
+          openStagedShapeSheet(startPageKey),
+        ),
+      );
     },
     onChooseAnotherHost: () => giveBack(null, () => undefined),
     onChooseModel: () => {
       const pick = returnedSandboxPick(send, stage, rowState);
-      giveBack({ target: pick.target, clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null },
-        () => whenStartPagePicker(startPageKey));
+      giveBack(
+        {
+          target: pick.target,
+          clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
+        },
+        () => whenStartPagePicker(startPageKey),
+      );
     },
   };
 }
@@ -3888,9 +4069,10 @@ function usePendingStagedSendRetry(
 function holdPendingStopIntent(id: string): boolean {
   const send = readPendingSandboxSend(id);
   // A marked send's Stop intent is recorded by main.
-  const held = send !== null && Object.hasOwn(send, "landingSource")
-    ? holdMarkedPendingStop(id)
-    : usePendingSandboxSendStore.getState().holdStop(id);
+  const held =
+    send !== null && Object.hasOwn(send, "landingSource")
+      ? holdMarkedPendingStop(id)
+      : usePendingSandboxSendStore.getState().holdStop(id);
   if (!held) return false;
   try {
     useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
@@ -4356,7 +4538,8 @@ function PendingStagedSendItem(props: {
   const giveBacks = stagedSendGiveBacks({
     send,
     withdrawal,
-    markedActions: () => markedGiveBackActions({ send, stage, rowState, router, startPageKey }),
+    markedActions: () =>
+      markedGiveBackActions({ send, stage, rowState, router, startPageKey }),
     chooseModel,
     backToComposer,
   });

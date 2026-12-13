@@ -31,7 +31,11 @@ export function holdGuardedDraftSnapshot(input: {
   const { runtime, lifetime } = input;
   const scopeCurrent = (): boolean => {
     try {
-      return lifetime.accountId !== null && accountWriteLifetimeCurrent(lifetime) && input.scopeCurrent();
+      return (
+        lifetime.accountId !== null &&
+        accountWriteLifetimeCurrent(lifetime) &&
+        input.scopeCurrent()
+      );
     } catch {
       return false;
     }
@@ -42,7 +46,11 @@ export function holdGuardedDraftSnapshot(input: {
   } catch {
     return null;
   }
-  if (!runtime.isWriterDisarmed() || !scopeCurrent() || (!runtime.attached() && !operationOwned))
+  if (
+    !runtime.isWriterDisarmed() ||
+    !scopeCurrent() ||
+    (!runtime.attached() && !operationOwned)
+  )
     return null;
 
   const holderId = `guarded-draft:${uuidv4()}`;
@@ -52,7 +60,11 @@ export function holdGuardedDraftSnapshot(input: {
   let unsubscribeAccount = (): void => {};
   let unsubscribeReset = (): void => {};
   const safely = (run: () => void): void => {
-    try { run(); } catch { /* Release every owner even when one cleanup fails. */ }
+    try {
+      run();
+    } catch {
+      /* Release every owner even when one cleanup fails. */
+    }
   };
   const release = (): void => {
     if (released) return;
@@ -74,6 +86,15 @@ export function holdGuardedDraftSnapshot(input: {
     operationOwned = false;
     releaseIfUnowned();
   };
+  // Owner callbacks can release the lease synchronously while it is taken.
+  const isReleased = (): boolean => released;
+  const leaseLost = (held: AbortSignal): boolean =>
+    !accountWriteLifetimeCurrent(lifetime) ||
+    released ||
+    held.aborted ||
+    draftRuntimeRegistry.displacedLeaseSignal(runtime, operationOwned) !==
+      held ||
+    (!surfaceOwned && !operationOwned);
   try {
     holdComposerContentImageRoots(holderId, runtime.store.getState().content);
     signal = draftRuntimeRegistry.displacedLeaseSignal(runtime, operationOwned);
@@ -86,13 +107,11 @@ export function holdGuardedDraftSnapshot(input: {
       if (!scopeCurrent()) release();
     });
     unsubscribeReset = subscribeAccountPreferencesReset(release);
-    if (released) return null;
+    if (isReleased()) return null;
     surfaceOwned = runtime.bindDisplacedSurfaceRelease(releaseSurface);
     const scopeIsCurrent = scopeCurrent();
     if (operationOwned) operationOwned = input.operationCurrent();
-    if (!scopeIsCurrent || !accountWriteLifetimeCurrent(lifetime) || released || signal.aborted ||
-        draftRuntimeRegistry.displacedLeaseSignal(runtime, operationOwned) !== signal ||
-        (!surfaceOwned && !operationOwned)) {
+    if (!scopeIsCurrent || leaseLost(signal)) {
       release();
       return null;
     }

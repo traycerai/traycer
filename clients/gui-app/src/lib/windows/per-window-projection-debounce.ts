@@ -160,6 +160,9 @@ export function createDesktopPerWindowProjectionBridge(
     send(patch).then(waiter.resolve, waiter.reject);
   };
 
+  // A send settled during the flush's awaits can record a refusal.
+  const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
+
   const flush = async (): Promise<void> => {
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
@@ -192,7 +195,7 @@ export function createDesktopPerWindowProjectionBridge(
     if (
       admission !== landingAdmission ||
       observedRefusal !== refusalVersion ||
-      unresolvedRefusal !== null
+      refusalUnresolved()
     )
       throw new Error("landing projection admission changed or was refused");
   };
