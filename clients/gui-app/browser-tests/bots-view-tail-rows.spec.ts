@@ -32,6 +32,7 @@ interface BurstStep {
     | "bot-send"
     | "person"
     | "steer"
+    | "steer-after-send"
     | "drop"
     | "reindex"
     | "turn-start"
@@ -419,6 +420,49 @@ for (const view of ["bots", "detailed"] as const) {
     ).toEqual([]);
   });
 }
+
+test("a running bot keeps its earlier send visible while only the later slice is loaded", async ({
+  page,
+}) => {
+  await openBots(page, "bots", QUERY);
+  const id = "assistant:turn-burst-1:part:0";
+  await startSampling(page, id, false);
+  // Hold every request after the first so the gap stays observable across paints.
+  await runBurst(page, [
+    { atMs: 100, op: "steer-after-send", text: STEER_TEXT },
+  ]);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__tailFrames?.frames.some((frame) => frame.steerSiblingOnly),
+      ),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  const isServed = () =>
+    page.evaluate((key) => {
+      const probe = window.__chatScrollProbe;
+      const at = probe.ordinalOf(key);
+      if (at === null) throw new Error("missing earlier send in the index");
+      return probe
+        .hydratedRange()
+        ?.spans.some((span) => span.fromOrdinal <= at && span.toOrdinal > at);
+    }, id);
+  expect(await isServed()).toBe(false);
+  const held = await stopSampling(page);
+  const during = held.filter((frame) => frame.steerSiblingOnly);
+  expect(during.length).toBeGreaterThan(1);
+  expect(
+    during.filter(
+      (frame) =>
+        !frame.watchedVisible ||
+        !frame.watchedText?.includes("Earlier bot reply"),
+    ),
+  ).toEqual([]);
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await expect.poll(isServed).toBe(true);
+  await expectSuffixDrawn(page, ["Earlier bot reply", STEER_TEXT]);
+});
 
 for (const mode of ["same", "shrink"] as const) {
   test(`a steered person's row stays visible while a sibling-only index is reissued (${mode})`, async ({

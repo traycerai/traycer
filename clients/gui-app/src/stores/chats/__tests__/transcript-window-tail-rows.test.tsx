@@ -1,3 +1,5 @@
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { describe, expect, it } from "vitest";
 import {
   editClearsQuotedMessage,
@@ -20,6 +22,7 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  planTranscriptHydration,
   holdsEveryRecordFrom,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -629,6 +632,127 @@ describe("the bots view during a void", () => {
         quoted: { kind: "block", blockId: "bot-text" },
       }),
     ).toBe(true);
+  });
+
+  function splitReply() {
+    const agentMessageSend = {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message: "Before the steer",
+      responseId: null,
+      expectReply: false,
+    };
+    const send = {
+      blockId: "a-send",
+      timestamp: 1000,
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      agentMessageSend,
+    };
+    const first = {
+      ...hiddenAssistantMsg("a", "t", "Before the steer", 1000),
+      blocks: accumulateEvent(
+        accumulateEvent([], {
+          ...send,
+          type: "tool_call.started",
+          input: {
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            message: agentMessageSend.message,
+          },
+        }),
+        { ...send, type: "tool_call.completed", imageResults: [] },
+      ),
+    };
+    const steer = personMsg("s", "Steer", 2000);
+    const next = hiddenAssistantMsg("b", "t", "After the steer", 3000);
+    const continuation: typeof next = {
+      ...next,
+      blocks: [
+        {
+          type: "steer",
+          blockId: "steer-s",
+          status: "completed",
+          timestamp: 2000,
+          queueItemId: "q",
+          messageId: "s",
+          content: doc("Steer"),
+          mode: "safe_point",
+          sender: null,
+        },
+        ...next.blocks,
+      ],
+    };
+    return windowOf({
+      rowCount: 3,
+      skeletonComplete: true,
+      invalidated: false,
+      skeleton: [
+        skelAssistant("t:part:0", 1000, 128),
+        skelUser("s", 1000, "Steer", 128),
+        skelAssistant("t:part:1", 1000, 128),
+      ],
+      staleSpans: [
+        {
+          fromOrdinal: 0,
+          rowIds: ["assistant:t", "s"],
+          messages: [first, steer],
+        },
+      ],
+      spans: [
+        {
+          fromOrdinal: 2,
+          rowIds: ["assistant:t:part:1"],
+          messages: [first, continuation, steer],
+        },
+      ],
+    });
+  }
+
+  it("keeps a bot send visible from the served continuation while its own row is loading", () => {
+    const win = { ...splitReply(), staleSpans: [] };
+    const key = "assistant:t:part:0";
+    expect(plan(botsRows(win, true))).toEqual([
+      "hydrated:" + key,
+      "hydrated:s",
+    ]);
+    expect(
+      planTranscriptHydration(win, { fromOrdinal: 0, toOrdinal: 1 }, []),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+    const stale = { ...win, staleSpans: win.spans, spans: [] };
+    expect(plan(botsRows(stale, true))).toContain("hydrated:" + key);
+    const refused = {
+      ...win,
+      unavailableRowIds: [key],
+      unavailableRowOrdinals: [0],
+    };
+    expect(plan(botsRows(refused, true))).toContain("placeholder:" + key);
+    const otherAnchor = {
+      ...win,
+      skeleton: [skelAssistant("t:part:0", 999, 128), ...win.skeleton.slice(1)],
+    };
+    expect(plan(botsRows(otherAnchor, true))).toContain("placeholder:" + key);
+  });
+
+  it("orders a continuation and its quoted block after the persisted steer", () => {
+    const win = splitReply();
+    const messages = messagesInEditOrder(
+      hydratedRecords(win).messages,
+      win.skeleton,
+    );
+    expect(
+      editClearsLaterMessages({
+        messages,
+        transcriptWindow: win,
+        messageId: "s",
+      }),
+    ).toBe(true);
+    const clears = (blockId: string) =>
+      editClearsQuotedMessage({
+        messages,
+        transcriptWindow: win,
+        editedMessageId: "s",
+        quoted: { kind: "block", blockId },
+      });
+    expect(clears("a-send")).toBe(false);
+    expect(clears("b-text")).toBe(true);
   });
 
   it("keeps the preview of the person's message when a range answers it as incomplete", () => {

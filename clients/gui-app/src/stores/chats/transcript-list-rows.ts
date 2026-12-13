@@ -1203,6 +1203,59 @@ function holdsPersonRecord(
   );
 }
 
+// A range serving one assistant slice carries the durable records for the
+// entire turn. A running turn still needs its own range for each visible
+// slice. Draw the held copy during that wait, including while an update has
+// demoted the serving span. Neither span coverage nor edit authority changes.
+function heldSliceLookup(window: TranscriptWindow) {
+  const held = new Map<string, boolean>();
+  return (model: ChatMessageModel, ordinal: number): boolean => {
+    const entry = window.skeleton[ordinal];
+    if (
+      model.role !== "assistant" ||
+      entry?.role !== "assistant" ||
+      entry.createdAt !== model.createdAt ||
+      model.segments.length === 0 ||
+      model.persistentMessageId === null ||
+      window.unavailableRowOrdinals.includes(ordinal) ||
+      window.unavailableRowIds.includes(model.id)
+    )
+      return false;
+    const key = assistantRowTurnKey(model.id);
+    if (
+      key === null ||
+      model.id === assistantRowId(key) ||
+      model.turnId !== key
+    )
+      return false;
+    const known = held.get(key);
+    if (known !== undefined) return known;
+    const ids = model.turnMessageIds ?? [model.persistentMessageId];
+    const servesTurn = (span: TranscriptWindow["spans"][number]): boolean => {
+      if (
+        !span.rowIds.some(
+          (id) => id !== assistantRowId(key) && assistantRowTurnKey(id) === key,
+        )
+      )
+        return false;
+      const records = new Set(span.messageIds);
+      return ids.every((id) => {
+        const record = window.records.messages.get(id)?.record;
+        return (
+          records.has(id) &&
+          !isTransientLiveAssistantMessageId(id) &&
+          record?.role === "assistant" &&
+          assistantTurnKey(record) === key
+        );
+      });
+    };
+    const served =
+      window.spans.some(servesTurn) || window.staleSpans.some(servesTurn);
+    held.set(key, served);
+    return served;
+  };
+}
+
 /**
  * Seat the live records the index has started naming, in place.
  *
@@ -1232,10 +1285,8 @@ function seatLiveRecords(input: {
   readonly suppressedOrdinals: ReadonlySet<number>;
   readonly heldPreSplitRows: ReadonlyMap<string, number>;
 }): void {
+  const holdsSlice = heldSliceLookup(input.window);
   for (const model of input.rendered) {
-    if (!input.isLiveBacked(model) && !holdsPersonRecord(input.window, model)) {
-      continue;
-    }
     if (input.placedRowIds.has(model.id)) continue;
     if (input.heldPreSplitRows.has(model.id)) continue;
     const ordinal = input.skeletonOrdinals.get(model.id);
@@ -1246,6 +1297,12 @@ function seatLiveRecords(input: {
     ) {
       continue;
     }
+    if (
+      !input.isLiveBacked(model) &&
+      !holdsPersonRecord(input.window, model) &&
+      !holdsSlice(model, ordinal)
+    )
+      continue;
     input.modelByOrdinal.set(ordinal, model);
     input.placedRowIds.add(model.id);
   }
@@ -1577,16 +1634,9 @@ function unfoldedTranscriptListRows(
   // one copy of the body this client has. What the user sees is a message they
   // just sent turning into a skeleton placeholder until the range lands.
   //
-  // Restricted to models `isLiveBacked` accepts (active/pending rows, live
-  // records by row id or persistent id, setup cards, and transient steers). A
-  // rendered model alone is not evidence that the client holds the row:
-  // hydrating one row of a steer-split assistant turn pulls the turn's shared
-  // records, and rendering those projects EVERY row of that turn - including
-  // ones the host never served, whose bodies here would be this client's
-  // guesses at an ordinal it was refused. A live record is the opposite: the
-  // host sent it, whole, and `pruneSupersededLiveRecords` keeps it exactly
-  // until a span carries the same record. So this seats what was delivered and
-  // leaves what was inferred as a placeholder.
+  // Live rows, held user records and indexed slices backed by a served
+  // turn can draw before their own range lands. A projected row alone is
+  // insufficient: it may be transient, incomplete or from another index.
   //
   // Written into `modelByOrdinal` rather than checked inside the `rowCount`
   // loop: that loop already runs per token over the whole chat, and this keeps

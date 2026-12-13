@@ -1,9 +1,11 @@
 import type {
+  OpenContentBlock,
   OpenMessage,
   OpenUserMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import {
+  accumulateDurableTurns,
   assistantRowId,
   assistantSliceRowId,
   planAssistantTurnRows,
@@ -18,6 +20,24 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
+// Continuations share one slice sequence. Planning each record separately
+// would number a later reply as part zero again after a steer.
+function splitBlockRows(
+  messages: readonly OpenMessage[],
+): ReadonlyMap<OpenContentBlock, string> {
+  const rows = new Map<OpenContentBlock, string>();
+  for (const turn of accumulateDurableTurns(messages).values()) {
+    const plan = planAssistantTurnRows(turn.blocks);
+    if (!plan.split) continue;
+    for (const entry of plan.entries) {
+      if (entry.kind !== "slice") continue;
+      const id = assistantSliceRowId(turn.turnKey, entry.chunkIndex, true);
+      for (const index of entry.blockIndices) rows.set(turn.blocks[index], id);
+    }
+  }
+  return rows;
+}
+
 /**
  * A carried span still has its pre-refresh ordinal, and a provisional
  * acceptance follows the spans in storage. For edits, compare current
@@ -29,6 +49,7 @@ export function messagesInEditOrder(
   skeleton: TranscriptWindow["skeleton"],
 ): readonly OpenMessage[] {
   const positions = skeletonOrdinalByRowId(skeleton);
+  const slices = splitBlockRows(messages);
   const ordered = messages.map((message) => {
     if (message.role === "user") {
       return {
@@ -37,12 +58,17 @@ export function messagesInEditOrder(
         time: message.timestamp,
       };
     }
-    const turn = assistantTurnKey(message);
+    // A record spanning an edit point clears later text if its LAST
+    // slice follows the edit. A quote checks its own exact block below.
+    const lastBlock = message.blocks.findLast(
+      (block) => block.type !== "steer",
+    );
+    const rowId = lastBlock === undefined ? undefined : slices.get(lastBlock);
     return {
       message,
-      ordinal:
-        positions.get(assistantRowId(turn)) ??
-        positions.get(assistantSliceRowId(turn, 0, true)),
+      ordinal: positions.get(
+        rowId ?? assistantRowId(assistantTurnKey(message)),
+      ),
       time: message.startedAt ?? message.timestamp,
     };
   });
@@ -193,19 +219,12 @@ function quotedBlockRowId(
 ): string | null {
   for (const message of messages) {
     if (message.role !== "assistant") continue;
-    const index = message.blocks.findIndex(
-      (block) => block.blockId === blockId,
+    const target = message.blocks.find((block) => block.blockId === blockId);
+    if (target === undefined) continue;
+    return (
+      splitBlockRows(messages).get(target) ??
+      assistantRowId(assistantTurnKey(message))
     );
-    if (index === -1) continue;
-    const plan = planAssistantTurnRows(message.blocks);
-    for (const entry of plan.entries) {
-      if (entry.kind === "slice" && entry.blockIndices.includes(index))
-        return assistantSliceRowId(
-          assistantTurnKey(message),
-          entry.chunkIndex,
-          plan.split,
-        );
-    }
   }
   return null;
 }

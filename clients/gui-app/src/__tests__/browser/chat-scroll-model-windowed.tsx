@@ -721,7 +721,8 @@ class WindowedHostDouble {
           toOrdinal: rows.length - 1,
         }
       : requested;
-    this.siblingFirst = false;
+    if (this.siblingFirst === "then-hold") this.holdRanges();
+    this.siblingFirst = null;
     const slice = sliceTranscriptRange(
       rows,
       buildTranscriptRecordLookup(this.records, []),
@@ -1209,12 +1210,11 @@ class WindowedHostDouble {
     this.appendToolTurnRecord(messageId, turnId, sendToPerson);
   }
 
-  private appendToolTurnRecord(
+  private toolBlocks(
     messageId: string,
-    turnId: string,
+    timestamp: number,
     sendToPerson: string | null,
-  ): void {
-    const timestamp = this.now();
+  ) {
     const blockId = `${messageId}:tool`;
     const toolName =
       sendToPerson === null ? "Bash" : "mcp__traycer_a2a__traycer_send_message";
@@ -1227,7 +1227,7 @@ class WindowedHostDouble {
             responseId: null,
             expectReply: false,
           };
-    const blocks = accumulateEvent(
+    return accumulateEvent(
       accumulateEvent([], {
         type: "tool_call.started" as const,
         blockId,
@@ -1251,6 +1251,15 @@ class WindowedHostDouble {
         imageResults: [],
       },
     );
+  }
+
+  private appendToolTurnRecord(
+    messageId: string,
+    turnId: string,
+    sendToPerson: string | null,
+  ): void {
+    const timestamp = this.now();
+    const blocks = this.toolBlocks(messageId, timestamp, sendToPerson);
     this.records.push({
       ...assistantRecord(messageId, turnId, timestamp),
       blocks,
@@ -1288,7 +1297,7 @@ class WindowedHostDouble {
    * which carries the steered record without drawing its row. The message's
    * own row is served by the range the client asks for next.
    */
-  appendSteeredTurn(text: string): void {
+  appendSteeredTurn(text: string, afterSend: boolean): void {
     const { messageId, turnId } = this.nextBurstId();
     const timestamp = this.now();
     const completedText = (blockId: string, body: string) =>
@@ -1301,11 +1310,20 @@ class WindowedHostDouble {
       promptContent(text),
       timestamp + 1,
     );
+    if (afterSend) {
+      this.activeTurnId = turnId;
+      this.activeUserMessageId =
+        this.records.findLast((record) => record.role === "user")?.messageId ??
+        null;
+      this.sendTurnState();
+    }
     const reply = assistantRecord(messageId, turnId, timestamp);
     this.records.push({
       ...reply,
       blocks: [
-        ...completedText(`${messageId}:before`, "Working on it."),
+        ...(afterSend
+          ? this.toolBlocks(messageId, timestamp, "Earlier bot reply")
+          : completedText(`${messageId}:before`, "Working on it.")),
         {
           type: "steer" as const,
           blockId: `${messageId}:steer`,
@@ -1330,11 +1348,11 @@ class WindowedHostDouble {
       message: acceptedCopy(user),
     });
     this.sendIndexDelta();
-    this.siblingFirst = true;
+    this.siblingFirst = afterSend ? "then-hold" : "once";
   }
 
   /** The next range request is answered for the last row alone. */
-  private siblingFirst = false;
+  private siblingFirst: "then-hold" | "once" | null = null;
 
   /**
    * The stream drops and resumes: the connection reports `reconnecting`, and
@@ -1400,6 +1418,7 @@ interface BurstStep {
     | "bot-send"
     | "person"
     | "steer"
+    | "steer-after-send"
     | "drop"
     | "reindex"
     | "turn-start"
@@ -1424,8 +1443,9 @@ function runBurstStep(step: BurstStep): void {
       window.setTimeout(() => host.accept(), 80);
       window.setTimeout(() => host.finishTurn(false), 300);
       return;
+    case "steer-after-send":
     case "steer":
-      host.appendSteeredTurn(step.text);
+      host.appendSteeredTurn(step.text, step.op === "steer-after-send");
       return;
     case "reindex":
       host.reindex();
