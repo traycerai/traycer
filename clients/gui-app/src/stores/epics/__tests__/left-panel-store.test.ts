@@ -882,12 +882,10 @@ describe("the Bots panel's workers view", () => {
       useLeftPanelStore.getState().setBotsWorkersView("epic-a", SHOWN);
     });
     act(() => {
-      useLeftPanelStore
-        .getState()
-        .setBotsWorkersView("epic-a", {
-          showWorkers: false,
-          workingOnly: false,
-        });
+      useLeftPanelStore.getState().setBotsWorkersView("epic-a", {
+        showWorkers: false,
+        workingOnly: false,
+      });
     });
 
     expect(useLeftPanelStore.getState().botsWorkersViewByEpicId).toEqual({});
