@@ -31,6 +31,12 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import type { TaskBotActivity, TaskBotState } from "../task-bots-model";
 import { useOpenTaskBots } from "../use-task-bots";
+import {
+  activityWords,
+  drawn,
+  drawnByTestId,
+  onlyDrawn,
+} from "./bot-marks-queries";
 
 /**
  * A bot's row in the Bots panel, drawn from each combination of what it is
@@ -165,7 +171,7 @@ afterEach(() => {
 });
 
 function activityWord(row: HTMLElement): string {
-  return within(row).getByTestId("bot-activity-word").textContent;
+  return activityWords(row);
 }
 
 describe("a bot's row for each activity, Needs you and Failed", () => {
@@ -195,24 +201,31 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
       const words = activityWord(row);
       if (activity === "idle") {
         expect(words).toMatch(new RegExp(`^${word} · \\S`));
+        expect(onlyDrawn(row, "bot-activity-word").textContent).toBe(word);
       } else {
         expect(words).toBe(word);
+        expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(0);
       }
       const marks = within(row).getByTestId("bot-state-marks");
       expect(marks.getAttribute("data-bot-activity")).toBe(activity);
-      expect(row.querySelectorAll(".working-dots")).toHaveLength(
+      expect(marks.getAttribute("data-marks-fit")).toBe("full");
+      expect(drawn(row, ".working-dots")).toHaveLength(
         activity === "working" ? 1 : 0,
       );
-      expect(within(row).queryAllByTestId("bot-needs-you-label")).toHaveLength(
+      expect(drawnByTestId(row, "bot-needs-you-label")).toHaveLength(
         needsYou ? 1 : 0,
       );
-      expect(within(row).queryAllByTestId("side-tab-failed-chip")).toHaveLength(
+      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(
         failed ? 1 : 0,
       );
       // No digit anywhere on the line but in a resting bot's time.
-      const line = marks.textContent.replace(words, "");
-      expect(line).not.toMatch(/\d/);
-      if (activity !== "idle") expect(words).not.toMatch(/\d/);
+      for (const part of [
+        ...drawnByTestId(row, "bot-activity-word"),
+        ...drawnByTestId(row, "bot-needs-you-label"),
+        ...drawnByTestId(row, "side-tab-failed-chip"),
+      ]) {
+        expect(part.textContent).not.toMatch(/\d/);
+      }
       expect(row.textContent).not.toMatch(/workers?\b/i);
     },
   );
@@ -224,9 +237,9 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
       failed: true,
     });
 
-    const word = within(row).getByTestId("bot-activity-word");
-    const label = within(row).getByTestId("bot-needs-you-label");
-    const chip = within(row).getByTestId("side-tab-failed-chip");
+    const word = onlyDrawn(row, "bot-activity-word");
+    const label = onlyDrawn(row, "bot-needs-you-label");
+    const chip = onlyDrawn(row, "side-tab-failed-chip");
     const follows = (first: Element, second: Element): boolean =>
       (first.compareDocumentPosition(second) &
         Node.DOCUMENT_POSITION_FOLLOWING) !==
@@ -275,7 +288,7 @@ describe("a bot's resting words", () => {
 
     expect(activityWord(row)).toMatch(/^Replied · \S+/);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
-    expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
   });
 
   it("does not say Replied for a bot the person saw after its last move", () => {

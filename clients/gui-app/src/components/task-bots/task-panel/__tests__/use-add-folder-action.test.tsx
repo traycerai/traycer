@@ -38,6 +38,7 @@ function summary(
     },
     threads: [],
     archivedThreadIds: [],
+    failedHostIds: [],
   };
 }
 

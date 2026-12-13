@@ -17,6 +17,12 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import {
+  activityWords,
+  drawn,
+  drawnByTestId,
+  onlyDrawn,
+} from "@/components/task-bots/task-panel/__tests__/bot-marks-queries";
 import { TaskHoverCard } from "../task-hover-card";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -215,13 +221,11 @@ describe("a bot's marks on the hover card of an open task", () => {
     renderCard(OPEN_TASK);
 
     const [row] = cardRows();
-    expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
-      "Working",
-    );
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Working");
     expect(within(row).getByTestId("bot-needs-you-label").textContent).toBe(
       "Needs you: approve an action",
     );
-    expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
     expect(within(row).getByTestId("bot-state-marks").textContent).not.toMatch(
       /\d/,
     );
@@ -234,11 +238,9 @@ describe("a bot's marks on the hover card of an open task", () => {
     renderCard(OPEN_TASK);
 
     const [row] = cardRows();
-    expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
-      "Waiting",
-    );
-    expect(row.querySelector(".working-dots")).toBeNull();
-    expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Waiting");
+    expect(drawn(row, ".working-dots")).toHaveLength(0);
+    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
     expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
   });
 
@@ -249,9 +251,7 @@ describe("a bot's marks on the hover card of an open task", () => {
     });
     renderCard(OPEN_TASK);
 
-    const words = cardRows().map(
-      (row) => within(row).getByTestId("bot-activity-word").textContent,
-    );
+    const words = cardRows().map((row) => activityWords(row));
     expect(words[0]).toBe("Idle");
     expect(words[1]).toMatch(/^Replied · \S+/);
   });
@@ -342,10 +342,8 @@ describe("the hover card of a task that is not open", () => {
     renderCard(CLOSED_TASK);
 
     const [row] = cardRows();
-    expect(within(row).getByTestId("bot-activity-word").textContent).toMatch(
-      /^Idle/,
-    );
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toMatch(/^Idle/);
     expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
-    expect(row.querySelector(".working-dots")).toBeNull();
+    expect(drawn(row, ".working-dots")).toHaveLength(0);
   });
 });

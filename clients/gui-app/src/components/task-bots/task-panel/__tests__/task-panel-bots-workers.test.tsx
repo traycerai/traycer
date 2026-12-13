@@ -54,6 +54,7 @@ import {
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useOpenTaskBots } from "../use-task-bots";
+import { drawnByTestId } from "./bot-marks-queries";
 
 /**
  * The Bots panel with workers, through the real panel and the real chat tree
@@ -457,6 +458,7 @@ function headings(): string[] {
 function failedTagIds(): string[] {
   return screen
     .queryAllByTestId("side-tab-failed-chip")
+    .filter((chip) => chip.closest("[inert]") === null)
     .map(
       (chip) =>
         chip
@@ -1497,9 +1499,7 @@ describe("a bot's row reads what happens under it, in every list mode", () => {
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(within(row).getAllByTestId("side-tab-failed-chip")).toHaveLength(
-        1,
-      );
+      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
     });
   });
 
@@ -1507,9 +1507,9 @@ describe("a bot's row reads what happens under it, in every list mode", () => {
     unreadFailures = new Set(["w1"]);
     mount(SEED);
 
-    expect(
-      within(botRow("botA")).queryByTestId("side-tab-failed-chip"),
-    ).toBeNull();
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
   });
 
   it("gives an archived bot's row its threads and no worker count", () => {

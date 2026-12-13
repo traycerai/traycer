@@ -41,6 +41,14 @@ import {
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { TaskPanel } from "../task-panel";
+import { drawnByTestId } from "./bot-marks-queries";
+
+/** The activity words the marks under `root` draw. */
+function wordsIn(root: HTMLElement): string[] {
+  return drawnByTestId(root, "bot-activity-word").map(
+    (word) => word.textContent,
+  );
+}
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
@@ -244,7 +252,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
 
     const row = screen.getByTestId("task-panel-bot-row");
     expect(row.getAttribute("data-chat-id")).toBe(BOT_ID);
-    expect(within(row).getByText("Failed")).toBeTruthy();
+    expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
   });
 
   it("the task panel does not read another host's failed turn of a chat with the same id", () => {
@@ -257,8 +265,11 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
     });
 
     expect(
-      within(screen.getByTestId("task-panel-bot-row")).queryByText("Failed"),
-    ).toBeNull();
+      drawnByTestId(
+        screen.getByTestId("task-panel-bot-row"),
+        "side-tab-failed-chip",
+      ),
+    ).toHaveLength(0);
   });
 
   it("the phone's open-tabs menu reads a failed turn its bot's host reports", async () => {
@@ -276,7 +287,9 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       { wrapper: Providers },
     );
 
-    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
   });
 
   it("the phone's open-tabs menu does not show host A's failure on a tile of the same chat id served by host B", async () => {
@@ -307,7 +320,9 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       />,
       { wrapper: Providers },
     );
-    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
     cleanup();
     act(() => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -323,7 +338,9 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       />,
       { wrapper: Providers },
     );
-    expect(within(await openMenu()).queryByText("Failed")).toBeNull();
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
   });
 
   it("the phone's open-tabs menu shows a hostless bot's failed thread on host A only on a tile served by host A", async () => {
@@ -356,7 +373,9 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       />,
       { wrapper: Providers },
     );
-    expect(within(await openMenu()).queryByText("Failed")).toBeNull();
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
     cleanup();
     act(() => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -372,7 +391,9 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       />,
       { wrapper: Providers },
     );
-    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
   });
 });
 
@@ -447,14 +468,14 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
     renderMenu(openTaskWithChatTile(HOST_A));
 
     const menu = await openMenu();
-    expect(within(menu).getByText("Working")).toBeTruthy();
+    expect(wordsIn(menu)).toEqual(["Working"]);
     expect(menu.textContent).not.toMatch(/worker/i);
     cleanup();
 
     hostReportsActivity(HOST_A, [], ["w1", "w2"]);
     renderMenu(openTaskWithChatTile(HOST_A));
     const waiting = await openMenu();
-    expect(within(waiting).getByText("Waiting")).toBeTruthy();
+    expect(wordsIn(waiting)).toEqual(["Waiting"]);
     expect(waiting.textContent).not.toMatch(/worker/i);
   });
 
@@ -486,8 +507,8 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
 
       renderMenu(openTaskWithChatTile(HOST_B));
       const onB = await openMenu();
-      expect(within(onB).getByText(word)).toBeTruthy();
-      expect(within(onB).queryByText("Failed")).toBeNull();
+      expect(wordsIn(onB)).toEqual([word]);
+      expect(drawnByTestId(onB, "side-tab-failed-chip")).toHaveLength(0);
       cleanup();
       act(() => {
         useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -495,8 +516,8 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
 
       renderMenu(openTaskWithChatTile(HOST_A));
       const onA = await openMenu();
-      expect(within(onA).getByText(word)).toBeTruthy();
-      expect(within(onA).getByText("Failed")).toBeTruthy();
+      expect(wordsIn(onA)).toEqual([word]);
+      expect(drawnByTestId(onA, "side-tab-failed-chip")).toHaveLength(1);
     },
   );
 
@@ -507,8 +528,8 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
     renderMenu(openTaskWithChatTile(HOST_A));
 
     const menu = await openMenu();
-    expect(within(menu).getByText("Working")).toBeTruthy();
-    expect(within(menu).getByText("Failed")).toBeTruthy();
+    expect(wordsIn(menu)).toEqual(["Working"]);
+    expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
   });
 
   it("shows Needs you beside the activity for a bot that waits on the person", async () => {
@@ -548,7 +569,7 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
     renderMenu(openTaskWithChatTile(HOST_A));
 
     const menu = await openMenu();
-    expect(within(menu).getByText("Working")).toBeTruthy();
+    expect(wordsIn(menu)).toEqual(["Working"]);
     expect(within(menu).getByTestId("bot-needs-you-label")).toBeTruthy();
   });
 });
