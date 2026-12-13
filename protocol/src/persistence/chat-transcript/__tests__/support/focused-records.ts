@@ -197,6 +197,24 @@ export const artifactOperation = (extra: Block): Block =>
     ...extra,
   });
 
+export function sessionAnchor(extra: Block): Block {
+  return {
+    harnessId: "claude",
+    hostId: "host-1",
+    sessionId: "sess-1",
+    sessionWorkspaceSnapshot: {
+      workspaceKind: "session-snapshot",
+      primaryWorkspace: "repo",
+      secondaryWorkspaces: [],
+    },
+    claudeMessageUuid: "uuid-1",
+    createdAt: 1,
+    profileId: null,
+    labelSnapshot: null,
+    ...extra,
+  };
+}
+
 export const planBlock = (extra: Block): Block =>
   blockBase("plan", {
     planStatus: "ready",
@@ -224,7 +242,15 @@ export function assistantTurn(
   blocks: readonly Block[],
   turnId: string,
 ): Message {
-  return messageSchema.parse({
+  return assistantTurnWith(blocks, turnId, {});
+}
+
+export function assistantTurnWith(
+  blocks: readonly Block[],
+  turnId: string,
+  extra: Block,
+): Extract<Message, { readonly role: "assistant" }> {
+  const parsed = messageSchema.parse({
     role: "assistant",
     messageId: `m-${turnId}`,
     sender: AGENT_SENDER,
@@ -236,7 +262,12 @@ export function assistantTurn(
     reasoningEffort: null,
     serviceTier: null,
     imageResolutions: [],
+    ...extra,
   });
+  if (parsed.role !== "assistant") {
+    throw new Error("expected assistant message");
+  }
+  return parsed;
 }
 
 export function userMessage(
@@ -244,7 +275,16 @@ export function userMessage(
   sender: unknown,
   content: JsonContent,
 ): Message {
-  return messageSchema.parse({
+  return userMessageWith(messageId, sender, content, {});
+}
+
+export function userMessageWith(
+  messageId: string,
+  sender: unknown,
+  content: JsonContent,
+  extra: Block,
+): Extract<Message, { readonly role: "user" }> {
+  const parsed = messageSchema.parse({
     role: "user",
     messageId,
     sender,
@@ -267,7 +307,12 @@ export function userMessage(
         : { kind: "user", content },
     timestamp: 1,
     sessionAnchor: null,
+    ...extra,
   });
+  if (parsed.role !== "user") {
+    throw new Error("expected user message");
+  }
+  return parsed;
 }
 
 export function eventOf(type: string, fields: Block): ChatEvent {
