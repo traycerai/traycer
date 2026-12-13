@@ -795,7 +795,8 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
         epicId="epic-1"
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -819,7 +820,8 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
         epicId="epic-1"
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -867,7 +869,8 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
         epicId={epicId}
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
@@ -900,7 +903,8 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
         epicId="epic-1"
         chatId="c1"
         count={1}
-        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
+        lead="chat"
         variant="full"
         disabled={false}
       />,
