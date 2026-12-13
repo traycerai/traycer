@@ -29,13 +29,15 @@ import {
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   alreadyInUseLine,
+  alreadyRemovedLine,
   changeFrom,
   otherChangesLine,
 } from "./skill-dialog-words";
 import {
-  useComparedVersions,
-  type ComparedVersions,
-} from "@/hooks/skill-store/use-skill-store-reads";
+  movesOnly,
+  useComparedChange,
+  type VersionChange,
+} from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 /**
@@ -50,14 +52,16 @@ export function SkillChangeReviewDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
-  const versions = useComparedVersions(
+  const compared = useComparedChange(
     props.environmentId,
     props.skill.skillId,
     props.skill.shared,
     props.change.version,
   );
-  const [drawn, setDrawn] = useState(false);
-  const failedRead = versions.kind === "failed";
+  // Readiness belongs to the shared and proposed versions that were drawn.
+  const pair = `${props.skill.shared ?? ""}:${props.change.version}`;
+  const [drawnPair, setDrawnPair] = useState<string | null>(null);
+  const failedRead = compared.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
   if (failedRead !== failedReadSeen) {
     setFailedReadSeen(failedRead);
@@ -65,10 +69,10 @@ export function SkillChangeReviewDialog(props: {
     // Readiness from the draw before that failure would enable Accept and
     // Decline on the spinner. A later file, after a completed draw, never
     // leaves a failed read, so that decision stays.
-    if (failedReadSeen) setDrawn(false);
+    if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const shown = drawn && versions.kind === "read";
+  const shown = drawnPair === pair && compared.kind === "read";
   return (
     <Dialog
       open
@@ -116,19 +120,20 @@ export function SkillChangeReviewDialog(props: {
             <DecisionNotes
               skill={props.skill}
               change={props.change}
-              restores={restoresSkill(versions, props.change)}
+              compared={compared.kind === "read" ? compared.change : null}
             />
           ) : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
           <SkillVersionComparison
+            key={pair}
             environmentId={props.environmentId}
             skill={props.skill}
-            versions={versions}
+            compared={compared}
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
-            onDrawn={() => setDrawn(true)}
+            onDrawn={() => setDrawnPair(pair)}
           />
         </div>
         {props.skill.reviewer ? (
@@ -152,48 +157,34 @@ export function SkillChangeReviewDialog(props: {
 }
 
 /**
- * A change made where the skill is not frozen is already in use there, and a
- * decision settles every change waiting on the skill, not only this one.
- * Accepting a live proposal of a skill that was removed brings it back.
+ * A decision settles every change waiting on the skill. After the comparison
+ * loads, explain a removal, a restoration or an edit already in use. A
+ * move-only change is described by its comparison.
  */
 function DecisionNotes(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  /** The versions have been read, and accepting this change restores the skill. */
-  readonly restores: boolean;
+  /** What the change does against the shared copy; null until both are read. */
+  readonly compared: VersionChange | null;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
+  const { compared } = props;
   return (
     <>
-      {props.skill.frozen ? null : (
+      {props.skill.frozen || compared === null || movesOnly(compared) ? null : (
         <p className="text-muted-foreground">
-          {alreadyInUseLine(props.change.environment)}
+          {props.change.gone
+            ? alreadyRemovedLine(props.change.environment)
+            : alreadyInUseLine(props.change.environment)}
         </p>
       )}
       {otherCount === 0 ? null : (
         <p className="text-muted-foreground">{otherChangesLine(otherCount)}</p>
       )}
-      {props.restores ? (
+      {compared !== null && compared.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
       ) : null}
     </>
-  );
-}
-
-/**
- * The shared copy was removed, and this proposal puts a skill back. A waiting
- * removal does not, and a skill that was never shared has nothing to restore.
- */
-function restoresSkill(
-  versions: ComparedVersions,
-  change: WaitingChange,
-): boolean {
-  return (
-    versions.kind === "read" &&
-    versions.before !== null &&
-    versions.before.gone &&
-    !versions.after.gone &&
-    !change.gone
   );
 }
 
