@@ -19,6 +19,7 @@
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";
 import type { CommGraphAgentKind } from "@/lib/comm-graph/comm-graph-model";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-view-vocabulary";
+import type { MascotLook } from "@/lib/task-bots/mascot-mark";
 import type {
   CommGraphPulse,
   CommGraphPulseKind,
@@ -118,6 +119,11 @@ export interface OfficeAppearance {
   readonly pants: string;
   /** Brand tint: the harness color, or the app accent for an agent with none. */
   readonly accent: string;
+  /**
+   * The bot's saved mascot when this character is a task bot rather than a
+   * thread or worker. Absent for threads, workers, and scenes without task data.
+   */
+  readonly botMascot?: MascotLook;
 }
 
 export type OfficeSpriteName =
@@ -349,6 +355,8 @@ export interface OfficeSpriteRef {
   readonly tint?: string;
   /** Overlaid on a `character` after its pose and hair; nothing else takes one. */
   readonly accessory?: OfficeCharacterAccessory;
+  /** Archived as of the cursor; draws a bot mascot in the closed-eye `away` pose. */
+  readonly archived?: boolean;
 }
 
 export interface OfficeSize {

@@ -15,7 +15,10 @@
  * silently render one agent in another's colors.
  */
 import {
+  OFFICE_CHARACTER_WIDTH,
   OFFICE_TILE,
+  type OfficeCharacterPose,
+  type OfficeFacing,
   type OfficePoint,
   type OfficeSize,
   type OfficeSpriteName,
@@ -23,6 +26,12 @@ import {
   type OfficeTheme,
   type OfficeVehicleKind,
 } from "@/lib/comm-graph/office/office-types";
+import {
+  mascotFills,
+  smallMascotFills,
+  type MascotLook,
+  type MascotPose,
+} from "@/lib/task-bots/mascot-mark";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-view-vocabulary";
 import {
   BOX_MAP,
@@ -979,11 +988,223 @@ function selectMap(ref: OfficeSpriteRef): SelectedMap {
  * box proves nothing about what a click there should name. The same composition
  * the renderer draws is used, poses, hair and mirroring included.
  */
+/**
+ * How a bot's saved mascot is sized inside the 16×20 character box:
+ * - `"full-14"` (Option A): full 10×10 mascot raster blitted at 14×14 sprite units.
+ * - `"small-14"` (Option B): 7×7 small mascot rasterized at 2px/cell = exact 14×14.
+ * - `"full-10"` (Option C): full 10×10 mascot rasterized at 1px/cell = native 10×10.
+ */
+type OfficeBotMascotSizing = "full-14" | "small-14" | "full-10";
+
+const OFFICE_BOT_MASCOT_SIZING: OfficeBotMascotSizing = "full-14";
+
+interface BotMascotSpriteState {
+  readonly mascotPose: MascotPose;
+  readonly mirror: boolean;
+  readonly bounceY: number;
+}
+
+interface BotMascotPlacement {
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function characterBotMascot(ref: OfficeSpriteRef): MascotLook | null {
+  if (ref.name !== "character") return null;
+  return ref.appearance?.botMascot ?? null;
+}
+
+/**
+ * Translates an office character pose/facing/archived state into the bot
+ * mascot's own expression, mirror flag and vertical step bounce.
+ *
+ * Seated bots stay front-facing so their face, eyewear and expression remain
+ * visible at their desks; walking left mirrors horizontally.
+ */
+function botMascotSpriteState(
+  pose: OfficeCharacterPose,
+  facing: OfficeFacing,
+  archived: boolean,
+): BotMascotSpriteState {
+  if (isOfficeSeatedPose(pose)) {
+    if (archived || pose === "crash") {
+      return {
+        mascotPose: { expression: "away", beat: 0 },
+        mirror: false,
+        bounceY: 0,
+      };
+    }
+    if (pose === "type1") {
+      return {
+        mascotPose: { expression: "working", beat: 0 },
+        mirror: false,
+        bounceY: 0,
+      };
+    }
+    if (pose === "type2") {
+      return {
+        mascotPose: { expression: "working", beat: 1 },
+        mirror: false,
+        bounceY: -1,
+      };
+    }
+    return {
+      mascotPose: { expression: "idle", beat: 0 },
+      mirror: false,
+      bounceY: pose === "lean" ? -1 : 0,
+    };
+  }
+  return {
+    mascotPose: { expression: archived ? "away" : "idle", beat: 0 },
+    mirror: facing === "left",
+    bounceY: pose === "walk1" ? -1 : 0,
+  };
+}
+
+function botMascotPlacement(
+  sizing: OfficeBotMascotSizing,
+  pose: OfficeCharacterPose,
+  bounceY: number,
+): BotMascotPlacement {
+  const drawSize = sizing === "full-10" ? 10 : 14;
+  const baseBottomY = isOfficeSeatedPose(pose) ? 17 : 19;
+  return {
+    offsetX: (OFFICE_CHARACTER_WIDTH - drawSize) / 2,
+    offsetY: baseBottomY - drawSize + bounceY,
+    width: drawSize,
+    height: drawSize,
+  };
+}
+
+function parseHslColor(value: string): Rgba {
+  const match = /^hsl\(\s*([0-9.]+)\s+([0-9.]+)%\s+([0-9.]+)%\s*\)$/.exec(
+    value,
+  );
+  if (match === null) return TRANSPARENT;
+  const hue = Number(match[1]) / 360;
+  const sat = Number(match[2]) / 100;
+  const light = Number(match[3]) / 100;
+  if (Number.isNaN(hue) || Number.isNaN(sat) || Number.isNaN(light)) {
+    return TRANSPARENT;
+  }
+  if (sat === 0) {
+    const gray = Math.round(light * 255);
+    return { r: gray, g: gray, b: gray, a: 255 };
+  }
+  const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
+  const p = 2 * light - q;
+  const channel = (t: number): number => {
+    const wrapped = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
+    if (wrapped < 1 / 6) return p + (q - p) * 6 * wrapped;
+    if (wrapped < 1 / 2) return q;
+    if (wrapped < 2 / 3) return p + (q - p) * (2 / 3 - wrapped) * 6;
+    return p;
+  };
+  return {
+    r: Math.round(channel(hue + 1 / 3) * 255),
+    g: Math.round(channel(hue) * 255),
+    b: Math.round(channel(hue - 1 / 3) * 255),
+    a: 255,
+  };
+}
+
+function parseCssColor(value: string): Rgba {
+  return value.startsWith("hsl(") ? parseHslColor(value) : parseHexColor(value);
+}
+
+function botMascotGrid(
+  look: MascotLook,
+  pose: MascotPose,
+  sizing: OfficeBotMascotSizing,
+): ReadonlyArray<ReadonlyArray<string | null>> {
+  return sizing === "small-14"
+    ? smallMascotFills(look, pose)
+    : mascotFills(look, pose);
+}
+
+function rasterizeBotMascot(
+  look: MascotLook,
+  pose: MascotPose,
+  mirror: boolean,
+  sizing: OfficeBotMascotSizing,
+): RasterizedSprite {
+  const fills = botMascotGrid(look, pose, sizing);
+  const gridHeight = fills.length;
+  const gridWidth = gridHeight === 0 ? 0 : fills[0].length;
+  const cell = sizing === "small-14" ? 2 : 1;
+  const width = gridWidth * cell;
+  const height = gridHeight * cell;
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  const resolved = new Map<string, Rgba>();
+  for (let gy = 0; gy < gridHeight; gy += 1) {
+    const row = fills[gy];
+    for (let gx = 0; gx < gridWidth; gx += 1) {
+      const fill = row[mirror ? gridWidth - 1 - gx : gx];
+      if (fill === null) continue;
+      let color = resolved.get(fill);
+      if (color === undefined) {
+        color = parseCssColor(fill);
+        resolved.set(fill, color);
+      }
+      if (color.a === 0) continue;
+      for (let dy = 0; dy < cell; dy += 1) {
+        for (let dx = 0; dx < cell; dx += 1) {
+          const offset = ((gy * cell + dy) * width + (gx * cell + dx)) * 4;
+          pixels[offset] = color.r;
+          pixels[offset + 1] = color.g;
+          pixels[offset + 2] = color.b;
+          pixels[offset + 3] = color.a;
+        }
+      }
+    }
+  }
+  return { width, height, pixels };
+}
+
 export function officeSpriteOpaqueAt(
   ref: OfficeSpriteRef,
   x: number,
   y: number,
 ): boolean {
+  const mascot = characterBotMascot(ref);
+  if (mascot !== null) {
+    const pose = ref.pose ?? "stand";
+    const state = botMascotSpriteState(
+      pose,
+      ref.facing ?? "down",
+      ref.archived === true,
+    );
+    const placement = botMascotPlacement(
+      OFFICE_BOT_MASCOT_SIZING,
+      pose,
+      state.bounceY,
+    );
+    const rx = x - placement.offsetX;
+    const ry = y - placement.offsetY;
+    if (rx < 0 || rx >= placement.width || ry < 0 || ry >= placement.height) {
+      return false;
+    }
+    const fills = botMascotGrid(
+      mascot,
+      state.mascotPose,
+      OFFICE_BOT_MASCOT_SIZING,
+    );
+    const gridHeight = fills.length;
+    const gridWidth = gridHeight === 0 ? 0 : fills[0].length;
+    if (gridHeight === 0 || gridWidth === 0) return false;
+    const gx = Math.min(
+      gridWidth - 1,
+      Math.floor((rx * gridWidth) / placement.width),
+    );
+    const gy = Math.min(
+      gridHeight - 1,
+      Math.floor((ry * gridHeight) / placement.height),
+    );
+    const cellX = state.mirror ? gridWidth - 1 - gx : gx;
+    return fills[gy]?.[cellX] !== null;
+  }
   const { map, mirror } = selectMap(ref);
   if (y < 0 || y >= map.length) return false;
   const row = map[y];
@@ -1095,6 +1316,15 @@ export function officeSpriteCacheKey(
     const mirrored = isMirroredProp(ref);
     return `${ref.name}|${theme}|${ref.tint ?? ""}${mirrored ? "|left" : ""}`;
   }
+  const mascot = characterBotMascot(ref);
+  if (mascot !== null) {
+    const state = botMascotSpriteState(
+      ref.pose ?? "stand",
+      ref.facing ?? "down",
+      ref.archived === true,
+    );
+    return `bot-mascot|${OFFICE_BOT_MASCOT_SIZING}|${state.mascotPose.expression}:${String(state.mascotPose.beat)}|${state.mirror ? "left" : "front"}|${mascot.shape}|${mascot.ramp.tones.join(",")}|${mascot.eyewear}|${mascot.accessory}`;
+  }
   const appearance = ref.appearance;
   const look =
     appearance === undefined
@@ -1142,6 +1372,24 @@ function buildSurface(
   ref: OfficeSpriteRef,
   theme: OfficeTheme,
 ): SpriteSurface | null {
+  const mascot = characterBotMascot(ref);
+  if (mascot !== null) {
+    const state = botMascotSpriteState(
+      ref.pose ?? "stand",
+      ref.facing ?? "down",
+      ref.archived === true,
+    );
+    const raster = rasterizeBotMascot(
+      mascot,
+      state.mascotPose,
+      state.mirror,
+      OFFICE_BOT_MASCOT_SIZING,
+    );
+    if (raster.width === 0 || raster.height === 0) {
+      return null;
+    }
+    return paintSurface(raster);
+  }
   const selected = selectMap(ref);
   const raster = rasterizeSpriteMap(
     selected.map,
@@ -1169,6 +1417,27 @@ export function drawOfficeSprite(
 ): void {
   const surface = officeSpriteSurface(ref, theme);
   if (surface === null) {
+    return;
+  }
+  if (characterBotMascot(ref) !== null) {
+    const pose = ref.pose ?? "stand";
+    const state = botMascotSpriteState(
+      pose,
+      ref.facing ?? "down",
+      ref.archived === true,
+    );
+    const placement = botMascotPlacement(
+      OFFICE_BOT_MASCOT_SIZING,
+      pose,
+      state.bounceY,
+    );
+    ctx.drawImage(
+      surface,
+      at.x + placement.offsetX,
+      at.y + placement.offsetY,
+      placement.width,
+      placement.height,
+    );
     return;
   }
   ctx.drawImage(surface, at.x, at.y);

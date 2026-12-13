@@ -6184,6 +6184,7 @@ export class OfficeScene {
             pose: render.pose,
             appearance: agent.appearance,
             accessory: render.accessory,
+            ...(archived ? { archived: true } : {}),
           },
           x,
           y,
