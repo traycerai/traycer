@@ -46,6 +46,8 @@ import type { TabCustomizations } from "@/stores/tabs/tab-groups";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
+import { seedSideStripMarks } from "./side-tab-strip-seed";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import {
   FIXTURE_ORGANIZATION_OWNER_ID,
@@ -96,6 +98,8 @@ function countParam(name: string, fallback: number, max: number): number {
 
 const HOST_COUNT = countParam("hosts", 6, 6);
 const TASK_COUNT = countParam("tasks", 14, 14);
+/** `?marks=1`: the tasks hold every combination of marks a row can show, in the cloud feed mode. */
+const MARKS = params.get("marks") === "1";
 const GROUP_PARAM = params.get("group");
 const GROUPED = GROUP_PARAM === "1" || GROUP_PARAM === "high";
 const GROUP_ID = "fixture-group";
@@ -325,6 +329,9 @@ useLayoutStore.setState({
 });
 seedTasks();
 if (params.get("drafts") === "1") seedDraftsAndSystemTabs();
+if (MARKS) seedSideStripMarks();
+if (params.get("theme") === "dark")
+  useSettingsStore.getState().setTheme("dark");
 if (params.get("app") === "1") setMobileApp(true);
 useMobileNavStore.getState().setOpen(true);
 
@@ -337,7 +344,7 @@ window.__mobileTaskListDrawerProbe = {
 };
 
 export function Fixture(): ReactNode {
-  return (
+  const drawer = (
     <FixtureOrganizationContext>
       <RootDndProvider>
         <TabNavigationRouteBridge />
@@ -355,6 +362,13 @@ export function Fixture(): ReactNode {
         <MobileTaskListDrawer />
       </RootDndProvider>
     </FixtureOrganizationContext>
+  );
+  return MARKS ? (
+    <NotificationFeedModeContext.Provider value="cloud">
+      {drawer}
+    </NotificationFeedModeContext.Provider>
+  ) : (
+    drawer
   );
 }
 

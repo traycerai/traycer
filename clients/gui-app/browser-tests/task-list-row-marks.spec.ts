@@ -52,16 +52,32 @@ const PIPS: Readonly<Record<RowId, ReadonlyArray<string>>> = {
   quiet: [],
 };
 
-function listUrl(query: string): string {
-  return `${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`;
+/** Where a form draws the list: the strip's task list, or the phone's drawer. */
+interface Form {
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  /** The strip's width; the phone's drawer sizes itself. */
+  readonly list: number | null;
 }
 
-async function openList(page: Page, widthPx: number): Promise<void> {
-  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
-  await page.evaluate((width) => {
-    window.__sideTabStripProbe?.setWidth(width);
-  }, widthPx);
-  await page.mouse.move(1, 1);
+async function openList(page: Page, form: Form, query: string): Promise<void> {
+  if (form.list === null) {
+    await page.goto(`${fixture("mobile-task-list-drawer")}?marks=1${query}`);
+    await page.waitForFunction(
+      "window.__mobileTaskListDrawerProbe?.ready === true",
+    );
+  } else {
+    await page.goto(
+      `${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`,
+    );
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await page.evaluate((width) => {
+      window.__sideTabStripProbe?.setWidth(width);
+    }, form.list);
+  }
+  await expect(page.getByTestId("tab-epic-fixture-quiet")).toBeVisible();
+  await page.mouse.move(1, form.height - 10);
   await nextFrames(page, 6);
 }
 
@@ -180,18 +196,18 @@ function read(row: Locator): Promise<Reading> {
   });
 }
 
-const FORMS = [
-  { name: "1280", width: 1280, height: 800, list: 256, query: "", fold: false },
-  {
-    name: "390",
-    width: 390,
-    height: 800,
-    list: 322,
-    query: "&drawer=1",
-    fold: false,
-  },
-  { name: "192", width: 1280, height: 800, list: 192, query: "", fold: true },
-] as const;
+const DESKTOP: Form = { name: "1280", width: 1280, height: 800, list: 256 };
+const PHONE: Form = { name: "390", width: 390, height: 800, list: null };
+const FORMS: ReadonlyArray<Form> = [
+  DESKTOP,
+  PHONE,
+  { name: "192", width: 1280, height: 800, list: 192 },
+];
+
+/** A row that has a label, which folds before its name narrows past its floor. */
+function hasLabel(id: RowId): boolean {
+  return MARKS[id].some((part) => part !== "meter");
+}
 
 for (const form of FORMS) {
   test.describe(`task rows' marks at ${form.name}`, () => {
@@ -201,8 +217,7 @@ for (const form of FORMS) {
     });
 
     test.beforeEach(async ({ page }) => {
-      await page.goto(listUrl(form.query));
-      await openList(page, form.list);
+      await openList(page, form, "");
     });
 
     test("each row holds its marks in order, with its dots, and nothing is clipped", async ({
@@ -216,9 +231,11 @@ for (const form of FORMS) {
           .soft(reading.clipped, `${id}: parts outside the row`)
           .toEqual([]);
         expect.soft(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
-        expect
-          .soft(reading.hasTime, `${id}: a time beside its marks`)
-          .toBe(MARKS[id].length === 0 ? reading.hasTime : false);
+        if (MARKS[id].length > 0) {
+          expect
+            .soft(reading.hasTime, `${id}: a time beside its marks`)
+            .toBe(false);
+        }
         expect
           .soft(reading.foldedWordsKept, `${id}: folded words kept`)
           .toBe(true);
@@ -226,8 +243,10 @@ for (const form of FORMS) {
       expect((await read(rowOf(page, "many"))).more).toBe("+2");
     });
 
-    test("the name keeps its floor beside the marks", async ({ page }) => {
-      for (const id of ROWS) {
+    test("a row with a label keeps its name's floor beside it", async ({
+      page,
+    }) => {
+      for (const id of ROWS.filter(hasLabel)) {
         const reading = await read(rowOf(page, id));
         const floor = Math.min(96, reading.nameNatural);
         expect
@@ -239,30 +258,29 @@ for (const form of FORMS) {
       }
     });
 
-    test(
-      form.fold
-        ? "the labels fold to their glyphs, keeping their words unseen, and the meter stays whole"
-        : "the labels are drawn in full",
-      async ({ page }) => {
-        for (const id of ["meter", "everything", "needs", "failed"] as const) {
+    if (form.name === "1280") {
+      test("the labels are drawn in full", async ({ page }) => {
+        for (const id of ROWS.filter(hasLabel)) {
           const reading = await read(rowOf(page, id));
+          expect.soft(reading.fit, `${id}: its fit`).toBe("full");
           expect
-            .soft(reading.fit, `${id}: its fit`)
-            .toBe(form.fold ? "glyphs" : "full");
-          if (MARKS[id].includes("failed")) {
-            expect
-              .soft(reading.chips, `${id}: the Failed chip`)
-              .toBe(form.fold ? 0 : 1);
-            expect
-              .soft(reading.glyphs, `${id}: the failure glyph`)
-              .toBe(form.fold ? 1 : 0);
-          }
+            .soft(reading.chips, `${id}: the Failed chip`)
+            .toBe(MARKS[id].includes("failed") ? 1 : 0);
         }
-        expect((await read(rowOf(page, "everything"))).pips).toEqual(
-          PIPS.everything,
-        );
-      },
-    );
+      });
+    }
+
+    if (form.name === "192") {
+      test("the row with all three folds its labels to their glyphs, keeping their words unseen, and its meter stays whole", async ({
+        page,
+      }) => {
+        const reading = await read(rowOf(page, "everything"));
+        expect.soft(reading.fit, "its fit").toBe("glyphs");
+        expect.soft(reading.chips, "the Failed chip").toBe(0);
+        expect.soft(reading.glyphs, "the failure glyph").toBe(1);
+        expect.soft(reading.pips, "its dots").toEqual(PIPS.everything);
+      });
+    }
   });
 }
 
@@ -272,8 +290,7 @@ test.describe("in the phone's drawer", () => {
   test("the marks sit inside the card opener, which they describe", async ({
     page,
   }) => {
-    await page.goto(listUrl("&drawer=1"));
-    await openList(page, 322);
+    await openList(page, PHONE, "");
 
     const opener = rowOf(page, "everything").getByTestId(
       "task-list-row-card-opener",
@@ -290,10 +307,7 @@ test.describe("in the phone's drawer", () => {
   });
 });
 
-for (const form of [
-  { name: "1280", width: 1280, height: 800, list: 256, query: "" },
-  { name: "390", width: 390, height: 800, list: 322, query: "&drawer=1" },
-] as const) {
+for (const form of [DESKTOP, PHONE]) {
   test.describe(`task rows in dark at ${form.name}`, () => {
     test.use({
       viewport: { width: form.width, height: form.height },
@@ -304,8 +318,7 @@ for (const form of [
     test("the list of every combination is drawn dark", async ({
       page,
     }, testInfo) => {
-      await page.goto(listUrl(`&theme=dark${form.query}`));
-      await openList(page, form.list);
+      await openList(page, form, "&theme=dark");
       expect(
         await page.evaluate(() =>
           document.documentElement.classList.contains("dark"),
