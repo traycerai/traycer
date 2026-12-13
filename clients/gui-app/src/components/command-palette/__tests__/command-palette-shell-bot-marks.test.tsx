@@ -199,7 +199,7 @@ describe("a Bots row of the command palette", () => {
           title: `Bot ${index}`,
           chatKind: "bot",
           hostId: MARK_HOST_ID,
-          appearance: index === 0 ? OWN_LOOK : null,
+          appearance: index === 0 ? OWN_LOOK : undefined,
         }),
       ),
     );
