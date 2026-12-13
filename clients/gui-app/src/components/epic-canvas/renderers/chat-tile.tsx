@@ -4758,10 +4758,10 @@ function useChatTileSessionViewModel(
     () => withholdUnpaintedRows(displayedMessages),
     [displayedMessages],
   );
-  // Reactions are paired before the list withholds their rows: a person's
-  // reaction is a row the list never draws, read here as a mark under the
-  // bot's bubble it names. The rows change on every streamed token; a pairing
-  // equal to the last is kept, so no mark redraws for one.
+  // Reactions are paired from the chat's rows: a person's reaction is a row
+  // the view never draws (it withholds it after its projection), read here as
+  // a mark under the bot's bubble it names. The rows change on every streamed
+  // token; a pairing equal to the last is kept, so no mark redraws for one.
   const pairedReactions = useMemo(
     () => pairCourierReactions(displayedMessages),
     [displayedMessages],
