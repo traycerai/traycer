@@ -12,7 +12,6 @@ import {
 import {
   AlarmClock,
   Bell,
-  Brain,
   Cable,
   ClipboardList,
   GripVertical,
@@ -1283,7 +1282,6 @@ function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
   if (item.kind === "conversation-message") return <ConversationMessageBadge />;
   if (item.kind === "task-checkin") return <TaskCheckinBadge />;
   if (item.kind === "task-overdue") return <TaskOverdueBadge />;
-  if (item.kind === "memory-curation") return <MemoryCurationBadge />;
   if (item.kind === "notification-digest") return <NotificationDigestBadge />;
   return null;
 }
@@ -1453,28 +1451,6 @@ function TaskOverdueBadge() {
 }
 
 /**
- * The ask that the main bot tidy the common memory, waiting for
- * its next turn (a `memory-curation` item on the main bot's trunk).
- * Content-free like the check-in chip: how far over the memory is is read
- * when the item is delivered.
- */
-function MemoryCurationBadge() {
-  return (
-    <TooltipWrapper
-      label="Common memory is over its limit; the bot is asked to tidy it on its next turn."
-      side="top"
-      sideOffset={6}
-      align={undefined}
-    >
-      <Badge variant="muted" data-testid="queued-memory-curation-badge">
-        <Brain aria-hidden />
-        Memory
-      </Badge>
-    </TooltipWrapper>
-  );
-}
-
-/**
  * A digest of the person's notifications, waiting for the bot's next turn (a
  * `notification-digest` item on a personal bot's chat). Unlike the chips
  * above, the item carries its rows; the card beside the chip shows them.
@@ -1501,8 +1477,8 @@ type CancelOnlyKind =
   | "conversation-message"
   | "task-checkin"
   | "task-overdue"
-  | "memory-curation"
   | "notification-digest"
+  | "retired-notice"
   | "sign-in-park";
 
 const CANCEL_COPY: Record<
@@ -1532,14 +1508,13 @@ const CANCEL_COPY: Record<
     ariaLabel: "Dismiss overdue notice",
     tooltip: "Dismiss this notice — the bot won't see it",
   },
-  "memory-curation": {
-    ariaLabel: "Dismiss memory notice",
-    tooltip:
-      "Dismiss this notice — the bot won't be asked to tidy common memory",
-  },
   "notification-digest": {
     ariaLabel: "Dismiss notification digest",
     tooltip: "Dismiss this digest — the bot won't see these notifications",
+  },
+  "retired-notice": {
+    ariaLabel: "Dismiss notice",
+    tooltip: "Dismiss this notice — the bot won't see it",
   },
   "sign-in-park": {
     ariaLabel: "Cancel agent message waiting for sign-in",
@@ -1557,9 +1532,12 @@ function cancelOnlyKind(item: OpenChatQueuedItem): CancelOnlyKind {
     case "conversation-message":
     case "task-checkin":
     case "task-overdue":
-    case "memory-curation":
     case "notification-digest":
       return item.kind;
+    // A kind no host offers any more, still decoded from an older host or a
+    // saved queue: no chip, only a plain way to dismiss it.
+    case "memory-curation":
+      return "retired-notice";
     case "prompt":
       return "sign-in-park";
     case "managed-command":
