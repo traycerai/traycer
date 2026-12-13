@@ -1110,7 +1110,12 @@ function ownsArrowKeys(target: EventTarget | null): boolean {
  */
 function ownsBoundaryKeys(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
-  return target.closest(CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR) !== null;
+  // A toolbar moves along its items on Home/End, as a message's actions do
+  // on a touch screen.
+  return (
+    target.closest(CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR) !== null ||
+    target.closest('[role="toolbar"]') !== null
+  );
 }
 
 /**
