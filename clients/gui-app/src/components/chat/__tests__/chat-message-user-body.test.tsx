@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
@@ -104,6 +105,8 @@ import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-
 // this file can make a later paste's `reserveLandingImageBudget` refuse and
 // leave that test's ingest stuck pending.
 beforeEach(() => {
+  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   installFreshIndexedDb();
   resetLandingImageBudgetReservationsForTesting();
   localHost.id = null;

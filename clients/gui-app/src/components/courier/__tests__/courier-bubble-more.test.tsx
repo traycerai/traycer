@@ -1,4 +1,5 @@
-import { createRef } from "react";
+import { useState, type ReactNode } from "react";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   afterEach,
   beforeEach,
@@ -84,6 +85,8 @@ function installClipboard(): Mock<(value: string) => Promise<void>> {
 }
 
 beforeEach(() => {
+  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   mobile.phone = false;
 });
 
@@ -199,8 +202,8 @@ describe("on a phone", () => {
       <CourierBubbleLine
         place="below"
         align="end"
-        bubbleRef={createRef<HTMLDivElement>()}
-        columnRef={createRef<HTMLDivElement>()}
+        bubble={null}
+        column={null}
         actions={
           <CourierBubbleActions
             scope={SCOPE}
@@ -223,17 +226,8 @@ describe("on a phone", () => {
     expect(copy.className).toBe(reply.className);
   });
 
-  it("draws Copy text at Reply's smaller size off a phone", () => {
-    renderIn(
-      <CourierBubbleActions
-        scope={SCOPE}
-        author="You"
-        anchor={{ messageId: "m-1", at: null, text: "hello" }}
-        quoted={{ kind: "message", messageId: "m-1" }}
-        details={null}
-        more={[copyEntry(false)]}
-      />,
-    );
+  it("draws Copy text at Reply's smaller size off a phone, where the strip has no room beside its bubble", () => {
+    renderIn(<FloatOnEdge />);
 
     expect(
       screen
@@ -245,3 +239,30 @@ describe("on a phone", () => {
     ).toBe("icon-2xs");
   });
 });
+
+/** A line whose bubble fills its column, so there is no room beside the bubble. */
+function FloatOnEdge(): ReactNode {
+  const [bubble, setBubble] = useState<HTMLElement | null>(null);
+  const [column, setColumn] = useState<HTMLElement | null>(null);
+  return (
+    <div ref={setColumn}>
+      <div ref={setBubble} />
+      <CourierBubbleLine
+        place="edge"
+        align="start"
+        bubble={bubble}
+        column={column}
+        actions={
+          <CourierBubbleActions
+            scope={SCOPE}
+            author="You"
+            anchor={{ messageId: "m-1", at: null, text: "hello" }}
+            quoted={{ kind: "message", messageId: "m-1" }}
+            details={null}
+            more={[copyEntry(false)]}
+          />
+        }
+      />
+    </div>
+  );
+}

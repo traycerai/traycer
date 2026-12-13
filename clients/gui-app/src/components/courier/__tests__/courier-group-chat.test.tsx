@@ -5,6 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -78,6 +79,8 @@ const GROUP_ROWS: ReadonlyArray<ChatMessage> = [
 const MASCOT = `[data-testid="bot-mascot-${BOT}"]`;
 
 beforeEach(() => {
+  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   installOldHistoryEnvironment();
   useAuthStore.setState({
     status: "signed-in",

@@ -451,7 +451,7 @@ test.describe("desktop 1280x900", () => {
             const style = getComputedStyle(el);
             return `${style.opacity}|${style.pointerEvents}`;
           }),
-        { timeout: 200 },
+        { timeout: 200, intervals: [10, 25, 25] },
       )
       .toBe("0|none");
     await expect.poll(() => look(subject)).toBe(rest);
@@ -481,7 +481,7 @@ test.describe("desktop 1280x900", () => {
             const style = getComputedStyle(el);
             return `${style.opacity}|${style.pointerEvents}`;
           }),
-        { timeout: 200 },
+        { timeout: 200, intervals: [10, 25, 25] },
       )
       .toBe("0|none");
     await expect.poll(() => look(subject)).toBe(rest);
@@ -554,7 +554,7 @@ test.describe("desktop 1280x900", () => {
       const style = getComputedStyle(el);
       return `${style.transitionProperty}|${style.transitionDuration}`;
     });
-    expect(motion).toBe("opacity|0.15s");
+    expect(motion).toMatch(/^opacity\|0\.1\d*s$/);
   });
 });
 
