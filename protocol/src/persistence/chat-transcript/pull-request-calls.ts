@@ -108,6 +108,9 @@ export function pullRequestCallOfCommand(
   return null;
 }
 
+/** What a backslash escapes inside double quotes. */
+const DOUBLE_QUOTE_ESCAPABLE = new Set(["$", "`", '"', "\\", "\n"]);
+
 /** Unquoted characters that start syntax {@link simpleCommands} does not read. */
 const UNREAD_SYNTAX = new Set(["|", "<", ">", "(", ")", "{", "}", "\r"]);
 
@@ -143,9 +146,13 @@ function simpleCommands(script: string): string[][] | null {
       if (char === '"') quote = null;
       else if (char === "\\") {
         if (index + 1 >= script.length) return null;
-        index += 1;
-        // A line continuation is removed, not kept.
-        if (script[index] !== "\n") word += script[index];
+        const next = script[index + 1];
+        // In double quotes a backslash escapes only these; before anything
+        // else it is a literal backslash. A line continuation is removed.
+        if (DOUBLE_QUOTE_ESCAPABLE.has(next)) {
+          index += 1;
+          if (next !== "\n") word += next;
+        } else word += char;
       } else word += char;
       continue;
     }
