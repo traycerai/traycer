@@ -1867,12 +1867,10 @@ export function HostOverviewPanel(props: {
     !offline &&
     operationView !== null &&
     !isQuietUpdateView(operationView) &&
-    !(props.tab === "updates" && machineUpdateRow !== null);
+    machineUpdateRow === null;
 
   // A sandbox comes back by its own Resume; a second one would be billed.
   const computerNeeded = servedByCloud && host.sandbox === null;
-  // The strip keeps the operation visible on the other tabs while Updates
-  // shows a held automatic update in its own row.
   const notices = (
     <HostOverviewNotices
       previousAccount={

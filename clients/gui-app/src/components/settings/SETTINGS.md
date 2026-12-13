@@ -7024,8 +7024,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     support-floor attempt parked for work. A matching staged or installed
     target shows “vY ready”. Otherwise it shows “vY available”. Restart opens
     the existing force confirmation when work is running. An idle machine
-    continues the same attempt without force. This row replaces the waiting
-    notice on Updates. Manual attempts keep their notice.
+    continues the same attempt without force. Only the Updates tab shows this
+    park. Manual attempts keep their waiting notice across tabs.
     - **Desktop source.** `host.isLocalMachine` and a desktop updater bridge
       (`useDesktopAppUpdates().bridge !== null`), decided in the panel. A
       remote host's page says nothing about the app in this window, and a
