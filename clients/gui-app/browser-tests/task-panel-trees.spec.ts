@@ -9,18 +9,6 @@ import {
   type TreeRowTarget,
 } from "./support/tree-measure.ts";
 
-declare global {
-  interface Window {
-    __taskPanelProbe?: {
-      readonly showPanel: (panelId: string) => void;
-      readonly reverseRail: () => void;
-      readonly closeCount: () => number;
-      readonly reopenDrawer: () => void;
-      readonly openedTiles: () => ReadonlyArray<string>;
-    };
-  }
-}
-
 // The phone drawer's Artifacts tab draws the desktop column's own tree.
 // Nesting, folding, what a tap or a long press does, and the sizes of rows
 // and controls under a finger are layout and real input, so a real
@@ -551,7 +539,6 @@ for (const width of [360, 390] as const) {
         hit.x + 0.5,
       );
     });
-
   });
 }
 
@@ -574,5 +561,4 @@ test.describe("a 390 window with a mouse", () => {
       Math.abs((await boxOf(menuOf(page, PLAN))).width - 24),
     ).toBeLessThanOrEqual(1);
   });
-
 });

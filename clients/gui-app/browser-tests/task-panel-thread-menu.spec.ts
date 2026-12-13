@@ -26,14 +26,6 @@ import { hitAreaOf } from "./support/hit-area.ts";
 // thread-menu-context-1280.png, thread-menu-390.png, show-archived-1280.png,
 // show-archived-390.png and task-menu-office-390.png.
 
-declare global {
-  interface Window {
-    __taskPanelProbe?: {
-      readonly openedTiles: () => ReadonlyArray<string>;
-    };
-  }
-}
-
 const SHOTS_DIR = process.env.THREAD_MENU_SHOTS_DIR;
 const THREAD = "task-panel-tabs-thread";
 const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";

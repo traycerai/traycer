@@ -19,18 +19,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // pinned in `task-panel-tab-row.test.tsx`. The last two tests are pictures of
 // the drawer in the dark theme.
 
-declare global {
-  interface Window {
-    __taskPanelProbe?: {
-      readonly showPanel: (panelId: string) => void;
-      readonly reverseRail: () => void;
-      readonly closeCount: () => number;
-      readonly reopenDrawer: () => void;
-      readonly openedTiles: () => ReadonlyArray<string>;
-    };
-  }
-}
-
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 /** The drawer, opened with the fixture's own query (`rail=`, `hide=`, `theme=`, `view=`). */
