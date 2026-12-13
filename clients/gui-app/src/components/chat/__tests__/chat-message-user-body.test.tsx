@@ -639,6 +639,61 @@ describe("<UserMessageBody /> agent messages", () => {
     screen.getByRole("menuitem", { name: "Delete" });
   });
 
+  it("offers no Delete, in the chip or the touch menu, on a message that cannot be deleted from, and keeps Edit and Copy", () => {
+    render(
+      <UserMessageBody
+        actions={displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: null,
+        })}
+        message={plainUserMessage("Investigate this failure.")}
+      />,
+    );
+
+    screen.getByRole("button", { name: "Edit message" });
+    expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Edit" });
+    screen.getByRole("menuitem", { name: "Copy" });
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+  });
+
+  it("draws no touch menu when there is no Edit, no Delete and nothing to copy", () => {
+    render(
+      <UserMessageBody
+        actions={displayUserActions({ onEdit: null, onDeleteRequest: null })}
+        message={{ ...plainUserMessage(""), structuredContent: null }}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+  });
+
+  it("opens the touch menu on Delete alone, with no separator before it", () => {
+    render(
+      <UserMessageBody
+        actions={displayUserActions({
+          onEdit: null,
+          onDeleteRequest: () => undefined,
+        })}
+        message={{ ...plainUserMessage(""), structuredContent: null }}
+      />,
+    );
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Delete" });
+    expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
   it("hands the corner to the delete confirm chip while it is open", () => {
     render(
       <UserMessageBody
@@ -2143,8 +2198,8 @@ function imageAttachment(name: string) {
 }
 
 function displayUserActions(handlers: {
-  readonly onEdit: () => void;
-  readonly onDeleteRequest: () => void;
+  readonly onEdit: (() => void) | null;
+  readonly onDeleteRequest: (() => void) | null;
 }): ChatMessageUserActions {
   return {
     type: "user",
@@ -2340,13 +2395,13 @@ interface DelayedArrayBufferReadControl {
  */
 function installDelayedArrayBufferRead(): DelayedArrayBufferReadControl {
   const pending: Array<(value: ArrayBuffer) => void> = [];
-  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(
-    function (this: File) {
-      return new Promise<ArrayBuffer>((resolve) => {
-        pending.push(resolve);
-      });
-    },
-  );
+  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (
+    this: File,
+  ) {
+    return new Promise<ArrayBuffer>((resolve) => {
+      pending.push(resolve);
+    });
+  });
   return {
     resolveNext: (bytes) => {
       const resolve = pending.shift();

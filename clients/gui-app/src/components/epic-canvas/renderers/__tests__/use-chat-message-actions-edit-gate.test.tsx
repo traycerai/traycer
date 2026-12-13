@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -175,6 +176,139 @@ describe("which messages offer Edit, as the chat's message actions give them", (
 
   it("gives a teammate's own message no Edit", () => {
     expect(onEditOf(inputWith({}), "theirs")).toBeNull();
+  });
+});
+
+function onDeleteRequestOf(
+  input: ChatMessageActionsInput,
+  messageId: string,
+): (() => void) | null | "no actions" {
+  const { result } = renderHook(() => useChatMessageActions(input), {
+    wrapper,
+  });
+  const actions = result.current.messageActionsFor(rowFor(messageId));
+  if (actions === null || actions.type !== "user") return "no actions";
+  return actions.onDeleteRequest;
+}
+
+describe("which messages offer Delete from here, as the chat's message actions give them", () => {
+  it("gives the viewer's message after a teammate's a Delete that asks to confirm", () => {
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const onDeleteRequest = onDeleteRequestOf(
+      inputWith({ dispatchUi }),
+      "mine-after",
+    );
+    if (onDeleteRequest === null || onDeleteRequest === "no actions") {
+      throw new Error("Expected a Delete");
+    }
+    onDeleteRequest();
+    expect(dispatchUi).toHaveBeenCalledWith({
+      type: "setConfirmingDeleteMessageId",
+      confirmingDeleteMessageId: "mine-after",
+    });
+  });
+
+  it("gives the viewer's message above a teammate's no Delete", () => {
+    expect(onDeleteRequestOf(inputWith({}), "mine-before")).toBeNull();
+  });
+
+  it("gives a teammate's own message no Delete", () => {
+    expect(onDeleteRequestOf(inputWith({}), "theirs")).toBeNull();
+  });
+});
+
+describe("a message with a row below it that names no sender", () => {
+  it("still offers Edit and Delete", () => {
+    const input = inputWith({
+      messages: [sentBy("me", "mine", 1), sentBy("", "unnamed", 2)],
+    });
+    expect(onEditOf(input, "mine")).toBeInstanceOf(Function);
+    expect(onDeleteRequestOf(input, "mine")).toBeInstanceOf(Function);
+  });
+});
+
+describe("a message with a teammate's reaction below it", () => {
+  it("still offers Edit and Delete", () => {
+    const reaction = sentBy("teammate", "reaction", 2);
+    if (reaction.role !== "user" || reaction.message.kind !== "user") {
+      throw new Error("expected a typed person row");
+    }
+    const input = inputWith({
+      messages: [
+        sentBy("me", "mine", 1),
+        {
+          ...reaction,
+          message: {
+            ...reaction.message,
+            content: personReactionContent({
+              onMessageId: "answer",
+              onBlockId: "block-1",
+              emoji: "👍",
+            }),
+          },
+        },
+      ],
+    });
+    expect(onEditOf(input, "mine")).toBeInstanceOf(Function);
+    expect(onDeleteRequestOf(input, "mine")).toBeInstanceOf(Function);
+  });
+});
+
+describe("a Delete armed on a message that loses its gate", () => {
+  const MINE: ReadonlyArray<OpenMessage> = [sentBy("me", "mine", 1)];
+  const WITH_TEAMMATE: ReadonlyArray<OpenMessage> = [
+    ...MINE,
+    sentBy("teammate", "theirs", 2),
+  ];
+
+  function arm(canModifyMessages: boolean) {
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const deleteMessageSuffix = vi.fn<ChatActions["deleteMessageSuffix"]>(
+      () => null,
+    );
+    const inputFor = (
+      messages: ReadonlyArray<OpenMessage>,
+    ): ChatMessageActionsInput =>
+      inputWith({
+        messages,
+        dispatchUi,
+        canModifyMessages,
+        confirmingDeleteMessageId: "mine",
+        chatActions: {
+          ...fakeChatActions(() => null),
+          deleteMessageSuffix,
+        },
+      });
+    const { result, rerender } = renderHook(
+      (props: { readonly input: ChatMessageActionsInput }) =>
+        useChatMessageActions(props.input),
+      { wrapper, initialProps: { input: inputFor(MINE) } },
+    );
+    rerender({ input: inputFor(WITH_TEAMMATE) });
+    return { dispatchUi, deleteMessageSuffix, result };
+  }
+
+  const DISARM = {
+    type: "setConfirmingDeleteMessageId",
+    confirmingDeleteMessageId: null,
+  } as const;
+
+  it("is disarmed, and a confirm that outlived the gate deletes nothing", () => {
+    const { dispatchUi, deleteMessageSuffix, result } = arm(true);
+
+    expect(dispatchUi).toHaveBeenCalledWith(DISARM);
+    const actions = result.current.messageActionsFor(rowFor("mine"));
+    if (actions === null || actions.type !== "user") {
+      throw new Error("Expected user actions");
+    }
+    actions.onDeleteConfirm();
+    expect(deleteMessageSuffix).not.toHaveBeenCalled();
+  });
+
+  it("stays armed while nothing in the chat can be changed", () => {
+    const { dispatchUi } = arm(false);
+
+    expect(dispatchUi).not.toHaveBeenCalledWith(DISARM);
   });
 });
 
