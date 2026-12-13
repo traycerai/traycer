@@ -757,8 +757,9 @@ export function useChatRowOwnStatusKind(args: {
 /** A chat row's own writes and the state its menu, rename and delete read. */
 export interface ChatRowManage {
   readonly ownerHostId: string | null;
-  readonly sessionHostId: string;
-  readonly mutationHostId: string;
+  readonly sessionHostId: string | null;
+  /** The host the row's writes go to: its owner's, else the session's. */
+  readonly mutationHostId: string | null;
   readonly archive: ChatRowArchiveInputs;
   readonly writeRoutes: ChatRowWriteRoutes;
   /** Why Delete would take a bot the task cannot lose; `null` when it would not. */
