@@ -27,7 +27,6 @@ const SCOPE: CourierChatScope = {
   hostId: HOST_ID,
   botChatId: BOT_ID,
   botName: "Bot",
-  botTitle: null,
   canCreateThread: false,
 };
 

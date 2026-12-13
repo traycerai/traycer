@@ -1,3 +1,5 @@
+import { Clock } from "lucide-react";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   useLayoutEffect,
   useRef,
@@ -20,6 +22,8 @@ import "./courier-bubble-stamp.css";
  */
 const PERSON_STAMP_MIN = "5.75em";
 
+type BubbleMark = CourierBubbleTime | "sending" | "waiting";
+
 /**
  * A bubble's content with its time in the bubble's bottom-right corner, in
  * small type. The time shares the last line of text when the line has room for
@@ -30,30 +34,30 @@ const PERSON_STAMP_MIN = "5.75em";
  * wraps as the label would, and the time sits over that copy only where the
  * copy is found drawn.
  *
- * The bot's and the person's bubbles draw it the same way, each with its own
- * time from the first paint. The person's corner never reads a status: a
- * message on its way shows its time too, so nothing in the corner changes as
- * the message is sent, stored and taken. Its bubble keeps the room of the
- * widest clock this device writes, and at least `PERSON_STAMP_MIN`, on the
- * last line of text and on the time's own line alike, so neither a time that
- * moves to the host's stored one, a new minute, nor the app's typeface
- * replacing a fallback one changes the room. The Layout setting that hides message times
- * hides the corner, which then keeps no room. The content is drawn fainter
- * until the host has the message (`faded`).
- * The time is a `<time>` naming the full instant, after the text in reading
- * order.
+ * A local send reserves the same room as its eventual timestamp, so the
+ * text does not move on acknowledgement. Hiding times leaves delivery
+ * feedback visible until the bot takes the message.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
-  readonly time: CourierBubbleTime | null;
-  readonly faded: boolean;
+  readonly stamp: BubbleMark | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { time } = props;
   const timesShown = useTimestampsShown();
-  const stamped =
-    time !== null && timesShown && hasRenderableMessageTime(time.at);
-  const room = stamped ? roomLabel(props.side, time) : null;
+  const stamp =
+    typeof props.stamp === "string" ||
+    (props.stamp !== null &&
+      timesShown &&
+      hasRenderableMessageTime(props.stamp.at))
+      ? props.stamp
+      : null;
+  let room: string | null = null;
+  if (stamp !== null) {
+    room =
+      typeof stamp === "string" || props.side === "person"
+        ? courierWidestClockLabel()
+        : stamp.label;
+  }
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -79,7 +83,7 @@ export function CourierStampedBubble(props: {
   return (
     <div
       ref={frameRef}
-      data-courier-stamp-frame={stamped ? "" : undefined}
+      data-courier-stamp-frame={stamp !== null ? "" : undefined}
       className="relative"
       style={
         room === null
@@ -94,23 +98,13 @@ export function CourierStampedBubble(props: {
       <div
         ref={bodyRef}
         data-courier-stamp-body=""
-        className={props.faded ? "opacity-55" : undefined}
+        className={stamp === "sending" ? "opacity-55" : undefined}
       >
         {props.children}
       </div>
-      {stamped ? <BubbleStamp side={props.side} time={time} /> : null}
+      {stamp !== null ? <BubbleStamp side={props.side} stamp={stamp} /> : null}
     </div>
   );
-}
-
-/**
- * The label the last line of text keeps room for: on the person's side the
- * widest clock this device writes, so the room holds whichever time the
- * message reads, the device's at send or the host's once stored; on the
- * bot's, whose times do not change, its own.
- */
-function roomLabel(side: "bot" | "person", time: CourierBubbleTime): string {
-  return side === "person" ? courierWidestClockLabel() : time.label;
 }
 
 /**
@@ -143,7 +137,7 @@ const STAMP_TONE = {
 
 function BubbleStamp(props: {
   readonly side: "bot" | "person";
-  readonly time: CourierBubbleTime;
+  readonly stamp: BubbleMark;
 }): ReactNode {
   return (
     <span
@@ -151,9 +145,27 @@ function BubbleStamp(props: {
       data-courier-bubble-stamp=""
       className={cn("text-ui-xs tabular-nums", STAMP_TONE[props.side])}
     >
-      <time dateTime={new Date(props.time.at).toISOString()}>
-        {props.time.label}
-      </time>
+      {stampContent(props.stamp)}
     </span>
   );
+}
+
+function stampContent(stamp: BubbleMark): ReactNode {
+  if (stamp === "sending") return <span aria-hidden="true">Sending…</span>;
+  if (stamp === "waiting") {
+    return (
+      <TooltipWrapper
+        label="Your message was sent. The bot hasn’t picked it up yet."
+        side="top"
+        align="end"
+        sideOffset={6}
+      >
+        <span aria-hidden="true" className="inline-flex items-center gap-1">
+          <Clock aria-hidden className="size-3" />
+          Waiting
+        </span>
+      </TooltipWrapper>
+    );
+  }
+  return <time dateTime={new Date(stamp.at).toISOString()}>{stamp.label}</time>;
 }

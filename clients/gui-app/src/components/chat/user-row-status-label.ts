@@ -1,5 +1,3 @@
-import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   WAITING_STATUS_LABEL,
   type ChatMessage as ChatMessageModel,
@@ -42,42 +40,23 @@ export function userRowStatus(
   }
 }
 
-/**
- * What a user row's status reads: on the Detailed view's sender line, where
- * its time would be, and in the row's hidden live region. A bot's
- * conversation draws no status on the bubble, only a thin bar while the
- * message is on its way. `waitingFor` names the bot a waiting row waits for
- * in a bot's or a thread's conversation; `null` elsewhere, where a waiting
- * row still reads "Sending".
- */
+/** The Detailed view describes the turn. A bubble reports delivery only. */
 export function userRowStatusLabel(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
-  waitingFor: string | null,
+  courierSkin: boolean,
 ): string | null {
   const status = userRowStatus(message, actions);
   switch (status) {
     case "sending":
       return "Sending";
     case "waiting":
-      return waitingFor === null
-        ? "Sending"
-        : `Sent · waiting for ${waitingFor}`;
+      return courierSkin
+        ? "Waiting for the bot to pick up your message"
+        : "Sending";
     case "setting-up":
       return "Setting up";
     case null:
       return null;
   }
-}
-
-/**
- * Whom a waiting row waits for: in a bot's or a thread's conversation its
- * bot, by the bot's own title where the task has loaded it, else "the bot";
- * `null` in any other chat and in the Detailed view.
- */
-export function useStatusWaitingFor(): string | null {
-  const courierSkin = useCourierSkin();
-  const scope = useCourierChatScope();
-  if (!courierSkin) return null;
-  return scope?.botTitle ?? "the bot";
 }

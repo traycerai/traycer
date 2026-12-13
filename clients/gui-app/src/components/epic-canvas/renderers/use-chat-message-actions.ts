@@ -180,10 +180,8 @@ const DELIVERING_USER_MESSAGE_ACTIONS: Readonly<
 const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
- * The actions of a row the host has accepted and not started. `pending` always
- * shows its status - "Sent · waiting for" the bot in a bot's conversation,
- * "Sending" elsewhere (`userRowStatusLabel`): the model does not have the
- * prompt yet, and nothing else on screen says so.
+ * A pending row reads "Waiting" in a bot's conversation. The Detailed
+ * view keeps the delivery phase until the turn starts.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,

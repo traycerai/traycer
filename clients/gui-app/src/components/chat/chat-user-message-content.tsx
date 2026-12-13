@@ -30,7 +30,6 @@ import {
   COURIER_PERSON_FILL,
   COURIER_TAP_RING,
 } from "@/components/courier/courier-cards";
-import { CourierSendingBar } from "@/components/courier/courier-sending-bar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   EpicArtifactIcon,
@@ -264,19 +263,11 @@ function ChatMentionChipIcon(props: {
   );
 }
 
-/**
- * The message bubble shared by live turns and passive sample scenes. A bot's
- * conversation fills it instead of outlining it, and draws a message still on
- * its way to the model (`onItsWay`) with a thin bar over its bottom edge,
- * which takes no room.
- */
+/** The message bubble shared by live turns and passive sample scenes. */
 export function UserMessageBubble({
   children,
-  onItsWay = false,
 }: {
   readonly children: ReactNode;
-  /** Sending, setting up, or waiting for the bot to take it. */
-  readonly onItsWay?: boolean;
 }) {
   const courierSkin = useCourierSkin();
   if (courierSkin) {
@@ -284,15 +275,12 @@ export function UserMessageBubble({
       <div
         className={cn(
           // The transparent line sets its text in by as much as the bot's.
-          // Positioned for the bar; everything inside sits in the stamp's
-          // own positioned frame, so no other box moves with it.
-          "relative rounded-4xl border border-transparent px-4 py-3 text-ui leading-normal text-foreground [overflow-wrap:anywhere]",
+          "rounded-4xl border border-transparent px-4 py-3 text-ui leading-normal text-foreground [overflow-wrap:anywhere]",
           COURIER_PERSON_FILL,
           COURIER_TAP_RING,
         )}
       >
         {children}
-        {onItsWay ? <CourierSendingBar /> : null}
       </div>
     );
   }
