@@ -280,26 +280,18 @@ for (const { name, shot, use } of VIEWPORTS) {
             };
             target.__bubbleFrames = frames;
             target.__stopFrames = false;
-            const known = new Set(
-              [...document.querySelectorAll("[data-message-id]")].map(
-                (row) => row.getAttribute("data-message-id"),
-              ),
-            );
             const look = (): void => {
-              // The bubble of the message about to be sent: a person's row
-              // the page did not have when the recording began.
-              const bubbles = [
-                ...document.querySelectorAll<HTMLElement>(
-                  "[data-message-id] [data-user-message-display] .rounded-4xl",
-                ),
-              ].filter(
-                (bubble) =>
-                  !known.has(
-                    bubble
-                      .closest("[data-message-id]")
-                      ?.getAttribute("data-message-id") ?? null,
-                  ),
-              );
+              // The bubble of the message just sent, by its id, from the first
+              // frame the page has one.
+              const sentId = window.__followDriver?.lastMessageId() ?? null;
+              const bubbles =
+                sentId === null
+                  ? []
+                  : [
+                      ...document.querySelectorAll<HTMLElement>(
+                        `[data-message-id="${sentId}"] [data-user-message-display] .rounded-4xl`,
+                      ),
+                    ];
               const last = bubbles[bubbles.length - 1];
               if (last !== undefined) {
                 const box = last.getBoundingClientRect();
