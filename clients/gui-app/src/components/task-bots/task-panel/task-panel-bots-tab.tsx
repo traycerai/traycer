@@ -1012,7 +1012,10 @@ function TaskBotRowLine(props: {
     <BotStateMarks
       state={bot.state}
       activity={props.activity}
-      className={undefined}
+      // The marks are laid out above the name's overlay, which covers the
+      // row; they let every press and hover through to it, so a press on
+      // the state opens the bot and the row's own tooltip says what it asks.
+      className="pointer-events-none"
     />
   );
 }
