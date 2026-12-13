@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -19,6 +20,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
@@ -152,6 +154,8 @@ interface Scenario {
   readonly refusedDeletes: ReadonlyArray<string>;
   /** Chats whose archive the host answers with a failure. */
   readonly failedArchives: ReadonlyArray<string>;
+  /** What else the task's page draws beside the settings dialog. */
+  readonly alongside: ReactNode;
 }
 
 interface Mounted {
@@ -204,6 +208,7 @@ function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
     notInTree: [],
     refusedDeletes: [],
     failedArchives: [],
+    alongside: null,
   });
 }
 
@@ -302,6 +307,7 @@ function mountScenario(scenario: Scenario): Mounted {
         >
           <EpicViewTabContext value={viewTabId}>
             <BotSettingsDialogMount epicId={TASK_ID} />
+            {scenario.alongside}
           </EpicViewTabContext>
         </EpicSessionHostClientContext>
       </EpicSessionContext>
@@ -493,6 +499,7 @@ function scenarioOf(
     notInTree: [],
     refusedDeletes: [],
     failedArchives: [],
+    alongside: null,
     ...rest,
   };
 }
@@ -1097,6 +1104,83 @@ describe("a bot's Delete bot", () => {
         "Another bot is under this one. Release helper stays.",
       );
       expect(mounted.requested).toEqual([]);
+    });
+
+    it("keeps a bot deleted under a thread recorded as leaving when the run stops at the thread, until the task drops it", async () => {
+      // A bot filed under a thread of the surviving bot. The thread's nested
+      // delete takes the bot first.
+      const other = botChat({ id: SIBLING_ID, title: "Docs helper" });
+      const thread = chatProjection(THREAD_ID, {
+        title: "Changelog thread",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "thread",
+        parentId: SIBLING_ID,
+        threadOf: SIBLING_ID,
+      });
+      const botUnderThread = botChat({ parentId: THREAD_ID });
+      const mounted = mountScenario(
+        scenarioOf([other, thread, botUnderThread], {
+          refusedDeletes: [THREAD_ID],
+          alongside: (
+            <AgentDeleteConfirmDialog
+              nodeId={THREAD_ID}
+              open
+              onOpenChange={() => undefined}
+              title='Delete agent "Changelog thread"?'
+              description="It is deleted for good."
+              cascadeSummary={null}
+              actionLabel="Delete"
+              isPending={false}
+              blockedReason={null}
+              onConfirm={() => undefined}
+            />
+          ),
+        }),
+      );
+      act(() => {
+        closeBotSettings();
+      });
+      const confirm = await screen.findByRole("dialog", {
+        name: 'Delete agent "Changelog thread"?',
+      });
+      fireEvent.click(
+        within(confirm).getByRole("checkbox", {
+          name: "Also delete all 1 nested agent",
+        }),
+      );
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
+      );
+
+      // The bot's delete went through; the thread's was refused.
+      expect(
+        await within(confirm).findByText(
+          /stopped at “Changelog thread”: Deletion was refused\./,
+        ),
+      ).toBeTruthy();
+      expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
+      const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
+      expect(useBotLeavingStore.getState().leaving).toEqual({
+        [leavingKey]: "delete",
+      });
+
+      openSettingsOf(SIBLING_ID);
+      const note = await screen.findByText("A task needs at least one bot.");
+      for (const name of ["Delete bot", "Archive bot"]) {
+        const button = screen.getByRole("button", { name, hidden: true });
+        expect(button.hasAttribute("disabled")).toBe(true);
+        expect(button.getAttribute("aria-describedby")).toBe(note.id);
+        fireEvent.click(button);
+      }
+      expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
+      expect(mounted.archives).toEqual([]);
+
+      act(() => {
+        seedTask(mounted.store, [other, thread], []);
+      });
+
+      expect(useBotLeavingStore.getState().leaving).toEqual({});
     });
 
     it("says the bot is being archived when its own settings are reopened", async () => {
