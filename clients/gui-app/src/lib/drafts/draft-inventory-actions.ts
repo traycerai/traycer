@@ -64,6 +64,7 @@ import {
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   offerDesktopLandingUndo,
   useLandingDraftStore,
@@ -93,7 +94,8 @@ type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
 
 /**
  * `deleted: false` means nothing was removed anywhere - the caller shows no
- * toast rather than claiming a delete that did not happen. `undo` is null for
+ * `Deleted` toast rather than claiming a delete that did not happen, and says
+ * so when the draft was `busy` with work on its way in. `undo` is null for
  * a row this host does not own: a retract has no local snapshot to restore.
  * Undo returns whether it restored the local buffer.
  */
@@ -107,7 +109,11 @@ function untilCleared(
 }
 
 export type DraftRowDeleteOutcome =
-  | { readonly deleted: false }
+  | {
+      readonly deleted: false;
+      /** Work is still on its way into the draft: nothing was deleted. */
+      readonly busy?: true;
+    }
   | {
       readonly deleted: true;
       readonly undo: ((press: WritePress) => boolean) | null;
@@ -241,11 +247,23 @@ export function canDeleteLandingDraft(
  * lag between the `Deleted` toast and the tab closing.
  */
 export function deleteLandingDraftRow(
-  draft: LandingDraftTab,
+  listed: LandingDraftTab,
   hostId: string | null,
   client: DraftClient,
 ): DraftRowDeleteOutcome {
-  const draftId = draft.id;
+  const draftId = listed.id;
+  // Undo restores what the person had: the edit the editor has not written
+  // yet is written first, and the row read after it. A draft with work still
+  // on its way into it (an upload, a dictation, a send) is not deleted: that
+  // work would land in a draft that is gone, and Undo could not bring it back.
+  draftRuntimeRegistry.flush(draftId);
+  if (draftRuntimeRegistry.workInFlight(draftId)) {
+    return { deleted: false, busy: true };
+  }
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  if (draft === undefined) return { deleted: false };
   const removeLocal = (): void =>
     useLandingDraftStore.getState().deleteDraft(draftId);
   // With no resolved host there is nowhere to route a delete or a retract, and

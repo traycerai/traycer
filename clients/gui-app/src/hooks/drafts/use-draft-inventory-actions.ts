@@ -168,7 +168,12 @@ export function useDraftInventoryActions(
             ? surfaceClient
             : resolveNamedHostClient(binding, row.ownerHostId),
       });
-      if (!outcome.deleted) return;
+      if (!outcome.deleted) {
+        if (outcome.busy === true) {
+          toast("This draft is still saving. Delete it once it's done.");
+        }
+        return;
+      }
       const undo = outcome.undo;
       const draft_kind = draftKind(row);
       Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
