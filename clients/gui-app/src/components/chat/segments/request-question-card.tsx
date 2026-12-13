@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRequestFieldValue,
@@ -20,6 +19,7 @@ import {
   OtherAnswerFrame,
   OtherPickRow,
 } from "@/components/chat/segments/pending-interview/question-page";
+import { focusAnswerOnFramePress } from "@/components/chat/segments/answer-frame-press";
 import {
   RequestAnswerEditor,
   type AnswerMentionRoots,
@@ -51,23 +51,9 @@ import {
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { useMessageTime } from "@/lib/relative-time";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
-import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
-import {
-  deniedCommandAttemptIds,
-  type CommandAttemptEntry,
-} from "@/lib/chat/denied-command-attempts";
 import { cn } from "@/lib/utils";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 type RequestField = ChatRequestInput["fields"][number];
 
@@ -151,7 +137,6 @@ function OpenQuestionCard(props: {
   const { requestId, input, session } = props;
   const { live, draft } = session;
   const [pressed, setPressed] = useState<"send" | "skip" | null>(null);
-  const [correction, setCorrection] = useState<AgentWork | null>(null);
   const mayAnswer =
     live !== null &&
     session.supported &&
@@ -161,7 +146,7 @@ function OpenQuestionCard(props: {
   const draftOf = (field: RequestField): FieldDraft =>
     draft !== null && Object.hasOwn(draft.fields, field.fieldId)
       ? draft.fields[field.fieldId]
-      : draftFromValue(field, field.pick);
+      : draftFromValue(field, null);
   const answers = input.fields.map((field) => ({
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
@@ -171,261 +156,36 @@ function OpenQuestionCard(props: {
     if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({ ...current, sent: true }));
   };
-  // The agent has been working on its picks: an answer that differs is a
-  // correction, and the owner confirms it first.
-  const sendOrConfirm = (): void => {
-    const correcting =
-      live !== null &&
-      session.isOwner &&
-      input.fields.every((field) => field.pick !== null) &&
-      input.fields.some((field, index) =>
-        differsFromPick(field, answers[index].value),
-      );
-    if (live === null || !correcting) {
-      send(answers);
-      return;
-    }
-    const work = workSinceBlock(
-      session.readMessages(),
-      live.blockId,
-      mentionRootsFromWorktreeBinding(session.worktreeBinding),
-    );
-    // Nothing to revise: the answer goes straight to the agent.
-    if (work.editedPaths.length === 0 && work.commandCount === 0) {
-      send(answers);
-      return;
-    }
-    setCorrection(work);
-  };
   return (
-    <>
-      <QuestionCardBody
-        input={input}
-        draftOf={draftOf}
-        disabled={!mayAnswer || session.busy}
-        mentionRoots={{
-          roots: mentionRootsFromWorktreeBinding(session.worktreeBinding),
-          fallbackToGlobal:
-            session.worktreeBinding?.workspaceMode !== "folderless",
-        }}
-        onChange={(fieldId, next) => {
-          updateRequestDraft(requestId, (current) => ({
-            ...current,
-            fields: { ...current.fields, [fieldId]: next },
-          }));
-        }}
-        askedAt={props.askedAt}
-        actions={{
-          canSend: answers.every(
-            (answer) =>
-              answer.value.optionIds.length > 0 || answer.value.text !== null,
-          ),
-          pending: session.busy ? pressed : null,
-          onSend: sendOrConfirm,
-          onSkip: () => send(null),
-        }}
-        restrictedTo={
-          restricted ? (session.ownerName ?? "the chat owner") : null
-        }
-        settled={null}
-      />
-      <LateCorrectionDialog
-        input={input}
-        work={correction}
-        onCancel={() => setCorrection(null)}
-        onSend={() => {
-          setCorrection(null);
-          send(answers);
-        }}
-      />
-    </>
-  );
-}
-
-/** Whether a field's answer is not the pick the agent went with. */
-function differsFromPick(
-  field: RequestField,
-  value: ChatRequestFieldValue,
-): boolean {
-  const pick = field.pick;
-  if (pick === null) return false;
-  const picked = new Set(pick.optionIds);
-  return (
-    value.optionIds.length !== picked.size ||
-    value.optionIds.some((id) => !picked.has(id)) ||
-    (value.text ?? "") !== (pick.text?.trim() ?? "")
-  );
-}
-
-/** What the agent did after it asked, as far as this client has loaded. */
-interface AgentWork {
-  /** Each file by its path, and as the person reads it under its folder. */
-  readonly editedPaths: ReadonlyArray<{
-    readonly path: string;
-    readonly shown: string;
-  }>;
-  readonly commandCount: number;
-}
-
-/**
- * The files the agent edited and the commands it ran in the rows after
- * `blockId` and before the next question it asked, from the transcript this
- * client holds; rows it has not loaded count for nothing. Work after a later
- * question may rest on that one's answer instead, so it is left out.
- */
-function workSinceBlock(
-  messages: ChatSessionState["messages"],
-  blockId: string,
-  workspaceRoots: ReadonlyArray<string>,
-): AgentWork {
-  const editedPaths = new Set<string>();
-  const after: OpenContentBlock[] = [];
-  let seen = false;
-  let nextQuestion = false;
-  for (const message of messages) {
-    if (message.role !== "assistant" || nextQuestion) continue;
-    for (const block of message.blocks) {
-      if (!seen) {
-        seen = block.blockId === blockId;
-        continue;
-      }
-      nextQuestion =
-        block.type === "tool_call" && (block.request?.input ?? null) !== null;
-      if (nextQuestion) break;
-      after.push(block);
-    }
-  }
-  for (const block of after) {
-    // A denied edit, converted to a request or refused, did not happen.
-    if (block.type === "file_change" && block.reason !== "denied") {
-      editedPaths.add(block.filePath);
-    }
-  }
-  // Counted by the path itself: two files that read the same under their
-  // folders are still two files.
-  return {
-    editedPaths: [...editedPaths].map((path) => ({
-      path,
-      shown: shownPath(path, workspaceRoots),
-    })),
-    commandCount: commandsRun(after),
-  };
-}
-
-/** The commands `blocks` ran; a denied one did not. */
-function commandsRun(blocks: ReadonlyArray<OpenContentBlock>): number {
-  const denied = deniedCommandAttemptIds(blocks.map(commandAttemptEntryOf));
-  return blocks.filter(
-    (block) =>
-      block.type === "command" ||
-      (block.type === "tool_call" &&
-        block.inputDetail?.kind === "command" &&
-        !denied.has(block.blockId)),
-  ).length;
-}
-
-function commandAttemptEntryOf(block: OpenContentBlock): CommandAttemptEntry {
-  const id = block.blockId;
-  if (block.type === "approval" && block.decision?.approved === false) {
-    const { toolName, inputSummary } = block;
-    return { id, kind: "deniedApproval", toolName, inputSummary };
-  }
-  if (
-    block.type === "tool_call" &&
-    block.inputDetail?.kind === "command" &&
-    block.status === "errored"
-  ) {
-    const { toolName, inputSummary } = block;
-    return { id, kind: "failedCall", toolName, inputSummary };
-  }
-  return { id, kind: "other", toolName: null, inputSummary: null };
-}
-
-const LISTED_EDITS = 5;
-
-/**
- * Confirms an answer that differs from the picks the agent has already been
- * working on: it goes to the agent as a correction.
- */
-function LateCorrectionDialog(props: {
-  readonly input: ChatRequestInput;
-  /** Open while set: what the agent did since it asked. */
-  readonly work: AgentWork | null;
-  readonly onCancel: () => void;
-  readonly onSend: () => void;
-}): ReactNode {
-  const { input, work } = props;
-  const only = input.fields.length === 1 ? input.fields[0] : null;
-  const title =
-    only === null
-      ? "The agent already went with its picks"
-      : `The agent already went with "${valueText(only, only.pick)}"`;
-  const items =
-    work === null
-      ? []
-      : [
-          ...work.editedPaths
-            .slice(0, LISTED_EDITS)
-            .map(({ path, shown }) => ({ key: path, text: `Edited ${shown}` })),
-          ...(work.editedPaths.length > LISTED_EDITS
-            ? [
-                {
-                  key: "more",
-                  text: `Edited ${plural(work.editedPaths.length - LISTED_EDITS, "more file")}`,
-                },
-              ]
-            : []),
-          ...(work.commandCount > 0
-            ? [
-                {
-                  key: "commands",
-                  text: `Ran ${plural(work.commandCount, "command")}`,
-                },
-              ]
-            : []),
-        ];
-  return (
-    <Dialog
-      open={work !== null}
-      onOpenChange={(open) => {
-        if (!open) props.onCancel();
+    <QuestionCardBody
+      input={input}
+      draftOf={draftOf}
+      disabled={!mayAnswer || session.busy}
+      mentionRoots={{
+        roots: mentionRootsFromWorktreeBinding(session.worktreeBinding),
+        fallbackToGlobal:
+          session.worktreeBinding?.workspaceMode !== "folderless",
       }}
-    >
-      <DialogContent showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-        </DialogHeader>
-        {items.length === 0 ? null : (
-          <div className="flex flex-col gap-1">
-            <p className="m-0 text-muted-foreground">Since it asked, it has:</p>
-            <ul className="m-0 flex list-disc flex-col gap-0.5 pl-5">
-              {items.map((item) => (
-                <li key={item.key} className="break-words">
-                  {item.text}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        <DialogDescription>
-          Your answer will be sent as a correction so the agent revises this
-          work.
-        </DialogDescription>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={props.onCancel}>
-            Cancel
-          </Button>
-          <Button type="button" variant="default" onClick={props.onSend}>
-            Send correction
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      onChange={(fieldId, next) => {
+        updateRequestDraft(requestId, (current) => ({
+          ...current,
+          fields: { ...current.fields, [fieldId]: next },
+        }));
+      }}
+      askedAt={props.askedAt}
+      actions={{
+        canSend: answers.every(
+          (answer) =>
+            answer.value.optionIds.length > 0 || answer.value.text !== null,
+        ),
+        pending: session.busy ? pressed : null,
+        onSend: () => send(answers),
+        onSkip: () => send(null),
+      }}
+      restrictedTo={restricted ? (session.ownerName ?? "the chat owner") : null}
+      settled={null}
+    />
   );
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** Who answered first, when someone else settled what this window was editing. */
@@ -541,18 +301,18 @@ function questionOutcomeLine(
   switch (settlement.by) {
     case "owner":
       return session.isOwner
-        ? "You skipped it. The agent kept its pick."
-        : `${session.ownerName ?? "The chat owner"} skipped it. The agent kept its pick.`;
+        ? "You skipped it."
+        : `${session.ownerName ?? "The chat owner"} skipped it.`;
     case "member":
-      return "A teammate skipped it. The agent kept its pick.";
+      return "A teammate skipped it.";
     default:
-      return "Nobody answered, so the agent kept its pick.";
+      return null;
   }
 }
 
 /**
- * The question and its answer on one line: what was picked or typed, or, for
- * a skipped question, the pick the agent kept. A request with a title reads
+ * The question and its answer on one line: what was picked or typed. A
+ * request with a title reads
  * as the title and every answer; one without, as each field and its answer.
  */
 function QuestionSummary(props: {
@@ -590,11 +350,10 @@ function QuestionSummary(props: {
   ));
 }
 
-/** One choice under an opened question line: chosen, or the agent's pick. */
+/** One choice under an opened question line, marked when chosen. */
 export function AnswerChoice(props: {
   readonly label: string;
   readonly chosen: boolean;
-  readonly pick: boolean;
 }): ReactNode {
   return (
     <li
@@ -610,11 +369,6 @@ export function AnswerChoice(props: {
       )}
       {props.chosen ? <span className="sr-only">Chosen: </span> : null}
       <span className="min-w-0 break-words">{props.label}</span>
-      {props.pick ? (
-        <span className="shrink-0 text-ui-xs text-muted-foreground">
-          Agent&apos;s pick
-        </span>
-      ) : null}
     </li>
   );
 }
@@ -715,8 +469,8 @@ interface CardActions {
 
 /**
  * The open question in the request shell: what it asks, the fields (all at
- * once when every one is short, else paged), the pick the agent went ahead
- * with, and the actions in the footer.
+ * once when every one is short, else paged), the option the agent
+ * recommends, and the actions in the footer.
  */
 function QuestionCardBody(props: {
   readonly input: ChatRequestInput;
@@ -737,7 +491,6 @@ function QuestionCardBody(props: {
 }): ReactNode {
   const { input, actions, settled } = props;
   const [page, setPage] = useState(0);
-  const stopped = input.fields.some((field) => field.pick === null);
   const paged = input.fields.length > 1 && !input.fields.every(isShortField);
   const safePage = Math.min(page, input.fields.length - 1);
   const shown = paged ? [input.fields[safePage]] : input.fields;
@@ -750,12 +503,7 @@ function QuestionCardBody(props: {
   const title = titleIsLabel ? shown[0].label : input.title;
   const next = (): void => setPage(safePage + 1);
   const onEnter = enterAction(props.disabled, isLast, actions, next);
-  const sentence = bodySentence(
-    settled?.outcomeLine ?? null,
-    settled !== null,
-    stopped,
-    shown,
-  );
+  const sentence = settled?.outcomeLine ?? null;
   return (
     <RequestShell
       label="Question from the agent"
@@ -779,7 +527,6 @@ function QuestionCardBody(props: {
             fields={input.fields}
             paged={paged}
             isLast={isLast}
-            stopped={stopped}
             disabled={props.disabled}
             actions={actions}
             frozen={settled?.frozen ?? null}
@@ -807,15 +554,14 @@ function QuestionCardBody(props: {
 }
 
 /**
- * The footer: Send (or Next while paged) first, and Skip at the far end (not
- * while no pick is made yet); the header's pager counts the pages. On a
+ * The footer: Send (or Next while paged) first, and Skip at the far end; the
+ * header's pager counts the pages. On a
  * narrow column the primary takes the whole row and every target is 44px tall.
  */
 function CardActionsRow(props: {
   readonly fields: ChatRequestInput["fields"];
   readonly paged: boolean;
   readonly isLast: boolean;
-  readonly stopped: boolean;
   readonly disabled: boolean;
   readonly actions: CardActions;
   /** On a frozen card, what it marks; `null` while the question is open. */
@@ -862,29 +608,27 @@ function CardActionsRow(props: {
           Next
         </Button>
       )}
-      {props.stopped && frozen !== "skipped" ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn(
-            REQUEST_END_TARGET,
-            frozen === "skipped" && "disabled:opacity-100",
-          )}
-          disabled={props.disabled}
-          onClick={actions.onSkip}
-        >
-          {frozen === "skipped" ? <Check aria-hidden /> : null}
-          {skipLabel(frozen, props.paged)}
-          {actions.pending === "skip" ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className={cn(
+          REQUEST_END_TARGET,
+          frozen === "skipped" && "disabled:opacity-100",
+        )}
+        disabled={props.disabled}
+        onClick={actions.onSkip}
+      >
+        {frozen === "skipped" ? <Check aria-hidden /> : null}
+        {skipLabel(frozen, props.paged)}
+        {actions.pending === "skip" ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+      </Button>
     </>
   );
 }
@@ -910,28 +654,12 @@ function QuestionFooter(props: {
   return <RequestWhy>Only {props.restrictedTo} can answer this.</RequestWhy>;
 }
 
-/**
- * The quiet line under the fields: a frozen question's outcome, or, while it
- * is open, that the agent goes on with its typed pick.
- */
-function bodySentence(
-  outcomeLine: string | null,
-  frozen: boolean,
-  stopped: boolean,
-  shown: ReadonlyArray<RequestField>,
-): string | null {
-  if (frozen) return outcomeLine;
-  return !stopped && shown.some((field) => field.type === "text")
-    ? "Using its pick until you answer."
-    : null;
-}
-
 function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
   if (frozen === "skipped") return "Skipped";
   return paged ? "Skip all" : "Skip";
 }
 
-/** One field's control, with the agent's pick tagged beside it. */
+/** One field's control, with the agent's recommendation tagged beside it. */
 function FieldControl(props: {
   readonly field: RequestField;
   readonly showLabel: boolean;
@@ -943,11 +671,19 @@ function FieldControl(props: {
 }): ReactNode {
   const { field, draft, onChange } = props;
   // The custom-answer field opens for typing only when the person picks it,
-  // never because a card with a typed pick scrolled into view.
+  // never because a card with a typed answer scrolled into view.
   const [otherPicked, setOtherPicked] = useState(false);
   const editText = (content: JsonContent, text: string): void =>
     onChange({ ...draft, content, text });
-  const pick = field.pick;
+  const recommended = field.pick;
+  // Its own line under the field, wrapping: a long recommendation never
+  // squeezes the field it answers.
+  const recommendedText =
+    recommended === null || recommended.text === null ? null : (
+      <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
+        Recommended: {recommended.text}
+      </span>
+    );
   const label = (
     <>
       {props.showLabel ? (
@@ -966,6 +702,8 @@ function FieldControl(props: {
       <div className="flex flex-col gap-1.5">
         {label}
         <div
+          role="presentation"
+          onMouseDown={focusAnswerOnFramePress}
           className={cn(
             "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
             props.disabled && "bg-input/50 dark:bg-input/80",
@@ -975,7 +713,7 @@ function FieldControl(props: {
             content={draft.content}
             text={draft.text}
             accessibleName={field.label}
-            placeholder=""
+            placeholder={OTHER_PLACEHOLDER}
             disabled={props.disabled}
             startLive={false}
             mentionRoots={props.mentionRoots}
@@ -983,13 +721,7 @@ function FieldControl(props: {
             onEnter={props.onEnter}
           />
         </div>
-        {/* Its own line under the field, wrapping: a long pick never squeezes
-            the field it answers. */}
-        {pick === null || pick.text === null ? null : (
-          <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
-            Agent&apos;s pick: {pick.text}
-          </span>
-        )}
+        {recommendedText}
       </div>
     );
   }
@@ -1031,9 +763,12 @@ function FieldControl(props: {
               disabled={props.disabled}
               choiceKind={multi ? "multi" : "single"}
               badge={
-                pick?.optionIds.includes(option.id) === true ? (
-                  <PickTag />
+                recommended?.optionIds.includes(option.id) === true ? (
+                  <RecommendedTag />
                 ) : null
+              }
+              badgeDescribesRow={
+                recommended?.optionIds.includes(option.id) === true
               }
               onToggle={() => toggle(option.id)}
             />
@@ -1045,7 +780,11 @@ function FieldControl(props: {
           draft={draft}
           disabled={props.disabled}
           startLive={otherPicked}
-          pickTag={pick === null || pick.text === null ? null : <PickTag />}
+          recommendedTag={
+            recommended === null || recommended.text === null ? null : (
+              <RecommendedTag />
+            )
+          }
           mentionRoots={props.mentionRoots}
           onEnter={props.onEnter}
           onSelect={() => {
@@ -1059,6 +798,7 @@ function FieldControl(props: {
           onEdit={editText}
         />
       ) : null}
+      {recommendedText}
     </div>
   );
 }
@@ -1068,7 +808,7 @@ function OtherAnswer(props: {
   readonly draft: FieldDraft;
   readonly disabled: boolean;
   readonly startLive: boolean;
-  readonly pickTag: ReactNode;
+  readonly recommendedTag: ReactNode;
   readonly mentionRoots: AnswerMentionRoots;
   readonly onEnter: (() => void) | null;
   readonly onSelect: () => void;
@@ -1079,13 +819,13 @@ function OtherAnswer(props: {
     return (
       <OtherPickRow
         disabled={props.disabled}
-        pickTag={props.pickTag}
+        recommendedTag={props.recommendedTag}
         onSelect={props.onSelect}
       />
     );
   }
   return (
-    <OtherAnswerFrame pickTag={props.pickTag}>
+    <OtherAnswerFrame recommendedTag={props.recommendedTag}>
       <RequestAnswerEditor
         content={draft.content}
         text={draft.text}
@@ -1101,11 +841,11 @@ function OtherAnswer(props: {
   );
 }
 
-/** "Agent's pick" next to the option or field the agent went ahead with. */
-function PickTag(): ReactNode {
+/** "Recommended" next to the option or answer the agent recommends. */
+function RecommendedTag(): ReactNode {
   return (
     <span className="pointer-events-none relative z-10 shrink-0 text-ui-xs text-muted-foreground">
-      Agent&apos;s pick
+      Recommended
     </span>
   );
 }
