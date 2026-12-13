@@ -1,3 +1,8 @@
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ModelOption } from "@/components/home/data/landing-options";
 
@@ -62,6 +67,7 @@ import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  PENDING_SEND_SURFACE_PREFIX,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedChatLaunch,
@@ -1335,6 +1341,164 @@ describe("new-conversation modal's send on a staged sandbox", () => {
       request: { kind: "terminal" },
     });
     expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { press: "Send", unavailable: false },
+    { press: "Open terminal instead", unavailable: false },
+    { press: "Send", unavailable: true },
+    { press: "Open terminal instead", unavailable: true },
+  ])(
+    "does not attach a team on $press when storage is denied (blocked at startup $unavailable)",
+    async ({ press, unavailable }) => {
+      toastLog.length = 0;
+      const fixture = await renderSignedInModal(null);
+      act(() => {
+        useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
+      });
+      const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
+      if (openTerminalInstead === null || openTerminalInstead === undefined) {
+        throw new Error("expected the modal to offer Open terminal instead");
+      }
+      // Zustand omits the persist API if the storage getter throws at startup.
+      const persisted = Object.getOwnPropertyDescriptor(
+        useNewConversationModalStore,
+        "persist",
+      );
+      if (unavailable)
+        Reflect.deleteProperty(useNewConversationModalStore, "persist");
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(() => {
+          throw new DOMException("full", "QuotaExceededError");
+        });
+
+      try {
+        act(() => {
+          if (press === "Send") testState.bodySubmit?.();
+          else openTerminalInstead();
+        });
+        await waitFor(() =>
+          expect(toastLog).toEqual([
+            { via: "error", message: "Couldn't save your draft." },
+          ]),
+        );
+      } finally {
+        if (unavailable && persisted)
+          Object.defineProperty(
+            useNewConversationModalStore,
+            "persist",
+            persisted,
+          );
+        refused.mockRestore();
+      }
+
+      expect(testState.attachEnvironment).not.toHaveBeenCalled();
+      expect(
+        fixture.authnCalls.filter((call) => call.kind === "attach"),
+      ).toEqual([]);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
+        target: TEAM_SANDBOX,
+      });
+      expect(draftSurvived()).toBe(true);
+      expect(testState.onSubmitted).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["pending message record", "Send"],
+    ["pending message record", "Open terminal instead"],
+    ["pending stage record", "Send"],
+    ["pending stage record", "Open terminal instead"],
+  ] as const)(
+    "attaches no environment when the task draft is saved but the %s is refused, on %s",
+    async (refusedRecord, press) => {
+      toastLog.length = 0;
+      const fixture = await renderSignedInModal(null);
+      act(() => {
+        useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
+      });
+      const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
+      if (openTerminalInstead === null || openTerminalInstead === undefined) {
+        throw new Error("expected the modal to offer Open terminal instead");
+      }
+      const refusedPrefix =
+        refusedRecord === "pending message record"
+          ? recordMapStoragePrefix(persistKey(STORE_KEYS.pendingSandboxSend))
+          : recordMapStorageKey(
+              persistKey(STORE_KEYS.stagedSandboxSend),
+              PENDING_SEND_SURFACE_PREFIX,
+            );
+      const real = localStorage.setItem.bind(localStorage);
+      // Only the pending send's own record is refused.
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key.startsWith(refusedPrefix))
+            throw new DOMException("full", "QuotaExceededError");
+          real(key, value);
+        });
+
+      try {
+        act(() => {
+          if (press === "Send") testState.bodySubmit?.();
+          else openTerminalInstead();
+        });
+        await waitFor(() =>
+          expect(toastLog).toEqual([
+            { via: "error", message: "Couldn't save your draft." },
+          ]),
+        );
+      } finally {
+        refused.mockRestore();
+      }
+
+      expect(testState.attachEnvironment).not.toHaveBeenCalled();
+      expect(
+        fixture.authnCalls.filter((call) => call.kind === "attach"),
+      ).toEqual([]);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
+        target: TEAM_SANDBOX,
+      });
+      expect(draftSurvived()).toBe(true);
+      expect(testState.onSubmitted).not.toHaveBeenCalled();
+    },
+  );
+
+  it("attaches and queues the terminal of an untouched modal, with no draft or content and working storage, and shows no storage error", async () => {
+    // Nothing was typed: no draft patch exists for the task.
+    useNewConversationModalStore.getState().resetForTests();
+    toastLog.length = 0;
+    await renderSignedInModal(null);
+    act(() => {
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
+    });
+    const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
+    if (openTerminalInstead === null || openTerminalInstead === undefined) {
+      throw new Error("expected the modal to offer Open terminal instead");
+    }
+
+    act(() => {
+      openTerminalInstead();
+    });
+
+    await waitFor(() => {
+      expect(testState.attachEnvironment).toHaveBeenCalledWith({
+        epicId: "epic-1",
+      });
+    });
+    await waitFor(() => {
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toHaveLength(1);
+    });
+    expect(onlyPendingSend()).toMatchObject({
+      epicId: "epic-1",
+      request: { kind: "terminal" },
+    });
+    expect(toastLog.filter((entry) => entry.via === "error")).toEqual([]);
   });
 
   it("keeps the staged chat and draft when its team attachment is refused", async () => {

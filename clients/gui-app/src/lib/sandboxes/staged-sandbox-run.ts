@@ -4,7 +4,6 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
-import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
 import {
@@ -37,7 +36,11 @@ import {
   pendingSandboxStageObservation,
   recordPendingSandboxStageCreated,
   markPendingSandboxStageRowSeen,
+  usePendingSandboxSendStore,
+  type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import { notifySandboxDraftSaveFailed } from "@/lib/sandboxes/pending-stage-storage";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
@@ -86,6 +89,10 @@ import {
   markStagedSandboxInUse,
   trackStagedCreate,
   stagedSandboxMoveInFlight,
+  stagedCreateKeySaved,
+  commitPendingStageStart,
+  restorePendingStageRetry,
+  PENDING_SEND_SURFACE_PREFIX,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -156,7 +163,61 @@ export interface StagedSandboxRunDeps {
  * drives: a repeat of that send joins it, and a new send replaces it (the
  * old run sees it is no longer current and stops).
  */
-const running = new Map<string, string>();
+const running = new Map<string, { readonly id: string; dispatched: boolean }>();
+
+// Both observers see the same stage. A storage refresh gives them a new
+// snapshot, and an explicit press can always retry the old one.
+const refusedStarts = new WeakMap<StagedSandbox, PendingSandboxSend | null>();
+
+function pendingSnapshot(surfaceKey: string): PendingSandboxSend | null {
+  return surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+    ? (usePendingSandboxSendStore.getState().sends[
+        surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length)
+      ] ?? null)
+    : null;
+}
+
+class StageProgressRefused extends Error {}
+
+function parkRefusedRun(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  press: boolean,
+): void {
+  if (desktopUndeliveredSends()) return;
+  refusedStarts.set(stage, pendingSnapshot(surfaceKey));
+  if (press) notifySandboxDraftSaveFailed();
+}
+
+/** The observation and the stage describe the same attempt. A refused
+ * update to either record must stop both automatic observers. */
+function holdStageObservation(
+  surfaceKey: string,
+  clientRequestId: string,
+): number {
+  const boundary = holdPendingSandboxStageObservation(surfaceKey);
+  if (
+    boundary === null ||
+    !commitPendingStageStart(surfaceKey, clientRequestId)
+  )
+    throw new StageProgressRefused();
+  const run = running.get(surfaceKey);
+  if (run?.id === clientRequestId) run.dispatched = true;
+  return boundary;
+}
+
+function startAllowed(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  request: StagedRunRequest,
+): boolean {
+  return (
+    (request.press === true ||
+      refusedStarts.get(stage) !== pendingSnapshot(surfaceKey)) &&
+    !stagedSandboxMoveInFlight(surfaceKey) &&
+    pendingSandboxStageRunAllowed(surfaceKey)
+  );
+}
 
 /**
  * The no-room sentence for an attempt's own refused wake, while its sandbox
@@ -231,8 +292,7 @@ export async function runStagedSandbox(
   if (
     stage === null ||
     stage.phase === "handoff" ||
-    stagedSandboxMoveInFlight(surfaceKey) ||
-    !pendingSandboxStageRunAllowed(surfaceKey)
+    !startAllowed(surfaceKey, stage, request)
   )
     return;
   // A wake failure still names a usable sandbox, even when the original
@@ -243,7 +303,7 @@ export async function runStagedSandbox(
   if (
     !freshCreate &&
     stage.clientRequestId !== null &&
-    running.get(surfaceKey) === stage.clientRequestId
+    running.get(surfaceKey)?.id === stage.clientRequestId
   ) {
     // The run this key drives is still on its way: a repeat joins it, and a
     // send after Cancel takes it up again (it is current once more), rather
@@ -254,6 +314,16 @@ export async function runStagedSandbox(
     }
     return;
   }
+  await startRun(surfaceKey, stage, { ...request, freshCreate }, deps);
+}
+
+async function startRun(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  request: StagedRunRequest & { readonly freshCreate: boolean },
+  deps: StagedSandboxRunDeps,
+): Promise<void> {
+  const { freshCreate } = request;
   const session: SandboxSession = {
     userId: signedInUserId(),
     lifetime: captureAccountWriteLifetime(),
@@ -262,8 +332,12 @@ export async function runStagedSandbox(
   const clientRequestId = useStagedSandboxStore
     .getState()
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
-  if (clientRequestId === null) return;
-  running.set(surfaceKey, clientRequestId);
+  if (clientRequestId === null) {
+    parkRefusedRun(surfaceKey, stage, request.press === true);
+    return;
+  }
+  const attempt = { id: clientRequestId, dispatched: false };
+  running.set(surfaceKey, attempt);
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
     ownStageDeps.set(surfaceKey, { deps, ...session });
   try {
@@ -273,8 +347,34 @@ export async function runStagedSandbox(
       freshCreate,
       deps,
     );
+  } catch (error) {
+    if (
+      !(error instanceof StageProgressRefused) &&
+      (!surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX) ||
+        stagedCreateKeySaved(surfaceKey, clientRequestId))
+    )
+      throw error;
+    const current = readStagedSandbox(surfaceKey);
+    if (current?.clientRequestId !== clientRequestId) return;
+    if (!surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)) {
+      // A superseded pick must not stay busy after its dispatch was refused.
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        phase: "staged",
+        sendTaken: false,
+        openTerminal: false,
+      });
+    }
+    // Park the stage the store now exposes: the report above replaced it.
+    parkRefusedRun(
+      surfaceKey,
+      restorePendingStageRetry(
+        surfaceKey,
+        readStagedSandbox(surfaceKey) ?? current,
+      ),
+      request.press === true && !attempt.dispatched,
+    );
   } finally {
-    if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
+    if (running.get(surfaceKey) === attempt) running.delete(surfaceKey);
     releaseOrphanedOwnStage(surfaceKey);
   }
 }
@@ -471,8 +571,7 @@ async function wakeCurrentStage(
   if (stage === null || !stillCurrent(surfaceKey, clientRequestId))
     return false;
   report(surfaceKey, "booting", deps.now());
-  const boundary = holdPendingSandboxStageObservation(surfaceKey);
-  if (boundary === null) return false;
+  const boundary = holdStageObservation(surfaceKey, clientRequestId);
   const listBoundary = sandboxListReadBoundary();
   const answered = await deps.wake(hostId, stagedWakeGesture(stage));
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
@@ -595,6 +694,8 @@ function fail(surfaceKey: string, failure: StagedSandboxFailure): void {
 
 /** What the surface's send adds to the create. */
 export interface StagedRunRequest {
+  /** Only an explicit gesture may raise a storage refusal. */
+  readonly press?: true;
   /** The task the action belongs to; `null` before one exists. */
   readonly taskId: string | null;
   /**
@@ -623,9 +724,10 @@ async function startStagedRun(
   if (made === null) return startTarget(run, stage.target, deps);
   if (
     stage.target.kind === "new" &&
-    !recordPendingSandboxStageCreated(run.surfaceKey, made.sandboxId)
+    !recordPendingSandboxStageCreated(run.surfaceKey, made.sandboxId) &&
+    !desktopUndeliveredSends()
   )
-    return null;
+    throw new StageProgressRefused();
   if (
     stage.failure?.kind === "failed" &&
     stage.failure.code === "wake" &&
@@ -638,6 +740,8 @@ async function startStagedRun(
   ) {
     return null;
   }
+  if (!commitPendingStageStart(run.surfaceKey, run.clientRequestId))
+    throw new StageProgressRefused();
   return made;
 }
 
@@ -670,19 +774,16 @@ async function startTarget(
       missingRowAfter: null,
     };
   }
-  // Give an older persisted blank stage one name, retained across retries.
-  const name = stagedSandboxName(target.name);
-  if (name !== target.name) {
-    useStagedSandboxStore.getState().setTarget(surfaceKey, { ...target, name });
-  }
+  // begin resolves a blank name before saving the request key.
+  const active = readStagedSandbox(surfaceKey);
+  if (active?.clientRequestId !== clientRequestId) return null;
   const request = stagedSandboxCreateRequest(
     target.shape,
-    name,
+    active.target.name,
     environmentId,
     taskId,
     clientRequestId,
   );
-  if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
@@ -701,7 +802,7 @@ async function startTarget(
     return null;
   }
   const { sandboxId, hostId } = result.accepted;
-  if (!recordPendingSandboxStageCreated(surfaceKey, sandboxId)) return null;
+  const recorded = recordPendingSandboxStageCreated(surfaceKey, sandboxId);
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
@@ -709,6 +810,7 @@ async function startTarget(
     step: "booting",
     stepAt: deps.now(),
   });
+  if (!recorded && !desktopUndeliveredSends()) throw new StageProgressRefused();
   return { sandboxId, hostId, missingRowAfter };
 }
 
@@ -765,6 +867,8 @@ function createSandbox(
             detail: "stage superseded",
           };
         }
+        // Another window can retire the key while the catalogue or mutation waits.
+        holdStageObservation(run.surfaceKey, run.clientRequestId);
         let result: SandboxCreateFetchResult;
         if (
           !isComposerPickSurface(run.surfaceKey) ||
@@ -778,8 +882,12 @@ function createSandbox(
         if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
         return result;
       },
-      onSettled: (result) => {
-        if (!sandboxSessionCurrent(run.session, auth)) return;
+      onSettled: (result, error) => {
+        if (
+          error instanceof StageProgressRefused ||
+          !sandboxSessionCurrent(run.session, auth)
+        )
+          return;
         void directory.refresh();
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
@@ -801,10 +909,13 @@ function createSandbox(
   const unsubscribe = observer.subscribe(() => undefined);
   return observer
     .mutate()
-    .catch((error: unknown): SandboxCreateFetchResult => ({
-      kind: "network-error",
-      detail: error instanceof Error ? error.message : String(error),
-    }))
+    .catch((error: unknown): SandboxCreateFetchResult => {
+      if (error instanceof StageProgressRefused) throw error;
+      return {
+        kind: "network-error",
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    })
     .then((result) => ({ result, missingRowAfter }))
     .finally(unsubscribe);
 }
@@ -1065,7 +1176,7 @@ async function readRow(
       staleTime: 0,
     })
     .catch(() => undefined);
-  if (response === undefined || response === null) return undefined;
+  if (!response) return undefined;
   if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
@@ -1088,14 +1199,17 @@ async function readRow(
     missingSandboxId: row === null ? sandboxId : undefined,
   } as const;
   if (
-    row !== null &&
-    !markPendingSandboxStageRowSeen(surfaceKey, sandboxId, observation)
+    pendingSandboxStageObservation(surfaceKey, host, observation) === "unknown"
   )
     return undefined;
-  return pendingSandboxStageObservation(surfaceKey, host, observation) ===
-    "unknown"
-    ? undefined
-    : row;
+  if (
+    row !== null &&
+    !markPendingSandboxStageRowSeen(surfaceKey, sandboxId, observation)
+  ) {
+    if (desktopUndeliveredSends()) return undefined;
+    throw new StageProgressRefused();
+  }
+  return row;
 }
 
 function listIsCurrent(

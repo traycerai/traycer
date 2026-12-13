@@ -1062,6 +1062,7 @@ export function LandingTerminalPanel(): ReactNode {
       windowSurfaceKey,
       runStaged,
     );
+    if (ask.kind === "refused") return;
     if (ask.kind !== "not-taken") {
       dismissPlaceholder();
       return;

@@ -2,8 +2,7 @@ import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
   pendingSandboxSendChatId,
-  returnPendingSandboxSend,
-  returnPendingSandboxSendToDraft,
+  returnPendingSandboxSendWithDestination,
   stagedSandboxDestination,
   type PendingSandboxSendInput,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -13,7 +12,6 @@ import {
   startNewBotInView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -60,26 +58,19 @@ export function handLandingSandboxSend(
       const send = usePendingSandboxSendStore.getState().sends[id];
       const stage = readStagedSandbox(pendingSendSurfaceKey(id));
       if (send.epicConfirmed || stage === null) return null;
-      const returnedSandbox = stagedSandboxDestination(stage);
       // A reused composer belongs to the newer choice. Keep this send's
       // only message and destination together in Drafts.
-      if (readStagedSandbox(input.fromSurfaceKey) !== null) {
-        const saved = returnPendingSandboxSendToDraft(id);
-        if (saved.kind !== "landing-draft") return null;
-        useLandingDraftStore
-          .getState()
-          .setDraftReturnedSandbox(saved.draftId, returnedSandbox);
-        return { kind: "saved", draftId: saved.draftId };
-      }
-      const returned = returnPendingSandboxSend(id);
+      const saveInDrafts = readStagedSandbox(input.fromSurfaceKey) !== null;
+      const returned = returnPendingSandboxSendWithDestination(
+        id,
+        saveInDrafts,
+        stagedSandboxDestination(stage),
+      );
       if (returned.kind !== "landing-draft") return null;
-      // The draft keeps where its message was going: the composer showing
-      // it stages a fresh stage on that sandbox with the create's key only,
-      // never the send's progress, failure or timing.
-      useLandingDraftStore
-        .getState()
-        .setDraftReturnedSandbox(returned.draftId, returnedSandbox);
-      return { kind: "opened", draftId: returned.draftId };
+      return {
+        kind: saveInDrafts ? "saved" : "opened",
+        draftId: returned.draftId,
+      };
     },
   };
 }

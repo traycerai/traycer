@@ -6,6 +6,7 @@ import {
   returnedSandboxFor,
   sameReturnedSandbox,
   sameStoredReturnedSandbox,
+  stagedTargetToJson,
   stageIsReturnedSandbox,
   takeReturnedSandboxRestored,
   type StoredReturnedSandbox,
@@ -14,6 +15,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
   readStagedSandbox,
+  savedComposerCreate,
   useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -70,7 +72,13 @@ export function useNewConversationReturnedSandbox(
       useNewConversationModalStore.getState().setReturnedSandbox(epicId, null),
     [epicId],
   );
-  useReturnedSandboxStage(surfaceKey, { returned, read, forget, setup: null });
+  useReturnedSandboxStage(surfaceKey, {
+    returned,
+    read,
+    forget,
+    setup: null,
+    draftId: null,
+  });
 }
 
 function landingReturnedSandbox(
@@ -162,11 +170,114 @@ export function useLandingReturnedSandbox(
     [draftId, setupTarget],
   );
   useReturnedSandboxStage(active ? surfaceKey : null, {
+    draftId,
     returned,
     read,
     forget,
     setup,
   });
+}
+
+function recoverableCreate(
+  surfaceKey: string,
+  draftId: string | null,
+  returned: StoredReturnedSandbox | null,
+  expected: StagedSandboxTarget | null,
+): StagedSandbox | null {
+  if (returned !== null && returned.clientRequestId !== null) return null;
+  const saved = savedComposerCreate(surfaceKey, draftId);
+  if (saved === null) return null;
+  const matches =
+    expected === null
+      ? draftId !== null
+      : sameSavedPick(saved.target, expected);
+  return matches ? saved : null;
+}
+
+/** A blank setup name is resolved once when the draft first creates. */
+function sameSavedPick(
+  saved: StagedSandboxTarget,
+  expected: StagedSandboxTarget,
+): boolean {
+  const target =
+    expected.kind === "new" && expected.name.trim() === ""
+      ? { ...expected, name: saved.name }
+      : expected;
+  return (
+    JSON.stringify(stagedTargetToJson(target)) ===
+    JSON.stringify(stagedTargetToJson(saved))
+  );
+}
+
+function untouchedSetup(
+  stage: StagedSandbox,
+  expected: StagedSandboxTarget | null,
+): boolean {
+  return (
+    expected !== null &&
+    stage.phase === "staged" &&
+    stage.clientRequestId === null &&
+    !stage.sendTaken &&
+    !stage.openTerminal &&
+    sameSavedPick(stage.target, expected)
+  );
+}
+
+/** Another tab may have started this setup while this window still holds
+ * its untouched pick. Adopt the key synchronously with the completed scan,
+ * including a scan retried by this very press. */
+function followSavedCreate(
+  surfaceKey: string,
+  draftId: string | null,
+  expected: StagedSandboxTarget | null,
+  saved: StagedSandbox | null,
+): () => void {
+  let installed = readStagedSandbox(surfaceKey);
+  let recovered = saved !== null;
+  const stop = useStagedSandboxStore.persist.onFinishHydration(() => {
+    if (recovered) return;
+    const current = readStagedSandbox(surfaceKey);
+    if (
+      current === null ? installed !== null : !untouchedSetup(current, expected)
+    )
+      return;
+    const next = recoverableCreate(surfaceKey, draftId, null, expected);
+    if (next === null) return;
+    useStagedSandboxStore.getState().restore(surfaceKey, next);
+    installed = readStagedSandbox(surfaceKey);
+    recovered = true;
+  });
+  return () => {
+    stop();
+    // A send or a new pick replaces this projection. Only detach the
+    // original projection, leaving its draft's saved key alone.
+    if (
+      !recovered ||
+      installed === null ||
+      readStagedSandbox(surfaceKey) !== installed
+    )
+      return;
+    useStagedSandboxStore.setState(({ bySurface }) => {
+      const next = { ...bySurface };
+      delete next[surfaceKey];
+      return { bySurface: next };
+    });
+  };
+}
+
+function installSavedOrSetup(
+  surfaceKey: string,
+  draftId: string | null,
+  expected: StagedSandboxTarget | null,
+  saved: StagedSandbox | null,
+): (() => void) | undefined {
+  const staged = useStagedSandboxStore.getState();
+  if (saved !== null) staged.restore(surfaceKey, saved);
+  else if (expected !== null && readStagedSandbox(surfaceKey) === null)
+    staged.stage(surfaceKey, expected);
+  else if (expected === null && useStagedSandboxStore.persist.hasHydrated())
+    return undefined;
+  return followSavedCreate(surfaceKey, draftId, expected, saved);
 }
 
 /**
@@ -186,13 +297,14 @@ export function useLandingReturnedSandbox(
 function useReturnedSandboxStage(
   surfaceKey: string | null,
   destination: {
+    readonly draftId: string | null;
     readonly returned: StoredReturnedSandbox | null;
     readonly read: () => StoredReturnedSandbox | null;
     readonly forget: () => void;
     readonly setup: SetupStageFallback | null;
   },
 ): void {
-  const { returned, read, forget, setup } = destination;
+  const { returned, read, forget, setup, draftId } = destination;
   useEffect(() => {
     if (surfaceKey === null) return;
     return onReturnedSandboxSuperseded(surfaceKey, forget);
@@ -222,16 +334,15 @@ function useReturnedSandboxStage(
   // after this composer installed: the install runs again after it.
   const teardowns = useStagedSandboxStore((state) => state.teardowns);
   useEffect(() => {
-    // The live stores, not this render's: another composer or a pick may
-    // have moved since.
-    if (surfaceKey === null || readStagedSandbox(surfaceKey) !== null) return;
+    if (surfaceKey === null) return;
     const staged = useStagedSandboxStore.getState();
-    if (returned === null) {
-      // A setup draft's sandbox, fresh: its create key is the next send's.
-      const target = setup?.read() ?? null;
-      if (target !== null) staged.stage(surfaceKey, target);
+    const expected = returned?.target ?? setup?.read() ?? null;
+    const live = readStagedSandbox(surfaceKey);
+    if (live !== null && (setup === null || !untouchedSetup(live, expected)))
       return;
-    }
+    const saved = recoverableCreate(surfaceKey, draftId, returned, expected);
+    if (saved !== null || returned === null)
+      return installSavedOrSetup(surfaceKey, draftId, expected, saved);
     if (!sameReturnedSandbox(read(), returned)) return;
     staged.stage(surfaceKey, returned.target);
     if (returned.clientRequestId !== null)
@@ -240,7 +351,7 @@ function useReturnedSandboxStage(
         keptCreateRequestId: returned.clientRequestId,
       });
     markReturnedSandboxRestored(surfaceKey, returned);
-  }, [read, returned, setup, surfaceKey, teardowns]);
+  }, [draftId, read, returned, setup, surfaceKey, teardowns]);
 
   const stage = useStagedSandbox(surfaceKey ?? "");
   const previousRef = useRef<{

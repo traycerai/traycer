@@ -7,13 +7,18 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
-import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  persistKey,
+  recordMapStoragePrefix,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { useStagedSandboxSend } from "@/components/composer/use-staged-sandbox-send";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { budgetCatalogue } from "./sandbox-catalogue-fixture";
+import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -72,6 +77,7 @@ import {
   ownerGoneOnUnmount,
   readStagedSandbox,
   retireStagedCreatesBeforeSignOut,
+  savedComposerCreate,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -226,28 +232,42 @@ describe("replacing a composer sandbox choice", () => {
     expect(stageOf().target).toEqual(RESTING);
   });
 
-  it("drops a key that never sent a create when a computer is picked", async () => {
-    const preflight = Promise.withResolvers<void>();
-    const { auth, deps } = harness({}, true);
-    const stop = vi.spyOn(auth, "runSandboxVerb");
-    const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
-    vi.spyOn(auth, "getSandboxCatalogue").mockImplementation(() => {
-      preflight.resolve();
-      return catalogue.promise;
-    });
-    const store = useStagedSandboxStore.getState();
-    store.stage(surfaceKey, PERSONAL_NEW);
-    const running = run(false, deps);
-    await preflight.promise;
-    expect(stageOf().clientRequestId).not.toBeNull();
+  it.each(["this window", "a second window"])(
+    "does not send a create after the pick is replaced in %s during preflight",
+    async (where) => {
+      const preflight = Promise.withResolvers<void>();
+      const { auth, deps } = harness({}, true);
+      const stop = vi.spyOn(auth, "runSandboxVerb");
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      vi.spyOn(auth, "getSandboxCatalogue").mockImplementation(() => {
+        preflight.resolve();
+        return catalogue.promise;
+      });
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, PERSONAL_NEW);
+      const running = run(false, deps);
+      await preflight.promise;
+      expect(stageOf().clientRequestId).not.toBeNull();
 
-    await store.pick(surfaceKey, null, "computer");
-    catalogue.resolve({ kind: "ok", catalogue: { providers: [] } });
-    await running;
+      if (where === "a second window") {
+        const saved = savedComposerCreate(surfaceKey, null);
+        if (saved === null) throw new Error("Expected a saved create");
+        const second = composerSurfaceKey("second-window");
+        store.restore(second, saved);
+        await store.pick(second, null, "computer");
+        await useStagedSandboxStore.persist.rehydrate();
+        expect(stageOf().clientRequestId).toBe(saved.clientRequestId);
+      } else {
+        await store.pick(surfaceKey, null, "computer");
+      }
+      catalogue.resolve({ kind: "ok", catalogue: { providers: [] } });
+      await running;
 
-    expect(auth.requests).toEqual([]);
-    expect(stop).not.toHaveBeenCalled();
-  });
+      expect(auth.requests).toEqual([]);
+      expect(stop).not.toHaveBeenCalled();
+      if (where === "a second window") expect(stageOf().phase).toBe("staged");
+    },
+  );
 
   it("keeps the listed sandbox when its wake is replaced", async () => {
     const waking = Promise.withResolvers<void>();
@@ -843,6 +863,51 @@ describe("runStagedSandbox creating", () => {
       kind: "unavailable",
       freshCreateKey: false,
     });
+  });
+
+  it("starts no automatic run again on a composer pick whose dispatch storage refused once", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { auth, deps } = harness({}, true);
+    const prefix = recordMapStoragePrefix(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+    );
+    // The saved create reads back wrong once, after its start was published.
+    let dropNext = false;
+    const stop = useStagedSandboxStore.subscribe((state) => {
+      if (state.bySurface[surfaceKey]?.phase === "creating") dropNext = true;
+    });
+    const read = localStorage.getItem.bind(localStorage);
+    const misread = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation((key) => {
+        const value = read(key);
+        if (
+          !dropNext ||
+          !key.startsWith(prefix) ||
+          !(value ?? "").includes(JSON.stringify(surfaceKey))
+        )
+          return value;
+        dropNext = false;
+        return "null";
+      });
+    try {
+      await run(false, deps);
+    } finally {
+      stop();
+      misread.mockRestore();
+    }
+    expect(auth.requests).toEqual([]);
+    expect(stageOf().phase).toBe("staged");
+
+    // An automatic driver evaluates the stage the refusal left.
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+
+    expect(auth.requests).toEqual([]);
   });
 
   it("repeats the create with the same key after a refusal, and a fresh run mints a new one", async () => {
@@ -2355,6 +2420,16 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
     const ownership = holdPendingSandboxSendOwnership(SEND);
     onTestFinished(ownership.release);
     await ownership.ready;
+
+    // A list sent in the same millisecond as the request cannot settle it.
+    const request = usePendingSandboxSendStore.getState().sends[SEND];
+    let clock = Math.max(
+      Date.now(),
+      request.createdAt,
+      request.observationRequestedAt ?? 0,
+    );
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+    onTestFinished(() => now.mockRestore());
   }
 
   it.each(["another account", "a new session of the same account"])(
@@ -2420,16 +2495,6 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       },
       true,
     );
-    const request = usePendingSandboxSendStore.getState().sends[SEND];
-    const boundary = Math.max(
-      request.createdAt,
-      request.observationRequestedAt ?? 0,
-    );
-    // Every clock sample from here on is later than the last: each read's
-    // send time is after the request boundary by construction.
-    let clock = boundary + 1_000;
-    const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
-    onTestFinished(() => now.mockRestore());
     const recordAtRead: Array<unknown> = [];
     const read = auth.listSandboxes.bind(auth);
     vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
@@ -2469,17 +2534,6 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       true,
     );
 
-    // Each read is sent strictly after the one before and the request boundary.
-    const request = usePendingSandboxSendStore.getState().sends[SEND];
-    let clock = Math.max(
-      request.createdAt,
-      request.observationRequestedAt ?? 0,
-    );
-    const now = vi
-      .spyOn(Date, "now")
-      .mockImplementation(() => (clock += 1_000));
-    onTestFinished(() => now.mockRestore());
-
     await run(false, deps);
 
     expect(stageOf().failure).toMatchObject({
@@ -2491,6 +2545,66 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       usePendingSandboxSendStore.getState().sends[SEND]?.createdSandbox,
     ).toEqual({ sandboxId: SANDBOX_ID, rowSeen: true });
   });
+
+  it.each(["attempt", "presence"] as const)(
+    "keeps the last durable decision when Retry creation cannot save the %s",
+    async (record) => {
+      await pendingOwnerWith(false);
+      const previous = retainStartedAttempt(360_000);
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        failure: { kind: "failed", code: "gone", step: "booting" },
+      });
+      const { auth, deps } = harness({}, true);
+      const notices = toast.getHistory().length;
+      const write = localStorage.setItem.bind(localStorage);
+      const drop = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (
+            name.includes(SEND) &&
+            value.includes(
+              record === "attempt" ? '"createAttempt":{' : '"rowSeen":false',
+            )
+          )
+            return;
+          write(name, value);
+        });
+      try {
+        await runStagedSandbox(
+          surfaceKey,
+          true,
+          { taskId: null, resume: false, press: true },
+          deps,
+        );
+      } finally {
+        drop.mockRestore();
+      }
+      await useStagedSandboxStore.persist.rehydrate();
+      const refused = toast
+        .getHistory()
+        .slice(notices)
+        .filter(
+          (item) =>
+            "title" in item && item.title === "Couldn't save your draft.",
+        );
+      if (record === "attempt") {
+        expect(auth.requests).toEqual([]);
+        expect(refused).toHaveLength(1);
+        expect(stageOf()).toMatchObject({
+          clientRequestId: previous,
+          failure: { kind: "failed", code: "gone" },
+        });
+      } else {
+        expect(auth.requests).toHaveLength(1);
+        expect(refused).toHaveLength(0);
+        expect(stageOf()).toMatchObject({
+          createdSandboxId: SANDBOX_ID,
+          clientRequestId: auth.requests[0]?.clientRequestId,
+          failure: null,
+        });
+      }
+    },
+  );
 
   it("does not hand off while the seen marker cannot be stored, and does once storage takes it", async () => {
     await pendingOwnerWith(false);
@@ -2509,17 +2623,20 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
         originalSetItem.call(this, key, value);
       });
     onTestFinished(() => failedWrite.mockRestore());
-    const read = auth.listSandboxes.bind(auth);
-    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
-      // The third read finds storage working again.
-      if (auth.listReads === 2) failedWrite.mockRestore();
-      return read();
-    });
-
     await run(false, deps);
 
-    // Handing off on the first read would leave a claim that can never use absence.
-    expect(auth.listReads).toBeGreaterThanOrEqual(3);
+    expect(auth.listReads).toBe(1);
+    expect(stageOf().phase).toBe("creating");
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND]?.createdSandbox,
+    ).toEqual({ sandboxId: SANDBOX_ID, rowSeen: false });
+    failedWrite.mockRestore();
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: true, press: true },
+      deps,
+    );
     expect(
       usePendingSandboxSendStore.getState().sends[SEND]?.createdSandbox,
     ).toEqual({ sandboxId: SANDBOX_ID, rowSeen: true });

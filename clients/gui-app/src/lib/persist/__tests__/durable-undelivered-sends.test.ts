@@ -38,8 +38,216 @@ import {
   PICKED_SETTINGS,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+
+const RESTING_TARGET: StagedSandboxTarget = {
+  kind: "existing",
+  hostId: SANDBOX_HOST,
+  sandboxId: "sbx-1",
+  name: "build-box",
+  configuration: { kind: "personal" },
+  verb: "resume",
+};
 
 describe("undelivered sends on the desktop", () => {
+  it("continues the same run when main refuses the first write that marks a listed sandbox seen", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const renderer = await openWindow(main, "w1");
+    const id = handSend(renderer, MESSAGE_CONTENT, true, 1_000);
+    if (id === null) throw new Error("not handed");
+    const owner = renderer.ownership.holdPendingSandboxSendOwnership(id);
+    const port = await import("@/lib/persist/undelivered-sends-port");
+    const bridge = main.bridgeFor("w1");
+    let refused = false;
+    port.installDesktopUndeliveredSends({
+      onChange: (handler) => bridge.onChange(handler),
+      call(request) {
+        if (
+          !refused &&
+          request.kind === "write" &&
+          request.writes.some(
+            (write) =>
+              write.kind === "put" &&
+              write.key === recordKey(SENDS, id) &&
+              write.value.includes('"rowSeen":true'),
+          )
+        ) {
+          refused = true;
+          return { kind: "unavailable", reason: "write failed" };
+        }
+        return bridge.call(request);
+      },
+    });
+    const { runStagedSandbox } =
+      await import("@/lib/sandboxes/staged-sandbox-run");
+    const { harness } =
+      await import("@/lib/sandboxes/__tests__/staged-sandbox-run-harness");
+    const { auth, deps, directory } = harness({}, true, 1_000_000);
+    const surface = renderer.pending.pendingSendSurfaceKey(id);
+    const release = renderer.staged.holdHandoffOwner(
+      surface,
+      null,
+      renderer.staged.ownerGoneOnUnmount,
+    );
+    try {
+      await owner.ready;
+      await runStagedSandbox(
+        surface,
+        false,
+        { taskId: null, resume: false },
+        { ...deps, userId: USER },
+      );
+      expect(refused).toBe(true);
+      expect(auth.requests).toHaveLength(1);
+      expect(renderer.staged.readStagedSandbox(surface)?.phase).toBe("handoff");
+      expect(
+        renderer.pending.usePendingSandboxSendStore.getState().sends[id]
+          .createdSandbox?.rowSeen,
+      ).toBe(true);
+    } finally {
+      release();
+      owner.release();
+      directory.dispose();
+    }
+  });
+
+  it("accepts a Send after main can list stages again", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const renderer = await openWindow(main, "w1");
+    const port = await import("@/lib/persist/undelivered-sends-port");
+    const bridge = main.bridgeFor("w1");
+    let unavailable = true;
+    port.installDesktopUndeliveredSends({
+      onChange: (handler) => bridge.onChange(handler),
+      call(request) {
+        if (unavailable && request.kind === "list" && request.name === STAGES)
+          return { kind: "unavailable", reason: "list failed" };
+        return bridge.call(request);
+      },
+    });
+    const stages = renderer.staged.useStagedSandboxStore;
+    await stages.persist.rehydrate();
+    expect(stages.persist.hasHydrated()).toBe(false);
+    unavailable = false;
+    const id = handSend(renderer, MESSAGE_CONTENT, true, 1_000);
+    if (id === null) throw new Error("The recovered store refused the send");
+    expect(main.read(recordKey(SENDS, id))).toContain("fix the login bug");
+  });
+
+  it.each(["Open", "Send", "wake"] as const)(
+    "keeps a composer action safe when main cannot list the queue at launch (%s)",
+    async (press) => {
+      const main = await start(null, nodeUndeliveredSendsFs);
+      const renderer = await openWindow(main, "w1");
+      const port = await import("@/lib/persist/undelivered-sends-port");
+      const bridge = main.bridgeFor("w1");
+      let unavailable = true;
+      port.installDesktopUndeliveredSends({
+        onChange: (handler) => bridge.onChange(handler),
+        call(request) {
+          if (unavailable && request.kind === "list" && request.name === STAGES)
+            return { kind: "unavailable", reason: "list failed" };
+          return bridge.call(request);
+        },
+      });
+      const stages = renderer.staged.useStagedSandboxStore;
+      await stages.persist.rehydrate();
+      expect(stages.persist.hasHydrated()).toBe(false);
+      const { startStagedTerminal } =
+        await import("@/components/composer/use-staged-sandbox-send");
+      const { newConversationSurfaceKey } =
+        await import("@/stores/host/surface-host-selection-store");
+      const { useNewConversationModalStore } =
+        await import("@/stores/epics/new-conversation-modal-store");
+      const { useNewConversationReturnedSandbox } =
+        await import("@/hooks/sandboxes/use-returned-sandbox-stage");
+      const { renderHook } = await import("@testing-library/react/pure");
+      const surface = newConversationSurfaceKey("epic-1");
+      const key = "accepted-before-reload";
+      if (press === "wake") stages.getState().stage(surface, RESTING_TARGET);
+      else {
+        const modal = useNewConversationModalStore.getState();
+        modal.setContent("epic-1", MESSAGE_CONTENT);
+        modal.setReturnedSandbox("epic-1", {
+          target: TARGET,
+          clientRequestId: key,
+        });
+      }
+      const view = renderHook(() =>
+        useNewConversationReturnedSandbox("epic-1", null),
+      );
+      try {
+        unavailable = press === "wake";
+        if (press === "Send") {
+          const id = renderer.handing.handPendingSandboxSend({
+            fromSurfaceKey: surface,
+            epicId: "epic-1",
+            request: { kind: "chat", parentId: null, placement: null },
+            content: MESSAGE_CONTENT,
+            text: "fix the login bug",
+            settings: PICKED_SETTINGS,
+            epicConfirmed: true,
+            now: 1_000,
+          });
+          if (id === null) throw new Error("Send was refused");
+          expect(
+            renderer.staged.readStagedSandbox(
+              renderer.pending.pendingSendSurfaceKey(id),
+            )?.clientRequestId,
+          ).toBe(key);
+        } else {
+          const begun: Array<string | null> = [];
+          expect(
+            startStagedTerminal(surface, (fresh) => {
+              begun.push(stages.getState().begin(surface, fresh, 1_000, false));
+            }).kind,
+          ).toBe("taken");
+          expect(begun).toEqual([press === "wake" ? expect.any(String) : key]);
+          expect(renderer.staged.readStagedSandbox(surface)?.phase).toBe(
+            "creating",
+          );
+        }
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+
+  it("leaves Open terminal available if another send's retry cannot be read during begin", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const renderer = await openWindow(main, "w1");
+    const id = handSend(renderer, MESSAGE_CONTENT, true, 1_000);
+    if (id === null) throw new Error("The first send was refused");
+    const store = renderer.staged.useStagedSandboxStore.getState();
+    store.stage(COMPOSER_SURFACE, RESTING_TARGET);
+    const port = await import("@/lib/persist/undelivered-sends-port");
+    const bridge = main.bridgeFor("w1");
+    let unavailable = true;
+    port.installDesktopUndeliveredSends({
+      onChange: (handler) => bridge.onChange(handler),
+      call(request) {
+        if (
+          unavailable &&
+          request.kind === "get" &&
+          request.key ===
+            recordKey(
+              STAGES,
+              "retry-request:" + renderer.pending.pendingSendSurfaceKey(id),
+            )
+        ) {
+          unavailable = false;
+          return { kind: "unavailable", reason: "read failed" };
+        }
+        return bridge.call(request);
+      },
+    });
+    expect(store.begin(COMPOSER_SURFACE, false, 2_000, false)).toBeNull();
+    expect(renderer.staged.readStagedSandbox(COMPOSER_SURFACE)?.phase).toBe(
+      "staged",
+    );
+    expect(store.begin(COMPOSER_SURFACE, false, 3_000, false)).not.toBeNull();
+  });
+
   it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
@@ -575,6 +783,75 @@ describe("undelivered sends on the desktop", () => {
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
+  });
+
+  it("still takes a resting stage's Open terminal press when main refuses writes, and brings nothing of it back after a relaunch", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const window = await openWindow(main, "w1");
+    const store = window.staged.useStagedSandboxStore.getState();
+    store.stage(COMPOSER_SURFACE, RESTING_TARGET);
+    const staged = window.staged.readStagedSandbox(COMPOSER_SURFACE);
+    if (staged === null) throw new Error("nothing staged");
+    fs.failWrites = true;
+
+    const taken = window.staged.takeComposerStage(
+      COMPOSER_SURFACE,
+      staged,
+      false,
+      { openTerminal: true },
+    );
+    const key = window.staged.useStagedSandboxStore
+      .getState()
+      .begin(COMPOSER_SURFACE, false, 1_000, false);
+
+    expect(taken).toBe(true);
+    expect(key).not.toBeNull();
+    expect(window.staged.readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
+      openTerminal: true,
+      phase: "creating",
+    });
+
+    fs.failWrites = false;
+    await main.close();
+    const relaunched = await openWindow(
+      await start(main.directory, nodeUndeliveredSendsFs),
+      "w2",
+    );
+    expect(
+      Object.keys(relaunched.staged.useStagedSandboxStore.getState().bySurface),
+    ).toEqual([]);
+  });
+
+  it("does not bring an ordinary composer Send's stage back after a relaunch", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const window = await openWindow(main, "w1");
+    window.staged.useStagedSandboxStore
+      .getState()
+      .stage(COMPOSER_SURFACE, TARGET);
+    const staged = window.staged.readStagedSandbox(COMPOSER_SURFACE);
+    if (staged === null) throw new Error("nothing staged");
+
+    expect(
+      window.staged.takeComposerStage(COMPOSER_SURFACE, staged, false, {
+        sendTaken: true,
+      }),
+    ).toBe(true);
+    expect(
+      window.staged.useStagedSandboxStore
+        .getState()
+        .begin(COMPOSER_SURFACE, false, 1_000, false),
+    ).not.toBeNull();
+
+    await main.close();
+    const relaunched = await openWindow(
+      await start(main.directory, nodeUndeliveredSendsFs),
+      "w2",
+    );
+    expect(
+      Object.keys(relaunched.staged.useStagedSandboxStore.getState().bySurface),
+    ).toEqual([]);
   });
 
   it("refuses a first message's handoff when main can neither prove its save nor put it back", async () => {

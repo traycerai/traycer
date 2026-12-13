@@ -35,6 +35,11 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
+  persistKey,
+  recordMapStoragePrefix,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
+import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
@@ -178,20 +183,22 @@ function installSandboxApi(
     kind: "ok",
     catalogue: budgetCatalogue(1_000),
   });
-  vi.spyOn(auth, "createSandbox").mockImplementation((request) => {
-    createRequests.push(request);
-    const outcome = options.creates.find(
-      (_candidate, index) => index === createRequests.length - 1,
-    );
-    if (outcome === undefined) {
-      throw new Error("unexpected sandbox create");
-    }
-    latest = outcome;
-    if (createRequests.length === options.makePlacementAvailableOnCreate) {
-      setComposerPlacementUnavailable(false);
-    }
-    return Promise.resolve(createAnswer(outcome.id, outcome.acceptedState));
-  });
+  const createSandbox = vi
+    .spyOn(auth, "createSandbox")
+    .mockImplementation((request) => {
+      createRequests.push(request);
+      const outcome = options.creates.find(
+        (_candidate, index) => index === createRequests.length - 1,
+      );
+      if (outcome === undefined) {
+        throw new Error("unexpected sandbox create");
+      }
+      latest = outcome;
+      if (createRequests.length === options.makePlacementAvailableOnCreate) {
+        setComposerPlacementUnavailable(false);
+      }
+      return Promise.resolve(createAnswer(outcome.id, outcome.acceptedState));
+    });
   vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
     const sandboxes =
       latest === null
@@ -215,7 +222,7 @@ function installSandboxApi(
         state: verb === "stop" ? "stopped" : "awake",
       }),
     );
-  return { createRequests, runSandboxVerb };
+  return { createRequests, createSandbox, runSandboxVerb };
 }
 
 function installSetupDraft(input: {
@@ -247,9 +254,18 @@ function installSetupDraft(input: {
 
 async function simulateWindowReload(draftId: string): Promise<void> {
   const saved = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  const prefix = recordMapStoragePrefix(
+    persistKey(STORE_KEYS.stagedSandboxSend),
+  );
+  const stages = Object.keys(localStorage)
+    .filter((key) => key.startsWith(prefix))
+    .map((key) => [key, localStorage.getItem(key)] as const);
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   if (saved !== null) localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+  for (const [key, value] of stages)
+    if (value !== null) localStorage.setItem(key, value);
+  await useStagedSandboxStore.persist.rehydrate();
   await useLandingDraftStore.persist.rehydrate();
   expect(
     useLandingDraftStore
@@ -673,6 +689,45 @@ describe("a restored setup draft sent from the landing composer", () => {
     expect(sandbox.runSandboxVerb).not.toHaveBeenCalled();
     expect(host.recordedHostRequests).toEqual([]);
     composer.unmount();
+  });
+
+  it("reuses the actual create key after losing the answer and reloading a setup draft", async () => {
+    const attachment = await installAccount("user-a", "user-a");
+    const sandbox = installSandboxApi(attachment.auth, {
+      creates: [
+        { id: FIRST_SANDBOX_ID, acceptedState: "awake", listedState: "awake" },
+      ],
+      makePlacementAvailableOnCreate: 1,
+    });
+    sandbox.createSandbox.mockRejectedValueOnce(new Error("offline"));
+    createEpic.mockResolvedValue({ roomInfo: null });
+    const ownKey = installSetupDraft({
+      id: DRAFT_ID,
+      origin: ORIGIN,
+      stage: PERSONAL_NEW,
+      closed: false,
+    });
+    setComposerPlacementUnavailable(true);
+    const first = await reopenSetupDraft(DRAFT_ID, ownKey);
+    await prepareComposerContent();
+    await clickComposerSend();
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.failure?.kind).toBe("unverified"),
+    );
+    const request = sandbox.createSandbox.mock.calls[0][0];
+    first.unmount();
+    await simulateWindowReload(DRAFT_ID);
+    const second = await reopenSetupDraft(DRAFT_ID, ownKey);
+    expect(sandbox.createSandbox).toHaveBeenCalledTimes(1);
+    await prepareComposerContent();
+    await clickComposerSend();
+    await waitFor(() => expect(sandbox.createRequests).toHaveLength(1));
+    expect(sandbox.createRequests[0]).toMatchObject({
+      clientRequestId: request.clientRequestId,
+      displayName: request.displayName,
+    });
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+    second.unmount();
   });
 
   it("recreates the sandbox after a reload and keeps the old sandbox on its idle timer", async () => {

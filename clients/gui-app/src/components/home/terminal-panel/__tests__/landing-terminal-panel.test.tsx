@@ -1,4 +1,5 @@
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { toast } from "sonner";
 import type { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
 import { useMemo, type ReactNode } from "react";
 import {
@@ -2122,6 +2123,53 @@ describe("<LandingTerminalPanel />", () => {
     expect(screen.queryByTestId("landing-new-tab-chooser")).toBeNull();
   });
 
+  it("keeps the chooser open and starts nothing when the browser refuses to save the staged Terminal", async () => {
+    mocks.activeHostId = "host-a";
+    mocks.clientActiveHostId = "host-a";
+    mocks.primaryWorkspacePath = null;
+    mocks.probeData = emptyList("/Users/dev");
+    mocks.freshProbeData = emptyList("/Users/dev");
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
+      kind: "existing",
+      hostId: "host-sbx",
+      sandboxId: "sbx-1",
+      name: "build-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
+    render(panelUi());
+    const terminalCard = await screen.findByTestId(
+      "landing-new-tab-card-terminal",
+    );
+    await waitFor(() => {
+      expect(terminalCard.getAttribute("aria-disabled")).toBeNull();
+    });
+    const refused = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+
+    const before = toast.getHistory().length;
+    try {
+      fireEvent.click(terminalCard);
+    } finally {
+      refused.mockRestore();
+    }
+    expect(toast.getHistory().slice(before)).toMatchObject([
+      { title: "Couldn't save your draft." },
+    ]);
+
+    expect(runStagedSandbox).not.toHaveBeenCalled();
+    expect(readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
+      openTerminal: false,
+      phase: "staged",
+    });
+    expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
+    expect(screen.getByTestId("landing-new-tab-chooser")).toBeDefined();
+  });
+
   it("keeps the staged terminal launch available on the pool and routes it to the staged sandbox", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
@@ -2165,7 +2213,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(runStagedSandbox).toHaveBeenCalledWith(
       COMPOSER_SURFACE,
       true,
-      { taskId: null, resume: false },
+      { taskId: null, resume: false, press: true },
       expect.anything(),
     );
     expect(readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
@@ -2216,7 +2264,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(runStagedSandbox).toHaveBeenCalledWith(
       COMPOSER_SURFACE,
       true,
-      { taskId: null, resume: false },
+      { taskId: null, resume: false, press: true },
       expect.anything(),
     );
     expect(readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({

@@ -28,6 +28,7 @@ import {
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import {
   readStagedSandbox,
+  takeComposerStage,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -689,3 +690,176 @@ function newLineDocument(draftId: string): DraftDocument {
     },
   };
 }
+
+describe("a landing draft's create whose answer was lost, after a reload", () => {
+  const WINDOW_SURFACE = "landing:window-test";
+  const STAGES = persistKey(STORE_KEYS.stagedSandboxSend);
+
+  function installDraft(id: string, setup: boolean): void {
+    if (PERSONAL_NEW.kind !== "new") throw new Error("expected a new sandbox");
+    const installed = useLandingDraftStore.getState().installLandingDraft({
+      id,
+      content: MESSAGE,
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings: null,
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      ...(setup
+        ? { sandboxSetupStage: { opened: PERSONAL_NEW, picked: null } }
+        : {}),
+      durability: "saved",
+    });
+    if (!installed) throw new Error("expected the draft to install");
+  }
+
+  /** The press that sends the create: its key is saved before it goes out. */
+  function sendCreate(draftId: string): string {
+    const stage = readStagedSandbox(WINDOW_SURFACE);
+    if (stage === null) throw new Error("nothing staged");
+    expect(
+      takeComposerStage(WINDOW_SURFACE, stage, false, {
+        ownerId: draftId,
+        sendTaken: true,
+      }),
+    ).toBe(true);
+    const key = useStagedSandboxStore
+      .getState()
+      .begin(WINDOW_SURFACE, false, Date.now(), false);
+    if (key === null) throw new Error("the create was not started");
+    return key;
+  }
+
+  /** A closed window: memory is lost, what was saved stays. */
+  async function relaunch(): Promise<void> {
+    cleanup();
+    const saved: Array<readonly [string, string]> = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      const value = key === null ? null : localStorage.getItem(key);
+      if (key !== null && value !== null && key.startsWith(STAGES))
+        saved.push([key, value]);
+    }
+    useStagedSandboxStore.setState({ bySurface: {} });
+    for (const [key] of saved) localStorage.removeItem(key);
+    for (const [key, value] of saved) localStorage.setItem(key, value);
+    await useStagedSandboxStore.persist.rehydrate();
+  }
+
+  beforeEach(() => {
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  afterEach(() => {
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  it("refuses a Send while the saved creates could not be read, and the next Send after a valid read uses the saved key", async () => {
+    installDraft("draft-a", true);
+    useStagedSandboxStore.getState().stage(WINDOW_SURFACE, PERSONAL_NEW);
+    const key = sendCreate("draft-a");
+    cleanup();
+    const saved: Array<readonly [string, string]> = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const name = localStorage.key(i);
+      const value = name === null ? null : localStorage.getItem(name);
+      if (name !== null && value !== null && name.startsWith(STAGES))
+        saved.push([name, value]);
+    }
+    // The first read after the restart finds every saved record corrupt.
+    useStagedSandboxStore.setState({ bySurface: {} });
+    for (const [name] of saved) localStorage.setItem(name, "{not json");
+    await useStagedSandboxStore.persist.rehydrate();
+    renderHook(() =>
+      useLandingReturnedSandbox(WINDOW_SURFACE, "draft-a", true),
+    );
+    const stage = readStagedSandbox(WINDOW_SURFACE);
+    if (stage === null) throw new Error("nothing staged");
+
+    // The scan of the saved creates is incomplete: nothing is reserved.
+    expect(
+      takeComposerStage(WINDOW_SURFACE, stage, false, {
+        ownerId: "draft-a",
+        sendTaken: true,
+      }),
+    ).toBe(false);
+
+    for (const [name, value] of saved) localStorage.setItem(name, value);
+    act(() => {
+      expect(sendCreate("draft-a")).toBe(key);
+    });
+  });
+
+  it("takes up a matching setup key received from another tab before a retry", async () => {
+    installDraft("draft-a", true);
+    useStagedSandboxStore.getState().stage(WINDOW_SURFACE, PERSONAL_NEW);
+    const key = sendCreate("draft-a");
+    const records = Object.keys(localStorage)
+      .filter((name) => name.startsWith(STAGES))
+      .map((name) => [name, localStorage.getItem(name)] as const);
+    useStagedSandboxStore.setState({ bySurface: {} });
+    renderHook(() =>
+      useLandingReturnedSandbox(WINDOW_SURFACE, "draft-a", true),
+    );
+    expect(readStagedSandbox(WINDOW_SURFACE)?.clientRequestId).toBeNull();
+    for (const [name, value] of records)
+      if (value !== null) localStorage.setItem(name, value);
+    await act(async () => useStagedSandboxStore.persist.rehydrate());
+    expect(readStagedSandbox(WINDOW_SURFACE)?.clientRequestId).toBe(key);
+    act(() => {
+      expect(sendCreate("draft-a")).toBe(key);
+    });
+  });
+
+  it("keeps the saved key when the setup draft's verification read fails, and the next Send uses it", async () => {
+    installDraft("draft-a", true);
+    useStagedSandboxStore.getState().stage(WINDOW_SURFACE, PERSONAL_NEW);
+    const key = sendCreate("draft-a");
+    await relaunch();
+    const real = localStorage.getItem.bind(localStorage);
+    // The first read of the saved create's record, its verification, fails.
+    let unreadReads = 1;
+    const unreadable = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation((key) => {
+        if (
+          unreadReads > 0 &&
+          key.includes(encodeURIComponent("composer-create:"))
+        ) {
+          unreadReads -= 1;
+          throw new DOMException("denied", "SecurityError");
+        }
+        return real(key);
+      });
+    try {
+      renderHook(() =>
+        useLandingReturnedSandbox(WINDOW_SURFACE, "draft-a", true),
+      );
+    } finally {
+      unreadable.mockRestore();
+    }
+
+    expect(sendCreate("draft-a")).toBe(key);
+  });
+
+  it("shows another draft none of the first draft's live stage, and gives it back with its key when reopened", async () => {
+    installDraft("draft-a", false);
+    installDraft("draft-b", false);
+    useStagedSandboxStore.getState().stage(WINDOW_SURFACE, PERSONAL_NEW);
+    const key = sendCreate("draft-a");
+    await relaunch();
+    const shown = renderHook<void, { readonly draftId: string }>(
+      (props) => useLandingReturnedSandbox(WINDOW_SURFACE, props.draftId, true),
+      { initialProps: { draftId: "draft-a" } },
+    );
+    expect(readStagedSandbox(WINDOW_SURFACE)?.clientRequestId).toBe(key);
+
+    shown.rerender({ draftId: "draft-b" });
+    expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
+
+    shown.rerender({ draftId: "draft-a" });
+    expect(readStagedSandbox(WINDOW_SURFACE)?.clientRequestId).toBe(key);
+  });
+});
