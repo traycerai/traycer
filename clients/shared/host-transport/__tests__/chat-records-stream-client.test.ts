@@ -30,6 +30,7 @@ import {
   CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING,
   ChatRecordsStreamClient,
   type ChatRecordDelta,
+  type ChatRecordsStreamCapability,
 } from "../chat-records-stream-client";
 import { WsStreamClient } from "../ws-stream-client";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -153,6 +154,8 @@ interface Harness {
    * type keeps them apart.
    */
   readonly listRevisions: RecordListRevision[];
+  /** The third `onDelta` argument, one entry per delivered delta. */
+  readonly capabilities: ChatRecordsStreamCapability[];
   readonly client: ChatRecordsStreamClient;
   readonly statuses: StatusCall[];
   readonly wsStreamClient: WsStreamClient<typeof hostStreamRpcRegistry>;
@@ -163,18 +166,28 @@ function harness(): Harness {
   const wsStreamClient = makeWsStreamClient(session);
   const deltas: ChatRecordDelta[] = [];
   const listRevisions: RecordListRevision[] = [];
+  const capabilities: ChatRecordsStreamCapability[] = [];
   const statuses: StatusCall[] = [];
   const client = new ChatRecordsStreamClient({
     wsStreamClient,
     callbacks: {
-      onDelta: (delta, listRevision) => {
+      onDelta: (delta, listRevision, capability) => {
         deltas.push(delta);
         listRevisions.push(listRevision);
+        capabilities.push(capability);
       },
       onConnectionStatus: (status, reason) => statuses.push({ status, reason }),
     },
   });
-  return { session, deltas, listRevisions, client, statuses, wsStreamClient };
+  return {
+    session,
+    deltas,
+    listRevisions,
+    capabilities,
+    client,
+    statuses,
+    wsStreamClient,
+  };
 }
 
 function listRevision(
@@ -654,10 +667,44 @@ describe("ChatRecordsStreamClient", () => {
       ).not.toHaveProperty("anchorRemovedAt");
     });
 
-    it("delivers a @1.11 upsert without the key with no key - a withdrawal", () => {
-      expect(deliveredRecord(11, upsertWith({}))).not.toHaveProperty(
-        "anchorRemovedAt",
-      );
+    it("reports statesAnchorRemoved true from @1.11 and false below it", () => {
+      for (const [minor, expected] of [
+        [11, true],
+        [10, false],
+        [9, false],
+        [6, false],
+      ] as const) {
+        const h = harness();
+        h.session.negotiatedSchemaVersion = { major: 1, minor };
+        h.session.emitFrame(upsertWith({}));
+        expect(h.capabilities).toEqual([{ statesAnchorRemoved: expected }]);
+        h.client.close();
+      }
+    });
+
+    it("tells a @1.10 omission from a @1.11 withdrawal on one session across a renegotiation", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 11 };
+      h.session.emitFrame(upsertWith({ anchorRemovedAt: 9 }));
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 10 };
+      h.session.emitFrame(upsertWith({}));
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 11 };
+      h.session.emitFrame(upsertWith({}));
+
+      expect(h.deltas).toHaveLength(3);
+      const records = h.deltas.map((delta) => {
+        if (delta.kind !== "upsert") throw new Error("expected upsert");
+        return delta.record;
+      });
+      expect(records[0].anchorRemovedAt).toBe(9);
+      expect(records[1]).not.toHaveProperty("anchorRemovedAt");
+      expect(records[2]).not.toHaveProperty("anchorRemovedAt");
+      expect(h.capabilities).toEqual([
+        { statesAnchorRemoved: true },
+        { statesAnchorRemoved: false },
+        { statesAnchorRemoved: true },
+      ]);
+      h.client.close();
     });
   });
 

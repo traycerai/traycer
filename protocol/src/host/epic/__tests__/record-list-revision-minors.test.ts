@@ -294,11 +294,11 @@ describe("epic.listChatRecords@1.12 anchorRemovedAt", () => {
 
   it("a @1.11 host's rows upgrade unchanged, without the key", () => {
     const older = {
-      kind: "snapshot",
+      kind: "snapshot" as const,
       listStamp: stamp,
       chats: [botRow],
       publicationRedirectRevision: null,
-    } as const;
+    };
     const upgraded =
       epicListChatRecordsUpgradeV111ToV112.upgradeResponse(older);
     expect(upgraded).toEqual(older);
