@@ -8,6 +8,8 @@ import {
   OpenTaskChatMark,
   TaskChatMark,
   TaskChatTabIcon,
+  useTaskBotAppearances,
+  type TaskBotAppearanceEntry,
 } from "@/components/task-bots/task-chat-mark-icon";
 import * as taskChatMarkModule from "@/components/task-bots/task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
@@ -826,6 +828,178 @@ describe("Shared open-task store observation", () => {
 
     expect(storeWatch.listeners()).toBe(1);
 
+    unmount();
+    expect(storeWatch.listeners()).toBe(0);
+  });
+});
+
+describe("useTaskBotAppearances", () => {
+  const COUNT = 100;
+  const LOOK_A: ChatAppearance = {
+    mark: { kind: "mascot", shape: "cat" },
+    color: "#6aa7f5",
+  };
+  const LOOK_B: ChatAppearance = {
+    mark: { kind: "mascot", shape: "ghost" },
+    color: "#63c58e",
+  };
+
+  function requireHandle(epicId: string): OpenEpicStoreHandle {
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (handle === null) throw new Error(`${epicId} is not warm`);
+    return handle;
+  }
+
+  function watchStore(handle: OpenEpicStoreHandle): {
+    listeners: () => number;
+  } {
+    const originalSubscribe = handle.store.subscribe.bind(handle.store);
+    let listeners = 0;
+    vi.spyOn(handle.store, "subscribe").mockImplementation((listener) => {
+      listeners += 1;
+      const stop = originalSubscribe(listener);
+      return () => {
+        listeners -= 1;
+        stop();
+      };
+    });
+    return { listeners: () => listeners };
+  }
+
+  function mixedChats(): ReadonlyArray<ChatProjection> {
+    const bots = Array.from({ length: COUNT }, (_, index) =>
+      chat(`bot-${index}`, {
+        chatKind: "bot",
+        appearance: index === 0 ? LOOK_A : undefined,
+      }),
+    );
+    return [
+      ...bots,
+      chat("thread-1", { chatKind: "thread", threadOf: "bot-0" }),
+      chat("worker-1", { chatKind: "agent", parentId: "bot-0" }),
+    ];
+  }
+
+  it("shares one store listener across 100 bots, omits threads and workers, stays stable on unrelated updates, and updates on appearance change", () => {
+    warmEpic(EPIC_ID, mixedChats());
+    const handle = requireHandle(EPIC_ID);
+    const storeWatch = watchStore(handle);
+
+    const observed: Array<ReadonlyMap<string, TaskBotAppearanceEntry>> = [];
+    let renders = 0;
+
+    function Reader(): ReactNode {
+      const map = useTaskBotAppearances();
+      renders += 1;
+      observed.push(map);
+      return <span data-testid="bot-count">{map.size}</span>;
+    }
+
+    const { unmount } = render(
+      <EpicSessionContext.Provider value={handle}>
+        <Reader />
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(storeWatch.listeners()).toBe(1);
+    const initialMap = observed.at(-1);
+    expect(initialMap).toBeDefined();
+    expect(initialMap?.size).toBe(COUNT);
+    expect(initialMap?.get("bot-0")?.appearance).toEqual(LOOK_A);
+    expect(initialMap?.get("bot-1")?.appearance).toBeNull();
+    expect(initialMap?.has("thread-1")).toBe(false);
+    expect(initialMap?.has("worker-1")).toBe(false);
+
+    const rendersBeforeUnrelated = renders;
+    act(() => {
+      handle.store.setState((s) => ({ tree: { ...s.tree } }));
+    });
+    expect(renders).toBe(rendersBeforeUnrelated);
+    expect(observed.at(-1)).toBe(initialMap);
+
+    const renamedBot0 = chat("bot-0", {
+      chatKind: "bot",
+      title: "Renamed bot",
+      appearance: LOOK_A,
+    });
+    act(() => {
+      handle.store.setState((s) => ({
+        chats: {
+          allIds: s.chats.allIds,
+          byId: { ...s.chats.byId, "bot-0": renamedBot0 },
+        },
+      }));
+    });
+    expect(renders).toBe(rendersBeforeUnrelated);
+    expect(observed.at(-1)).toBe(initialMap);
+
+    const updatedBot0 = chat("bot-0", {
+      chatKind: "bot",
+      title: "Renamed bot",
+      appearance: LOOK_B,
+    });
+    act(() => {
+      handle.store.setState((s) => ({
+        chats: {
+          allIds: s.chats.allIds,
+          byId: { ...s.chats.byId, "bot-0": updatedBot0 },
+        },
+      }));
+    });
+    expect(renders).toBe(rendersBeforeUnrelated + 1);
+    expect(observed.at(-1)).not.toBe(initialMap);
+    expect(observed.at(-1)?.get("bot-0")?.appearance).toEqual(LOOK_B);
+
+    unmount();
+    expect(storeWatch.listeners()).toBe(0);
+  });
+
+  it("shares the same single store listener when mounted alongside TaskChatMark rows", () => {
+    warmEpic(EPIC_ID, mixedChats());
+    const handle = requireHandle(EPIC_ID);
+    const storeWatch = watchStore(handle);
+
+    function Reader(): ReactNode {
+      const map = useTaskBotAppearances();
+      return <span data-testid="bot-count">{map.size}</span>;
+    }
+
+    const { unmount } = render(
+      <EpicSessionContext.Provider value={handle}>
+        <Reader />
+        <TaskChatMark
+          chat={live("bot-0")}
+          className="size-3.5"
+          fallback={<span />}
+        />
+        <TaskChatMark
+          chat={live("bot-1")}
+          className="size-3.5"
+          fallback={<span />}
+        />
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(storeWatch.listeners()).toBe(1);
+    unmount();
+    expect(storeWatch.listeners()).toBe(0);
+  });
+
+  it("returns an empty map with zero store listeners outside EpicSessionContext", () => {
+    warmEpic(EPIC_ID, mixedChats());
+    const handle = requireHandle(EPIC_ID);
+    const storeWatch = watchStore(handle);
+
+    const observed: Array<ReadonlyMap<string, TaskBotAppearanceEntry>> = [];
+    function Reader(): ReactNode {
+      const map = useTaskBotAppearances();
+      observed.push(map);
+      return <span data-testid="bot-count">{map.size}</span>;
+    }
+
+    const { unmount } = render(<Reader />);
+    expect(observed.at(-1)?.size).toBe(0);
+    expect(storeWatch.listeners()).toBe(0);
     unmount();
     expect(storeWatch.listeners()).toBe(0);
   });
