@@ -13,14 +13,7 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -102,9 +95,10 @@ const host = vi.hoisted(() => ({
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
-  submit: vi.fn<
-    (args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null
-  >(),
+  submit:
+    vi.fn<
+      (args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null
+    >(),
   realSubmit: null as
     | ((args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null)
     | null,
@@ -1367,8 +1361,8 @@ describe("a landing composer with a sandbox staged", () => {
         sendTaken: true,
       }),
     );
-    const launch = readStagedSandbox(SURFACE)?.chatLaunch;
-    if (launch == null) throw new Error("the Send captured no launch");
+    const launch = readStagedSandbox(SURFACE)?.chatLaunch ?? null;
+    if (launch === null) throw new Error("the Send captured no launch");
     expect(launch).toMatchObject({
       settings: {
         harnessId: "claude",
@@ -1968,7 +1962,9 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
 });
 
 describe("a staged Send Again uses the press deadline", () => {
-  it("settles an owner-stalled resubmit, keeps its staged work, and sends once after Retry", async ({ signal }) => {
+  it("settles an owner-stalled resubmit, keeps its staged work, and sends once after Retry", async ({
+    signal,
+  }) => {
     let sawNotSent = false;
     host.harnesses = {
       harnesses: host.harnesses.harnesses.map((harness) => ({
@@ -2028,10 +2024,12 @@ describe("a staged Send Again uses the press deadline", () => {
       .createDraft(capturedSettings);
     // On the desktop a draft's pick is the account's, served by main, and the
     // draft shell hands it to the composer.
-    useComposerRunSettingsStore.getState().setLandingDraftRunSelection(draftId, {
-      settings: capturedSettings,
-      followsDefault: false,
-    });
+    useComposerRunSettingsStore
+      .getState()
+      .setLandingDraftRunSelection(draftId, {
+        settings: capturedSettings,
+        followsDefault: false,
+      });
     const shellSettings = (): ChatRunSettings | null =>
       selectLandingDraftRunSelection(
         useComposerRunSettingsStore.getState(),
@@ -2057,7 +2055,9 @@ describe("a staged Send Again uses the press deadline", () => {
         },
       ],
     };
-    useWorktreeIntentStagingStore.getState().setIntent(stagingKey, worktreePick);
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(stagingKey, worktreePick);
     await flushLandingDraftProjection();
 
     const useActualActions = actualActionHook.current;
@@ -2133,7 +2133,9 @@ describe("a staged Send Again uses the press deadline", () => {
         chatLaunch: { settings: capturedSettings },
       }),
     );
-    expect(account.sent().filter(({ method }) => method === "epic.create")).toEqual([]);
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
 
     const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
     if (runtime === null) throw new Error("expected the live draft runtime");
@@ -2178,11 +2180,15 @@ describe("a staged Send Again uses the press deadline", () => {
       exact: true,
     });
     if (ownerQuery?.promise === undefined)
-      throw new Error("the submitted draft is still waiting for host ownership");
+      throw new Error(
+        "the submitted draft is still waiting for host ownership",
+      );
     const ownerQueryCompletion = ownerQuery.promise;
     expect(ownerQuery.state.status).toBe("pending");
     expect(ownerQuery.state.fetchStatus).toBe("fetching");
-    expect(account.sent().filter(({ method }) => method === "epic.create")).toEqual([]);
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(90_001);
@@ -2200,7 +2206,9 @@ describe("a staged Send Again uses the press deadline", () => {
     expect(draftById(draftId)?.content).toEqual(TYPED);
     expect(shellSettings()).toEqual(capturedSettings);
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(worktreePick);
-    expect(account.sent().filter(({ method }) => method === "epic.create")).toEqual([]);
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
 
     ownerResult.resolve({
       kind: "ok",
@@ -2213,7 +2221,9 @@ describe("a staged Send Again uses the press deadline", () => {
       },
     });
     await ownerQueryCompletion;
-    expect(account.sent().filter(({ method }) => method === "epic.create")).toEqual([]);
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
     expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
 
     const user = userEvent.setup();
@@ -2228,7 +2238,9 @@ describe("a staged Send Again uses the press deadline", () => {
 });
 
 describe("a real composer Send deadline during by-hash image preparation", () => {
-  it("expires with image bytes pending, then lets a retry use all freed host upload slots", async ({ signal }) => {
+  it("expires with image bytes pending, then lets a retry use all freed host upload slots", async ({
+    signal,
+  }) => {
     host.harnesses = {
       harnesses: host.harnesses.harnesses.map((harness) => ({
         ...harness,
@@ -2383,8 +2395,8 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       .mockImplementation((hash) => {
         const index = readCount;
         readCount += 1;
+        if (index >= reads.length) return readImageBytes(hash);
         const held = reads[index];
-        if (held === undefined) return readImageBytes(hash);
         held.started.resolve();
         const completion = held.bytes.promise;
         heldReadCompletions.push(completion);
@@ -2400,9 +2412,12 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       await Promise.all(reads.map(({ started }) => started.promise));
       expect(draftBlobUploadsInFlight(account.hostId)).toBe(3);
       expect(
-        account.sent().filter(
-          ({ method }) => method === "drafts.putBlob" || method === "epic.create",
-        ),
+        account
+          .sent()
+          .filter(
+            ({ method }) =>
+              method === "drafts.putBlob" || method === "epic.create",
+          ),
       ).toEqual([]);
 
       await act(async () => {
@@ -2417,9 +2432,12 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
         "Message not sent. Try again.",
       );
       expect(
-        account.sent().filter(
-          ({ method }) => method === "drafts.putBlob" || method === "epic.create",
-        ),
+        account
+          .sent()
+          .filter(
+            ({ method }) =>
+              method === "drafts.putBlob" || method === "epic.create",
+          ),
       ).toEqual([]);
 
       expect(sendButton.disabled).toBe(false);
@@ -2434,7 +2452,8 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       await waitFor(() =>
         expect(runtime.store.getState().isSubmitting).toBe(false),
       );
-      for (const read of reads) read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
+      for (const read of reads)
+        read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
       await Promise.all(heldReadCompletions);
       expect(draftBlobUploadsInFlight(account.hostId)).toBe(0);
       expect(
@@ -2445,7 +2464,8 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       ).toHaveLength(1);
       expect(draftById(draftId)).toBeUndefined();
     } finally {
-      for (const read of reads) read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
+      for (const read of reads)
+        read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
       readSpy.mockRestore();
       vi.useRealTimers();
     }
