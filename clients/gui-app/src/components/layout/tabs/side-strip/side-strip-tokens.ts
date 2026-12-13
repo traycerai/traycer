@@ -20,13 +20,15 @@ export const SIDE_STRIP_MAX_WIDTH_PX = 400;
 export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
 /**
  * When the strip owns the title bar (macOS, left) the expanded strip is never
- * narrower than the traffic-light inset plus the title row's controls:
- * back and forward, New task, the collapse toggle, their gaps and the 8px
- * trailing inset. It follows the inset, so it shrinks when the inspector docks
- * left and takes the lights.
+ * narrower than the traffic-light inset plus the title row's controls and its
+ * room to drag: back and forward (56px), the bell and History (58px), the
+ * collapse toggle (28px), the 4px gaps between those and the drag gap (12px),
+ * 24px to drag the window by and the 8px trailing inset, 186px in all. It
+ * follows the inset, so it shrinks when the inspector docks left and takes
+ * the lights.
  */
 export const SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS =
-  "wco:min-w-[calc(var(--window-leading-inset)+8.5rem)]";
+  "wco:min-w-[calc(var(--window-leading-inset)+11.625rem)]";
 /**
  * The collapsed, icon-only rail. On macOS with the strip at the left it
  * widens to the traffic-light inset, and the tiles stay centred.
