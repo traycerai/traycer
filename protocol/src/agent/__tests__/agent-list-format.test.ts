@@ -2195,3 +2195,94 @@ describe("formatAgentListPage renderRowId", () => {
     );
   });
 });
+
+describe("formatAgentListPage description token", () => {
+  const LEGEND =
+    'description: "<text>": what the bot is for, from its settings';
+  const caller = agent({ id: "me", isSelf: true });
+  const bot = agent({ id: "bot" });
+  const listing = response([caller, bot], "me");
+  const describeBot =
+    (text: string | null) =>
+    (row: AgentSummary): string | null =>
+      row.id === "bot" ? text : null;
+
+  function render(
+    rowDescription: ((row: AgentSummary) => string | null) | undefined,
+    detail: "compact" | "full" = "full",
+  ): string {
+    return formatAgentListPage(listing, {
+      detail,
+      page: null,
+      renderRowId: undefined,
+      rowDescription,
+    });
+  }
+
+  it("ends a compact and a full row with the quoted description and prints the legend", () => {
+    for (const detail of ["compact", "full"] as const) {
+      const output = render(describeBot("Triages issues"), detail);
+
+      expect(agentLine(output, "bot ")).toMatch(
+        / description: "Triages issues"$/,
+      );
+      expect(agentLine(output, "me ")).not.toContain("description:");
+      expect(output).toContain(LEGEND);
+    }
+  });
+
+  it("collapses whitespace runs and newlines to one space, trims, and escapes a quote", () => {
+    const output = render(describeBot('  Reviews\n\n  "risky"\t PRs  '));
+
+    expect(agentLine(output, "bot ")).toMatch(
+      / description: "Reviews \\"risky\\" PRs"$/,
+    );
+  });
+
+  it("prints nothing for a blank, null or absent description", () => {
+    for (const describe of [
+      describeBot(" \n\t "),
+      describeBot(""),
+      describeBot(null),
+      undefined,
+    ]) {
+      const output = render(describe);
+
+      expect(output).not.toContain("description:");
+      expect(output).toBe(render(undefined));
+    }
+  });
+
+  it("prints nothing for a describer that throws", () => {
+    const output = render(() => {
+      throw new Error("no description");
+    });
+
+    expect(output).toBe(render(undefined));
+  });
+
+  it("prints the legend only on a page that prints a described row", () => {
+    const rows = flatListing(() => ({}));
+    const described = rows.agents[rows.agents.length - 1];
+    const options = {
+      detail: "full",
+      renderRowId: undefined,
+      rowDescription: (row: AgentSummary) =>
+        row.id === described.id ? "Last one" : null,
+    } as const;
+
+    const first = formatAgentListPage(rows, {
+      ...options,
+      page: { offset: 0, limit: 1 },
+    });
+    const last = formatAgentListPage(rows, {
+      ...options,
+      page: { offset: rows.agents.length - 1, limit: 1 },
+    });
+
+    expect(first).not.toContain("description:");
+    expect(first).not.toContain(LEGEND);
+    expect(last).toContain('description: "Last one"');
+    expect(last).toContain(LEGEND);
+  });
+});
