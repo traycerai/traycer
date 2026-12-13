@@ -1,0 +1,112 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { currentDesktopClearRevision, desktopWriteAdmission } from "@/lib/persist/preference-storage";
+import {
+  captureDesktopStagedLandingRemovalCapability,
+  desktopPendingLandingReturn,
+  readUndeliveredSendAt,
+} from "@/lib/persist/undelivered-sends-port";
+import { captureRecordedReturnAuthority } from "@/lib/sandboxes/pending-landing-return-client";
+import { capturePendingSandboxSendReservation } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import {
+  pendingSandboxSendStorageRecord,
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+  type PendingSandboxSend,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+
+/** One main-proved snapshot. Writes consume it; every subsequent action needs a fresh proof. */
+export interface MarkedPendingDriverProof {
+  readonly state: "unclaimed" | "claimed";
+  readonly raw: string;
+  readonly current: () => boolean;
+  readonly claim: (claimedRaw: string) => "claimed" | "held" | "uncertain";
+  readonly observe: () => { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
+  readonly release: () => void;
+}
+
+/** Capture only after the original exclusive reservation has hydrated both records. */
+export function captureMarkedPendingDriverProof(
+  send: PendingSandboxSend,
+  operationCurrent: () => boolean,
+): MarkedPendingDriverProof | null {
+  let cancel: (() => void) | null = null;
+  try {
+    if (send.landingSource === undefined || send.userId === null) return null;
+    const accountId = send.userId;
+    const revision = send.landingSource.clearRevision;
+    const admission = desktopWriteAdmission();
+    const writeId = admission?.writeAdmissionId ?? admission?.admissionId;
+    const bridgeCurrent = captureDesktopStagedLandingRemovalCapability();
+    const port = desktopPendingLandingReturn();
+    const reservation = capturePendingSandboxSendReservation(send.id);
+    const accountCurrent = captureRecordedReturnAuthority(accountId, revision);
+    if (admission?.accountId !== accountId || writeId === undefined || !Number.isSafeInteger(writeId) || writeId < 1 ||
+        bridgeCurrent === null || port === null || reservation === null || accountCurrent === null) return null;
+    const surface = pendingSendSurfaceKey(send.id);
+    const stage = readStagedSandbox(surface);
+    if (stage === null) return null;
+    const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id);
+    const stageKey = recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surface);
+    const pending = readUndeliveredSendAt(key);
+    const storedStage = readUndeliveredSendAt(stageKey);
+    if (pending.value === null || storedStage.value === null || pending.revision !== revision || storedStage.revision !== revision ||
+        JSON.stringify(pendingSandboxSendStorageRecord(send)) !== pending.value) return null;
+    const { retryRequest: _retry, ...stageForStorage } = stage;
+    if (!jsonValuesEqual(JSON.parse(storedStage.value), stageForStorage)) return null;
+    const raw = pending.value;
+    const stageRaw = storedStage.value;
+    const selectedStageRaw = JSON.stringify(stage);
+    const authority = (): boolean => {
+      const now = desktopWriteAdmission();
+      return operationCurrent() && reservation() && bridgeCurrent() && accountCurrent() &&
+        now?.accountId === accountId && (now.writeAdmissionId ?? now.admissionId) === writeId &&
+        currentDesktopClearRevision() === revision;
+    };
+    const selected = (): boolean => usePendingSandboxSendStore.getState().sends[send.id] === send &&
+      readStagedSandbox(surface) === stage && JSON.stringify(pendingSandboxSendStorageRecord(send)) === raw &&
+      JSON.stringify(stage) === selectedStageRaw;
+    if (!authority() || !selected()) return null;
+    const prepared = port.prepareDriver({ kind: "prepare-driver", pendingId: send.id, accountId,
+      clearRevision: revision, expectedRaw: raw, expectedStageRaw: stageRaw, writeAdmissionId: writeId });
+    if (prepared.kind !== "driver-ready") return null;
+    let token: string | null = prepared.token;
+    const release = (): void => {
+      const owned = token;
+      token = null;
+      if (owned !== null) port.finish({ kind: "cancel", pendingId: send.id, token: owned });
+    };
+    cancel = release;
+    const current = (): boolean => {
+      try {
+        const owned = token;
+        if (owned === null || !authority() || !selected() || !port.checkDriver(send.id, owned)) return false;
+        return token === owned && authority() && selected();
+      } catch { return false; }
+    };
+    if (!current()) return null;
+    const claim = (claimedRaw: string): "claimed" | "held" | "uncertain" => {
+      if (prepared.state !== "unclaimed" || !current() || token === null) return "held";
+      const owned = token;
+      token = null;
+      try {
+        const result = port.claimDriver(send.id, owned, claimedRaw);
+        return result === "claimed" && !authority() ? "uncertain" : result;
+      } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
+    };
+    const observe = (): { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain" => {
+      if (prepared.state !== "claimed" || !current() || token === null) return "held";
+      const owned = token;
+      token = null;
+      try {
+        const result = port.observeDriver(send.id, owned);
+        return typeof result !== "string" && !authority() ? "uncertain" : result;
+      } finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
+    };
+    cancel = null;
+    return { state: prepared.state, raw, current, claim, observe, release };
+  } catch { return null; }
+  finally { cancel?.(); }
+}
