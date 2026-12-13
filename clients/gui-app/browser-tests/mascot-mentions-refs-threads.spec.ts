@@ -12,6 +12,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const BOT = '[data-testid^="bot-mascot-"]';
 const THREAD = '[data-testid="thread-mark"]';
 const WORKER = '[data-testid="worker-mark"]';
+const MARK_BY_ITEM = { bot: BOT, thread: THREAD, worker: WORKER };
 
 const VIEWPORTS = [
   { name: "desktop 1280", width: 1280, height: 900 },
@@ -37,7 +38,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...(["bot", "thread", "worker"] as const).map((item) => ({
     surface: "m6-mention",
     item,
-    mark: item === "bot" ? BOT : item === "thread" ? THREAD : WORKER,
+    mark: MARK_BY_ITEM[item],
     size: 14,
     label: chipLabel,
     container: chip('[data-composer-chip="mention"]'),
@@ -45,7 +46,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...(["bot", "thread", "worker"] as const).map((item) => ({
     surface: "d4-reference",
     item,
-    mark: item === "bot" ? BOT : item === "thread" ? THREAD : WORKER,
+    mark: MARK_BY_ITEM[item],
     size: 12,
     label: chipLabel,
     container: chip("button[data-agent-reference]"),
@@ -53,7 +54,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...(["bot", "thread", "worker"] as const).map((item) => ({
     surface: "d5-traycer-chat",
     item,
-    mark: item === "bot" ? BOT : item === "thread" ? THREAD : WORKER,
+    mark: MARK_BY_ITEM[item],
     size: 14,
     label: chipLabel,
     container: chip("button"),
@@ -80,7 +81,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...(["bot", "thread", "worker"] as const).map((item) => ({
     surface: "n25-backlink",
     item,
-    mark: item === "bot" ? BOT : item === "thread" ? THREAD : WORKER,
+    mark: MARK_BY_ITEM[item],
     size: 12,
     label: chipLabel,
     container: chip("button"),
