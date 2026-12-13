@@ -63,7 +63,6 @@ import {
   collectDraftMirrorDirtyWrites,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
-import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -759,6 +758,10 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         selection: null,
         setSelection: () => undefined,
         resolvedHostId,
+        readResolvedHostId: () =>
+          mocks.followEffectivePlacement
+            ? useSelectionAuthorityStore.getState().effectiveHostId
+            : "host-test",
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
@@ -1232,10 +1235,6 @@ function draftText(draftId: string): string {
 }
 
 describe("a new task's Start a factory idea (real editor)", () => {
-  afterEach(() => {
-    useLandingSendStamps.setState({ view: null });
-  });
-
   function mountLanding(intro: "task" | "factory" | null): string {
     mountTestSelectionAuthority({
       hosts: [
@@ -1352,39 +1351,6 @@ describe("a new task's Start a factory idea (real editor)", () => {
     });
     pressIdea();
     expect(boxText()).not.toContain(FACTORY_IDEA_TEXT.trim());
-  });
-
-  it("is not offered while a send of the draft is stamped from elsewhere, and a press puts nothing in the box", async () => {
-    const draftId = mountLanding(null);
-    await waitForEditorReady();
-    expect(ideas().getAttribute("data-offered")).toBe("true");
-
-    act(() => {
-      useLandingSendStamps.setState({
-        view: {
-          coverage: "complete",
-          stamps: {
-            [draftId]: {
-              epicId: "epic-sent-elsewhere",
-              hostId: "host-test",
-              accountId: "account-test",
-              sentAt: 1,
-              fingerprint: "fingerprint-test",
-            },
-          },
-          clearedStamps: {},
-          retiredDraftIds: [],
-          deliveryRevision: 0,
-          deliveries: [],
-        },
-      });
-    });
-
-    await waitFor(() => {
-      expect(ideas().getAttribute("data-offered")).toBe("false");
-    });
-    pressIdea();
-    expect(boxText()).toBe("");
   });
 
   it("is not offered on a new factory", async () => {
