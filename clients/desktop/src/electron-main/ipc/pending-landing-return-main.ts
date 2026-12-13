@@ -26,7 +26,11 @@ import { pendingLandingRowMatch, type PendingLandingRowMatch } from "./pending-l
 import { pendingLandingRunExpectation } from "./pending-landing-run-match";
 import { pendingLandingImagesReadable } from "./pending-landing-image-proof";
 import { pendingLandingReturnProposal } from "./pending-landing-return-proposal";
-import { pendingLandingDriverRecord, type PendingLandingDriverRecord } from "./pending-landing-driver-record";
+import {
+  pendingLandingDriverRecord,
+  pendingLandingStagelessDriverRecord,
+  type PendingLandingDriverRecord,
+} from "./pending-landing-driver-record";
 import { PendingReturnProofSlot, type ProofDocument } from "./pending-return-proof-slot";
 
 interface Admission {
@@ -293,8 +297,12 @@ export class PendingLandingReturnMain {
       const pendingKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
       const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
       const unissued = request.unissued === true;
-      const parsed = pendingLandingDriverRecord(request.expectedRaw, request.expectedStageRaw,
-        request.pendingId, admission.accountId, admission.clearRevision, unissued);
+      // A stage that is gone is proved by its tombstone, for an unissued return only.
+      const parsed = unissued && request.expectedStageRaw === UNDELIVERED_SEND_TOMBSTONE
+        ? pendingLandingStagelessDriverRecord(request.expectedRaw, request.pendingId, admission.accountId,
+          admission.clearRevision)
+        : pendingLandingDriverRecord(request.expectedRaw, request.expectedStageRaw,
+          request.pendingId, admission.accountId, admission.clearRevision, unissued);
       if (parsed === null || (unissued && parsed.state !== "unclaimed") ||
           !pendingLandingIntroAdmitted(parsed.raw.intro, admission.accountId) ||
           pendingLandingRunExpectation(parsed.raw.settings) === null) return held;
@@ -543,7 +551,7 @@ export class PendingLandingReturnMain {
         const prior = original.raw.createdSandbox;
         const priorId = isFieldRecord(prior) && typeof prior.sandboxId === "string" ? prior.sandboxId : null;
         if (request.rowSeen && priorId !== request.sandboxId &&
-            !(priorId === null && original.stage.createdSandboxId === request.sandboxId)) return null;
+            !(priorId === null && original.stage?.createdSandboxId === request.sandboxId)) return null;
         const presence = { sandboxId: request.sandboxId, rowSeen: request.rowSeen };
         if (isFieldRecord(prior) && jsonValuesEqual(prior, presence)) return null;
         return { stageRaw: null, pendingRaw: JSON.stringify({ ...original.raw, createdSandbox: presence }) };
@@ -592,11 +600,13 @@ export class PendingLandingReturnMain {
       const returned = pendingLandingReturnRecord(request.returnedRaw, request.pendingId, evidence.admission.accountId);
       if (returned === null || returned.raw.epicConfirmed !== true || returned.raw.dispatch !== null ||
           returned.landingSource === undefined) return null;
+      // With its stage gone, a message goes back with no sandbox.
+      if (original.stage === null && returned.target !== null) return null;
       const { dispatch: _oldDispatch, ...before } = original.raw;
       const { dispatch: _newDispatch, returnRequested: _intent, ...after } = returned.raw;
       if (!jsonValuesEqual(before, after)) return null;
       return { stageRaw: null, pendingRaw: request.returnedRaw };
-    });
+    }, true);
   }
 
   /**
@@ -607,14 +617,21 @@ export class PendingLandingReturnMain {
   private writeDriver(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string,
     accept: (evidence: DriverEvidence) => boolean,
     next: (original: PendingLandingDriverRecord, evidence: DriverEvidence) =>
-      { readonly stageRaw: string | null; readonly pendingRaw: string } | null): "recorded" | "held" | "uncertain" {
+      { readonly stageRaw: string | null; readonly pendingRaw: string } | null,
+    stageless = false): "recorded" | "held" | "uncertain" {
     let attempted = false;
     try {
       const evidence = this.slots.read(document, frame, pendingId, token);
       if (evidence?.kind !== "driver" || !accept(evidence) ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
-      const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
-        pendingId, evidence.admission.accountId, evidence.admission.clearRevision, evidence.unissued);
+      const gone = evidence.stageRaw === UNDELIVERED_SEND_TOMBSTONE;
+      // Only a return may be written on a record whose stage is gone.
+      if (gone && (!stageless || !evidence.unissued)) return "held";
+      const original = gone
+        ? pendingLandingStagelessDriverRecord(evidence.pendingRaw, pendingId, evidence.admission.accountId,
+          evidence.admission.clearRevision)
+        : pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
+          pendingId, evidence.admission.accountId, evidence.admission.clearRevision, evidence.unissued);
       if (original?.state !== evidence.state) return "held";
       const planned = next(original, evidence);
       if (planned === null) return "held";

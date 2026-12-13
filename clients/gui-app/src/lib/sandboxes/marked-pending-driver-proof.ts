@@ -1,3 +1,4 @@
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -159,17 +160,21 @@ function captureMarkedPendingDriverProof(
         bridgeCurrent === null || port === null || reservation === null || accountCurrent === null) return null;
     const surface = pendingSendSurfaceKey(send.id);
     const stage = readStagedSandbox(surface);
-    if (stage === null) return null;
+    // A stage that is gone is proved by its tombstone, and only for a return.
+    if (stage === null && !unissued) return null;
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id);
     const stageKey = recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surface);
     const pending = readUndeliveredSendAt(key);
     const storedStage = readUndeliveredSendAt(stageKey);
-    if (pending.value === null || storedStage.value === null || pending.revision !== revision || storedStage.revision !== revision ||
+    if (pending.value === null || (storedStage.value === null) !== (stage === null) ||
+        pending.revision !== revision || storedStage.revision !== revision ||
         pendingSandboxSendRecordText(send) !== pending.value) return null;
-    const { retryRequest: _retry, ...stageForStorage } = stage;
-    if (!jsonValuesEqual(JSON.parse(storedStage.value), stageForStorage)) return null;
+    if (stage !== null && storedStage.value !== null) {
+      const { retryRequest: _retry, ...stageForStorage } = stage;
+      if (!jsonValuesEqual(JSON.parse(storedStage.value), stageForStorage)) return null;
+    }
     const raw = pending.value;
-    const stageRaw = storedStage.value;
+    const stageRaw = storedStage.value ?? UNDELIVERED_SEND_TOMBSTONE;
     const selectedStageRaw = JSON.stringify(stage);
     const authority = (): boolean => {
       const now = desktopWriteAdmission();

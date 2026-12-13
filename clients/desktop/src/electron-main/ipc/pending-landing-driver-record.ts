@@ -16,7 +16,8 @@ import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-so
 export interface PendingLandingDriverRecord {
   readonly raw: Readonly<Record<string, unknown>>;
   readonly source: PendingLandingSourceRef;
-  readonly stage: Readonly<Record<string, unknown>>;
+  /** `null` only for an unclaimed record whose stage is gone, proved for its return. */
+  readonly stage: Readonly<Record<string, unknown>> | null;
   readonly state: "unclaimed" | "claimed";
 }
 
@@ -153,5 +154,35 @@ export function pendingLandingDriverRecord(
         typeof delivery.readySeconds !== "number" || !Number.isSafeInteger(delivery.readySeconds) ||
         delivery.readySeconds < 0 || Object.keys(delivery).length !== 4) return null;
     return { raw: value, source: base.landingSource, stage, state: "claimed" };
+  } catch { return null; }
+}
+
+/**
+ * An unclaimed marked record whose stage is gone (tombstoned), proved only
+ * for its return, as legacy gives back a send whose stage was lost.
+ */
+export function pendingLandingStagelessDriverRecord(
+  text: string, id: string, accountId: string, clearRevision: number,
+): PendingLandingDriverRecord | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (!isFieldRecord(value) || value.dispatch !== null) return null;
+    if (Object.hasOwn(value, "createdSandbox") && (!isFieldRecord(value.createdSandbox) ||
+        Object.keys(value.createdSandbox).length !== 2 || typeof value.createdSandbox.sandboxId !== "string" ||
+        value.createdSandbox.sandboxId.trim().length === 0 || typeof value.createdSandbox.rowSeen !== "boolean")) return null;
+    if (Object.hasOwn(value, "observationRequestedAt") &&
+        (typeof value.observationRequestedAt !== "number" || !Number.isFinite(value.observationRequestedAt))) return null;
+    if (Object.hasOwn(value, "retryHandledId") &&
+        (typeof value.retryHandledId !== "string" || value.retryHandledId.trim().length === 0)) return null;
+    if ((Object.hasOwn(value, "stopRequested") || Object.hasOwn(value, "stopRequestedAt") ||
+         Object.hasOwn(value, "stopStage")) &&
+        (value.stopRequested !== true || typeof value.stopRequestedAt !== "number" ||
+         !Number.isFinite(value.stopRequestedAt) || !isFieldRecord(value.stopStage))) return null;
+    const { createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt,
+      retryHandledId: _retryHandledId, stopRequested: _stopRequested, stopRequestedAt: _stopRequestedAt,
+      stopStage: _stopStage, ...rest } = value;
+    const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify(rest), id, accountId, clearRevision);
+    if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId)) return null;
+    return { raw: value, source: base.landingSource, stage: null, state: "unclaimed" };
   } catch { return null; }
 }

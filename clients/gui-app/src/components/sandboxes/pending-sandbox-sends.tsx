@@ -692,6 +692,22 @@ function usePendingSendRecovery(
       pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS),
     );
     if (
+      Object.hasOwn(send, "landingSource") &&
+      send.epicConfirmed &&
+      stage === null &&
+      transitionPendingSend(
+        pendingSendState(send, "none"),
+        "stage-lost",
+        pendingSendFactsFor(send, UNKNOWN_PENDING_SEND_FACTS),
+      ).effects.includes("remove")
+    ) {
+      // A confirmed marked send whose stage is gone goes back through main, with no sandbox.
+      const accountId = send.userId;
+      void returnMarkedPendingSandboxSend(id, { ended: null, destination: null },
+        () => (useAuthStore.getState().profile?.userId ?? null) === accountId);
+      return;
+    }
+    if (
       plan.effects.includes("return-message") ||
       plan.effects.includes("remove")
     ) {

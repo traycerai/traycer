@@ -885,7 +885,9 @@ async function finishUnissuedLandingSandboxSend(
     // A confirmed send goes back only if it is marked: main then records its
     // return, for an unclaimed record or a claim whose sandbox ended.
     const confirmed = send?.epicConfirmed === true;
-    if (send === undefined || stage === null || send.id !== id || send.epicId !== epicId ||
+    // A confirmed marked send whose stage is gone goes back with no sandbox.
+    const stageGone = stage === null && confirmed && marked !== null && marked.destination === null;
+    if (send === undefined || (stage === null && !stageGone) || send.id !== id || send.epicId !== epicId ||
         send.userId !== accountId || send.request.kind !== "chat" ||
         (confirmed && !Object.hasOwn(send, "landingSource")) ||
         send.delivery !== null ||
@@ -896,6 +898,7 @@ async function finishUnissuedLandingSandboxSend(
     if (confirmed)
       return await finishConfirmedMarkedReturn(send, stage, accountId, originalText, originalRevision,
         current, reservationCurrent, settlement, marked);
+    if (stage === null) return "held";
     const destination = stagedSandboxDestination(stage);
     const requested = { saveInDrafts: true, destination };
     const next: PendingSandboxSend = { ...send, returnRequested: requested };
@@ -953,7 +956,7 @@ async function finishUnissuedLandingSandboxSend(
  */
 async function finishConfirmedMarkedReturn(
   send: PendingSandboxSend,
-  stage: StagedSandbox,
+  stage: StagedSandbox | null,
   accountId: string,
   originalText: string,
   originalRevision: number,
@@ -966,8 +969,10 @@ async function finishConfirmedMarkedReturn(
   const ended = marked?.ended ?? null;
   const taskDeleted = marked?.reason === "task-deleted";
   const claimed = (send.dispatch ?? null) !== null;
-  // A create this window may still have in flight keeps its claim.
-  if ((claimed && ended === null && !taskDeleted) || pendingDispatchInFlight(id)) return "held";
+  // A create this window may still have in flight keeps its claim; a lost
+  // stage leaves only an unclaimed record to give back, with no sandbox.
+  if ((claimed && ended === null && !taskDeleted) || pendingDispatchInFlight(id) ||
+      (stage === null && (claimed || marked?.destination !== null))) return "held";
   const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
   const before = readUndeliveredSendAt(key);
   const expected = pendingSandboxSendRecordText(send);
@@ -982,7 +987,8 @@ async function finishConfirmedMarkedReturn(
       saveInDrafts: true,
       destination: marked !== null && marked.destination !== undefined
         ? marked.destination
-        : ended !== null ? endedSandboxDestination(stage) : stagedSandboxDestination(stage),
+        : stage === null ? null
+          : ended !== null ? endedSandboxDestination(stage) : stagedSandboxDestination(stage),
     },
   };
   const nextRaw = pendingSandboxSendRecordText(next);
@@ -993,7 +999,7 @@ async function finishConfirmedMarkedReturn(
   try {
     const decision = transitionPendingSend(
       pendingSendState(send, "none"),
-      taskDeleted ? "task-deleted" : claimed ? "terminal-row" : "return",
+      taskDeleted ? "task-deleted" : claimed ? "terminal-row" : stage === null ? "stage-lost" : "return",
       // The row facts decode their own host; an observation that cannot
       // prove the end proves nothing here.
       markedPendingSendFacts(id, ended ?? UNKNOWN_PENDING_SEND_FACTS,
