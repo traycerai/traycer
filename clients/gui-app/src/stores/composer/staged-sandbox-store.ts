@@ -18,6 +18,11 @@ import type {
   StageConfiguration,
   StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
+import {
+  isWindowComposerSurfaceKey,
+  landingDraftIdOfOwnSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createPendingStageStorage,
@@ -26,6 +31,7 @@ import {
   requestPendingStageRetry,
   type PendingStageRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+import { stagedTargetToJson } from "@/lib/sandboxes/returned-sandbox";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -450,6 +456,12 @@ function withStage(
   const stage = bySurface[surfaceKey];
   if (stage === undefined) return bySurface;
   const next = update(stage);
+  if (
+    recoveredOpens.has(stage) &&
+    next.phase === "staged" &&
+    !reservedStarts.has(next)
+  )
+    recoveredOpens.add(next);
   const prior = pendingRetries.get(stage);
   if (prior !== undefined && next.phase === "creating" && next.failure === null)
     pendingRetries.set(next, prior);
@@ -491,6 +503,16 @@ function durableKey(key: string): boolean {
   );
 }
 
+/** On the desktop only an Open that can create is saved before it starts.
+ * An existing sandbox's Open wakes it, as before, even if main refuses. */
+function mustSaveStart(surfaceKey: string, stage: StagedSandbox): boolean {
+  return (
+    durableKey(surfaceKey) ||
+    !desktopUndeliveredSends() ||
+    (stage.openTerminal && stage.target.kind === "new")
+  );
+}
+
 function persistedStages(bySurface: Stages): Stages {
   return Object.fromEntries(
     Object.entries(bySurface)
@@ -516,11 +538,22 @@ function composerRecordKey(
   );
 }
 
-/** A window can have several drafts with saved creates. Only its live pick
- * can retire one, even when their surface keys are identical. */
+/** A window can have several drafts with saved creates. A change to the
+ * surface retires only the record of the stage it replaces. */
 function withoutComposerRecord(stages: Stages, surfaceKey: string): Stages {
-  const stage = stages[surfaceKey];
-  if (durableKey(surfaceKey) || stage === undefined) return stages;
+  if (durableKey(surfaceKey)) return stages;
+  return withoutRecordOf(stages, pendingTerminalStage(stages, surfaceKey));
+}
+
+/** A person's own pick or press acts for the draft its composer shows, and
+ * retires that draft's hidden Open too. */
+function withoutPickedOverOpen(stages: Stages, surfaceKey: string): Stages {
+  if (durableKey(surfaceKey)) return stages;
+  return withoutRecordOf(stages, pickedOverOpen(stages, surfaceKey));
+}
+
+function withoutRecordOf(stages: Stages, stage: StagedSandbox | null): Stages {
+  if (stage === null) return stages;
   const key = composerRecordKey(
     stages,
     reservedStarts.get(stage) ?? stage.clientRequestId,
@@ -536,7 +569,7 @@ export function savedComposerCreate(
   surfaceKey: string,
   draftId: string | null,
 ): StagedSandbox | null {
-  if (desktopUndeliveredSends()) return null;
+  const desktop = desktopUndeliveredSends();
   const stages = useStagedSandboxStore.getState().bySurface;
   const userId = signedInUserId();
   for (const [key, saved] of Object.entries(stages)) {
@@ -546,20 +579,158 @@ export function savedComposerCreate(
       draftId === null
         ? saved.ownerId === null && saved.composerSurfaceKey === surfaceKey
         : saved.ownerId === draftId;
-    if (!sameDraft || saved.clientRequestId === null) continue;
-    // A tombstone retires the hydrated key. A failed read leaves it in
-    // place until a gesture can save and verify the actual record.
-    try {
-      const raw = localStorage.getItem(
-        recordMapStorageKey(stageOptions.name, key),
-      );
-      if (raw === "null") continue;
-    } catch {
-      // The hydrated key is still the only safe one.
-    }
+    if (
+      !sameDraft ||
+      saved.clientRequestId === null ||
+      (desktop && !saved.openTerminal)
+    )
+      continue;
+    if (retiredComposerRecord(key)) continue;
     return saved;
   }
   return null;
+}
+
+/** An unreadable record can still own a billed create. Only a successful
+ * read showing retirement lets the next press choose a new key. */
+function retiredComposerRecord(key: string): boolean {
+  try {
+    const name = recordMapStorageKey(stageOptions.name, key);
+    const raw = desktopUndeliveredSends()
+      ? readUndeliveredSend(name)
+      : localStorage.getItem(name);
+    return raw === "null" || raw === null;
+  } catch {
+    return false;
+  }
+}
+
+/** The Open a change to this surface would retire. A keyless pick retires
+ * only a hidden Open of its own owner: a cleanup that runs after another
+ * draft became active must not take that draft's billed create. */
+function pendingTerminalStage(
+  stages: Stages,
+  surfaceKey: string,
+): StagedSandbox | null {
+  const live = stages[surfaceKey];
+  if (live && (live.clientRequestId !== null || reservedStarts.has(live)))
+    return live;
+  const ownerId = live?.ownerId ?? landingDraftIdOfOwnSurfaceKey(surfaceKey);
+  return savedTerminalStage(stages, surfaceKey, null, ownerId);
+}
+
+function pickedOverOpen(
+  stages: Stages,
+  surfaceKey: string,
+): StagedSandbox | null {
+  const live = stages[surfaceKey];
+  if (live && (live.clientRequestId !== null || reservedStarts.has(live)))
+    return live;
+  return savedTerminalStage(
+    stages,
+    surfaceKey,
+    null,
+    activeDraftOf(surfaceKey),
+  );
+}
+
+function activeDraftOf(surfaceKey: string): string | null {
+  return isWindowComposerSurfaceKey(surfaceKey)
+    ? useLandingDraftStore.getState().activeDraftId
+    : landingDraftIdOfOwnSurfaceKey(surfaceKey);
+}
+
+/** Only an explicit pick can recover a hidden Open. The panel's terminal
+ * actions and pool availability see the live selection alone. */
+function savedTerminalStage(
+  stages: Stages,
+  surfaceKey: string,
+  target: StagedSandboxTarget | null,
+  draftId: string | null,
+): StagedSandbox | null {
+  const userId = signedInUserId();
+  for (const [key, saved] of Object.entries(stages)) {
+    if (
+      !key.startsWith(COMPOSER_CREATE_PREFIX) ||
+      !saved?.openTerminal ||
+      saved.userId !== userId ||
+      saved.clientRequestId === null ||
+      (target !== null && !sameSavedPick(saved.target, target))
+    )
+      continue;
+    if (
+      (saved.ownerId === null
+        ? saved.composerSurfaceKey === surfaceKey
+        : saved.ownerId === draftId) &&
+      !retiredComposerRecord(key)
+    )
+      return saved;
+  }
+  return null;
+}
+
+/** A blank setup name is resolved once when the draft first creates. */
+export function sameSavedPick(
+  saved: StagedSandboxTarget,
+  expected: StagedSandboxTarget,
+): boolean {
+  if (saved.kind === "existing" && expected.kind === "existing")
+    return (
+      saved.sandboxId === expected.sandboxId && saved.hostId === expected.hostId
+    );
+  const target =
+    expected.kind === "new" && expected.name.trim() === ""
+      ? { ...expected, name: saved.name }
+      : expected;
+  return (
+    JSON.stringify(stagedTargetToJson(target)) ===
+    JSON.stringify(stagedTargetToJson(saved))
+  );
+}
+
+// A live pick can outlast the record another tab cancelled or completed.
+const recoveredOpens = new WeakSet<StagedSandbox>();
+
+function recoveredStage(saved: StagedSandbox): StagedSandbox {
+  const stage = {
+    ...freshStage(saved.target),
+    ownerId: saved.ownerId,
+    clientRequestId: saved.clientRequestId,
+  };
+  if (saved.openTerminal) recoveredOpens.add(stage);
+  return stage;
+}
+
+/** Window picks are shared by drafts. A pick with no key can take up the
+ * active draft's matching Open, even when selected under another draft. */
+function matchingOpen(
+  stages: Stages,
+  surfaceKey: string,
+  target: StagedSandboxTarget,
+): StagedSandbox | null {
+  const live = stages[surfaceKey];
+  if (live && live.clientRequestId !== null && !recoveredOpens.has(live))
+    return null;
+  return savedTerminalStage(
+    stages,
+    surfaceKey,
+    target,
+    activeDraftOf(surfaceKey),
+  );
+}
+
+function retireOpen(stages: Stages, surfaceKey: string): Stages {
+  const stage = pendingTerminalStage(stages, surfaceKey);
+  if (!stage) return stages;
+  const key = composerRecordKey(
+    stages,
+    reservedStarts.get(stage) ?? stage.clientRequestId,
+  );
+  const record = key === undefined ? undefined : stages[key];
+  if (key === undefined || !record?.openTerminal) return stages;
+  if (stages[surfaceKey]?.sendTaken)
+    return { ...stages, [key]: { ...record, openTerminal: false } };
+  return withoutComposerRecord(stages, surfaceKey);
 }
 
 const stageStorage = createPendingStageStorage();
@@ -615,6 +786,7 @@ function withComposerRecord(
       ownerId: stage.ownerId,
       userId: signedInUserId(),
       composerSurfaceKey: surfaceKey,
+      openTerminal: stage.openTerminal,
       pressId: uuidv4(),
     },
   };
@@ -622,7 +794,8 @@ function withComposerRecord(
 
 const reservedStarts = new WeakMap<StagedSandbox, string>();
 
-/** Desktop composer picks are in memory. A queue scan cannot gate them. */
+/** Desktop composer picks are in memory. A queue scan cannot gate them,
+ * except for an Open press (`openPressReady`), which may rejoin a saved Open. */
 function stageStorageReady(surfaceKey: string): boolean {
   return (
     (desktopUndeliveredSends() && !durableKey(surfaceKey)) ||
@@ -630,13 +803,31 @@ function stageStorageReady(surfaceKey: string): boolean {
   );
 }
 
+/** A saved Open's create may already be billed. An Open that can create
+ * looks for it only in loaded stages, and refuses while they cannot be
+ * loaded. An existing sandbox only wakes, so its Open never waits. */
+export function openPressReady(target: StagedSandboxTarget): boolean {
+  if (target.kind === "existing") return true;
+  if (sandboxStorageReady(useStagedSandboxStore.persist)) return true;
+  notifySandboxDraftSaveFailed();
+  return false;
+}
+
 /** A press can synchronously complete hydration. A setup projection may
  * have acquired its original key while the press was waiting for the scan. */
 function pickAfterScan(
   surfaceKey: string,
   source: StagedSandbox | StagedSandboxTarget,
+  open: boolean,
 ): StagedSandbox | StagedSandboxTarget | null {
   if (useStagedSandboxStore.persist.hasHydrated()) return source;
+  const target = "kind" in source ? source : source.target;
+  if (open && target.kind === "new") {
+    if (!openPressReady(target)) return null;
+    // The caller's lookup ran before this load.
+    const { bySurface } = useStagedSandboxStore.getState();
+    return matchingOpen(bySurface, surfaceKey, target) ?? source;
+  }
   if (!stageStorageReady(surfaceKey)) {
     if (!desktopUndeliveredSends()) notifySandboxDraftSaveFailed();
     return null;
@@ -645,27 +836,43 @@ function pickAfterScan(
   return readStagedSandbox(surfaceKey);
 }
 
-/** Reserve the real request key before taking a message, replacing a pick,
- * or retiring its create. A press joining a live run never calls begin. */
-export function takeComposerStage(
-  surfaceKey: string,
-  source: StagedSandbox | StagedSandboxTarget,
+/** A stage the scan recovered keeps its key even for a fresh press. */
+function pressKey(
   fresh: boolean,
-  patch: Partial<
-    Pick<StagedSandbox, "ownerId" | "chatLaunch" | "sendTaken" | "openTerminal">
-  >,
-): boolean {
-  const selected = pickAfterScan(surfaceKey, source);
-  if (selected === null) return false;
-  const desktop = desktopUndeliveredSends();
-  const before = useStagedSandboxStore.getState().bySurface;
-  const replacing = "kind" in selected;
-  const current = replacing ? freshStage(selected) : selected;
-  const id =
-    (fresh && selected === source) || current.clientRequestId === null
-      ? uuidv4()
-      : current.clientRequestId;
-  const stage = {
+  recovered: boolean,
+  stage: StagedSandbox,
+): string {
+  return (fresh && !recovered) || stage.clientRequestId === null
+    ? uuidv4()
+    : stage.clientRequestId;
+}
+
+/** A panel action can only rejoin a saved Open through its live pick. */
+export function selectedTerminalStage(
+  surfaceKey: string,
+): StagedSandbox | null {
+  const { bySurface } = useStagedSandboxStore.getState();
+  const live = bySurface[surfaceKey];
+  if (!live) return null;
+  const saved = matchingOpen(bySurface, surfaceKey, live.target);
+  if (saved) return recoveredStage(saved);
+  return recoveredOpens.has(live) ? freshStage(live.target) : live;
+}
+
+type ComposerPress = Partial<
+  Pick<StagedSandbox, "ownerId" | "chatLaunch" | "sendTaken" | "openTerminal">
+>;
+
+function stageForPress(
+  source: StagedSandbox | StagedSandboxTarget,
+  patch: ComposerPress,
+): StagedSandbox {
+  let current: StagedSandbox;
+  if ("kind" in source) current = freshStage(source);
+  else if (source.composerSurfaceKey !== undefined)
+    current = recoveredStage(source);
+  else current = source;
+  return {
     ...current,
     ...(patch.ownerId !== undefined && patch.ownerId !== current.ownerId
       ? { chatLaunch: null }
@@ -673,19 +880,44 @@ export function takeComposerStage(
     ...patch,
     target: namedTarget(current.target),
   };
-  const saved = desktop
-    ? before
-    : withComposerRecord(before, surfaceKey, stage, id);
-  if (!desktop && !saveStart(before, saved, surfaceKey, id)) {
+}
+
+/** Reserve the real request key before taking a message, replacing a pick,
+ * or retiring its create. A press joining a live run never calls begin. */
+export function takeComposerStage(
+  surfaceKey: string,
+  source: StagedSandbox | StagedSandboxTarget,
+  fresh: boolean,
+  patch: ComposerPress,
+): boolean {
+  const selected = pickAfterScan(
+    surfaceKey,
+    source,
+    patch.openTerminal === true,
+  );
+  if (selected === null) return false;
+  const before = useStagedSandboxStore.getState().bySurface;
+  const replacing = "kind" in selected;
+  const stage = stageForPress(selected, patch);
+  const id = pressKey(fresh, selected !== source, stage);
+  const persist = mustSaveStart(surfaceKey, stage);
+  let saved = persist
+    ? withComposerRecord(before, surfaceKey, stage, id)
+    : before;
+  if (persist && !saveStart(before, saved, surfaceKey, id)) {
     notifySandboxDraftSaveFailed();
     return false;
   }
+  // Keep the old pick recoverable until its replacement is verified.
+  if (replacing && pickedOverOpen(before, surfaceKey) !== null)
+    saved = withoutPickedOverOpen(saved, surfaceKey);
   reservedStarts.set(stage, id);
-  const bySurface = replacing
-    ? { ...withoutComposerRecord(saved, surfaceKey), [surfaceKey]: stage }
-    : withStage(saved, surfaceKey, () => stage);
+  const bySurface =
+    replacing || before[surfaceKey] === undefined
+      ? { ...saved, [surfaceKey]: stage }
+      : withStage(saved, surfaceKey, () => stage);
   if (!publishStageStart(before, bySurface)) {
-    if (!desktop) notifySandboxDraftSaveFailed();
+    if (persist) notifySandboxDraftSaveFailed();
     return false;
   }
   if (replacing)
@@ -731,7 +963,11 @@ function prepareStageStart(
 ): Stages | null {
   const active = next[surfaceKey];
   if (active === undefined || active.clientRequestId === null) return null;
-  if (desktopUndeliveredSends()) return next;
+  if (
+    desktopUndeliveredSends() &&
+    (durableKey(surfaceKey) || !active.openTerminal)
+  )
+    return next;
   const { clientRequestId } = active;
   if (
     stage.failure !== null &&
@@ -753,22 +989,24 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
     (set, get) => ({
       bySurface: {},
       teardowns: 0,
-      stage: (surfaceKey, target) =>
+      stage: (surfaceKey, target) => {
+        const saved = matchingOpen(get().bySurface, surfaceKey, target);
+        if (saved) {
+          get().restore(surfaceKey, saved);
+          return;
+        }
         set((state) => ({
           bySurface: {
             ...withoutComposerRecord(state.bySurface, surfaceKey),
             [surfaceKey]: freshStage(target),
           },
-        })),
+        }));
+      },
       restore: (surfaceKey, saved) =>
         set((state) => ({
           bySurface: {
             ...state.bySurface,
-            [surfaceKey]: {
-              ...freshStage(saved.target),
-              ownerId: saved.ownerId,
-              clientRequestId: saved.clientRequestId,
-            },
+            [surfaceKey]: recoveredStage(saved),
           },
         })),
       clear: (surfaceKey) =>
@@ -785,6 +1023,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         }),
       pick: (surfaceKey, target, pickedHostId) => {
         const stage = get().bySurface[surfaceKey];
+        const before = get().bySurface;
+        if (target === null || !matchingOpen(before, surfaceKey, target))
+          set({ bySurface: withoutPickedOverOpen(before, surfaceKey) });
         if (target === null) get().clear(surfaceKey);
         else get().stage(surfaceKey, target);
         return retireStageCreates(stage, { kind: "pick", pickedHostId });
@@ -880,6 +1121,8 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               : {}),
             ...patch,
           }));
+          if (patch.openTerminal === false)
+            return { bySurface: retireOpen(bySurface, surfaceKey) };
           const updated = bySurface[surfaceKey];
           return {
             bySurface:
@@ -890,26 +1133,36 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         }),
       cancel: (surfaceKey) =>
         set((state) => ({
-          bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
-            // The key stays while a create may have been accepted, so the next
-            // send names it again rather than billing a second sandbox; so do
-            // its times, for a send that takes up the run still on its way.
-            if (
-              stageCreates.get(stage)?.move !== undefined ||
-              !stagedCreateNeedsFreshKey(stage)
-            ) {
-              return { ...stage, phase: "staged", failure: null };
-            }
-            return {
-              ...stage,
-              phase: "staged",
-              clientRequestId: null,
-              createAttempt: null,
-              startedAt: null,
-              stepAt: null,
-              failure: null,
-            };
-          }),
+          bySurface: withStage(
+            retireOpen(state.bySurface, surfaceKey),
+            surfaceKey,
+            (stage) => {
+              // The key stays while a create may have been accepted, so the next
+              // send names it again rather than billing a second sandbox; so do
+              // its times, for a send that takes up the run still on its way.
+              if (
+                stageCreates.get(stage)?.move !== undefined ||
+                !stagedCreateNeedsFreshKey(stage)
+              ) {
+                return {
+                  ...stage,
+                  phase: "staged",
+                  openTerminal: false,
+                  failure: null,
+                };
+              }
+              return {
+                ...stage,
+                phase: "staged",
+                openTerminal: false,
+                clientRequestId: null,
+                createAttempt: null,
+                startedAt: null,
+                stepAt: null,
+                failure: null,
+              };
+            },
+          ),
         })),
       requestRetry: async (surfaceKey, userId, action) => {
         if ((useAuthStore.getState().profile?.userId ?? null) !== userId)
@@ -1145,7 +1398,9 @@ function stageRecordSaved(
     // A restored draft can already have this key. Verify this press's
     // stage, excluding the retry mailbox which lives in another record.
     const { retryRequest: _request, ...progress } = stage;
-    const saved = localStorage.getItem(key);
+    const saved = desktopUndeliveredSends()
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
     return saved === JSON.stringify(progress);
   } catch {
     return false;

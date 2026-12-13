@@ -248,6 +248,217 @@ describe("undelivered sends on the desktop", () => {
     expect(store.begin(COMPOSER_SURFACE, false, 3_000, false)).not.toBeNull();
   });
 
+  it("saves Open in main before starting and reuses the key after a Chromium wipe", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const { startStagedTerminal } =
+      await import("@/components/composer/use-staged-sandbox-send");
+    const store = first.staged.useStagedSandboxStore.getState();
+    store.stage(COMPOSER_SURFACE, TARGET);
+    const keys: Array<string | null> = [];
+    startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+      const saved = first.staged.savedComposerCreate(COMPOSER_SURFACE, null);
+      expect(saved?.openTerminal).toBe(true);
+      const key = store.begin(COMPOSER_SURFACE, fresh, 1000, false);
+      expect(key).toBe(saved?.clientRequestId);
+      keys.push(key);
+    });
+    localStorage.clear();
+    await main.close();
+    const second = await openWindow(
+      await start(main.directory, nodeUndeliveredSendsFs),
+      "w1",
+    );
+    const after = await import("@/components/composer/use-staged-sandbox-send");
+    second.staged.useStagedSandboxStore
+      .getState()
+      .stage(COMPOSER_SURFACE, TARGET);
+    after.startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+      keys.push(
+        second.staged.useStagedSandboxStore
+          .getState()
+          .begin(COMPOSER_SURFACE, fresh, 2000, false),
+      );
+    });
+    expect(keys).toEqual([expect.any(String), keys[0]]);
+  });
+
+  it("wakes an existing resting sandbox on Open while main cannot list stages at launch", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const bridgeFor = main.bridgeFor.bind(main);
+    main.bridgeFor = (windowId) => {
+      const bridge = bridgeFor(windowId);
+      return {
+        onChange: (handler) => bridge.onChange(handler),
+        call(request) {
+          if (request.kind === "list" && request.name === STAGES)
+            return { kind: "unavailable", reason: "list failed" };
+          return bridge.call(request);
+        },
+      };
+    };
+    const renderer = await openWindow(main, "w1");
+    const stages = renderer.staged.useStagedSandboxStore;
+    expect(stages.persist.hasHydrated()).toBe(false);
+    stages.getState().stage(COMPOSER_SURFACE, RESTING_TARGET);
+    const { startStagedTerminal } =
+      await import("@/components/composer/use-staged-sandbox-send");
+    const { toast } = await import("sonner");
+    const notices = toast.getHistory().length;
+    const begun: Array<string | null> = [];
+    expect(
+      startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+        begun.push(
+          stages.getState().begin(COMPOSER_SURFACE, fresh, 1000, false),
+        );
+      }).kind,
+    ).toBe("taken");
+    expect(begun).toEqual([expect.any(String)]);
+    expect(toast.getHistory().slice(notices)).toEqual([]);
+  });
+
+  it("refuses Open while main cannot list a saved Open at launch, then rejoins its key", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const { startStagedTerminal } =
+      await import("@/components/composer/use-staged-sandbox-send");
+    first.staged.useStagedSandboxStore
+      .getState()
+      .stage(COMPOSER_SURFACE, TARGET);
+    const keys: Array<string | null> = [];
+    startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+      keys.push(
+        first.staged.useStagedSandboxStore
+          .getState()
+          .begin(COMPOSER_SURFACE, fresh, 1000, false),
+      );
+    });
+    await main.close();
+    const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
+    const bridgeFor = relaunched.bridgeFor.bind(relaunched);
+    let unavailable = true;
+    relaunched.bridgeFor = (windowId) => {
+      const bridge = bridgeFor(windowId);
+      return {
+        onChange: (handler) => bridge.onChange(handler),
+        call(request) {
+          if (unavailable && request.kind === "list" && request.name === STAGES)
+            return { kind: "unavailable", reason: "list failed" };
+          return bridge.call(request);
+        },
+      };
+    };
+    const second = await openWindow(relaunched, "w1");
+    const stages = second.staged.useStagedSandboxStore;
+    expect(stages.persist.hasHydrated()).toBe(false);
+    stages.getState().stage(COMPOSER_SURFACE, TARGET);
+    const after = await import("@/components/composer/use-staged-sandbox-send");
+    const open = (): string =>
+      after.startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+        keys.push(
+          stages.getState().begin(COMPOSER_SURFACE, fresh, 2000, false),
+        );
+      }).kind;
+    const { toast } = await import("sonner");
+    const notices = toast.getHistory().length;
+    expect(open()).toBe("refused");
+    expect(toast.getHistory().slice(notices)).toMatchObject([
+      { title: "Couldn't save your draft." },
+    ]);
+    unavailable = false;
+    expect(open()).toBe("taken");
+    expect(keys).toEqual([expect.any(String), keys[0]]);
+  });
+
+  it("refuses Open before taking the pick if main cannot verify the reservation", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const renderer = await openWindow(main, "w1");
+    const port = await import("@/lib/persist/undelivered-sends-port");
+    const bridge = main.bridgeFor("w1");
+    const { startStagedTerminal } =
+      await import("@/components/composer/use-staged-sandbox-send");
+    renderer.staged.useStagedSandboxStore
+      .getState()
+      .stage(COMPOSER_SURFACE, TARGET);
+    const before = renderer.staged.readStagedSandbox(COMPOSER_SURFACE);
+    let verificationFailed = false;
+    port.installDesktopUndeliveredSends({
+      onChange: (handler) => bridge.onChange(handler),
+      call(request) {
+        if (
+          !verificationFailed &&
+          request.kind === "get" &&
+          request.key.startsWith(recordKey(STAGES, "composer-create:"))
+        ) {
+          verificationFailed = true;
+          return { kind: "unavailable", reason: "read failed" };
+        }
+        return bridge.call(request);
+      },
+    });
+    const startRun = vi.fn();
+    expect(startStagedTerminal(COMPOSER_SURFACE, startRun).kind).toBe(
+      "refused",
+    );
+    expect(verificationFailed).toBe(true);
+    expect(startRun).not.toHaveBeenCalled();
+    expect(renderer.staged.readStagedSandbox(COMPOSER_SURFACE)).toBe(before);
+    await renderer.staged.useStagedSandboxStore.persist.rehydrate();
+    expect(
+      renderer.staged.savedComposerCreate(COMPOSER_SURFACE, null),
+    ).toBeNull();
+  });
+
+  it("does not start a terminal or take a new pick when main refuses the write", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const renderer = await openWindow(main, "w1");
+    const { startStagedTerminal } =
+      await import("@/components/composer/use-staged-sandbox-send");
+    renderer.staged.useStagedSandboxStore
+      .getState()
+      .stage(COMPOSER_SURFACE, TARGET);
+    const startRun = vi.fn();
+    fs.failWrites = true;
+    const result = startStagedTerminal(COMPOSER_SURFACE, startRun);
+    fs.failWrites = false;
+    expect(result.kind).toBe("refused");
+    expect(startRun).not.toHaveBeenCalled();
+    expect(renderer.staged.readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
+      openTerminal: false,
+      phase: "staged",
+      clientRequestId: null,
+    });
+  });
+
+  it("wakes an existing resting sandbox on Open, as main does, when main refuses the write", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const renderer = await openWindow(main, "w1");
+    const { startStagedTerminal } =
+      await import("@/components/composer/use-staged-sandbox-send");
+    const stages = renderer.staged.useStagedSandboxStore;
+    stages.getState().stage(COMPOSER_SURFACE, RESTING_TARGET);
+    const begun: Array<string | null> = [];
+    fs.failWrites = true;
+    try {
+      expect(
+        startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+          begun.push(
+            stages.getState().begin(COMPOSER_SURFACE, fresh, 1_000, false),
+          );
+        }).kind,
+      ).toBe("taken");
+    } finally {
+      fs.failWrites = false;
+    }
+    expect(begun).toEqual([expect.any(String)]);
+    expect(renderer.staged.readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
+      openTerminal: true,
+      phase: "creating",
+    });
+  });
+
   it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
@@ -783,44 +994,6 @@ describe("undelivered sends on the desktop", () => {
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
-  });
-
-  it("still takes a resting stage's Open terminal press when main refuses writes, and brings nothing of it back after a relaunch", async () => {
-    const fs = new SwitchableFs();
-    const main = await start(null, fs);
-    const window = await openWindow(main, "w1");
-    const store = window.staged.useStagedSandboxStore.getState();
-    store.stage(COMPOSER_SURFACE, RESTING_TARGET);
-    const staged = window.staged.readStagedSandbox(COMPOSER_SURFACE);
-    if (staged === null) throw new Error("nothing staged");
-    fs.failWrites = true;
-
-    const taken = window.staged.takeComposerStage(
-      COMPOSER_SURFACE,
-      staged,
-      false,
-      { openTerminal: true },
-    );
-    const key = window.staged.useStagedSandboxStore
-      .getState()
-      .begin(COMPOSER_SURFACE, false, 1_000, false);
-
-    expect(taken).toBe(true);
-    expect(key).not.toBeNull();
-    expect(window.staged.readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
-      openTerminal: true,
-      phase: "creating",
-    });
-
-    fs.failWrites = false;
-    await main.close();
-    const relaunched = await openWindow(
-      await start(main.directory, nodeUndeliveredSendsFs),
-      "w2",
-    );
-    expect(
-      Object.keys(relaunched.staged.useStagedSandboxStore.getState().bySurface),
-    ).toEqual([]);
   });
 
   it("does not bring an ordinary composer Send's stage back after a relaunch", async () => {
