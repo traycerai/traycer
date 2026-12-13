@@ -1,12 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
-  ANY_BUBBLE_IN_GROUP,
   SCROLLER,
   boxOf,
+  contentUnder,
   expectActionsShown,
-  groupOf,
-  rowBoxes,
+  layoutOf,
+  settledBubble,
   tabUntilFocused,
   type Box,
 } from "./support/courier-bubble-line.ts";
@@ -82,31 +82,8 @@ interface Subject {
   readonly actions: Locator;
 }
 
-/** Scrolls the list until the message is drawn and in view, and has settled. */
 async function subjectOf(page: Page, text: string): Promise<Subject> {
-  const group = groupOf(page, text);
-  const scroller = page.locator(SCROLLER);
-  await expect
-    .poll(async () => {
-      if ((await group.count()) > 0) return true;
-      const top = await scroller.evaluate((el) => el.scrollTop);
-      await scroller.evaluate((el) =>
-        el.scrollBy({ top: -el.clientHeight / 2 }),
-      );
-      await nextFrames(page, 4);
-      return top === 0 && (await group.count()) > 0;
-    })
-    .toBe(true);
-  const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
-  await bubble.scrollIntoViewIfNeeded();
-  await expect(bubble).toBeVisible();
-  await expect
-    .poll(async () => {
-      const before = await boxOf(bubble);
-      await nextFrames(page, 20);
-      return before.top === (await boxOf(bubble)).top;
-    })
-    .toBe(true);
+  const { group, bubble } = await settledBubble(page, text);
   return {
     group,
     bubble,
@@ -139,32 +116,6 @@ async function focusByKey(subject: Subject): Promise<void> {
   await nextFrames(page(subject), 4);
 }
 
-interface Layout {
-  readonly rows: Record<string, string>;
-  readonly bubbles: string[];
-  readonly scrollTop: number;
-}
-
-/** Every drawn row and bubble box, and where the list is scrolled to. */
-async function layoutOf(page: Page): Promise<Layout> {
-  const rows = await rowBoxes(page);
-  const rest = await page.evaluate((scroller) => {
-    const bubbles = Array.from(
-      document.querySelectorAll(
-        '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]',
-      ),
-    ).map((el) => {
-      const r = el.getBoundingClientRect();
-      return `${String(r.left)},${String(r.top)}+${String(r.width)}x${String(r.height)}`;
-    });
-    return {
-      bubbles,
-      scrollTop: document.querySelector(scroller)?.scrollTop ?? Number.NaN,
-    };
-  }, SCROLLER);
-  return { rows, ...rest };
-}
-
 interface StripReading {
   readonly placement: string | null;
   readonly line: Box;
@@ -177,67 +128,12 @@ interface StripReading {
 
 /** The shown strip against its bubble and every text and time box of its row. */
 async function readStrip(subject: Subject): Promise<StripReading> {
-  return subject.group.evaluate((group) => {
-    const line = group.querySelector(
-      '[data-testid="courier-bubble-line"]',
-    ) as HTMLElement | null;
-    const bubble =
+  const { line, bubble, placement } = await subject.group.evaluate((group) => {
+    const strip = group.querySelector('[data-testid="courier-bubble-line"]');
+    const frame =
       group.querySelector("[data-courier-bubble]") ??
       group.querySelector(':scope > [tabindex="-1"]');
-    if (line === null || bubble === null) throw new Error("no strip or bubble");
-    const l = line.getBoundingClientRect();
-    const meets = (r: DOMRect): boolean =>
-      r.width > 0 &&
-      r.height > 0 &&
-      r.right > l.left + 0.5 &&
-      r.left < l.right - 0.5 &&
-      r.bottom > l.top + 0.5 &&
-      r.top < l.bottom - 0.5;
-    const row = group.closest("[data-row-key]") ?? group;
-    const texts: DOMRect[] = [];
-    const hits: string[] = [];
-    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
-      if ((t.textContent ?? "").trim() === "" || line.contains(t)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(t);
-      // Text a clamp or a scroll box cuts away paints nothing, so it is no
-      // text to cover: only what an ancestor's overflow leaves in view counts.
-      const cut = (rect: DOMRect): DOMRect | null => {
-        let bottom = rect.bottom;
-        let top = rect.top;
-        for (
-          let el: Element | null = t.parentElement;
-          el !== null && el !== row;
-          el = el.parentElement
-        ) {
-          if (getComputedStyle(el).overflowY === "visible") continue;
-          const box = el.getBoundingClientRect();
-          top = Math.max(top, box.top);
-          bottom = Math.min(bottom, box.bottom);
-        }
-        return bottom - top > 0.5
-          ? new DOMRect(rect.x, top, rect.width, bottom - top)
-          : null;
-      };
-      for (const raw of Array.from(range.getClientRects())) {
-        const rect = cut(raw);
-        if (rect === null) continue;
-        texts.push(rect);
-        if (meets(rect)) {
-          hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
-        }
-      }
-    }
-    const times = Array.from(
-      row.querySelectorAll("[data-courier-bubble-stamp], time"),
-    )
-      .filter((el) => !line.contains(el))
-      .map((el) => el.getBoundingClientRect());
-    for (const rect of times) {
-      if (meets(rect)) hits.push("time");
-    }
-    const b = bubble.getBoundingClientRect();
+    if (strip === null || frame === null) throw new Error("no strip or bubble");
     const box = (r: DOMRect): Box => ({
       top: r.top,
       bottom: r.bottom,
@@ -245,14 +141,13 @@ async function readStrip(subject: Subject): Promise<StripReading> {
       right: r.right,
     });
     return {
-      placement: line.getAttribute("data-placement"),
-      line: box(l),
-      bubble: box(b),
-      textBoxes: texts.length,
-      timeBoxes: times.length,
-      hits,
+      placement: strip.getAttribute("data-placement"),
+      line: box(strip.getBoundingClientRect()),
+      bubble: box(frame.getBoundingClientRect()),
     };
   });
+  const content = await contentUnder(subject.group, line);
+  return { placement, line, bubble, ...content };
 }
 
 function expectClearOfContent(reading: StripReading): void {

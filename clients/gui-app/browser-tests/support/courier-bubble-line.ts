@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { nextFrames } from "./fixtures.ts";
+
 declare global {
   interface Window {
     /** The bubble-line fixture's handle (`courier-bubble-line-room.tsx`). */
@@ -86,4 +88,139 @@ export async function expectActionsShown(actions: Locator): Promise<void> {
   await expect
     .poll(() => actions.evaluate((el) => getComputedStyle(el).opacity))
     .toBe("1");
+}
+
+export interface Layout {
+  readonly rows: Record<string, string>;
+  readonly bubbles: string[];
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+}
+
+/** Every drawn row and bubble box, and where the list is scrolled to. */
+export async function layoutOf(page: Page): Promise<Layout> {
+  const rows = await rowBoxes(page);
+  const rest = await page.evaluate((scroller) => {
+    const bubbles = Array.from(
+      document.querySelectorAll(
+        '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]',
+      ),
+    ).map((el) => {
+      const r = el.getBoundingClientRect();
+      return `${String(r.left)},${String(r.top)}+${String(r.width)}x${String(r.height)}`;
+    });
+    return {
+      bubbles,
+      scrollTop: document.querySelector(scroller)?.scrollTop ?? Number.NaN,
+      scrollHeight:
+        document.querySelector(scroller)?.scrollHeight ?? Number.NaN,
+    };
+  }, SCROLLER);
+  return { rows, ...rest };
+}
+
+/** Scrolls the list until the message is drawn and in view, and has settled. */
+export async function settledBubble(
+  page: Page,
+  text: string,
+): Promise<{ readonly group: Locator; readonly bubble: Locator }> {
+  const group = groupOf(page, text);
+  const scroller = page.locator(SCROLLER);
+  await expect
+    .poll(async () => {
+      if ((await group.count()) > 0) return true;
+      const top = await scroller.evaluate((el) => el.scrollTop);
+      await scroller.evaluate((el) =>
+        el.scrollBy({ top: -el.clientHeight / 2 }),
+      );
+      await nextFrames(page, 4);
+      return top === 0 && (await group.count()) > 0;
+    })
+    .toBe(true);
+  const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
+  await bubble.scrollIntoViewIfNeeded();
+  await expect(bubble).toBeVisible();
+  await expect
+    .poll(async () => {
+      const before = await boxOf(bubble);
+      await nextFrames(page, 20);
+      return before.top === (await boxOf(bubble)).top;
+    })
+    .toBe(true);
+  return { group, bubble };
+}
+
+export interface ContentUnder {
+  readonly textBoxes: number;
+  readonly timeBoxes: number;
+  /** The text and time of the message's row that `box` meets, for a failure to name. */
+  readonly hits: string[];
+}
+
+/**
+ * The text and time boxes of a message's row (what an ancestor's overflow cuts
+ * away paints nothing and is left out) and which of them `box` meets.
+ */
+export async function contentUnder(
+  group: Locator,
+  box: Box,
+): Promise<ContentUnder> {
+  return group.evaluate((el, l) => {
+    const meets = (r: DOMRect): boolean =>
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > l.left + 0.5 &&
+      r.left < l.right - 0.5 &&
+      r.bottom > l.top + 0.5 &&
+      r.top < l.bottom - 0.5;
+    const row = el.closest("[data-row-key]") ?? el;
+    const strips = Array.from(
+      document.querySelectorAll('[data-testid="courier-bubble-line"]'),
+    );
+    const texts: DOMRect[] = [];
+    const hits: string[] = [];
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+      if (
+        (t.textContent ?? "").trim() === "" ||
+        strips.some((strip) => strip.contains(t))
+      ) {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      const cut = (rect: DOMRect): DOMRect | null => {
+        let bottom = rect.bottom;
+        let top = rect.top;
+        for (
+          let up: Element | null = t.parentElement;
+          up !== null && up !== row;
+          up = up.parentElement
+        ) {
+          if (getComputedStyle(up).overflowY === "visible") continue;
+          const clip = up.getBoundingClientRect();
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+        return bottom - top > 0.5
+          ? new DOMRect(rect.x, top, rect.width, bottom - top)
+          : null;
+      };
+      for (const raw of Array.from(range.getClientRects())) {
+        const rect = cut(raw);
+        if (rect === null) continue;
+        texts.push(rect);
+        if (meets(rect)) {
+          hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
+        }
+      }
+    }
+    const times = Array.from(
+      row.querySelectorAll("[data-courier-bubble-stamp], time"),
+    ).map((time) => time.getBoundingClientRect());
+    for (const rect of times) {
+      if (meets(rect)) hits.push("time");
+    }
+    return { textBoxes: texts.length, timeBoxes: times.length, hits };
+  }, box);
 }

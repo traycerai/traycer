@@ -108,6 +108,9 @@ const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
 const SIDE_SCENE =
   new URLSearchParams(window.location.search).get("scene") === "side";
+/** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
+const EXTRA_ROWS =
+  new URLSearchParams(window.location.search).get("extra") === "1";
 const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
@@ -420,6 +423,18 @@ function sideConversation(): ChatMessage[] {
   return [
     personRow(0, at(0), "Own one: ok."),
     botRow(1, at(1), [bubble("bot-one", at(1), "Bot one: done.")]),
+    ...(EXTRA_ROWS
+      ? [
+          botRow(8, at(1), [bubble("bot-hi", at(1), "Hi")]),
+          botRow(9, at(1), [
+            bubble(
+              "bot-link",
+              at(1),
+              "Linked: read [the notes](https://example.com/notes) first.",
+            ),
+          ]),
+        ]
+      : []),
     personRow(2, at(2), lines("Own twelve", 12)),
     botRow(3, at(3), [bubble("bot-twelve", at(3), lines("Bot twelve", 12))]),
     botRow(4, at(4), [
@@ -430,6 +445,9 @@ function sideConversation(): ChatMessage[] {
     botRow(6, at(6), [bubble("cap-bot", at(6), long("Cap bot"))]),
     personRow(7, at(7), long("Cap own")),
     ...(MENTION ? mentionRows(at(9)) : []),
+    ...(EXTRA_ROWS
+      ? [botRow(10, at(9), [bubble("tail", at(9), long("Tail"))])]
+      : []),
     ...(GROUP ? groupRows(at(8)) : []),
     ...(STREAM ? [streamRow(at(30), false)] : []),
   ];
