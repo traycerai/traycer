@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { Trash2 } from "lucide-react";
+import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import {
   CONNECTOR_CATALOGUE,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
@@ -1301,7 +1302,10 @@ function EnvironmentMcpServers({
                 className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
               >
                 <span className="flex min-w-0 items-center gap-3">
-                  <ServerLetter name={entry.name} />
+                  <ConnectorMark
+                    name={entry.name}
+                    subject={{ kind: "catalogue", id: entry.id }}
+                  />
                   <span>{entry.name}</span>
                 </span>
                 {connected ? <span role="status">Connected</span> : null}
@@ -1420,7 +1424,10 @@ function ServiceOnlyRows(props: {
             className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
           >
             <span className="flex min-w-0 items-center gap-3">
-              <ServerLetter name={entry.name} />
+              <ConnectorMark
+                name={entry.name}
+                subject={{ kind: "catalogue", id: entry.id }}
+              />
               <span>{entry.name}</span>
             </span>
             {connected ? <span role="status">Connected</span> : null}
@@ -1654,6 +1661,8 @@ function McpServerRow(props: {
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { server } = props;
+  const catalogueId =
+    props.fence?.stamp.catalogueId ?? catalogueEntry(server.url)?.id;
   const source = useConfigurationSource();
   const name = useConfigurationName();
   const { remove, setEnabled } = useConfigurationMcpServerMutations();
@@ -1686,7 +1695,14 @@ function McpServerRow(props: {
             setOpen((current) => !current);
           }}
         >
-          <ServerLetter name={props.displayName} />
+          <ConnectorMark
+            name={props.displayName}
+            subject={
+              catalogueId === undefined
+                ? { kind: "custom", url: server.url }
+                : { kind: "catalogue", id: catalogueId }
+            }
+          />
           <span className="min-w-0">
             <span className="block truncate text-ui-sm font-medium">
               {props.displayName}
@@ -1799,17 +1815,6 @@ function McpServerRow(props: {
         />
       ) : null}
     </div>
-  );
-}
-
-function ServerLetter(props: { readonly name: string }): ReactNode {
-  return (
-    <span
-      aria-hidden
-      className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-foreground/6 text-ui-sm font-semibold text-muted-foreground"
-    >
-      {props.name.trim().slice(0, 1).toUpperCase()}
-    </span>
   );
 }
 
