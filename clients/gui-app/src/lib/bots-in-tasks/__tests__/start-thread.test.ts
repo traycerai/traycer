@@ -361,11 +361,48 @@ describe("the appearance a thread names", () => {
     expect(await sentThread(app)).not.toHaveProperty("anchorOccurrence");
   });
 
+  const STAND_IN = "transient-live-assistant:turn-1";
+
   it("names none for a block held only by a running turn's stand-in record", async () => {
     const app = await bootReading(7);
-    app
-      .acquireSession(BOT_ID)
-      .load([holder("transient-live-assistant:turn-1", ["b-1"])]);
+    app.acquireSession(BOT_ID).load([holder(STAND_IN, ["b-1"])]);
+
+    app.startThreadFrom("b-1", "hello", { kind: "block" });
+
+    expect(await sentThread(app)).not.toHaveProperty("anchorOccurrence");
+  });
+
+  it("names the real holder once it replaces the stand-in in the same session", async () => {
+    const app = await bootReading(7);
+    const session = app.acquireSession(BOT_ID);
+    session.load([holder(STAND_IN, ["b-1"])]);
+    session.load([holder("rec-1", ["b-1"])]);
+
+    app.startThreadFrom("b-1", "hello", { kind: "block" });
+
+    expect(await sentThread(app)).toMatchObject({
+      anchorOccurrence: { kind: "block", holderMessageId: "rec-1" },
+    });
+  });
+
+  it("names none for a stand-in record on the windowed transcript line", async () => {
+    const app = await bootReading(7);
+    const session = app.acquireSession(BOT_ID);
+    session.loadWindowed([holder(STAND_IN, ["b-1"])]);
+    expect(session.heldMessageIds()).toEqual([STAND_IN]);
+
+    app.startThreadFrom("b-1", "hello", { kind: "block" });
+
+    expect(await sentThread(app)).not.toHaveProperty("anchorOccurrence");
+  });
+
+  it("names none for a block a stored message and the running turn both hold", async () => {
+    const app = await bootReading(7);
+    const session = app.acquireSession(BOT_ID);
+    session.load([holder("rec-1", ["b-1"])]);
+    session.holdLiveAssistant(
+      holder("transient-live-assistant:turn-2", ["b-1"]),
+    );
 
     app.startThreadFrom("b-1", "hello", { kind: "block" });
 

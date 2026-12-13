@@ -1201,11 +1201,8 @@ describe("useRenderedMessages", () => {
   });
 
   it.each([
-    ["from none to two occurrences", [undefined, "occ-x", "occ-y"]],
-    [
-      "from an occurrence to another and to none",
-      ["occ-x", "occ-y", undefined],
-    ],
+    ["arriving, changing and going", [undefined, "occ-x", "occ-y", undefined]],
+    ["changing and going", ["occ-x", "occ-y", undefined]],
   ] as const)(
     "a steered row nested in a turn follows its occurrence %s across renders",
     (_order, occurrences) => {

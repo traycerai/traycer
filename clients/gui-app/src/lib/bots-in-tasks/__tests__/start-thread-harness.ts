@@ -67,6 +67,14 @@ interface ChatSessionFixture {
   readonly loadEmpty: () => void;
   /** The session's snapshot holds these messages. */
   readonly load: (messages: Chat["messages"]) => void;
+  /** As `load`, on the windowed transcript line the host serves a long chat on. */
+  readonly loadWindowed: (messages: Chat["messages"]) => void;
+  /** The session's running turn holds `record`'s blocks in its live row. */
+  readonly holdLiveAssistant: (
+    record: Extract<Chat["messages"][number], { role: "assistant" }>,
+  ) => void;
+  /** The messages the session's store shows, as a thread reads them. */
+  readonly heldMessageIds: () => string[];
 }
 
 export interface App {
@@ -471,7 +479,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     },
     acquireSession: (chatId) => {
       const captured: { value: ChatStreamCallbacks | null } = { value: null };
-      chatRegistry
+      const handle = chatRegistry
         .getChatSessionRegistry()
         .acquire(
           { epicId: TASK_ID, chatId, hostId, scopeKey: SCOPE_KEY },
@@ -546,11 +554,94 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
           },
         });
       };
+      const loadWindowed = (messages: Chat["messages"]): void => {
+        const callbacks = captured.value;
+        if (callbacks === null) throw new Error("stream never opened");
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onWindowedSnapshot({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          epicId: TASK_ID,
+          chatId,
+          snapshot: {
+            chat: {
+              id: chatId,
+              parentId: null,
+              userId: OWNER_ID,
+              hostId,
+              title: "",
+              createdAt: 1,
+              updatedAt: 1,
+              isTitleEditedByUser: false,
+              settings: null,
+              activeSessionChain: null,
+              claudePendingWakes: [],
+              archivedAt: null,
+              pinnedUserProviderHandle: null,
+              lastDeliveredRolesDigest: null,
+            },
+            access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+            queue: { status: "idle", items: [] },
+            runStatus: "idle",
+            activeTurn: null,
+            pendingApprovals: [],
+            pendingInterviews: [],
+            pendingRequests: [],
+            worktreeBinding: null,
+            missingWorktreePaths: [],
+            pendingFileEditApprovals: [],
+            accumulatedFileChangeCount: 0,
+            managedCommands: [],
+            heldUpdates: [],
+            portForwards: [],
+            transcriptEpoch: 0,
+            rowCount: messages.length,
+            indexRevision: 0,
+            tail: {
+              fromOrdinal: 0,
+              rowIds: messages.map((message) => message.messageId),
+              messages: [...messages],
+              events: [],
+            },
+            derived: {
+              latestAssistantUsage: null,
+              pinnedTodo: null,
+              pinnedTaskTodoItems: [],
+              latestForkableAssistantMessageId: null,
+              restorableSetupInterruption: null,
+              interviewAnswerability: [],
+              latestAssistantAuthFailureTurnKey: null,
+              setupCardWindows: [],
+            },
+          },
+        });
+      };
       return {
         loadEmpty: () => {
           loadMessages([]);
         },
         load: loadMessages,
+        loadWindowed,
+        holdLiveAssistant: (record) => {
+          act(() => {
+            handle.store.setState({
+              liveAssistantMessage: {
+                turnId: record.turnId,
+                sender: record.sender,
+                blocks: record.blocks,
+                startedAt: record.startedAt,
+                blocksVersion: 1,
+                imageResolutions: [],
+                imageResolutionsVersion: 0,
+                timestamp: record.timestamp,
+                reasoningEffort: null,
+                serviceTier: null,
+              },
+            });
+          });
+        },
+        heldMessageIds: () =>
+          handle.store.getState().messages.map((message) => message.messageId),
       };
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
