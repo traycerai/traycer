@@ -783,12 +783,20 @@ describe("shipping Bots virtual rows", () => {
     const focusTrigger = within(focusedBot).getByRole("button", {
       name: "Bot 021",
     });
-    act(() => focusTrigger.focus());
-    expect(document.activeElement).toBe(focusTrigger);
     const focusKey = "bot:bot-021";
-    await waitFor(() =>
-      expect(pinStore.getSnapshot().has(focusKey)).toBe(true),
-    );
+    expect(pinStore.getSnapshot().has(focusKey)).toBe(false);
+    const focusChanges: boolean[] = [];
+    const unsubscribeFocus = pinStore.subscribe(() => {
+      focusChanges.push(pinStore.getSnapshot().has(focusKey));
+    });
+    try {
+      act(() => focusTrigger.focus());
+      expect(document.activeElement).toBe(focusTrigger);
+      expect(focusChanges).toContain(true);
+      expect(pinStore.getSnapshot().has(focusKey)).toBe(true);
+    } finally {
+      unsubscribeFocus();
+    }
 
     await act(() => {
       view.rerender(panelTree("suspended"));
@@ -821,9 +829,17 @@ describe("shipping Bots virtual rows", () => {
     const settingsDialog = screen.getByRole("dialog");
     expect(pinStore.getSnapshot().has(settingsKey)).toBe(true);
 
-    view.rerender(panelTree("unmounted"));
-    expect(screen.getByRole("dialog")).toBe(settingsDialog);
-    await waitFor(() => expect(pinStore.getSnapshot().size).toBe(0));
+    const pinCounts: number[] = [];
+    const unsubscribePins = pinStore.subscribe(() => {
+      pinCounts.push(pinStore.getSnapshot().size);
+    });
+    try {
+      view.rerender(panelTree("unmounted"));
+      expect(pinCounts).toContain(0);
+      expect(pinStore.getSnapshot().size).toBe(0);
+    } finally {
+      unsubscribePins();
+    }
     expect(screen.getByRole("dialog")).toBe(settingsDialog);
 
     const completeRestore = archiveMutations.resolvePending;

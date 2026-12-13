@@ -1555,7 +1555,10 @@ test("a suspended width change invalidates offscreen sizes", async ({
         '[data-testid="task-panel-archived-bot-row"][data-chat-id="task-panel-resize-archived-040"]',
       ),
     ).toHaveCount(0);
+    const topBeforeHide = await port.evaluate((element) => element.scrollTop);
     const hidden = await change(page, port);
+    expect(hidden.max).toBeLessThan(topBeforeHide);
+    expect(hidden.top).toBeLessThan(topBeforeHide);
     const referenceHidden = await change(control, reference);
     expect(hidden).toEqual(referenceHidden);
     await expect(oldRow).toHaveCount(0);
@@ -1601,6 +1604,66 @@ test("a suspended width change invalidates offscreen sizes", async ({
   } finally {
     await control.close();
   }
+});
+
+test("a suspended width change preserves an unclamped archived row anchor", async ({
+  page,
+}) => {
+  const port = await open(page);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "16px";
+  });
+  await port.evaluate((element) => {
+    element.style.width = "220px";
+    element.style.padding = "0px";
+    element.style.overflowY = "scroll";
+    const spacer = document.createElement("div");
+    spacer.style.height = "8000px";
+    element.append(spacer);
+  });
+  await nextFrames(page, 3);
+  const row = await scrollToBot(page, port, 70);
+  await alignBotBelowSearch(page, port, row);
+  const before = {
+    row: await archivedRowBelowSearch(port),
+    relativeTop: await relativeTop(port, row),
+    geometry: await port.evaluate((element) => ({
+      top: element.scrollTop,
+      max: element.scrollHeight - element.clientHeight,
+      height: element.clientHeight,
+      width: element.clientWidth,
+    })),
+  };
+  expect(before.row.chatId).toBe("task-panel-resize-archived-070");
+  expect(before.geometry.top).toBeGreaterThan(0);
+  expect(before.geometry.max).toBeGreaterThan(before.geometry.top + 100);
+
+  await page.evaluate(() => window.__botsResizeSuspense?.suspend());
+  await expect(page.getByTestId("suspended-bots")).toBeVisible();
+  await port.evaluate((element) => {
+    element.style.width = "320px";
+  });
+  await nextFrames(page, 2);
+  const hidden = await port.evaluate((element) => ({
+    top: element.scrollTop,
+    max: element.scrollHeight - element.clientHeight,
+    height: element.clientHeight,
+    width: element.clientWidth,
+  }));
+  expect(hidden.max).toBeGreaterThan(before.geometry.top + 100);
+  expect(hidden.top).toBeCloseTo(before.geometry.top, 0);
+  expect(hidden.height).toBe(before.geometry.height);
+  expect(hidden.width).toBeGreaterThan(before.geometry.width);
+
+  await page.evaluate(() => window.__botsResizeSuspense?.resume());
+  await expect(page.getByTestId("suspended-bots")).toHaveCount(0);
+  await expect(row).toHaveCount(1);
+  await nextFrames(page, 4);
+  expect((await archivedRowBelowSearch(port)).chatId).toBe(before.row.chatId);
+  expect(await relativeTop(port, row)).toBeCloseTo(before.relativeTop, 0);
+  expect(await port.evaluate((element) => element.clientHeight)).toBe(
+    before.geometry.height,
+  );
 });
 
 test("a new scroll to the former end during shrink keeps that position", async ({
