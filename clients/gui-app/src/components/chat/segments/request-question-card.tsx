@@ -675,6 +675,14 @@ function FieldControl(props: {
   const editText = (content: JsonContent, text: string): void =>
     onChange({ ...draft, content, text });
   const recommended = field.pick;
+  // Its own line under the field, wrapping: a long recommendation never
+  // squeezes the field it answers.
+  const recommendedText =
+    recommended === null || recommended.text === null ? null : (
+      <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
+        Recommended: {recommended.text}
+      </span>
+    );
   const label = (
     <>
       {props.showLabel ? (
@@ -702,7 +710,7 @@ function FieldControl(props: {
             content={draft.content}
             text={draft.text}
             accessibleName={field.label}
-            placeholder=""
+            placeholder={OTHER_PLACEHOLDER}
             disabled={props.disabled}
             startLive={false}
             mentionRoots={props.mentionRoots}
@@ -710,13 +718,7 @@ function FieldControl(props: {
             onEnter={props.onEnter}
           />
         </div>
-        {/* Its own line under the field, wrapping: a long recommendation
-            never squeezes the field it answers. */}
-        {recommended === null || recommended.text === null ? null : (
-          <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
-            Recommended: {recommended.text}
-          </span>
-        )}
+        {recommendedText}
       </div>
     );
   }
@@ -762,6 +764,9 @@ function FieldControl(props: {
                   <RecommendedTag />
                 ) : null
               }
+              badgeDescribesRow={
+                recommended?.optionIds.includes(option.id) === true
+              }
               onToggle={() => toggle(option.id)}
             />
           </li>
@@ -772,7 +777,7 @@ function FieldControl(props: {
           draft={draft}
           disabled={props.disabled}
           startLive={otherPicked}
-          pickTag={
+          recommendedTag={
             recommended === null || recommended.text === null ? null : (
               <RecommendedTag />
             )
@@ -790,6 +795,7 @@ function FieldControl(props: {
           onEdit={editText}
         />
       ) : null}
+      {recommendedText}
     </div>
   );
 }
@@ -799,7 +805,7 @@ function OtherAnswer(props: {
   readonly draft: FieldDraft;
   readonly disabled: boolean;
   readonly startLive: boolean;
-  readonly pickTag: ReactNode;
+  readonly recommendedTag: ReactNode;
   readonly mentionRoots: AnswerMentionRoots;
   readonly onEnter: (() => void) | null;
   readonly onSelect: () => void;
@@ -810,13 +816,13 @@ function OtherAnswer(props: {
     return (
       <OtherPickRow
         disabled={props.disabled}
-        pickTag={props.pickTag}
+        recommendedTag={props.recommendedTag}
         onSelect={props.onSelect}
       />
     );
   }
   return (
-    <OtherAnswerFrame pickTag={props.pickTag}>
+    <OtherAnswerFrame recommendedTag={props.recommendedTag}>
       <RequestAnswerEditor
         content={draft.content}
         text={draft.text}

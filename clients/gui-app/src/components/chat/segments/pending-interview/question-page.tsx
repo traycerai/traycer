@@ -165,6 +165,7 @@ export function QuestionPage(props: QuestionPageProps) {
                 disabled={disabled}
                 choiceKind={question.multiSelect ? "multi" : "single"}
                 badge={<OptionNumberBadge index={index + 1} />}
+                badgeDescribesRow={false}
                 onToggle={() => onToggleOption(index)}
               />
             </li>
@@ -177,7 +178,7 @@ export function QuestionPage(props: QuestionPageProps) {
           value={draft.otherText}
           disabled={disabled}
           inputRef={focusFieldIfActive}
-          pickTag={null}
+          recommendedTag={null}
           onSelect={onToggleOther}
           onValueChange={onOtherTextChange}
         />
@@ -192,7 +193,7 @@ interface OtherRowProps {
   disabled: boolean;
   inputRef: (node: HTMLTextAreaElement | null) => void;
   /** Marks the row as the agent's recommendation; `null` for a row that is not. */
-  pickTag: ReactNode;
+  recommendedTag: ReactNode;
   onSelect: () => void;
   onValueChange: (text: string) => void;
 }
@@ -206,13 +207,13 @@ export function OtherRow(props: OtherRowProps) {
     value,
     disabled,
     inputRef,
-    pickTag,
+    recommendedTag,
     onSelect,
     onValueChange,
   } = props;
   if (selected) {
     return (
-      <OtherAnswerFrame pickTag={pickTag}>
+      <OtherAnswerFrame recommendedTag={recommendedTag}>
         <textarea
           ref={inputRef}
           value={value}
@@ -228,7 +229,11 @@ export function OtherRow(props: OtherRowProps) {
     );
   }
   return (
-    <OtherPickRow disabled={disabled} pickTag={pickTag} onSelect={onSelect} />
+    <OtherPickRow
+      disabled={disabled}
+      recommendedTag={recommendedTag}
+      onSelect={onSelect}
+    />
   );
 }
 
@@ -237,14 +242,14 @@ export const OTHER_PLACEHOLDER = "Type your answer…";
 
 /** The selected "Other" row's frame around its answer field. */
 export function OtherAnswerFrame(props: {
-  pickTag: ReactNode;
+  recommendedTag: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
       <OtherIconBadge selected />
       {props.children}
-      {props.pickTag}
+      {props.recommendedTag}
     </div>
   );
 }
@@ -252,10 +257,10 @@ export function OtherAnswerFrame(props: {
 /** The "Other" row before it is picked. */
 export function OtherPickRow(props: {
   disabled: boolean;
-  pickTag: ReactNode;
+  recommendedTag: ReactNode;
   onSelect: () => void;
 }) {
-  const { disabled, pickTag, onSelect } = props;
+  const { disabled, recommendedTag, onSelect } = props;
   return (
     <OptionRow
       label={OTHER_LABEL}
@@ -266,7 +271,8 @@ export function OtherPickRow(props: {
       pending={false}
       disabled={disabled}
       choiceKind={null}
-      badge={pickTag ?? <OtherIconBadge selected={false} />}
+      badge={recommendedTag ?? <OtherIconBadge selected={false} />}
+      badgeDescribesRow={recommendedTag !== null}
       onToggle={onSelect}
     />
   );
@@ -302,6 +308,8 @@ interface OptionRowProps {
   disabled: boolean;
   choiceKind: "single" | "multi" | null;
   badge: ReactNode;
+  /** The badge's text names the row too: a screen reader reads it with the row. */
+  badgeDescribesRow: boolean;
   onToggle: () => void;
 }
 
@@ -317,11 +325,17 @@ export function OptionRow(props: OptionRowProps) {
     disabled,
     choiceKind,
     badge,
+    badgeDescribesRow,
     onToggle,
   } = props;
   const shouldReduceMotion = useReducedMotion();
   const disclosure = useInterviewOptionDetailsDisclosure();
   const descriptionId = useId();
+  const badgeId = useId();
+  const describedBy = [
+    description === null ? null : descriptionId,
+    badgeDescribesRow ? badgeId : null,
+  ].filter((id) => id !== null);
   return (
     <m.div
       animate={
@@ -357,7 +371,9 @@ export function OptionRow(props: OptionRowProps) {
           onClick={onToggle}
           aria-pressed={selected}
           aria-label={ariaLabel}
-          aria-describedby={description === null ? undefined : descriptionId}
+          aria-describedby={
+            describedBy.length === 0 ? undefined : describedBy.join(" ")
+          }
           disabled={disabled}
           className="absolute inset-0 z-0 rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
         />
@@ -391,7 +407,13 @@ export function OptionRow(props: OptionRowProps) {
             disclosure={disclosure}
           />
         )}
-        {badge}
+        {badgeDescribesRow ? (
+          <span id={badgeId} className="contents">
+            {badge}
+          </span>
+        ) : (
+          badge
+        )}
       </div>
       {option === null ? null : (
         <InterviewOptionDetailsRegion option={option} disclosure={disclosure} />
