@@ -39,7 +39,14 @@ import type {
 } from "@/stores/composer/chat-store";
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
-import { use, useCallback, useMemo, useRef, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
@@ -714,8 +721,8 @@ function CourierTextItem({
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
   const touch = useCourierTouchLine();
-  const bubbleRef = useRef<HTMLDivElement>(null);
-  const columnRef = useRef<HTMLDivElement>(null);
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -758,12 +765,12 @@ function CourierTextItem({
       <div className="flex w-full min-w-0 flex-col gap-2">
         {/* Holds just the bubble, as wide as the column: the line stands
             beside the bubble in it, or on the bubble's edge. */}
-        <div ref={columnRef} className="relative">
+        <div ref={setColumn} className="relative">
           <ChatBlockNavigationAnchor blockId={id}>
             <CourierBotBubble
               focusable={actions !== null}
               besideActions={!touch}
-              ref={bubbleRef}
+              ref={setBubble}
             >
               <CourierStampedBubble side="bot" time={time} faded={false}>
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
@@ -781,8 +788,8 @@ function CourierTextItem({
             place="edge"
             align="start"
             actions={actions}
-            bubbleRef={bubbleRef}
-            columnRef={columnRef}
+            bubble={bubble}
+            column={column}
           />
         </div>
         {scope === null ? null : (
@@ -807,8 +814,8 @@ function CourierTextItem({
         place="below"
         align="start"
         actions={actions}
-        bubbleRef={bubbleRef}
-        columnRef={columnRef}
+        bubble={bubble}
+        column={column}
       />
     </div>
   );

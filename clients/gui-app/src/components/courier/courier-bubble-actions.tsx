@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import {
   Check,
@@ -118,7 +117,7 @@ const TOUCH_LINE: CourierActionLine = { size: "icon", tooltipBoundary: null };
  * leaves in its column fits the strip; otherwise a float on the bubble's
  * bottom edge. Neither takes room, so nothing moves when they show. The line
  * is drawn at the `edge`: inside the box that holds just the bubble
- * (`bubbleRef`), whose room is measured in `columnRef`. On the touch line
+ * (`bubble`), whose room is measured in `column`. On the touch line
  * ({@link useCourierTouchLine}) it is drawn `below` the bubble and its thread
  * instead, and opens on a tap, in place, growing its row while it is open. A
  * bubble draws both places; each draws only its own.
@@ -127,8 +126,13 @@ export function CourierBubbleLine(props: {
   readonly place: "edge" | "below";
   readonly align: "start" | "end";
   readonly actions: ReactNode;
-  readonly bubbleRef: RefObject<HTMLElement | null>;
-  readonly columnRef: RefObject<HTMLElement | null>;
+  /**
+   * The bubble and its column, once drawn: held by their owner's callback
+   * refs, because both are drawn around the line, and a ref on an element
+   * around it is not yet set when the line is first laid out.
+   */
+  readonly bubble: HTMLElement | null;
+  readonly column: HTMLElement | null;
 }): ReactNode {
   const touch = useCourierTouchLine();
   if (props.actions === null) return null;
@@ -138,8 +142,8 @@ export function CourierBubbleLine(props: {
       <CourierBubbleEdgeLine
         align={props.align}
         actions={props.actions}
-        bubbleRef={props.bubbleRef}
-        columnRef={props.columnRef}
+        bubble={props.bubble}
+        column={props.column}
       />
     );
   }
@@ -169,18 +173,16 @@ export function CourierBubbleLine(props: {
 function CourierBubbleEdgeLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
-  readonly bubbleRef: RefObject<HTMLElement | null>;
-  readonly columnRef: RefObject<HTMLElement | null>;
+  readonly bubble: HTMLElement | null;
+  readonly column: HTMLElement | null;
 }): ReactNode {
-  const { bubbleRef, columnRef } = props;
+  const { bubble, column } = props;
   const end = props.align === "end";
   const lineRef = useRef<HTMLDivElement>(null);
   const [placement, setPlacement] = useState<EdgePlacement>("beside");
   const [pane, setPane] = useState<Element | null>(null);
   useLayoutEffect(() => {
     const line = lineRef.current;
-    const bubble = bubbleRef.current;
-    const column = columnRef.current;
     if (line === null || bubble === null || column === null) return;
     setPane(line.closest(COURIER_CHAT_TILE_SELECTOR));
     let scroller: HTMLElement | null = null;
@@ -227,7 +229,7 @@ function CourierBubbleEdgeLine(props: {
       group?.removeEventListener("focusin", begin);
       scroller?.removeEventListener("scroll", follow);
     };
-  }, [bubbleRef, columnRef, end]);
+  }, [bubble, column, end]);
   const line = useMemo(
     (): CourierActionLine => ({
       size: placement === "beside" ? "icon-sm" : "icon-2xs",

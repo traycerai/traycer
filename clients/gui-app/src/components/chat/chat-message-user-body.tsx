@@ -38,7 +38,6 @@ import {
   type ChangeEvent,
   type CSSProperties,
   type ReactNode,
-  type RefObject,
 } from "react";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -760,8 +759,8 @@ function UserMessageDisplayView({
   actions: ChatMessageUserActions | null;
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const bubbleRef = useRef<HTMLDivElement | null>(null);
-  const columnRef = useRef<HTMLDivElement | null>(null);
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
@@ -843,13 +842,13 @@ function UserMessageDisplayView({
     structuredContent: message.structuredContent,
     onEdit: courierEditAction(actions),
     author: courierBubbleAuthor(message),
-    bubbleRef,
-    columnRef,
+    bubble,
+    column,
   };
 
   return (
     <div
-      ref={columnRef}
+      ref={setColumn}
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
       data-courier-bubble-group=""
@@ -866,7 +865,7 @@ function UserMessageDisplayView({
         // bar in the bot's colour: its author, then one line of the message
         // it answers. The ground, not a tint over the fill, keeps its text
         // 4.5:1 in every preset.
-        ref={bubbleRef}
+        ref={setBubble}
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, !touch)}
@@ -1041,9 +1040,9 @@ interface UserMessageCourierInput {
   /** Who a reply to it names: "You" for the viewer's own, else the writer. */
   readonly author: string;
   /** The bubble's frame, beside which its actions stand. */
-  readonly bubbleRef: RefObject<HTMLDivElement | null>;
+  readonly bubble: HTMLElement | null;
   /** The column the bubble stands in, where the room beside it is measured. */
-  readonly columnRef: RefObject<HTMLDivElement | null>;
+  readonly column: HTMLElement | null;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -1123,8 +1122,8 @@ function CourierUserMessageActionsLine(props: {
       place={input.place}
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
-      bubbleRef={input.bubbleRef}
-      columnRef={input.columnRef}
+      bubble={input.bubble}
+      column={input.column}
     />
   );
 }

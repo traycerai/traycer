@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import type { ReactNode, Ref } from "react";
 import { FileText } from "lucide-react";
 import type {
   PrChecksRollup,
@@ -101,7 +101,7 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
  * beside it where they do (`besideActions`).
  */
 export function CourierBotBubble(props: {
-  readonly ref: RefObject<HTMLDivElement | null> | null;
+  readonly ref: Ref<HTMLDivElement> | null;
   readonly focusable: boolean;
   readonly besideActions: boolean;
   readonly children: ReactNode;
