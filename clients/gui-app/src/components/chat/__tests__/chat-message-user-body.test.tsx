@@ -2397,13 +2397,13 @@ interface DelayedArrayBufferReadControl {
  */
 function installDelayedArrayBufferRead(): DelayedArrayBufferReadControl {
   const pending: Array<(value: ArrayBuffer) => void> = [];
-  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (
-    this: File,
-  ) {
-    return new Promise<ArrayBuffer>((resolve) => {
-      pending.push(resolve);
-    });
-  });
+  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(
+    function (this: File) {
+      return new Promise<ArrayBuffer>((resolve) => {
+        pending.push(resolve);
+      });
+    },
+  );
   return {
     resolveNext: (bytes) => {
       const resolve = pending.shift();
@@ -2965,7 +2965,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     return screen
       .queryAllByText(/^(Sending|Setting up|Sent · waiting for)/u)
       .filter((el) => el.closest(".sr-only") === null)
-      .map((el) => el.textContent ?? "");
+      .map((el) => el.textContent);
   }
 
   function sendingBar(): HTMLElement | null {
@@ -3135,7 +3135,11 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     it("is hidden by the Layout timestamps setting in every state of a send, with no room kept for it", () => {
       const text = plainUserMessage("Investigate this failure.");
       const view = render(
-        <Stamped bubbles hidden message={{ ...text, statusLabel: "Sending" }} />,
+        <Stamped
+          bubbles
+          hidden
+          message={{ ...text, statusLabel: "Sending" }}
+        />,
       );
       for (const message of [
         { ...text, statusLabel: "Sending" },
@@ -3626,7 +3630,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     function row(
       message: ChatMessageModel,
       actions: ChatMessageUserActions | null,
-      options: { readonly bubbles?: boolean; readonly hidden?: boolean } = {},
+      options: { readonly bubbles?: boolean; readonly hidden?: boolean },
     ): ReactNode {
       return (
         <LayoutOverrideContext
@@ -3677,7 +3681,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     it.each(STATES)(
       "$name: the corner shows the time, and no status is text on the bubble",
       ({ message, actions }) => {
-        render(row(message, actions));
+        render(row(message, actions, {}));
 
         const stamp = screen.getByTestId("courier-bubble-stamp");
         expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
@@ -3686,14 +3690,16 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         );
         expect(visibleStatusTexts()).toEqual([]);
         const bubble = screen.getByText(TEXT).closest(".rounded-4xl");
-        expect(bubble?.textContent).toBe(`${TEXT}${courierClockLabel(SENT_AT)}`);
+        expect(bubble?.textContent).toBe(
+          `${TEXT}${courierClockLabel(SENT_AT)}`,
+        );
       },
     );
 
     it.each(STATES)(
       "$name: the bar is drawn only while the message is on its way, and says nothing to a screen reader",
       ({ message, actions, onItsWay }) => {
-        render(row(message, actions));
+        render(row(message, actions, {}));
 
         const bar = sendingBar();
         if (!onItsWay) {
@@ -3712,31 +3718,31 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     it("moves from one state to the next in one mounted row: the corner and the bar keep their elements, the bar goes once taken", () => {
-      const view = render(row(STATES[0].message, null));
+      const view = render(row(STATES[0].message, null, {}));
       const stamp = screen.getByTestId("courier-bubble-stamp");
       const bar = sendingBar();
       expect(bar).not.toBeNull();
 
-      view.rerender(row(STATES[2].message, null));
+      view.rerender(row(STATES[2].message, null, {}));
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
       expect(sendingBar()).toBe(bar);
       expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
 
-      view.rerender(row(STATES[3].message, null));
+      view.rerender(row(STATES[3].message, null, {}));
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
       expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
       expect(sendingBar()).toBeNull();
     });
 
     it("keeps the live region's words changing with the state, as the one place the status is read", () => {
-      const view = render(row(STATES[0].message, null));
+      const view = render(row(STATES[0].message, null, {}));
       const rowRegion = (): Element | null =>
         view.container.querySelector('.group\\/message > [role="status"]');
       const region = rowRegion();
       expect(region?.classList.contains("sr-only")).toBe(true);
 
       for (const state of [STATES[0], STATES[1], STATES[2], STATES[3]]) {
-        view.rerender(row(state.message, state.actions));
+        view.rerender(row(state.message, state.actions, {}));
         expect(rowRegion()).toBe(region);
         expect(region?.textContent).toBe(state.announced);
         expect(visibleStatusTexts()).toEqual([]);
@@ -3745,14 +3751,14 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
 
     it("draws the bar as a sweep by default, still for reduced motion, and still with the app's panel animations off", () => {
       stubReducedMotion(false);
-      const view = render(row(STATES[2].message, null));
+      const view = render(row(STATES[2].message, null, {}));
       const sweeping = sendingBar();
       expect(sweeping?.getAttribute("data-motion")).toBe("sweep");
       expect(sweeping?.style.maskImage).not.toBe("");
       view.unmount();
 
       stubReducedMotion(true);
-      const reduced = render(row(STATES[2].message, null));
+      const reduced = render(row(STATES[2].message, null, {}));
       const reducedBar = sendingBar();
       expect(reducedBar?.getAttribute("data-motion")).toBe("still");
       expect(reducedBar?.style.maskImage).toBe("");
@@ -3762,7 +3768,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       act(() => {
         useThemeLibraryStore.setState({ panelAnimations: false });
       });
-      render(row(STATES[2].message, null));
+      render(row(STATES[2].message, null, {}));
       const offBar = sendingBar();
       expect(offBar?.getAttribute("data-motion")).toBe("still");
       expect(offBar?.style.maskImage).toBe("");
@@ -3798,7 +3804,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     it("draws the person's time in the foreground colour, as the bot's draws its own muted", () => {
-      render(row(STATES[3].message, null));
+      render(row(STATES[3].message, null, {}));
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
       expect(stamp.className).toContain("text-ui-xs");

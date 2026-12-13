@@ -306,10 +306,16 @@ const LAYOUT = TIMESTAMPS_HIDDEN
 
 function Transcript(): ReactNode {
   const [accepted, setAccepted] = useState(false);
-  const [lastText, setLastText] = useState(PARAMS.get("text") ?? "A short note");
+  const [lastText, setLastText] = useState(
+    PARAMS.get("text") ?? "A short note",
+  );
   const [lastAt, setLastAt] = useState<number | null>(null);
   const messages = useMemo(
-    () => [...SETTLED_ROWS, ...CARD_RUN_ROWS, lastRow(lastText, accepted, lastAt)],
+    () => [
+      ...SETTLED_ROWS,
+      ...CARD_RUN_ROWS,
+      lastRow(lastText, accepted, lastAt),
+    ],
     [accepted, lastText, lastAt],
   );
   const subagentDrillIn = useSubagentDrillIn(true);

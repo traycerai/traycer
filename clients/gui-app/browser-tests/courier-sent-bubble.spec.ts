@@ -75,11 +75,11 @@ async function recordFirstPaint(page: Page): Promise<void> {
       const bubbles = document.querySelectorAll(
         "[data-user-message-display] .rounded-4xl",
       );
-      const last = bubbles[bubbles.length - 1];
-      if (last === undefined) {
+      if (bubbles.length === 0) {
         requestAnimationFrame(look);
         return;
       }
+      const last = bubbles[bubbles.length - 1];
       const box = last.getBoundingClientRect();
       window.__firstFrame ??= { width: box.width, height: box.height };
       if (document.fonts.status !== "loaded") {
@@ -109,11 +109,7 @@ function withText(query: string, text: string): string {
   return `${query === "" ? "?" : `${query}&`}text=${encodeURIComponent(text)}`;
 }
 
-async function open(
-  page: Page,
-  query: string,
-  shown: string,
-): Promise<void> {
+async function open(page: Page, query: string, shown: string): Promise<void> {
   await page.goto(`${fixture("courier-bubble-time")}${query}`);
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
   await page.evaluate(() => {
@@ -320,7 +316,7 @@ for (const { name, shot, use } of VIEWPORTS) {
             '[data-testid="courier-bubble-stamp"]',
           );
           const time = stamp?.querySelector("time");
-          if (stamp === null || stamp === undefined || !time) {
+          if (time === undefined || time === null) {
             throw new Error("no time in the bubble");
           }
           const style = getComputedStyle(time);
@@ -414,9 +410,9 @@ for (const { name, shot, use } of VIEWPORTS) {
         const spans = [...node.querySelectorAll("span")].filter(
           (span) =>
             span.children.length === 0 &&
-            new RegExp(source, "u").test(span.textContent ?? ""),
+            new RegExp(source, "u").test(span.textContent),
         );
-        const last = spans[spans.length - 1];
+        const last = spans.at(-1);
         const rowBox = node.getBoundingClientRect();
         return {
           found: last !== undefined,
@@ -443,7 +439,7 @@ for (const { name, shot, use } of VIEWPORTS) {
         return [...node.querySelectorAll("span, time")].filter(
           (element) =>
             element.children.length === 0 &&
-            new RegExp(source, "u").test(element.textContent ?? ""),
+            new RegExp(source, "u").test(element.textContent),
         ).length;
       }, CLOCK.source);
       expect(clocks).toBe(0);
@@ -478,13 +474,11 @@ test.describe("the bar's motion", () => {
     test("is a still line, with no mask", async ({ page }) => {
       await open(page, "", SHORT_TEXT);
       await expect(bar(page)).toHaveAttribute("data-motion", "still");
-      expect(
-        await bar(page).evaluate((node) => node.style.maskImage),
-      ).toBe("");
+      expect(await bar(page).evaluate((node) => node.style.maskImage)).toBe("");
       await nextFrames(page, 10);
-      expect(
-        await bar(page).evaluate((node) => node.style.maskPosition),
-      ).toBe("");
+      expect(await bar(page).evaluate((node) => node.style.maskPosition)).toBe(
+        "",
+      );
     });
   });
 });
