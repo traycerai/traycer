@@ -40,6 +40,7 @@ import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sideba
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useHeaderTabTitle } from "@/components/layout/tabs/header-tab-presentation";
+import { TaskPanelMoreMenu } from "@/components/task-bots/task-panel/task-panel";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
@@ -176,7 +177,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
           <SidebarSnapshotScope>
             <TaskRailScope key={epicId} epicId={epicId} tabId={tabId}>
               {mainCollapsed ? null : (
-                <ColumnTaskHeader epicId={epicId} tabId={tabId} />
+                <ColumnTaskHeader epicId={epicId} tabId={tabId} sessionReady />
               )}
               <div className="min-h-0 flex-1">
                 <EpicLeftPanelHost epicId={epicId} tabId={tabId} />
@@ -186,7 +187,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         ) : (
           <>
             {mainCollapsed ? null : (
-              <ColumnTaskHeader epicId={epicId} tabId={tabId} />
+              <ColumnTaskHeader
+                epicId={epicId}
+                tabId={tabId}
+                sessionReady={false}
+              />
             )}
             <div className="min-h-0 flex-1">
               <EpicLeftPanelLoadingHost
@@ -259,12 +264,14 @@ function ColumnRail(props: {
 }
 
 /**
- * The row under the rail: the task's chip and title, then the button that
- * collapses the column to its strip of icons.
+ * The row under the rail: the task's chip and title, then the task's upkeep
+ * menu (once its session is open) and the button that collapses the column to
+ * its strip of icons.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly sessionReady: boolean;
 }) {
   const { epicId, tabId } = props;
   return (
@@ -272,6 +279,9 @@ function ColumnTaskHeader(props: {
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
+      {props.sessionReady ? (
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+      ) : null}
       <TooltipWrapper
         label="Close panel"
         side="bottom"
