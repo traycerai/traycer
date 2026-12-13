@@ -266,6 +266,20 @@ describe("a published copy of a thread whose start was deleted", () => {
       });
     });
 
+    it("clears when the viewer loses sight of the chat, though the cloud list still states it", async () => {
+      const handle = await mountBoth();
+      cloudChatList.rows = [cloudRow(REMOVED_AT)];
+
+      act(() => {
+        const viewer = useAuthStore.getState().profile?.userId ?? "";
+        handle.store.getState().applyChatRecordRefs([], null, true, viewer);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText(LINE)).toBeNull();
+      });
+    });
+
     it("clears when the account switches", async () => {
       await mountBoth();
 
