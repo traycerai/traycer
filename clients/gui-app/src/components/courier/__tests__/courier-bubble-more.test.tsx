@@ -237,7 +237,9 @@ function TappableBubble(): ReactNode {
   return (
     <CourierTouchLayer>
       <div ref={setColumn}>
-        <div ref={setBubble}>hello</div>
+        <div ref={setBubble} data-courier-bubble-box="">
+          hello
+        </div>
         <CourierBubbleLine
           align="end"
           bubble={bubble}
