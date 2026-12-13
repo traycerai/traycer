@@ -119,13 +119,13 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Agent office after Usage and before Clean up worktrees", async () => {
+  it("offers Worker office after Usage and before Clean up worktrees", async () => {
     mountMenu(true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
-    const office = labels.indexOf("Agent office");
+    const office = labels.indexOf("Worker office");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );

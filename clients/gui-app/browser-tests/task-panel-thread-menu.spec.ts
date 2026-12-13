@@ -215,7 +215,7 @@ test.describe("phone drawer, 390 wide", () => {
 
     await page.getByTestId("task-panel-more").tap();
     const office = page.getByTestId("epic-sidebar-more-open-comm-graph");
-    await expect(office).toHaveText(/Agent office/u);
+    await expect(office).toHaveText(/Worker office/u);
     await picture(page, testInfo, "task-menu-office-390");
 
     await office.tap();
