@@ -224,13 +224,27 @@ describe("chat-session-store - held transcript ordinals", () => {
         .holdTranscriptOrdinal(5);
       expect(harness.rangeRequests).toHaveLength(1);
 
+      // Reporting a disjoint warm tail must not postpone the held row's retry.
+      vi.advanceTimersByTime(10_000);
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 31, toOrdinal: 40 });
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 10_000 - 1);
+      expect(harness.rangeRequests).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+
       releaseFirst();
       // A second release of the same hold changes nothing.
       releaseFirst();
       expect(harness.handle.store.getState().heldReadOrdinals).toEqual([5]);
       vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
-      expect(harness.rangeRequests).toHaveLength(2);
-      expect(harness.rangeRequests[1]).toMatchObject({
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
         fromOrdinal: 5,
         toOrdinal: 5,
       });
@@ -238,7 +252,7 @@ describe("chat-session-store - held transcript ordinals", () => {
       releaseSecond();
       expect(harness.handle.store.getState().heldReadOrdinals).toEqual([]);
       vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
-      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests).toHaveLength(3);
     } finally {
       harness.handle.dispose();
     }
@@ -329,6 +343,29 @@ describe("chat-session-store - held transcript ordinals", () => {
       harness.handle.dispose();
     }
   });
+  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+    "another reader's %s for a cold row asks at once, while the first hold stays",
+    (request) => {
+      const harness = createHarness();
+      try {
+        primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
+        harness.handle.store.getState().holdTranscriptOrdinal(5);
+        expect(harness.rangeRequests).toHaveLength(1);
+
+        harness.handle.store.getState()[request](15);
+
+        expect(harness.rangeRequests).toHaveLength(2);
+        expect(harness.rangeRequests[1]).toMatchObject({
+          fromOrdinal: 15,
+          toOrdinal: 15,
+        });
+        expect(harness.handle.store.getState().heldReadOrdinals).toEqual([5]);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
   it("keeps a held row hydrated through a snapshot that pushes the window over budget", () => {
     const harness = createHarness();
     try {
@@ -336,6 +373,12 @@ describe("chat-session-store - held transcript ordinals", () => {
       harness.handle.store.getState().holdTranscriptOrdinal(5);
       const request = harness.rangeRequests[0];
       expect(request).toMatchObject({ fromOrdinal: 5, toOrdinal: 5 });
+      // A disjoint visible tail is reported after the hold and asks for
+      // nothing; the held row's request is still the only one.
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 31, toOrdinal: 40 });
+      expect(harness.rangeRequests).toHaveLength(1);
       harness.callbacks().onRange({
         kind: "range",
         hasBinaryPayload: false,
@@ -346,7 +389,7 @@ describe("chat-session-store - held transcript ordinals", () => {
           epoch: 1,
           fromOrdinal: 5,
           rowIds: ["row-5"],
-          messages: [userMessage("held", 5)],
+          messages: [oversizedUserMessage("held", 5)],
           events: [],
           rowContext: {},
           reachedStart: false,

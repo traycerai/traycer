@@ -326,6 +326,9 @@ function isShortTurn(turn: number): boolean {
  *  the probe says so (`mountNow`), the way a tab reopened in a new renderer
  *  session mounts over a window that holds only the bootstrap tail. */
 const MOUNT_LATER = params.get("mountLater") === "1";
+/** `?incompleteRow=<rowId>`: every range answer lists that row in
+ *  `incompleteRowIds`, as a host that cannot serve its whole record set does. */
+const INCOMPLETE_ROW = params.get("incompleteRow");
 
 function splitReply(
   messageId: string,
@@ -743,7 +746,12 @@ class WindowedHostDouble {
         epoch: this.epoch,
         fromOrdinal: slice.fromOrdinal,
         rowIds: [...slice.rowIds],
-        incompleteRowIds: [...slice.incompleteRowIds],
+        incompleteRowIds: [
+          ...slice.incompleteRowIds,
+          ...(INCOMPLETE_ROW !== null && slice.rowIds.includes(INCOMPLETE_ROW)
+            ? [INCOMPLETE_ROW]
+            : []),
+        ],
         messages: [...slice.messages],
         events: [...slice.events],
         rowContext: slice.rowContext,
@@ -2029,6 +2037,8 @@ function WindowedFixtureBody(): ReactElement {
                     payerHostId={null}
                     messages={messages}
                     transcriptWindow={transcriptWindow}
+                    holdTranscriptOrdinal={state.holdTranscriptOrdinal}
+                    transcriptJumpPending={state.jumpTargetOrdinal !== null}
                     onVisibleOrdinalRangeChange={reportVisibleRange}
                     onFindReadOrdinalChange={reportFindReadOrdinal}
                     baselineEpoch={state.transcriptBaselineEpoch}

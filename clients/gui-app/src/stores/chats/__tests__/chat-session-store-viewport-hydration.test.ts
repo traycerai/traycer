@@ -1702,6 +1702,89 @@ describe("chat session viewport hydration: a range answered out of order", () =>
   });
 });
 
+describe("chat session viewport hydration: alternating viewports before the first answer", () => {
+  const savedRow = { fromOrdinal: 12, toOrdinal: 13 };
+  const viewport = { fromOrdinal: 5, toOrdinal: 18 };
+
+  it("reuses the saved row until its original deadline and accepts a late answer", () => {
+    vi.useFakeTimers();
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report(savedRow);
+      const originalId = harness.lastRangeRequestId();
+      vi.advanceTimersByTime(10_000);
+      report(viewport);
+      vi.advanceTimersByTime(10_000);
+      report(savedRow);
+      report(viewport);
+      report(savedRow);
+
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        requestId: originalId,
+        fromOrdinal: 12,
+        toOrdinal: 12,
+      });
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 17,
+      });
+
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 20_000 - 1);
+      expect(harness.rangeRequests).toHaveLength(2);
+
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 12,
+        toOrdinal: 12,
+      });
+      expect(harness.lastRangeRequestId()).not.toBe(originalId);
+
+      harness.callbacks().onRange(rangeAnswering(originalId, 12, 13));
+      const window = harness.handle.store.getState().transcriptWindow;
+      expect(window.spans.some((span) => span.fromOrdinal === 12)).toBe(true);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("requests the saved row again after an update supersedes it off screen", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report(savedRow);
+      const staleId = harness.lastRangeRequestId();
+      report(viewport);
+      harness.callbacks().onIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: 40,
+          indexRevision: 1,
+          changes: [{ type: "updated", entries: [updatedEntry(12)] }],
+        }),
+      );
+      report(savedRow);
+
+      const fresh = harness.rangeRequests.at(-1);
+      expect(fresh).toMatchObject({ fromOrdinal: 12, toOrdinal: 12 });
+      expect(harness.lastRangeRequestId()).not.toBe(staleId);
+
+      harness.callbacks().onRange(rangeAnswering(staleId, 12, 13));
+      const window = harness.handle.store.getState().transcriptWindow;
+      expect(window.spans.some((span) => span.fromOrdinal === 12)).toBe(false);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+});
+
 /**
  * The other half of the same rule the ledger already follows.
  *

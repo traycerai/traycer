@@ -6600,20 +6600,25 @@ export function createChatSessionStoreWithNotificationDependencies(
     let activeTurnWriteMark = 0;
 
     /**
-     * The mark each outstanding range request was sent under.
+     * The write mark and original wait for each outstanding range request.
+     * The saved row and the viewport can take turns driving the same planner.
+     * Changing which one owns the timer doesn't cancel the other read.
      *
      * Retired when its answer arrives, whatever became of it, so this tracks
      * the ledger's open ranges rather than accumulating. The bulk clears sit
      * beside the ledger's own (`authorityBoundary`, `dropAll`), because a
      * request those abandon is one no answer will ever retire.
      */
-    const hydrationRequestMarks = new Map<string, number>();
+    const hydrationRequestMarks = new Map<
+      string,
+      { readonly mark: number; wait: HydrationRequest | null }
+    >();
 
     /** The mark a request was sent under, retired from the map. */
     const takeHydrationRequestMark = (
       requestId: string,
     ): number | undefined => {
-      const mark = hydrationRequestMarks.get(requestId);
+      const mark = hydrationRequestMarks.get(requestId)?.mark;
       hydrationRequestMarks.delete(requestId);
       return mark;
     };
@@ -7000,8 +7005,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     /**
      * Release the slot an unanswered range request is holding.
      *
-     * The slot is the dedup key: while it holds a request for a range, every
-     * later plan for that same range is suppressed as already-asked. That is
+     * Only the current plan owns a timer. A later plan for a range already
+     * on the wire can resume its original wait until the deadline. That is
      * right for a request that is going to be answered, and a wedge for one
      * that is not - a `loadRange` or its response dropped on a stream that
      * stays OPEN clears nothing, and the visible gap then stays placeholders
@@ -7043,16 +7048,29 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
+    // A different tile can keep a lower ordinal held even after this tile
+    // asks for a jump or a Find result. Preserve both holds, but give the
+    // explicit read first choice after the planner's mandatory tail work.
+    const explicitReadAheadOfHold = (
+      state: ChatSessionState,
+    ): OrdinalRange | null => {
+      if (state.heldReadOrdinals.length === 0) return null;
+      if (state.jumpTargetOrdinal === null && state.findReadOrdinal === null)
+        return null;
+      const targets = [state.jumpTargetOrdinal, state.findReadOrdinal].filter(
+        (ordinal) => ordinal !== null,
+      );
+      return planTranscriptHydration(state.transcriptWindow, null, targets);
+    };
+
     const nextHydrationRange = (
       state: ChatSessionState,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const required = requiredHydrationOrdinalsOf(state);
-      const planned = planTranscriptHydration(
-        transcript,
-        visibleTranscriptRange,
-        required,
-      );
+      const planned =
+        explicitReadAheadOfHold(state) ??
+        planTranscriptHydration(transcript, visibleTranscriptRange, required);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -7096,11 +7114,41 @@ export function createChatSessionStoreWithNotificationDependencies(
           hydrationRequestTimer = null;
           inFlightHydrationRequest = null;
           if (pendingTail === request) pendingTail = null;
+          const entry = hydrationRequestMarks.get(request.requestId);
+          if (entry !== undefined) entry.wait = null;
           // Release the wait, but a late answer can still seat via the ledger.
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
       );
+    };
+
+    const resumeMatchingRead = (
+      range: OrdinalRange,
+      epoch: number,
+      now: number,
+    ): boolean => {
+      // Only an exact match is safe for a middle gap. A wider request can
+      // be truncated before the saved row. This map shares the ledger's cap.
+      for (const { mark, wait } of hydrationRequestMarks.values()) {
+        if (
+          wait !== null &&
+          wait.epoch === epoch &&
+          wait.range.fromOrdinal === range.fromOrdinal &&
+          wait.range.toOrdinal === range.toOrdinal &&
+          wait.deadline > now &&
+          mark === activeTurnWriteMark &&
+          !recovery.rangeAnswerIsStale({
+            requestId: wait.requestId,
+            fromOrdinal: range.fromOrdinal,
+            servedCount: range.toOrdinal - range.fromOrdinal,
+          })
+        ) {
+          awaitHydration(wait);
+          return true;
+        }
+      }
+      return false;
     };
 
     const keepHydrationWait = (
@@ -7115,13 +7163,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         active.range.toOrdinal === range.toOrdinal
       )
         return true;
+      const now = performance.now();
+      if (resumeMatchingRead(range, transcript.epoch, now)) return true;
       const tail = pendingTail;
       if (
         tail === null ||
         tail.epoch !== transcript.epoch ||
         range.toOrdinal !== transcript.rowCount ||
         tail.range.toOrdinal !== range.toOrdinal ||
-        tail.deadline <= performance.now() ||
+        tail.deadline <= now ||
         recovery.rangeAnswerIsStale({
           requestId: tail.requestId,
           fromOrdinal: tail.range.fromOrdinal,
@@ -7185,7 +7235,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // Dated on the way out: what this answer can be missing is decided by the
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
-      hydrationRequestMarks.set(requestId, activeTurnWriteMark);
+      hydrationRequestMarks.set(requestId, {
+        mark: activeTurnWriteMark,
+        wait: request,
+      });
       if (repairs) {
         pendingCatchUp = null;
         if (catchUpBudget !== null) {
@@ -7249,7 +7302,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        hydrationRequestMarks.set(widerRequestId, activeTurnWriteMark);
+        hydrationRequestMarks.set(widerRequestId, {
+          mark: activeTurnWriteMark,
+          wait: null,
+        });
         client.requestTranscriptRange({
           requestId: widerRequestId,
           epoch: transcriptWindow.epoch,
