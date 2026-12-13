@@ -221,7 +221,11 @@ function VerbConfirmDialog(
         </DialogHeader>
         <SandboxSessionsBlock
           report={report}
-          caption="Known running agents and Task terminals. Other sessions may also keep this sandbox awake."
+          caption={
+            props.sandbox.kind === "automation"
+              ? "Other shells may also be running."
+              : "Known running agents and Task terminals. Other sessions may also keep this sandbox awake."
+          }
           countLine
           hostId={props.sandbox.hostId}
           onNavigate={() => props.onOpenChange(false)}
@@ -292,6 +296,21 @@ export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
 }
 
 export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
+  if (props.sandbox.kind === "automation") {
+    return (
+      <VerbConfirmDialog
+        {...props}
+        verb="stop"
+        title={`Stop ${props.sandbox.displayName}?`}
+        outcome="Running shells stop. Files are kept. The next shell starts it again."
+        actionLabel="Stop"
+      />
+    );
+  }
+  return <SandboxVmStopDialog {...props} />;
+}
+
+function SandboxVmStopDialog(props: SandboxDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const now = useSampledNow();
   const storage = storageCredits(configuration);
@@ -342,10 +361,11 @@ export function SandboxDestroyDialog(
   const report = useDialogSessions(props.sandbox, props.open);
   const name = props.sandbox.displayName;
   const reason = sandboxTypedNameReason(typed, name);
-  // A stopped or failed sandbox has no process left to end; one mid-destroy
-  // keeps the sentence it opened with.
+  // A row mid-destroy keeps the sentence it opened with.
   const runsNothing =
-    props.sandbox.state === "stopped" || props.sandbox.state === "failed";
+    props.sandbox.state === "stopped" ||
+    props.sandbox.state === "released" ||
+    props.sandbox.state === "failed";
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}

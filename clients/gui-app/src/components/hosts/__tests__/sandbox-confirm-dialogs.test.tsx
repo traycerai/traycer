@@ -561,10 +561,10 @@ describe("sandbox confirm dialogs", () => {
   });
 
   describe("Destroy", () => {
-    function renderDestroy(): void {
+    function renderDestroy(sandbox: typeof SANDBOX): void {
       render(
         <SandboxDestroyDialog
-          sandbox={SANDBOX}
+          sandbox={sandbox}
           open
           onOpenChange={vi.fn()}
           onDestroyed={null}
@@ -580,35 +580,56 @@ describe("sandbox confirm dialogs", () => {
         },
         true,
       );
-      renderDestroy();
+      renderDestroy(SANDBOX);
       expect(
         screen.getByTestId("confirm-destructive-dialog").textContent,
       ).toContain("Destroying ends 1 agent and 1 terminal.");
     });
 
     it("says every running session ends when the count is unknown", () => {
-      renderDestroy();
+      renderDestroy(SANDBOX);
       expect(
         screen.getByTestId("confirm-destructive-dialog").textContent,
       ).toContain("Destroying ends every running session.");
     });
 
-    it("keeps Destroy disabled until the typed name matches", () => {
-      renderDestroy();
-      const confirm = screen.getByTestId("confirm-action");
-      const input = screen.getByTestId("sandbox-confirm-destroy-typed");
-      expect(confirm.hasAttribute("disabled")).toBe(true);
+    it.each([
+      ["a sandbox", SANDBOX, NAME],
+      [
+        "a team Automations pod",
+        sandboxSummaryFixture({
+          displayName: "Automations",
+          kind: "automation",
+          state: "awake",
+          environmentId: TEAM_ENVIRONMENT_ID,
+        }),
+        "Automations",
+      ],
+    ] as const)(
+      "keeps Destroy disabled on %s until the typed name matches",
+      (_kind, sandbox, name) => {
+        mocks.configuration = {
+          kind: "team",
+          teamId: "team-1",
+          teamName: "Acme",
+          environmentId: TEAM_ENVIRONMENT_ID,
+        };
+        renderDestroy(sandbox);
+        const confirm = screen.getByTestId("confirm-action");
+        const input = screen.getByTestId("sandbox-confirm-destroy-typed");
+        expect(confirm.hasAttribute("disabled")).toBe(true);
 
-      fireEvent.change(input, { target: { value: "build" } });
-      expect(confirm.hasAttribute("disabled")).toBe(true);
-      fireEvent.click(confirm);
-      expect(mocks.destroyMutate).not.toHaveBeenCalled();
+        fireEvent.change(input, { target: { value: name.slice(0, -1) } });
+        expect(confirm.hasAttribute("disabled")).toBe(true);
+        fireEvent.click(confirm);
+        expect(mocks.destroyMutate).not.toHaveBeenCalled();
 
-      fireEvent.change(input, { target: { value: ` ${NAME} ` } });
-      expect(confirm.hasAttribute("disabled")).toBe(false);
-      fireEvent.click(confirm);
-      expect(mocks.destroyMutate).toHaveBeenCalledTimes(1);
-    });
+        fireEvent.change(input, { target: { value: ` ${name} ` } });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+        fireEvent.click(confirm);
+        expect(mocks.destroyMutate).toHaveBeenCalledTimes(1);
+      },
+    );
   });
   describe("Destroy, by what runs on the sandbox", () => {
     const TAIL =
@@ -653,24 +674,28 @@ describe("sandbox confirm dialogs", () => {
       expect(screen.queryByTestId("sandbox-confirm-sessions-line")).toBeNull();
     });
 
-    it("says nothing runs on a stopped sandbox, with no sessions block", () => {
-      render(
-        <SandboxDestroyDialog
-          sandbox={sandboxSummaryFixture({
-            displayName: NAME,
-            state: "stopped",
-          })}
-          open
-          onOpenChange={vi.fn()}
-          onDestroyed={null}
-        />,
-      );
+    it.each(["stopped", "released"] as const)(
+      "says nothing runs on a %s sandbox, with no sessions block",
+      (state) => {
+        render(
+          <SandboxDestroyDialog
+            sandbox={sandboxSummaryFixture({
+              displayName: NAME,
+              state,
+              kind: state === "released" ? "automation" : "agent",
+            })}
+            open
+            onOpenChange={vi.fn()}
+            onDestroyed={null}
+          />,
+        );
 
-      expect(
-        screen.getByText(`Nothing is running on it. ${TAIL}`),
-      ).toBeDefined();
-      expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
-    });
+        expect(
+          screen.getByText(`Nothing is running on it. ${TAIL}`),
+        ).toBeDefined();
+        expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
+      },
+    );
   });
 
   it("keeps the opening sentence for a sandbox already mid-destroy, never Nothing is running", () => {
@@ -850,6 +875,26 @@ describe("sandbox confirm dialogs", () => {
         />,
       );
       const text = screen.getByTestId("sandbox-confirm-stop").textContent;
+      expect(text).not.toContain("Destroyed on");
+    });
+
+    it("tells a team pod's Stop what happens to shells and files, with no destroy date", () => {
+      render(
+        <SandboxStopDialog
+          sandbox={sandboxSummaryFixture({
+            displayName: "Automations",
+            kind: "automation",
+            environmentId: TEAM_ENVIRONMENT_ID,
+            destroyAfterRestingMinutes: 60,
+          })}
+          open
+          onOpenChange={vi.fn()}
+        />,
+      );
+      const text = screen.getByTestId("sandbox-confirm-stop").textContent;
+      expect(text).toContain(
+        "Running shells stop. Files are kept. The next shell starts it again.",
+      );
       expect(text).not.toContain("Destroyed on");
     });
 

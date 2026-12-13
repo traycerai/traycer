@@ -50,7 +50,10 @@ import {
   useSandboxWakeString,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxReadsEnabled,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -132,6 +135,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 export function SandboxesSettingsPanel(): ReactNode {
   const {
     configurations,
+    memberUserId,
     teamEnvironmentIds,
     complete,
     personalEnvironmentId,
@@ -193,6 +197,7 @@ export function SandboxesSettingsPanel(): ReactNode {
         configuration={configuration}
         teamEnvironmentIds={teamEnvironmentIds}
         teamsComplete={complete}
+        memberUserId={memberUserId}
       />
     </SettingsPanelShell>
   );
@@ -436,9 +441,24 @@ function useSandboxListFilter(
 }
 
 interface SandboxListSectionProps {
+  readonly memberUserId: string | null;
   readonly configuration: SandboxPageConfiguration;
   readonly teamEnvironmentIds: ReadonlySet<string>;
   readonly teamsComplete: boolean;
+}
+
+function useTeamPodAccess(
+  memberUserId: string | null,
+  viewerUserId: string | null,
+  listFailed: boolean,
+): boolean {
+  const signedIn = useSandboxReadsEnabled();
+  return (
+    signedIn &&
+    !listFailed &&
+    viewerUserId !== null &&
+    viewerUserId === memberUserId
+  );
 }
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
@@ -451,6 +471,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     readonly SandboxSummary[] | null
   >(null);
 
+  const teamPodAuthorized = useTeamPodAccess(
+    props.memberUserId,
+    viewerUserId,
+    list.isError,
+  );
   const allRows = list.data?.sandboxes ?? null;
   // The configuration's Automations host before its first shell creates it:
   // listed all the same, released, so it can be opened from here.
@@ -593,6 +618,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             key={row.id}
             summary={row}
             list={list}
+            teamPodAuthorized={teamPodAuthorized}
             configuration={configuration}
             cost={
               costs.data?.sandboxes.find((cost) => cost.sandboxId === row.id) ??
@@ -1030,6 +1056,7 @@ function useFrozenRowFacts(
 }
 
 function SandboxListRow(props: {
+  readonly teamPodAuthorized: boolean;
   readonly summary: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
   readonly configuration: SandboxPageConfiguration;
@@ -1144,6 +1171,7 @@ function SandboxListRow(props: {
         </div>
       </div>
       <SandboxRowActions
+        teamPodAuthorized={props.teamPodAuthorized}
         summary={summary}
         configuration={configuration}
         credits={credits}

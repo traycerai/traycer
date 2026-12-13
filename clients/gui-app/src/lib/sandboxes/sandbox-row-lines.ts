@@ -1138,8 +1138,8 @@ function matrixRowActions(input: {
 }): SandboxRowActions {
   const { summary } = input;
   // Open terminal starts a released Automations host first, in every state
-  // but a failed start, whose primary is Retry; Rename is the only other
-  // thing a person does to it.
+  // but a failed start, whose primary is Retry. Settings adds the card's
+  // lifecycle actions only with a matching, authorized team configuration.
   if (summary.kind === "automation") {
     return {
       primary: summary.state === "failed" ? "retry" : "open-terminal",

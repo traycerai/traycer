@@ -149,6 +149,8 @@ const mocks = vi.hoisted(() => ({
   realAutomation: false,
   configurations: [{ kind: "personal" }] as SandboxPageConfiguration[],
   personalEnvironmentId: null as string | null,
+  /** The signed-in user's id while the team membership read is valid. */
+  memberUserId: null as string | null,
   catalogue: null as SandboxCatalogue | null,
   setupDataByOs: new Map<
     string,
@@ -223,6 +225,7 @@ vi.mock(
       ),
       complete: true,
       personalEnvironmentId: mocks.personalEnvironmentId,
+      memberUserId: mocks.memberUserId,
     }),
     useSandboxWakeString: () => null,
   }),
@@ -617,6 +620,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.realActions = false;
     mocks.configurations = [{ kind: "personal" }];
     mocks.personalEnvironmentId = null;
+    mocks.memberUserId = null;
     mocks.catalogue = null;
     mocks.setupDataByOs.clear();
     mocks.report = { kind: "unknown" };
@@ -3259,7 +3263,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
   });
 
-  describe("a held team pod Retry belongs to its mounted row", () => {
+  describe("a team Automations pod", () => {
     const POD_ROW = "sbx-pod";
     const ACME: SandboxPageConfiguration = {
       kind: "team",
@@ -3440,6 +3444,71 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
     });
+
+    function mountPod(auth: {
+      readonly signedIn: boolean;
+      readonly memberUserId: string | null;
+    }): void {
+      mocks.realActions = true;
+      mocks.configurations = [{ kind: "personal" }, ACME];
+      mocks.memberUserId = auth.memberUserId;
+      useAuthStore.setState(
+        auth.signedIn
+          ? {
+              status: "signed-in",
+              contextMetadata: { userId: "u1", username: "ada" },
+            }
+          : { status: "signed-out", contextMetadata: null },
+      );
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: "env-acme" });
+      mocks.sandboxes = [
+        row(POD_ROW, {
+          kind: "automation",
+          state: "awake",
+          environmentId: "env-acme",
+          displayName: "Automations",
+        }),
+      ];
+      renderUi(<SandboxesSettingsPanel />);
+    }
+
+    it("offers Stop and Destroy to the member whose team read matches the signed-in user", async () => {
+      mountPod({ signedIn: true, memberUserId: "u1" });
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^More actions for/ }),
+      );
+      const menu = await screen.findByTestId("sandbox-row-menu-content");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual(expect.arrayContaining(["Stop", "Destroy"]));
+      expect(
+        within(menu).queryByRole("menuitem", { name: "Suspend" }),
+      ).toBeNull();
+    });
+
+    it.each([
+      ["another member's membership read", true, "u2"],
+      ["a membership that is not read", true, null],
+      ["a signed-out window", false, "u1"],
+    ] as const)(
+      "offers no lifecycle action on %s",
+      async (_name, signedIn, memberUserId) => {
+        mountPod({ signedIn, memberUserId });
+
+        expect(await screen.findByTestId("sandboxes-row")).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: /^More actions for/ }),
+        ).toBeNull();
+        for (const name of ["Stop", "Start", "Destroy"]) {
+          expect(screen.queryByRole("button", { name })).toBeNull();
+        }
+      },
+    );
   });
 
   describe("an Automations host that is not created yet", () => {
