@@ -120,7 +120,12 @@ export interface ChatMessageUserActions {
    * another person's message loaded below it (`ownEditableMessageIds`).
    */
   readonly onEdit: (() => void) | null;
-  readonly onDeleteRequest: () => void;
+  /**
+   * `null` where `onEdit` is null for the same reason: deleting from a message
+   * removes every row after it too. The host refuses either across another
+   * person's message, including one not loaded here.
+   */
+  readonly onDeleteRequest: (() => void) | null;
   readonly onDeleteConfirm: () => void;
   readonly onDeleteCancel: () => void;
 }

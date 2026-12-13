@@ -1858,17 +1858,19 @@ function MessageActionBar({
           <Pencil className="size-3.5" aria-hidden />
         </MessageActionButton>
       )}
-      <MessageActionButton
-        label="Delete message"
-        variant="destructive-ghost"
-        size={size}
-        tooltip={false}
-        disabled={!actions.enabled}
-        className={undefined}
-        onClick={actions.onDeleteRequest}
-      >
-        <Trash2 className="size-3.5" aria-hidden />
-      </MessageActionButton>
+      {actions.onDeleteRequest === null ? null : (
+        <MessageActionButton
+          label="Delete message"
+          variant="destructive-ghost"
+          size={size}
+          tooltip={false}
+          disabled={!actions.enabled}
+          className={undefined}
+          onClick={actions.onDeleteRequest}
+        >
+          <Trash2 className="size-3.5" aria-hidden />
+        </MessageActionButton>
+      )}
     </>
   );
 }
@@ -2085,9 +2087,9 @@ function MessageCopyButton({
  * occupies the same corner, and no second confirm surface is introduced.
  *
  * Mirrors the chip's gating: Edit/Delete only while `actions` is present and
- * enabled (`canModifyMessages`, not pending), Edit only on a message that
- * offers it (`onEdit`); Copy whenever there is text, including mid-stream when
- * `actions` is null.
+ * enabled (`canModifyMessages`, not pending), each only on a message that
+ * offers it (`onEdit`, `onDeleteRequest`); Copy whenever there is text,
+ * including mid-stream when `actions` is null.
  */
 function UserMessageTouchMenu({
   confirmingDelete,
@@ -2102,8 +2104,15 @@ function UserMessageTouchMenu({
 }): ReactNode {
   const { onCopy } = useUserMessageCopy(copyText, structuredContent);
   const canModify = actions !== null && actions.enabled;
+  const onEdit = canModify ? actions.onEdit : null;
+  const onDeleteRequest = canModify ? actions.onDeleteRequest : null;
   const canCopy = copyText.trim().length > 0;
-  if (confirmingDelete || (!canModify && !canCopy)) return null;
+  if (
+    confirmingDelete ||
+    (onEdit === null && onDeleteRequest === null && !canCopy)
+  ) {
+    return null;
+  }
 
   return (
     // Tucked onto the bubble's bottom-right corner, straddling the border
@@ -2132,8 +2141,8 @@ function UserMessageTouchMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {canModify && actions.onEdit !== null ? (
-            <DropdownMenuItem onSelect={actions.onEdit}>
+          {onEdit !== null ? (
+            <DropdownMenuItem onSelect={onEdit}>
               <Pencil className="size-3.5" />
               Edit
             </DropdownMenuItem>
@@ -2144,12 +2153,12 @@ function UserMessageTouchMenu({
               Copy
             </DropdownMenuItem>
           ) : null}
-          {canModify ? (
+          {onDeleteRequest !== null ? (
             <>
-              <DropdownMenuSeparator />
+              {onEdit !== null || canCopy ? <DropdownMenuSeparator /> : null}
               <DropdownMenuItem
                 variant="destructive"
-                onSelect={actions.onDeleteRequest}
+                onSelect={onDeleteRequest}
               >
                 <Trash2 className="size-3.5" />
                 Delete

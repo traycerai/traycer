@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { toast, type ExternalToast } from "sonner";
 import {
   CHAT_NOT_CHECKED_CODE,
+  OTHER_PERSON_IN_CUT_CODE,
   type ChatErrorNotice,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { UNCHECKED_REPORT_CONTEXT } from "@/lib/bots-in-tasks/chat-powers";
@@ -39,6 +40,12 @@ export function showErrorNoticeToast(
   // offers no report; the host's text says how many and what to do.
   if (notice.code === TOO_MANY_ATTACHMENTS_CODE) {
     toast.warning("Too many files attached", { description: text });
+    return;
+  }
+  // An edit or a delete-from-here across another person's message. A rule,
+  // not a fault: the host's sentence alone, with no report.
+  if (notice.code === OTHER_PERSON_IN_CUT_CODE) {
+    toast.warning(text);
     return;
   }
   // A last-copy notice's newlines and indentation ARE the guarantee - the

@@ -1268,14 +1268,16 @@ export function useChatMessageActions(
         onEdit: editableMessageIds.has(persistentMessageId)
           ? () => beginInlineEdit(message)
           : null,
-        onDeleteRequest: () => {
-          liveInlineEditRef.current = null;
-          dispatchUi({ type: "clearInlineEdit" });
-          dispatchUi({
-            type: "setConfirmingDeleteMessageId",
-            confirmingDeleteMessageId: persistentMessageId,
-          });
-        },
+        onDeleteRequest: editableMessageIds.has(persistentMessageId)
+          ? () => {
+              liveInlineEditRef.current = null;
+              dispatchUi({ type: "clearInlineEdit" });
+              dispatchUi({
+                type: "setConfirmingDeleteMessageId",
+                confirmingDeleteMessageId: persistentMessageId,
+              });
+            }
+          : null,
         onDeleteConfirm: () => {
           deleteMessageSuffix(persistentMessageId);
         },
