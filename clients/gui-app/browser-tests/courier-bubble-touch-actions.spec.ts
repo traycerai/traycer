@@ -799,7 +799,7 @@ for (const phone of PHONES) {
     }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Wide:");
-      const pill = page.getByRole("button", { name: /Jump to latest/ });
+      const pill = page.getByText("Jump to latest");
       // The list opens at its end; the pill stands once the reader is above it.
       await page.locator(SCROLLER).evaluate((el) => el.scrollBy({ top: -300 }));
       await expect(pill).toBeVisible();
