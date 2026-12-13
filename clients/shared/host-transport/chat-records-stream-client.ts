@@ -4,6 +4,7 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeServerFrameSchemaV110,
   hostChatRecordsSubscribeServerFrameSchemaV111,
+  CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR,
   type ChatRecordRemovalReason,
   type ChatRecordSummaryStreamV16,
   type ChatRecordSummaryStreamV111,
@@ -57,9 +58,9 @@ export type ChatRecordDelta =
        * key's presence says the frame stated it. The bot facts come from
        * `@1.9`, the description from `@1.10` and a thread's
        * `anchorRemovedAt` from `@1.11`; on an older stream they are absent.
-       * From `@1.11` a row without `anchorRemovedAt` says the thread's
-       * starting message is not known to be removed, withdrawing one an
-       * earlier row stated.
+       * Whether this frame's minor could state `anchorRemovedAt` at all is the
+       * callback's {@link ChatRecordsStreamCapability}: a row without the key
+       * withdraws a held value only when it could have stated it.
        */
       readonly record: ChatRecordSummaryStreamV16 &
         Partial<
@@ -84,6 +85,19 @@ export type ChatRecordDelta =
       readonly reason: ChatRecordRemovalReason;
     };
 
+/**
+ * What the frame a delta came from could state, from the minor the session
+ * that parsed it had negotiated. Carried beside the delta because an absent
+ * key means two different things: "not stated by an older line" and, on a line
+ * that states it, "not known to be removed". Only the second may withdraw a
+ * value the consumer holds, and only for the chat's own row from its own host;
+ * nothing here may clear a confirmed value.
+ */
+export interface ChatRecordsStreamCapability {
+  /** The frame's minor is `host.chatRecords.subscribe@1.11` or newer. */
+  readonly statesAnchorRemoved: boolean;
+}
+
 export interface ChatRecordsStreamCallbacks {
   /**
    * A record delta, already parsed and narrowed. Frames name their epic
@@ -103,6 +117,7 @@ export interface ChatRecordsStreamCallbacks {
   readonly onDelta: (
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
+    capability: ChatRecordsStreamCapability,
   ) => void;
   readonly onConnectionStatus: (
     status: StreamConnectionStatus,
@@ -253,6 +268,12 @@ export class ChatRecordsStreamClient {
     // leave the host's list - is what keeps the table correct meanwhile.
     if (!parsed.success) return;
     const frame = parsed.data;
+    const capability: ChatRecordsStreamCapability = {
+      statesAnchorRemoved:
+        negotiated !== null &&
+        negotiated.major === 1 &&
+        negotiated.minor >= CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR,
+    };
     switch (frame.kind) {
       case "upsert": {
         this.callbacks.onDelta(
@@ -262,6 +283,7 @@ export class ChatRecordsStreamClient {
             record: frame.record,
           },
           frame.listRevision,
+          capability,
         );
         return;
       }
@@ -274,6 +296,7 @@ export class ChatRecordsStreamClient {
             reason: frame.reason,
           },
           frame.listRevision,
+          capability,
         );
         return;
       }
