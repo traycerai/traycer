@@ -18,7 +18,7 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 /** One main-proved snapshot. Writes consume it; every subsequent action needs a fresh proof. */
-export interface MarkedPendingDriverProof {
+interface MarkedPendingDriverProof {
   readonly state: "unclaimed" | "claimed";
   readonly raw: string;
   readonly current: () => boolean;
@@ -41,14 +41,70 @@ export interface MarkedPendingDriverProof {
 }
 
 /**
+ * The proof that may claim and issue: its `current` is the issue fence's, under
+ * the caller's reservation and live client.
+ */
+export interface MarkedIssueProof {
+  readonly state: "unclaimed" | "claimed";
+  readonly raw: string;
+  readonly current: () => boolean;
+  readonly claim: MarkedPendingDriverProof["claim"];
+  readonly observe: MarkedPendingDriverProof["observe"];
+  readonly release: () => void;
+}
+
+/**
+ * The proof that records what already happened, under the reservation alone.
+ * It can neither claim nor observe, and its check is not an issue fence.
+ */
+export interface MarkedRecordProof {
+  readonly state: "unclaimed" | "claimed";
+  readonly raw: string;
+  /** For kernel facts only; never an issue fence. */
+  readonly proved: () => boolean;
+  readonly receipt: MarkedPendingDriverProof["receipt"];
+  readonly refuse: MarkedPendingDriverProof["refuse"];
+  readonly uncertain: MarkedPendingDriverProof["uncertain"];
+  readonly retry: MarkedPendingDriverProof["retry"];
+  readonly returnIntent: MarkedPendingDriverProof["returnIntent"];
+  readonly release: () => void;
+}
+
+/** Capture a proof that may claim or issue, under `operationCurrent`. */
+export function captureMarkedIssueProof(
+  send: PendingSandboxSend,
+  operationCurrent: () => boolean,
+): MarkedIssueProof | null {
+  const proof = captureMarkedPendingDriverProof(send, operationCurrent, false);
+  if (proof === null) return null;
+  const { state, raw, current, claim, observe, release } = proof;
+  return { state, raw, current, claim, observe, release };
+}
+
+/**
+ * Capture a proof that only records, under `recordCurrent`. `returning`
+ * proves an unclaimed record for its return only: its stage may have failed.
+ */
+export function captureMarkedRecordProof(
+  send: PendingSandboxSend,
+  recordCurrent: () => boolean,
+  returning = false,
+): MarkedRecordProof | null {
+  const proof = captureMarkedPendingDriverProof(send, recordCurrent, returning);
+  if (proof === null) return null;
+  const { state, raw, current, receipt, refuse, uncertain, retry, returnIntent, release } = proof;
+  return { state, raw, proved: current, receipt, refuse, uncertain, retry, returnIntent, release };
+}
+
+/**
  * Capture only after the original exclusive reservation has hydrated both
  * records. `returning` proves an unclaimed record for its return only: its
  * stage may have failed, and it can never claim.
  */
-export function captureMarkedPendingDriverProof(
+function captureMarkedPendingDriverProof(
   send: PendingSandboxSend,
   operationCurrent: () => boolean,
-  returning = false,
+  returning: boolean,
 ): MarkedPendingDriverProof | null {
   let cancel: (() => void) | null = null;
   try {

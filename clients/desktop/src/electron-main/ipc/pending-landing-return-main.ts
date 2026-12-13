@@ -336,9 +336,14 @@ export class PendingLandingReturnMain {
         request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
       const candidate = pendingLandingDriverRecord(request.claimedRaw, evidence.stageRaw,
         request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+      // The first boundary is the renderer's, so main bounds it: never ahead
+      // of main's clock, never behind a boundary the record already holds.
+      const boundary = candidate?.raw.observationRequestedAt;
+      const priorBoundary = original?.raw.observationRequestedAt;
       if (original?.state !== "unclaimed" || candidate?.state !== "claimed" ||
           !isFieldRecord(candidate.raw.dispatch) || candidate.raw.dispatch.status !== "sending" ||
-          typeof candidate.raw.observationRequestedAt !== "number") return "held";
+          typeof boundary !== "number" || boundary > Date.now() ||
+          (typeof priorBoundary === "number" && boundary < priorBoundary)) return "held";
       const { dispatch: _oldDispatch, observationRequestedAt: _oldObservation, ...before } = original.raw;
       const { dispatch: _newDispatch, observationRequestedAt: _newObservation, ...after } = candidate.raw;
       if (!jsonValuesEqual(before, after)) return "held";
@@ -409,9 +414,11 @@ export class PendingLandingReturnMain {
 
   /**
    * A definite host refusal: the stage says not sent and the claim ends, as
-   * the legacy known refusal leaves them. The stage is written first: a batch
-   * is not atomic, and a claim left on a failed stage holds, while an
-   * unclaimed record on a clean stage could be claimed and sent again.
+   * the legacy known refusal leaves them. Both puts commit in one store pass
+   * after the same-turn proof check, so they cannot split today; the stage
+   * still goes first, so that if they ever did, a claim on a failed stage
+   * would hold rather than an unclaimed record on a clean stage being claimed
+   * and sent again.
    */
   refuseDriver(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "refuse-driver" }>): "recorded" | "held" | "uncertain" {

@@ -144,7 +144,7 @@ import {
   type PendingSendFacts,
   type PendingSendTransition,
 } from "@/lib/sandboxes/pending-sandbox-send-transition";
-import { captureMarkedPendingDriverProof } from "@/lib/sandboxes/marked-pending-driver-proof";
+import { captureMarkedRecordProof } from "@/lib/sandboxes/marked-pending-driver-proof";
 import { pendingDispatchInFlight } from "@/lib/sandboxes/pending-sandbox-dispatch";
 
 /** Whether the agent the person asked for can take the message on the sandbox. */
@@ -957,14 +957,15 @@ async function finishConfirmedMarkedReturn(
   };
   const nextRaw = pendingSandboxSendRecordText(next);
   if (pendingLandingReturnRecord(nextRaw, id, accountId) === null) return "held";
-  const proof = captureMarkedPendingDriverProof(send, () => current() && reservationCurrent(), !claimed);
+  const proof = captureMarkedRecordProof(send, () => current() && reservationCurrent(), !claimed);
   if (proof === null) return "held";
   let written: "recorded" | "held" | "uncertain" = "held";
   try {
     const decision = transitionPendingSend(
       pendingSendState(send, "none"),
       claimed ? "terminal-row" : "return",
-      markedPendingSendFacts(id, ended === null ? UNKNOWN_PENDING_SEND_FACTS : { ...ended, host: "ended" }, proof),
+      markedPendingSendFacts(id, ended === null ? UNKNOWN_PENDING_SEND_FACTS : { ...ended, host: "ended" },
+        { state: proof.state, current: proof.proved }),
     );
     if (!decision.effects.includes(claimed ? "end-host" : "remove") || !current() || !reservationCurrent() ||
         usePendingSandboxSendStore.getState().sends[id] !== send ||

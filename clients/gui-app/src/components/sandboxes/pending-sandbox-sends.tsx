@@ -2076,7 +2076,7 @@ function MarkedPendingDispatchDriver(props: {
   const askedRecord = useRef<string | null>(null);
   useEffect(() => {
     if (recordDue === null) return;
-    const asked = `${recordDue}:${event}:${pendingSandboxSendRecordText(send)}`;
+    const asked = `${recordDue}:${event}:${recordDue === "retry" ? (send.retryRequest?.id ?? "") : ""}:${pendingSandboxSendRecordText(send)}`;
     if (askedRecord.current === asked) return;
     let disposed = false;
     const ownership = holdPendingSandboxSendOwnership(send.id);
@@ -2144,8 +2144,10 @@ function MarkedPendingDispatchDriver(props: {
         register: () => registerDispatchHandoff(send, dispatch),
         finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
         refusal: pendingDispatchRefusal,
-        reportNotSent: () => reportMarkedDispatchNotSent(send, dispatch),
-        sayRefusal: (error) => sayPendingDispatchRefusal(send, error),
+        reportRefusal: (error, reportNotSent) => {
+          if (reportNotSent) reportMarkedDispatchNotSent(send, dispatch);
+          if (error !== null) sayPendingDispatchRefusal(send, error);
+        },
       });
     }).catch(() => {
       appLogger.errorWithFields("[pending-send] dispatch did not finish", { pendingId: send.id });
