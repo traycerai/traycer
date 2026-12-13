@@ -3,10 +3,6 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import type { UpdateHostVersionPolicyMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
-import {
-  HostOverviewDesktopAppRow,
-  type HostOverviewDesktopAppRowProps,
-} from "@/components/settings/panels/host-overview-desktop-app-row";
 import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
 import { HostOverviewAnswerCard } from "@/components/settings/panels/host-overview-updates";
 import {
@@ -14,19 +10,7 @@ import {
   type VersionPickerProps,
 } from "@/components/settings/panels/host-overview-version-picker";
 
-/**
- * Overview ▸ Updates, top to bottom: the answer card (only when the update
- * answer has news or an action - an update to install, a fix, a failure),
- * the desktop app's available, running or failed update (this machine's host, in
- * the desktop app, only), the auto-update policy, and installing one specific
- * version, whose heading carries Check now.
- *
- * The update IN FLIGHT is not here: its card sits in the notices strip above
- * the tab bar, on every tab, and the answer card and Check now go quiet while
- * it shows. The whole update story is still ONE hook instance up in the
- * panel, so the card, the answer and this list cannot disagree about what the
- * last check returned or which write is in flight.
- */
+/** The update answer, update row, Auto-update policy and version picker. */
 export interface HostOverviewUpdatesTabProps {
   /**
    * The answer card's inputs, or `null` while the host can't be reached or
@@ -34,13 +18,8 @@ export interface HostOverviewUpdatesTabProps {
    * whether the answer is worth drawing.
    */
   readonly answerCard: ComponentProps<typeof HostOverviewAnswerCard> | null;
-  /**
-   * The desktop app's own update, or `null` when this window is not the
-   * desktop app or the page is another machine's host. The app's updater
-   * needs no route to the host, so an update waiting here stays visible while
-   * the host cannot be reached. A quiet updater draws no row.
-   */
-  readonly desktopApp: HostOverviewDesktopAppRowProps | null;
+  /** The local desktop app's update, or the selected machine's parked automatic update. */
+  readonly updateRow: ReactNode;
   /**
    * The account's auto-update policy, or `null` for a host with no registry
    * row. An account write, so it needs no route to the host: it stays while
@@ -81,9 +60,7 @@ export function HostOverviewUpdatesTab(
       {props.answerCard === null ? null : (
         <HostOverviewAnswerCard {...props.answerCard} />
       )}
-      {props.desktopApp === null ? null : (
-        <HostOverviewDesktopAppRow {...props.desktopApp} />
-      )}
+      {props.updateRow}
       {props.autoUpdate === null ? null : (
         <div className="rounded-md border border-border/40 px-4 py-3">
           <HostAutoUpdateRow

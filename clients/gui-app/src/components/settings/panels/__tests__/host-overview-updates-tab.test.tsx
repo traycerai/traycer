@@ -130,6 +130,11 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   buildOverviewHostFixture,
+  hostInstallRecord,
+  hostStagedRecord,
+  hostUpdateAttempt,
+  managedHostInstallation,
+  parkedHostStatus,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -1697,7 +1702,103 @@ async function renderUpdatesTabFor(
   await screen.findByTestId("host-auto-update-host-a");
 }
 
-describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () => {
+async function renderHeldUpdatesTab(input: {
+  readonly trigger: "automatic" | "manual" | "support-floor";
+  readonly busy: boolean;
+  readonly busySessionCount: number;
+  readonly sandbox?: boolean;
+  readonly local?: boolean;
+  readonly staged?: boolean;
+  readonly displayName?: string;
+  readonly continueCalls?: unknown[];
+}): Promise<void> {
+  const hostId = "host-a";
+  const operation = hostUpdateAttempt({
+    attemptId: "attempt-held-update",
+    generation: 7,
+    sequence: 12,
+    targetVersion: "1.6.0",
+    trigger: input.trigger,
+    phase: "waiting-for-work",
+    execution: "parked",
+    continuation: "resume-apply",
+    liveness: "parked",
+    busySessionCount: input.busySessionCount,
+  });
+  const fixture = buildOverviewHostFixture({
+    hostId,
+    isLocalMachine: input.local ?? false,
+    effectiveName: input.displayName ?? hostId,
+    hostVersion: "1.5.0",
+    installation: input.staged
+      ? managedHostInstallation(
+          hostInstallRecord("1.5.0", null),
+          hostStagedRecord("1.6.0"),
+        )
+      : undefined,
+    overrideHandlers: {
+      "host.status": () =>
+        parkedHostStatus(operation, input.busy, input.busySessionCount),
+      ...(input.continueCalls === undefined
+        ? {}
+        : {
+            "host.update.continue": (request: unknown) => {
+              input.continueCalls?.push(request);
+              return {
+                outcome: "accepted" as const,
+                attemptId: "attempt-held-update",
+              };
+            },
+          }),
+    },
+  });
+  const item = input.sandbox
+    ? sandboxItemFor(hostId, "auto", "current")
+    : registryItemFor(hostId, "auto");
+  const host = hostScopeOptionFixture({
+    hostId,
+    isLocalMachine: input.local ?? false,
+    connectable: true,
+    item,
+    kind: input.sandbox ? "sandbox" : "personal",
+    version: "1.5.0",
+    sandbox: input.sandbox
+      ? {
+          state: "awake",
+          frozen: false,
+          summary: null,
+          teamOwned: false,
+          ownerKind: "user",
+        }
+      : null,
+  });
+  recordOverviewHostMethods(
+    hostId,
+    [...ALL_OVERVIEW_METHODS, "host.update.continue"],
+    2,
+    6,
+  );
+  hostBindingMock.current = bindingWith(fixture.client);
+  scopeOverrides.current = {
+    ...scopeFrom(hostId, fixture, item, {}),
+    host,
+  };
+  const runnerHost =
+    input.local === true
+      ? makeDesktopRunnerHost(new StubAppUpdatesBridge())
+      : makeRunnerHost();
+  render(
+    panelElement(
+      new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      }),
+      runnerHost,
+    ),
+  );
+  await selectHostOverviewTab("updates");
+}
+
+describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
   it("omits the desktop app row for the local host when the updater is idle", async () => {
     const bridge = new StubAppUpdatesBridge();
     await renderUpdatesTabFor(true, makeDesktopRunnerHost(bridge));
@@ -1729,5 +1830,154 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
   it("omits the desktop app row when there is no desktop bridge", async () => {
     await renderUpdatesTabFor(true, makeRunnerHost());
     expect(screen.queryByTestId("host-overview-desktop-app-row")).toBeNull();
+  });
+
+  it("shows a staged automatic park on a sandbox as a ready Restart row", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      busy: true,
+      busySessionCount: 2,
+      sandbox: true,
+      staged: true,
+      displayName: "Build sandbox",
+    });
+
+    const row = await screen.findByRole("group", { name: "Build sandbox" });
+    const readyState = within(row).getByTestId(
+      "host-overview-machine-update-state",
+    );
+    await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
+    expect(
+      within(row).getByText(
+        "This sandbox is on v1.5.0. Restart it to install the update.",
+      ),
+    ).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Restart" })).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-operation-phase")).toBeNull();
+  });
+
+  it("shows an unstaged support-floor park on a computer with Restart and asks before ending sessions", async () => {
+    const continueCalls: unknown[] = [];
+    await renderHeldUpdatesTab({
+      trigger: "support-floor",
+      busy: true,
+      busySessionCount: 2,
+      displayName: "Build machine",
+      continueCalls,
+    });
+
+    const row = await screen.findByRole("group", { name: "Build machine" });
+    expect(await within(row).findByText("v1.6.0 available")).toBeTruthy();
+    expect(within(row).getByText("This computer is on v1.5.0.")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
+
+    const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
+    expect(dialog.textContent).toContain("ends 2 sessions");
+    expect(continueCalls).toEqual([]);
+    fireEvent.click(within(dialog).getByTestId("host-busy-force"));
+    await waitFor(() => {
+      expect(continueCalls).toEqual([
+        {
+          attemptId: "attempt-held-update",
+          force: true,
+          expected: { generation: 7, sequence: 12 },
+        },
+      ]);
+    });
+  });
+
+  it("continues an automatic park without force or a dialog when Restart finds the machine idle", async () => {
+    const continueCalls: unknown[] = [];
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      busy: false,
+      busySessionCount: 0,
+      staged: true,
+      displayName: "Quiet machine",
+      continueCalls,
+    });
+
+    const row = await screen.findByRole("group", { name: "Quiet machine" });
+    const readyState = within(row).getByTestId(
+      "host-overview-machine-update-state",
+    );
+    await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
+    expect(
+      within(row).getByText(
+        "This computer is on v1.5.0. Restart it to install the update.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
+    await waitFor(() => {
+      expect(continueCalls).toEqual([
+        {
+          attemptId: "attempt-held-update",
+          force: false,
+          expected: { generation: 7, sequence: 12 },
+        },
+      ]);
+    });
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+  });
+
+  it("keeps a manual park in the operation card and shows no machine update row", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "manual",
+      busy: true,
+      busySessionCount: 2,
+    });
+
+    expect(
+      await screen.findByText("Update waits for 2 sessions to finish"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
+  });
+
+  it("does not show the host update row on the desktop app's own machine", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      busy: true,
+      busySessionCount: 2,
+      local: true,
+      staged: true,
+    });
+
+    expect(
+      await screen.findByText("Update waits for 2 sessions to finish"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
+  });
+
+  it("shows the waiting notice on Installation for manual parks, but not automatic parks covered by the Updates row", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      busy: true,
+      busySessionCount: 2,
+      displayName: "Automatic machine",
+    });
+
+    expect(
+      await screen.findByTestId("host-overview-machine-update-row"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
+    await selectHostOverviewTab("installation");
+    expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
+
+    cleanup();
+    await renderHeldUpdatesTab({
+      trigger: "manual",
+      busy: true,
+      busySessionCount: 2,
+      displayName: "Manual machine",
+    });
+    await selectHostOverviewTab("installation");
+
+    const manualWait = await screen.findByText(
+      "Update waits for 2 sessions to finish",
+    );
+    expect(manualWait).toBeTruthy();
+    expect(
+      await screen.findByTestId("host-overview-operation-card"),
+    ).toBeTruthy();
   });
 });

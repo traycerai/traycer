@@ -55,6 +55,8 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
+import { HostOverviewDesktopAppRow } from "@/components/settings/panels/host-overview-desktop-app-row";
+import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import {
@@ -1585,6 +1587,41 @@ export function HostOverviewPanel(props: {
             storeFormatConfirmation: updates.stagedStoreFormatConfirmation,
           });
         };
+  const desktopAppBridge = host.isLocalMachine ? desktopUpdates.bridge : null;
+  // The trigger belongs to the wire attempt. A retained read or a newer
+  // local record must keep its own projected notice.
+  const automaticPark =
+    desktopAppBridge === null &&
+    projection.observation === operationObservation &&
+    operationView?.kind === "waiting-for-work" &&
+    !operationView.qualified &&
+    reportedOperation?.kind === "attempt" &&
+    reportedOperation.phase === "waiting-for-work" &&
+    reportedOperation.execution === "parked" &&
+    (reportedOperation.trigger === "automatic" ||
+      reportedOperation.trigger === "support-floor")
+      ? reportedOperation
+      : null;
+  const dispatchBoundOffer = (
+    offer: BoundDispatchOffer,
+    force: boolean,
+  ): void => {
+    const dispatch =
+      offer.intent === "activate" ? updates.activate : updates.continueAttempt;
+    // A re-handshake can withdraw the method while its dialog is open.
+    if (dispatch === null) {
+      setBoundOffer(null);
+      return;
+    }
+    dispatch({
+      attemptId: offer.attemptId,
+      force,
+      // Bind the decision to the park whose work the person was shown.
+      expected: offer.attemptPosition,
+      targetVersion: offer.targetVersion,
+      onSettled: () => setBoundOffer(null),
+    });
+  };
   // The BOUND dispatch's control. `attemptControl` already carries the live
   // status read and the two handshake gates, and with them the update verdict:
   // `useHostOverviewUpdates` withholds both verbs while it admits no writes.
@@ -1602,6 +1639,16 @@ export function HostOverviewPanel(props: {
       : () => {
           if (attemptControl.intent === "activate") {
             setAutoOpenedFor(attemptControl.attemptId);
+          } else if (
+            automaticPark !== null &&
+            !view.busy &&
+            (attemptControl.blockingSessionCount === 0 ||
+              attemptControl.blockingSessionCount === null)
+          ) {
+            // A new session can arrive after the idle read. Only the
+            // confirmation below authorizes ending work.
+            dispatchBoundOffer(attemptControl, false);
+            return;
           }
           setBoundOffer(attemptControl);
         };
@@ -1786,14 +1833,44 @@ export function HostOverviewPanel(props: {
   // The update in flight, retained phase included: the answer card's and
   // Check now's in-flight rule and the one-wait rule all read it.
   const inFlightKind = inFlightUpdateKind(operationView);
+  let machineUpdateRow: ReactNode = null;
+  if (automaticPark !== null && view.hostVersion !== null) {
+    // An idle machine can still have the download. Read the stage itself,
+    // since the legacy staged-wait projection requires a busy machine.
+    const installation = installationLive
+      ? managedInstallation(installationQuery.data)
+      : null;
+    const ready =
+      installation?.stagedRecord?.version === automaticPark.targetVersion ||
+      legacyFacts?.activationDebt?.installedVersion ===
+        automaticPark.targetVersion;
+    machineUpdateRow = (
+      <HostOverviewUpdateRow
+        title={displayName}
+        subject={host.sandbox === null ? "computer" : "sandbox"}
+        currentVersion={view.hostVersion}
+        latestVersion={automaticPark.targetVersion}
+        status={ready ? "ready" : "available"}
+        installBlockedReason={localForegroundUpdateLine}
+        action={{
+          kind: "restart",
+          pending: updates.summary.installing,
+          onClick:
+            !localForegroundRun && attemptControl?.intent === "continue"
+              ? openBoundOffer
+              : null,
+        }}
+      />
+    );
+  }
   const operationShown =
-    !offline && operationView !== null && !isQuietUpdateView(operationView);
+    !offline &&
+    operationView !== null &&
+    !isQuietUpdateView(operationView) &&
+    machineUpdateRow === null;
 
   // A sandbox comes back by its own Resume; a second one would be billed.
   const computerNeeded = servedByCloud && host.sandbox === null;
-  // Drawn between the header and the tab bar, so it is on every tab: nothing
-  // else on the page reports an update in flight, and its controls are the
-  // page's only ones with deadlines.
   const notices = (
     <HostOverviewNotices
       previousAccount={
@@ -1972,12 +2049,15 @@ export function HostOverviewPanel(props: {
             }
       }
       inFlight={inFlightKind !== null}
-      // The app in THIS window, so only beside the host on this machine. Same
-      // snapshot the header's update button reads.
-      desktopApp={
-        host.isLocalMachine && desktopUpdates.bridge !== null
-          ? { bridge: desktopUpdates.bridge, snapshot: desktopUpdates.snapshot }
-          : null
+      updateRow={
+        desktopAppBridge === null ? (
+          machineUpdateRow
+        ) : (
+          <HostOverviewDesktopAppRow
+            bridge={desktopAppBridge}
+            snapshot={desktopUpdates.snapshot}
+          />
+        )
       }
       // An account write: no route needed, so it survives an outage.
       autoUpdate={
@@ -2410,7 +2490,11 @@ export function HostOverviewPanel(props: {
         message={
           boundOffer === null
             ? ""
-            : boundDispatchMessage(boundOffer, displayName)
+            : boundDispatchMessage(
+                boundOffer,
+                displayName,
+                automaticPark === null ? "the host" : displayName,
+              )
         }
         isForcing={updates.summary.installing}
         forceLabel={
@@ -2423,34 +2507,7 @@ export function HostOverviewPanel(props: {
         // on this page.
         forceDestructive={boundOffer?.intent !== "activate"}
         onForce={() => {
-          if (boundOffer === null) return;
-          const dispatch =
-            boundOffer.intent === "activate"
-              ? updates.activate
-              : updates.continueAttempt;
-          // Withdrawn between opening and pressing — a re-handshake can drop a
-          // method. Closing beats dispatching into a route that is gone.
-          if (dispatch === null) {
-            setBoundOffer(null);
-            return;
-          }
-          // `force: true` is the whole point of this dialog: it is the user's
-          // consent to push past the live work the sentence just counted, and
-          // it is what gets the CLI past its own busy gate. Closed on the
-          // ANSWER, whatever it is, so a refusal is not left under an open
-          // dialog re-offering a decision already made.
-          dispatch({
-            attemptId: boundOffer.attemptId,
-            force: true,
-            // The position the OFFER was built from, which is the park whose
-            // busy-session count the user just read. Not re-read from the live
-            // view: the attempt can advance and park again while this dialog is
-            // open, and re-reading here would send the position of a park the
-            // user never saw — the exact substitution this field exists to stop.
-            expected: boundOffer.attemptPosition,
-            targetVersion: boundOffer.targetVersion,
-            onSettled: () => setBoundOffer(null),
-          });
+          if (boundOffer !== null) dispatchBoundOffer(boundOffer, true);
         }}
         onDefer={() => setBoundOffer(null)}
       />
@@ -2690,6 +2747,7 @@ function deriveAttemptControl(input: {
 function boundDispatchMessage(
   offer: BoundDispatchOffer,
   hostName: string,
+  idleSubject: string,
 ): string {
   const target =
     offer.targetVersion === null ? "The update" : `v${offer.targetVersion}`;
@@ -2704,7 +2762,7 @@ function boundDispatchMessage(
       ? `${target} is installed on ${hostName} and waiting. Restarting the host now finishes the update. Defer to restart later.`
       : `${target} is installed on ${hostName} and waiting. Restarting now ends ${describeBlockingWork(offer.blockingSessionCount)} and finishes the update. Defer to restart later.`;
   }
-  return `${target} is waiting for work to finish on ${hostName}. Continuing now ends ${describeBlockingWork(offer.blockingSessionCount)} and carries the update on. Defer to let it continue on its own once the host is idle.`;
+  return `${target} is waiting for work to finish on ${hostName}. Continuing now ends ${describeBlockingWork(offer.blockingSessionCount)} and carries the update on. Defer to let it continue on its own once ${idleSubject} is idle.`;
 }
 
 /** The button on a bound dispatch's confirmation, by what it actually does. */
