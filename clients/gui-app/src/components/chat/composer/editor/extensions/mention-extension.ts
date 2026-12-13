@@ -29,7 +29,8 @@ import type {
   ComposerPickerItem,
   ComposerPickerStore,
 } from "../../picker/composer-picker-store";
-import { dataAttributeMap, MENTION_ATTRIBUTE_NAMES } from "./attribute-helpers";
+import { MENTION_ATTRIBUTE_NAMES } from "@traycer/protocol/common/composer-node-attributes";
+import { dataAttributeMap } from "./attribute-helpers";
 
 export interface MentionExtensionDeps {
   readonly pickerStore: ComposerPickerStore;

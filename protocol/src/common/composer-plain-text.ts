@@ -144,7 +144,7 @@ export function slashCommandLabelFromAttrs(
   return `${stringValue(attrs?.trigger) === "$" ? "$" : "/"}${name}`;
 }
 
-export function slashCommandNameFromAttrs(
+function slashCommandNameFromAttrs(
   attrs: Record<string, unknown> | undefined,
 ): string | null {
   const name =

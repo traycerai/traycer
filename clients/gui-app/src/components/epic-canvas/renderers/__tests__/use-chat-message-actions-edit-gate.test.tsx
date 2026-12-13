@@ -15,10 +15,8 @@ import type {
   ChatTileUiAction,
   InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
-import {
-  COURIER_REPLY_TO_ATTR,
-  courierReplyQuoteNode,
-} from "@/components/courier/courier-reply-quote";
+import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote-target";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { windowWithAGap } from "@/lib/chat/__tests__/transcript-window-fixtures";
 import {
   clearCourierReply,

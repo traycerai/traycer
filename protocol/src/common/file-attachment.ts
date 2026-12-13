@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { numberValue, stringValue } from "./composer-mention-attrs";
 
 /**
  * The `attrs` of a `fileAttachment` node: an inline atom in message
@@ -35,34 +34,6 @@ export const fileAttachmentAttrsSchema = lazySchema(() =>
   }),
 );
 export type FileAttachmentAttrs = z.infer<typeof fileAttachmentAttrsSchema>;
-
-/**
- * `size` as a number. A node that round-tripped through the HTML clipboard
- * carries it as a string, since every data attribute parses back through
- * `getAttribute`.
- */
-export function fileAttachmentSizeValue(value: unknown): number | null {
-  const direct = numberValue(value);
-  if (direct !== null) return direct;
-  const text = stringValue(value);
-  if (text === null || !/^\d+$/.test(text)) return null;
-  return Number.parseInt(text, 10);
-}
-
-/** A node's wire attrs, or `null` when they do not parse. */
-export function fileAttachmentAttrsOf(
-  attrs: Record<string, unknown> | undefined,
-): FileAttachmentAttrs | null {
-  if (attrs === undefined) return null;
-  const parsed = fileAttachmentAttrsSchema.safeParse({
-    id: attrs.id,
-    hash: attrs.hash,
-    fileName: attrs.fileName,
-    mediaType: attrs.mediaType,
-    size: fileAttachmentSizeValue(attrs.size),
-  });
-  return parsed.success ? parsed.data : null;
-}
 
 /**
  * The most file attachments one message may carry, counted one per distinct

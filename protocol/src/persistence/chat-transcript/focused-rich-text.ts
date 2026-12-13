@@ -1,288 +1,216 @@
+import { MENTION_DECODED_ONLY_ATTRIBUTE_NAMES } from "@traycer/protocol/common/composer-mention-attrs";
 import {
-  drawnMentionFromAttrs,
-  numberValue,
-  stringValue,
-  type MentionAttachment,
-} from "@traycer/protocol/common/composer-mention-attrs";
-import { slashCommandNameFromAttrs } from "@traycer/protocol/common/composer-plain-text";
-import { fileAttachmentAttrsOf } from "@traycer/protocol/common/file-attachment";
+  FILE_ATTACHMENT_ATTRIBUTE_NAMES,
+  IMAGE_ATTACHMENT_ATTRIBUTE_NAMES,
+  imageAttachmentHasPayload,
+  MENTION_ATTRIBUTE_NAMES,
+  SLASH_COMMAND_ATTRIBUTE_NAMES,
+  SOURCED_QUOTE_ATTRIBUTE_NAMES,
+} from "@traycer/protocol/common/composer-node-attributes";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  COURIER_REPLY_TO_ATTR,
+  quotedMessageOf,
+} from "@traycer/protocol/host/courier/reply-quote-target";
 
 /**
- * # A person's document, as the focused view draws it
+ * # A person's document, as the focused view sends it
  *
- * A person's message is a rich document (`JsonContent`) whose nodes and marks
- * carry open attribute maps. The focused view copies it node kind by node
- * kind, and of each kind only what the bubble's renderer reads
- * (`render-node.tsx` and `render-marks.tsx` in the app, with the chip each
- * draws, the gallery above the bubble and the reply quote strip), reading it
- * through the same decoders. Nothing of a node or a mark is copied by
- * default:
+ * What a person wrote is theirs to read, copy, edit, quote, find and send
+ * again, and the focused view must do each exactly as the Detailed view
+ * does. So the copy keeps the document as written (every node and mark kind,
+ * every text, every child, in order), so the renderer, the clipboard, Find
+ * and the prompt box each read it as they read the original. What it does
+ * not keep are attributes no reader takes: a node or a mark keeps only the
+ * attributes its kind is read by, and a kind none reads keeps none.
  *
- * - a kind the renderer draws only the children of (a heading, any kind it
- *   does not know) becomes a plain container of its copied children, drawn
- *   the same way, with nothing of the kind or its attributes;
- * - a mark the renderer ignores is dropped; a link keeps its destination;
- * - a mention keeps what its chip draws or looks up by its kind, and the
- *   path it copies to the clipboard as;
- * - an attachment group, hidden inline, keeps only its images, which the
- *   gallery draws.
- *
- * A chip's clipboard twin writes its node's attributes for a paste to read
- * back; a copied chip reads back as the same chip.
+ * - A chip (mention, slash command, image, file) and a sourced quote keep the
+ *   attributes the prompt box's node defines (`composer-node-attributes.ts`):
+ *   what a paste, an edit or a send of the message carries, and what a
+ *   selection copies through the chip's clipboard twin. A mention also keeps
+ *   what its chip is drawn from beyond those. Only scalar values: the twin
+ *   writes nothing else, and the readers read nothing else.
+ * - An ordered list keeps its start and numbering type, a code block its
+ *   language, a link its destination.
+ * - The reply address a reply quote carries is kept where the quote strip
+ *   reads it, on the document's leading blockquote.
+ * - A reaction keeps what it marks only when the whole document is one
+ *   (`personReactionOfContent`); otherwise its node is drawn, and kept, as
+ *   its text.
+ * - An attachment group, hidden inline, keeps only the images the gallery
+ *   above the bubble draws, found through it in order; a stored image is
+ *   kept by its hash alone, as the gallery draws it.
  */
-export function richTextCopy(node: JsonContent): JsonContent {
+export function richTextCopy(document: JsonContent): JsonContent {
+  const context: CopyContext = {
+    reaction: personReactionOfContent(document) !== null,
+  };
+  return nodeCopy(document, context, "root");
+}
+
+interface CopyContext {
+  /** Whether the whole document is one reaction. */
+  readonly reaction: boolean;
+}
+
+/**
+ * Where a node sits: the document root (drawn as its children, whatever its
+ * kind), the root's first child (where a reply quote leads), or elsewhere.
+ */
+type Position = "root" | "leading" | null;
+
+function nodeCopy(
+  node: JsonContent,
+  context: CopyContext,
+  position: Position,
+): JsonContent {
+  const attrs = attrsCopy(node, context, position);
+  const marks = node.marks?.map(markCopy);
+  const content =
+    node.type === "attachmentGroup"
+      ? galleryImages(node.content ?? []).map(imageCopy)
+      : node.content?.map((child, index) =>
+          nodeCopy(
+            child,
+            context,
+            position === "root" && index === 0 ? "leading" : null,
+          ),
+        );
+  return {
+    ...(node.type === undefined ? {} : { type: node.type }),
+    ...(attrs === null ? {} : { attrs }),
+    ...(content === undefined ? {} : { content }),
+    ...(marks === undefined ? {} : { marks }),
+    ...(node.text === undefined ? {} : { text: node.text }),
+  };
+}
+
+/** A node's attributes by its kind, or `null` for none. */
+function attrsCopy(
+  node: JsonContent,
+  context: CopyContext,
+  position: Position,
+): Record<string, unknown> | null {
+  const attrs = node.attrs;
+  if (attrs === undefined || position === "root") return null;
   switch (node.type) {
-    case undefined:
-    case "text":
-      return textCopy(node);
-    case "paragraph":
-    case "bulletList":
-    case "listItem":
-    case "sourcedQuote":
-    case "doc":
-      return { type: node.type, content: childrenCopy(node) };
-    case "hardBreak":
-      return { type: "hardBreak" };
-    case "orderedList": {
-      const start = numberValue(node.attrs?.["start"]);
-      return {
-        type: "orderedList",
-        ...(start === null ? {} : { attrs: { start } }),
-        content: childrenCopy(node),
-      };
-    }
-    case "codeBlock": {
-      const language = node.attrs?.["language"];
-      return {
-        type: "codeBlock",
-        ...(typeof language === "string" ? { attrs: { language } } : {}),
-        // The block draws each child's text, joined, unmarked.
-        content: (node.content ?? []).flatMap((child) =>
-          child.text === undefined ? [] : [{ type: "text", text: child.text }],
-        ),
-      };
-    }
-    case "blockquote": {
-      const target = replyTargetOf(node.attrs?.["courierReplyTo"]);
-      return {
-        type: "blockquote",
-        ...(target === null ? {} : { attrs: { courierReplyTo: target } }),
-        content: childrenCopy(node),
-      };
-    }
-    case "attachmentGroup":
-      return {
-        type: "attachmentGroup",
-        content: (node.content ?? []).flatMap((child) =>
-          child.type === "imageAttachment" ? [imageCopy(child)] : [],
-        ),
-      };
-    case "imageAttachment":
-      return imageCopy(node);
-    case "fileAttachment":
-      return fileCopy(node);
     case "mention":
-      return { type: "mention", attrs: mentionAttrsCopy(node.attrs) };
+      return scalarAttrs(attrs, MENTION_NAMES);
     case "slashCommand":
-      return { type: "slashCommand", attrs: slashCommandAttrsCopy(node.attrs) };
+      return scalarAttrs(attrs, SLASH_COMMAND_ATTRIBUTE_NAMES);
+    case "imageAttachment":
+      return imageAttrs(attrs);
+    case "fileAttachment":
+      return scalarAttrs(attrs, FILE_NAMES);
+    case "sourcedQuote":
+      return scalarAttrs(attrs, SOURCED_QUOTE_ATTRIBUTE_NAMES);
+    case "orderedList":
+      return scalarAttrs(attrs, ["start", "type"]);
+    case "codeBlock":
+      return scalarAttrs(attrs, ["language"]);
+    case "blockquote": {
+      const quoted =
+        position === "leading"
+          ? quotedMessageOf(attrs[COURIER_REPLY_TO_ATTR])
+          : null;
+      return quoted === null ? null : { [COURIER_REPLY_TO_ATTR]: quoted };
+    }
     case "personReaction":
-      return {
-        type: "personReaction",
-        attrs: {
-          onMessageId: stringValue(node.attrs?.["onMessageId"]),
-          onBlockId: stringValue(node.attrs?.["onBlockId"]),
-          emoji: stringValue(node.attrs?.["emoji"]),
-        },
-        content: childrenCopy(node),
-      };
+      return context.reaction
+        ? scalarOrNullAttrs(attrs, ["onMessageId", "onBlockId", "emoji"])
+        : null;
     default:
-      return { type: "doc", content: childrenCopy(node) };
+      return null;
   }
 }
 
-function childrenCopy(node: JsonContent): JsonContent[] {
-  return (node.content ?? []).map(richTextCopy);
-}
+const MENTION_NAMES = [
+  ...MENTION_ATTRIBUTE_NAMES,
+  ...MENTION_DECODED_ONLY_ATTRIBUTE_NAMES,
+];
 
-/** Marks the renderer applies by kind alone. */
-const PLAIN_MARKS = new Set(["bold", "italic", "strike", "underline", "code"]);
+/**
+ * A file chip's wire attributes. Not its upload state, which a sent message
+ * never carries: the prompt box refuses to send a file still uploading.
+ */
+const FILE_NAMES = [
+  ...FILE_ATTACHMENT_ATTRIBUTE_NAMES.filter((name) => name !== "uploadState"),
+  "size",
+];
 
 type JsonMark = NonNullable<JsonContent["marks"]>[number];
 
-function textCopy(node: JsonContent): JsonContent {
-  const marks = (node.marks ?? []).flatMap((mark): JsonMark[] => {
-    if (PLAIN_MARKS.has(mark.type)) return [{ type: mark.type }];
-    if (mark.type !== "link") return [];
-    const href = mark.attrs?.["href"];
-    return [
-      typeof href === "string"
-        ? { type: "link", attrs: { href } }
-        : { type: "link" },
-    ];
-  });
-  // A node with no kind is drawn as text too; it keeps having none.
-  return {
-    ...(node.type === undefined ? {} : { type: node.type }),
-    ...(node.text === undefined ? {} : { text: node.text }),
-    ...(marks.length === 0 ? {} : { marks }),
-  };
+/** A mark by its kind; a link with its destination, the one attribute read. */
+function markCopy(mark: JsonMark): JsonMark {
+  if (mark.type !== "link") return { type: mark.type };
+  const href = mark.attrs?.["href"];
+  return typeof href === "string"
+    ? { type: "link", attrs: { href } }
+    : { type: "link" };
 }
 
-/**
- * A reply quote's target, as the quote strip reads it: a block or a message
- * by id, or `null` for anything else.
- */
-function replyTargetOf(value: unknown): Record<string, string> | null {
-  if (typeof value !== "object" || value === null) return null;
-  const kind = Reflect.get(value, "kind");
-  if (kind === "block") {
-    const blockId = stringValue(Reflect.get(value, "blockId"));
-    return blockId === null ? null : { kind, blockId };
-  }
-  if (kind === "message") {
-    const messageId = stringValue(Reflect.get(value, "messageId"));
-    return messageId === null ? null : { kind, messageId };
-  }
-  return null;
+/** An image's attributes; a stored one's by its hash, without inline bytes. */
+function imageAttrs(
+  attrs: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const copy = scalarAttrs(attrs, IMAGE_ATTACHMENT_ATTRIBUTE_NAMES);
+  if (copy === null) return null;
+  const hash = copy["hash"];
+  if (typeof hash !== "string" || hash === "") return copy;
+  const { b64content: _bytes, ...byHash } = copy;
+  return byHash;
 }
 
-/**
- * An image: its id and file name (its chip's label), and what the gallery
- * and the chip's clipboard twin fetch or draw it by.
- */
-function imageCopy(node: JsonContent): JsonContent {
-  const attrs = node.attrs;
-  const byHashEligible = attrs?.["byHashEligible"];
+function imageCopy(image: JsonContent): JsonContent {
+  const attrs = image.attrs === undefined ? null : imageAttrs(image.attrs);
   return {
     type: "imageAttachment",
-    attrs: {
-      id: stringValue(attrs?.["id"]),
-      fileName: stringValue(attrs?.["fileName"]),
-      mimeType: stringValue(attrs?.["mimeType"]),
-      hash: stringValue(attrs?.["hash"]),
-      b64content: stringValue(attrs?.["b64content"]),
-      size: numberValue(attrs?.["size"]),
-      ...(typeof byHashEligible === "boolean" ? { byHashEligible } : {}),
-    },
+    ...(attrs === null ? {} : { attrs }),
   };
 }
 
 /**
- * A file: what its chip draws and downloads by, as the chip reads them
- * (`fileAttachmentAttrsOf`); a file they do not parse for keeps only the
- * name the chip then shows alone.
+ * The images the gallery draws of an attachment group's content: every image
+ * node in it, however deep, that carries a hash or bytes, in order.
  */
-function fileCopy(node: JsonContent): JsonContent {
-  const file = fileAttachmentAttrsOf(node.attrs);
-  if (file === null) {
-    const fileName = stringValue(node.attrs?.["fileName"]);
-    return {
-      type: "fileAttachment",
-      attrs: fileName === null ? {} : { fileName },
-    };
+function galleryImages(nodes: readonly JsonContent[]): JsonContent[] {
+  return nodes.flatMap((node) =>
+    node.type === "imageAttachment"
+      ? imageAttachmentHasPayload(node.attrs)
+        ? [node]
+        : []
+      : galleryImages(node.content ?? []),
+  );
+}
+
+/** The named attributes that hold a string, a number or a boolean. */
+function scalarAttrs(
+  attrs: Record<string, unknown>,
+  names: readonly string[],
+): Record<string, unknown> | null {
+  const copy: Record<string, unknown> = {};
+  for (const name of names) {
+    const value = attrs[name];
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      copy[name] = value;
+    }
   }
-  return {
-    type: "fileAttachment",
-    attrs: {
-      id: file.id,
-      hash: file.hash,
-      fileName: file.fileName,
-      mediaType: file.mediaType,
-      size: file.size,
-    },
-  };
+  return Object.keys(copy).length === 0 ? null : copy;
 }
 
-/**
- * A mention's attributes, read as the chip reads them
- * (`drawnMentionFromAttrs`): what it draws (its label and tooltip, or its
- * path), what it draws its icon or live tab by, and the path it copies to the
- * clipboard as, by its kind. A mention the chip cannot read is drawn empty;
- * so is its copy.
- */
-function mentionAttrsCopy(
-  attrs: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const mention = drawnMentionFromAttrs(attrs);
-  return mention === null ? {} : mentionFields(mention);
-}
-
-function mentionFields(mention: MentionAttachment): Record<string, unknown> {
-  switch (mention.contextType) {
-    case "file":
-    case "folder":
-      return {
-        contextType: mention.contextType,
-        path: mention.path,
-        absolutePath: mention.absolutePath,
-      };
-    case "worktree":
-      return {
-        contextType: mention.contextType,
-        worktreePath: mention.worktreePath,
-        path: mention.path,
-        label: mention.label,
-        description: mention.description,
-      };
-    case "git":
-      return {
-        contextType: mention.contextType,
-        path: mention.path,
-        gitType: mention.gitType,
-        label: mention.label,
-        description: mention.description,
-      };
-    case "host":
-      return {
-        contextType: mention.contextType,
-        hostId: mention.hostId,
-        label: mention.label,
-        description: mention.description,
-      };
-    case "browser-tab":
-      return {
-        contextType: mention.contextType,
-        tabId: mention.tabId,
-        sessionId: mention.sessionId,
-        label: mention.label,
-        url: mention.url,
-      };
-    case "github_pull_request":
-    case "github_issue":
-      return {
-        contextType: mention.contextType,
-        organizationLogin: mention.organizationLogin,
-        repositoryName: mention.repositoryName,
-        issueNumber: mention.issueNumber,
-        path: mention.path,
-        label: mention.label,
-        description: mention.description,
-      };
-    default:
-      return {
-        contextType: mention.contextType,
-        epicId: mention.epicId,
-        path: mention.path,
-        label: mention.label,
-        description: mention.description,
-        chatId: mention.chatId,
-        artifactId: mention.artifactId,
-        artifactType: mention.artifactType,
-      };
+/** As {@link scalarAttrs}, keeping a `null` too: a reaction's clear is one. */
+function scalarOrNullAttrs(
+  attrs: Record<string, unknown>,
+  names: readonly string[],
+): Record<string, unknown> | null {
+  const copy = scalarAttrs(attrs, names) ?? {};
+  for (const name of names) {
+    if (attrs[name] === null) copy[name] = null;
   }
-}
-
-/**
- * A slash command's chip: its name, and a `$` it was typed with, which its
- * label shows (`slashCommandLabelFromAttrs`).
- */
-function slashCommandAttrsCopy(
-  attrs: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const commandName = slashCommandNameFromAttrs(attrs);
-  return {
-    ...(commandName === null ? {} : { commandName }),
-    ...(stringValue(attrs?.["trigger"]) === "$" ? { trigger: "$" } : {}),
-  };
+  return Object.keys(copy).length === 0 ? null : copy;
 }

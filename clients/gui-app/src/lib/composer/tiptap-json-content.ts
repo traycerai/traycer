@@ -10,11 +10,13 @@ import type {
   SlashCommandTrigger,
 } from "@/lib/composer/types";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
+import { imageAttachmentHasPayload } from "@traycer/protocol/common/composer-node-attributes";
 import {
-  drawnMentionFromAttrs,
+  mentionAttachmentFromAttrs as decodeMentionAttrs,
   numberValue,
   stringValue,
 } from "@traycer/protocol/common/composer-mention-attrs";
+import { normalizeLegacyAgentMention } from "@/lib/composer/mentions/legacy";
 import {
   extractPlainTextFromComposerJSONContent,
   extractPlainTextFromComposerNodes,
@@ -48,10 +50,15 @@ export {
 
 /**
  * The protocol's mention decode, with a historical `terminal-agent` mention
- * read as the chat it became (`drawnMentionFromAttrs`). Every GUI decode of a
- * mention node goes through here.
+ * read as the chat it became (`normalizeLegacyAgentMention`). Every GUI decode
+ * of a mention node goes through here.
  */
-export { drawnMentionFromAttrs as mentionAttachmentFromAttrs };
+export function mentionAttachmentFromAttrs(
+  attrs: Record<string, unknown> | undefined,
+): MentionAttachment | null {
+  const mention = decodeMentionAttrs(attrs);
+  return mention === null ? null : normalizeLegacyAgentMention(mention);
+}
 
 // Recognizes both picker triggers. This is only the LEXICAL shape - `$` in
 // particular matches far more prose than it should (`$20`, `$PATH`), so what a
@@ -561,7 +568,7 @@ function collectMentionAttachmentsFromNodes(
 ): MentionAttachment[] {
   return content.flatMap((node) => {
     if (node.type === "mention") {
-      const mention = drawnMentionFromAttrs(node.attrs);
+      const mention = mentionAttachmentFromAttrs(node.attrs);
       return mention === null ? [] : [mention];
     }
     return collectMentionAttachmentsFromNodes(node.content ?? []);
@@ -590,7 +597,7 @@ function imageAttachmentFromAttrs(
   const b64 = stringValue(attrs.b64content);
   // Persisted images carry `hash`; draft/optimistic ones still carry inline
   // `b64content`. One of the two must be present.
-  if (hash === null && b64 === null) return null;
+  if (!imageAttachmentHasPayload(attrs)) return null;
   return {
     kind: "image",
     hash,

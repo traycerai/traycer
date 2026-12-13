@@ -1,12 +1,8 @@
 import { create } from "zustand";
 
-/**
- * The message a reply answers, by the id the transcript finds it by: a bot's
- * bubble by its send's block id, a person's message by its message id.
- */
-export type CourierQuotedMessage =
-  | { readonly kind: "block"; readonly blockId: string }
-  | { readonly kind: "message"; readonly messageId: string };
+import type { CourierQuotedMessage } from "@traycer/protocol/host/courier/reply-quote-target";
+
+export type { CourierQuotedMessage };
 
 /** The message the person is replying to, shown above the message box. */
 export interface CourierReply {

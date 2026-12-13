@@ -1,11 +1,10 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
-  fileAttachmentAttrsOf,
-  fileAttachmentSizeValue,
+  fileAttachmentAttrsSchema,
   type FileAttachmentAttrs,
 } from "@traycer/protocol/common/file-attachment";
 
-import { stringValue } from "./tiptap-json-content";
+import { numberValue, stringValue } from "./tiptap-json-content";
 
 export const FILE_ATTACHMENT_NODE_TYPE = "fileAttachment";
 
@@ -33,7 +32,33 @@ export interface ComposerFileAttachmentAttrs extends FileAttachmentAttrs {
   readonly uploadState: FileAttachmentUploadState | null;
 }
 
-export { fileAttachmentAttrsOf, fileAttachmentSizeValue };
+/**
+ * `size` as a number. A node that round-tripped through the HTML clipboard
+ * carries it as a string, since every data attribute parses back through
+ * `getAttribute`.
+ */
+export function fileAttachmentSizeValue(value: unknown): number | null {
+  const direct = numberValue(value);
+  if (direct !== null) return direct;
+  const text = stringValue(value);
+  if (text === null || !/^\d+$/.test(text)) return null;
+  return Number.parseInt(text, 10);
+}
+
+/** A node's wire attrs, or `null` when they do not parse. */
+export function fileAttachmentAttrsOf(
+  attrs: Record<string, unknown> | undefined,
+): FileAttachmentAttrs | null {
+  if (attrs === undefined) return null;
+  const parsed = fileAttachmentAttrsSchema.safeParse({
+    id: attrs.id,
+    hash: attrs.hash,
+    fileName: attrs.fileName,
+    mediaType: attrs.mediaType,
+    size: fileAttachmentSizeValue(attrs.size),
+  });
+  return parsed.success ? parsed.data : null;
+}
 
 export function isPendingFileAttachmentAttrs(
   attrs: Record<string, unknown> | undefined,

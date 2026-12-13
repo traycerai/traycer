@@ -18,10 +18,8 @@ import type {
   ComposerSlashScope,
   ComposerSlashTrigger,
 } from "../../picker/composer-picker-store";
-import {
-  dataAttributeMap,
-  SLASH_COMMAND_ATTRIBUTE_NAMES,
-} from "./attribute-helpers";
+import { SLASH_COMMAND_ATTRIBUTE_NAMES } from "@traycer/protocol/common/composer-node-attributes";
+import { dataAttributeMap } from "./attribute-helpers";
 
 export const ChatSlashCommandNode = TiptapNode.create({
   name: "slashCommand",

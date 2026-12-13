@@ -2,17 +2,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
-import type {
-  CourierQuotedMessage,
-  CourierReply,
-} from "@/stores/courier/courier-reply-store";
-
-/**
- * The blockquote attr naming the message a reply answers. Stored with the
- * message as sent; a renderer that does not know it draws the quote as it
- * always has, and an editor that loads the message drops it.
- */
-export const COURIER_REPLY_TO_ATTR = "courierReplyTo";
+import {
+  COURIER_REPLY_TO_ATTR,
+  quotedMessageOf,
+  type CourierQuotedMessage,
+} from "@traycer/protocol/host/courier/reply-quote-target";
+import type { CourierReply } from "@/stores/courier/courier-reply-store";
 
 /** Who a reply to the viewer's own message names. */
 export const COURIER_PERSON_REPLY_AUTHOR = "You";
@@ -239,26 +234,6 @@ export function courierReplyQuoteAuthor(
     return quote.author;
   }
   return COURIER_TEAMMATE_REPLY_AUTHOR;
-}
-
-/** The stored attr as a quoted message, or `null` for none or one unreadable. */
-function quotedMessageOf(value: unknown): CourierQuotedMessage | null {
-  if (typeof value !== "object" || value === null || !("kind" in value)) {
-    return null;
-  }
-  if (value.kind === "block" && "blockId" in value) {
-    const { blockId } = value;
-    return typeof blockId === "string" && blockId.length > 0
-      ? { kind: "block", blockId }
-      : null;
-  }
-  if (value.kind === "message" && "messageId" in value) {
-    const { messageId } = value;
-    return typeof messageId === "string" && messageId.length > 0
-      ? { kind: "message", messageId }
-      : null;
-  }
-  return null;
 }
 
 /** A paragraph holding one bold text and nothing else: the quote's author. */

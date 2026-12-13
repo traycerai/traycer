@@ -305,6 +305,18 @@ const GIT_TYPES: Readonly<Record<WorkspaceMentionGitType, true>> = {
   against_commit: true,
 };
 
+/**
+ * The attributes {@link mentionAttachmentFromAttrs} reads that the prompt
+ * box's mention node does not define (`MENTION_ATTRIBUTE_NAMES`): a worktree
+ * chip's directory, branch and main flag, which a sent message's chip is
+ * drawn from.
+ */
+export const MENTION_DECODED_ONLY_ATTRIBUTE_NAMES: ReadonlyArray<string> = [
+  "worktreePath",
+  "branch",
+  "isMain",
+];
+
 export function mentionAttachmentFromAttrs(
   attrs: Record<string, unknown> | undefined,
 ): MentionAttachment | null {
@@ -544,37 +556,6 @@ function entityPathFromAttrs(
   }
   if (id === null || epicId === null) return null;
   return `${contextType}:${epicId}/${id}`;
-}
-
-/**
- * The protocol's mention decode, with a historical `terminal-agent` mention
- * read as the chat it became (`normalizeLegacyAgentMention`). Every GUI decode
- * of a mention node goes through here.
- */
-export function drawnMentionFromAttrs(
-  attrs: Record<string, unknown> | undefined,
-): MentionAttachment | null {
-  const mention = mentionAttachmentFromAttrs(attrs);
-  return mention === null ? null : normalizeLegacyAgentMention(mention);
-}
-
-/**
- * Terminal agents became chats under the same id. A historical
- * `terminal-agent` mention decodes as the chat it became, so its chip resolves
- * and opens that chat.
- */
-export function normalizeLegacyAgentMention(
-  mention: MentionAttachment,
-): MentionAttachment {
-  if (mention.contextType !== "terminal-agent") return mention;
-  const chatId = mention.terminalAgentId;
-  return {
-    ...mention,
-    contextType: "chat",
-    path: chatId === null ? mention.path : `chat:${mention.epicId}/${chatId}`,
-    chatId,
-    terminalAgentId: null,
-  };
 }
 
 export function stringValue(value: unknown): string | null {
