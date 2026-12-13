@@ -3190,7 +3190,9 @@ export function applySkeletonChunk(
  * nothing left to stand in for. See {@link TranscriptWindow.carriedSkeleton}.
  */
 function retireCarriedSkeleton(window: TranscriptWindow): TranscriptWindow {
-  return window.skeletonComplete && window.carriedSkeleton.length > 0
+  return window.skeletonComplete &&
+    (window.carriedSkeleton.length > 0 ||
+      window.interruptedSendOrdinals !== null)
     ? { ...window, carriedSkeleton: [], interruptedSendOrdinals: null }
     : window;
 }
@@ -4175,6 +4177,11 @@ function voidedTranscriptWindow(
     // does. A zero-row authority drops it immediately; otherwise the complete
     // replacement skeleton or durable range retires it.
     liveMessages,
+    // A second reset does not make a provisional message newer than the
+    // suffix already shown after it.
+    snapshotProvisionalMessageIds: window.snapshotProvisionalMessageIds.filter(
+      (id) => liveMessages.some((message) => message.messageId === id),
+    ),
     // Live EVENTS travel with them, under the rule
     // {@link provisionalLiveEventsForSnapshot} already states for this same
     // question: an INVALIDATING transition retains what the client holds live.
@@ -4224,28 +4231,39 @@ function displayCarryAcrossVoid(
 ): Pick<TranscriptWindow, "carriedSkeleton" | "interruptedSendOrdinals"> {
   if (rowCount === 0)
     return { carriedSkeleton: [], interruptedSendOrdinals: null };
-  if (!window.skeleton.some((entry) => entry !== undefined)) {
-    return {
-      carriedSkeleton: window.carriedSkeleton,
-      interruptedSendOrdinals: window.interruptedSendOrdinals,
-    };
-  }
-  // Use the new prefix for placeholders. A second reset can interrupt
-  // that prefix before it reaches a known send. Preserve just its last
-  // display position while the body survives, never another index.
+  const carriedSkeleton = window.skeleton.some((entry) => entry !== undefined)
+    ? window.skeleton
+    : window.carriedSkeleton;
+  if (window.skeletonComplete || records.messages.size === 0)
+    return { carriedSkeleton, interruptedSendOrdinals: null };
+
+  // A replacement may be interrupted before its prefix reaches a send.
+  // Keep only held users' display seats. A named range or inline tail
+  // supplies a more recent seat even when it beats the entire index.
   let interruptedSendOrdinals: Map<string, number> | null = null;
-  if (window.carriedSkeleton.length > 0 && records.messages.size > 0) {
+  const current = skeletonOrdinalByRowId(window.skeleton);
+  const remember = (id: string, ordinal: number): void => {
+    if (current.has(id) || records.messages.get(id)?.record.role !== "user")
+      return;
+    interruptedSendOrdinals ??= new Map();
+    interruptedSendOrdinals.set(id, ordinal);
+  };
+  if (carriedSkeleton !== window.carriedSkeleton) {
     const old = skeletonOrdinalByRowId(window.carriedSkeleton);
-    const current = skeletonOrdinalByRowId(window.skeleton);
-    for (const [id, held] of records.messages) {
-      if (held.record.role !== "user" || current.has(id)) continue;
-      const seat = old.get(id) ?? window.interruptedSendOrdinals?.get(id);
-      if (seat === undefined) continue;
-      interruptedSendOrdinals ??= new Map();
-      interruptedSendOrdinals.set(id, seat);
+    for (const id of records.messages.keys()) {
+      const seat = old.get(id);
+      if (seat !== undefined) remember(id, seat);
     }
   }
-  return { carriedSkeleton: window.skeleton, interruptedSendOrdinals };
+  if (window.interruptedSendOrdinals !== null) {
+    for (const [id, seat] of window.interruptedSendOrdinals) remember(id, seat);
+  }
+  for (const span of window.spans) {
+    span.rowIds.forEach((id, offset) =>
+      remember(id, span.fromOrdinal + offset),
+    );
+  }
+  return { carriedSkeleton, interruptedSendOrdinals };
 }
 
 /**

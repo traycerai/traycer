@@ -972,8 +972,8 @@ function carriedSendOrdinal(
   if (model.role !== "user" || window.skeletonComplete || window.rowCount === 0)
     return undefined;
   return (
-    skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id) ??
-    window.interruptedSendOrdinals?.get(model.id)
+    window.interruptedSendOrdinals?.get(model.id) ??
+    skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id)
   );
 }
 
@@ -1079,7 +1079,11 @@ function seatStaleRows(input: {
   // Its whole record is live or rode in with a sibling slice. Keep it in
   // its old seat during a void, yielding to the replacement index as soon
   // as it names the message or takes that ordinal for another row.
-  if (window.carriedSkeleton.length === 0) return;
+  if (
+    window.carriedSkeleton.length === 0 &&
+    window.interruptedSendOrdinals === null
+  )
+    return;
   for (const model of input.rendered) {
     if (input.placedRowIds.has(model.id)) continue;
     const ordinal = carriedSendOrdinal(window, model);

@@ -356,6 +356,42 @@ describe("the bots view during a void", () => {
       "hydrated:later",
     ]);
     expect(holdsEveryRecordFrom(later, "accepted")).toBe(false);
+    expect(plan(botsRows(reindexedAt(later, 3, 6), true)).slice(-2)).toEqual([
+      "hydrated:accepted",
+      "hydrated:later",
+    ]);
+  });
+
+  it("retains a named inline send on shrink before any index chunk", () => {
+    const message = personMsg("accepted", "Awaiting the index", 3000);
+    const accepted = appendLiveRecords(emptyTranscriptWindow(), {
+      messages: [message],
+      events: [],
+    });
+    const served = applyWindowedSnapshot(
+      accepted,
+      {
+        epoch: 2,
+        rowCount: 6,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 5,
+          rowIds: ["accepted"],
+          messages: [message],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    const display = (win: TranscriptWindow) =>
+      botsRows(win, true)
+        .filter((row) => row.key === "accepted")
+        .map((row) => [row.kind, row.ordinal]);
+    expect(display(served)).toEqual([["hydrated", 5]]);
+    const shorter = reindexedAt(served, 3, 5);
+    expect(display(shorter)).toEqual([["hydrated", null]]);
+    expect(holdsEveryRecordFrom(shorter, "accepted")).toBe(false);
   });
 
   it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
