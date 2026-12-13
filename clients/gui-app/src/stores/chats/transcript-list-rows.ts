@@ -962,15 +962,28 @@ function remappedActiveModelForSpanRow(input: {
   );
 }
 
+// A send can be backed by a live acceptance, its own range, or the
+// complete record carried by a sibling. Only the outgoing index tells us
+// where it was displayed. A shrink can put that seat beyond the new end.
 function carriedSendOrdinal(
   window: TranscriptWindow,
   model: ChatMessageModel,
 ): number | undefined {
-  if (model.role !== "user" || window.skeletonComplete) return undefined;
-  const ordinal = skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id);
-  return ordinal !== undefined && ordinal < window.rowCount
-    ? ordinal
-    : undefined;
+  if (model.role !== "user" || window.skeletonComplete || window.rowCount === 0)
+    return undefined;
+  return skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id);
+}
+
+function isDisplacedSend(
+  window: TranscriptWindow,
+  model: ChatMessageModel,
+): boolean {
+  const ordinal = carriedSendOrdinal(window, model);
+  return (
+    ordinal !== undefined &&
+    ordinal >= window.rowCount &&
+    holdsPersonRecord(window, model)
+  );
 }
 
 function seatStaleRows(input: {
@@ -1069,6 +1082,7 @@ function seatStaleRows(input: {
     const ordinal = carriedSendOrdinal(window, model);
     if (
       ordinal === undefined ||
+      ordinal >= window.rowCount ||
       window.skeleton[ordinal] !== undefined ||
       input.skeletonOrdinals.has(model.id) ||
       input.excludedRowIds.has(model.id) ||
@@ -1280,7 +1294,10 @@ function invalidatedTranscriptListRows(
   });
   const unplacedRendered = rendered.filter((model) => {
     if (staleSeatedRowIds.has(model.id)) return false;
-    return !retainedSpanRowIds.has(model.id) && isLiveBacked(model);
+    return (
+      !retainedSpanRowIds.has(model.id) &&
+      (isDisplacedSend(window, model) || isLiveBacked(model))
+    );
   });
   // Decided before the ordinal loop so a placeholder can yield its key to the
   // hydrated copy - see `placeholderRowsFor`.
@@ -1700,7 +1717,7 @@ function unplacedRenderedRows(input: {
       continue;
     }
     let heldOrdinal = input.heldPreSplitRows.get(model.id);
-    if (isStaleBacked(model)) {
+    if (isStaleBacked(model) && !isDisplacedSend(window, model)) {
       // A new tail can take a send's old seat before the index names its
       // replacement. Keep it immediately before the new occupant until the
       // index can place it or confirm deletion. It never joins the live tail.

@@ -3635,10 +3635,11 @@ export function recordSharingOrdinals(
   window: TranscriptWindow,
   ordinals: readonly number[],
 ): readonly number[] {
-  if (ordinals.length === 0) return ordinals;
   const widened = new Set<number>();
+  const walked = new Set<number>();
   for (const ordinal of ordinals) {
-    if (widened.has(ordinal)) continue;
+    if (walked.has(ordinal)) continue;
+    walked.add(ordinal);
     widened.add(ordinal);
     const origin = window.skeleton[ordinal];
     if (origin === undefined || origin.role === "system") continue;
@@ -3653,12 +3654,15 @@ export function recordSharingOrdinals(
         if (entry === undefined) break;
         const sameAnchor =
           entry.role !== "system" && entry.createdAt === origin.createdAt;
+        const probeKey = assistantRowTurnKey(entry.rowId);
         const sameTurn =
           turnKey !== null &&
-          (assistantRowTurnKey(entry.rowId) === turnKey ||
-            entry.rowId.startsWith(STEER_ROW_ID_PREFIX));
+          (probeKey === turnKey || entry.rowId.startsWith(STEER_ROW_ID_PREFIX));
         if (!sameAnchor && !sameTurn) break;
         widened.add(probe);
+        // Crossing a queued steer conservatively can reach a neighbour.
+        // Only an identical walk can stand in for that row's own update.
+        if (sameAnchor && probeKey === turnKey) walked.add(probe);
       }
     }
   }

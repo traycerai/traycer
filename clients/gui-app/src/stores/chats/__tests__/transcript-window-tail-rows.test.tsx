@@ -327,6 +327,38 @@ describe("the bots view during a void", () => {
     expect(shown[1].ordinal).toBe(2);
   });
 
+  it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
+    const voided = reindexedAt(chatWithLiveTail(), 2, 2);
+    const oldSend = (win: TranscriptWindow) =>
+      botsRows(win, true)
+        .filter((row) => row.key === "u-new")
+        .map((row) => [row.kind, row.ordinal]);
+    expect(oldSend(voided)).toEqual([["hydrated", null]]);
+    const replacing = applyWindowedSnapshot(
+      voided,
+      {
+        epoch: 2,
+        rowCount: 2,
+        indexRevision: null,
+        tail: { fromOrdinal: 2, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(oldSend(replacing)).toEqual([["hydrated", null]]);
+    const placed = applySkeletonChunk(replacing, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: [
+        skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
+        skelUser("u-new", 2000, "Newest message", 128),
+      ],
+      isFinal: true,
+    });
+    expect(oldSend(placed)).toEqual([["hydrated", 1]]);
+    expect(holdsEveryRecordFrom(placed, "u-new")).toBe(false);
+  });
+
   it.each([
     { voidFirst: true, retained: true },
     { voidFirst: true, retained: false },

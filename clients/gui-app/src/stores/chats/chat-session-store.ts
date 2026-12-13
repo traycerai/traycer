@@ -7297,7 +7297,6 @@ export function createChatSessionStoreWithNotificationDependencies(
     const supersedeInFlightHydration = (input: {
       readonly epoch: number;
       readonly changes: readonly ChatIndexChange[];
-      readonly after: TranscriptWindow;
     }): void => {
       if (!recovery.hasOpenRanges()) return;
       const bodyInvalidated = bodyInvalidatingOrdinals(input.changes);
@@ -7312,22 +7311,15 @@ export function createChatSessionStoreWithNotificationDependencies(
       // `updated` accumulates its ordinals per intersecting entry (exclusive
       // at the range top, matching the wire's inclusive-bound conversion).
       const before = get().transcriptWindow;
+      // A missing entry can hide the link between a changed sibling and
+      // any in-flight copy of the same records. Replan outstanding reads
+      // on a body rewrite during a partial index. Appends, active streaming
+      // echoes and ordinary skeleton delivery do not invalidate these reads.
       const invalidated =
-        bodyInvalidated === "all"
-          ? bodyInvalidated
+        bodyInvalidated === "all" ||
+        (!before.skeletonComplete && bodyInvalidated.length > 0)
+          ? "all"
           : recordSharingOrdinals(before, bodyInvalidated);
-      // A rewrite can be the first entry received for a missing sibling.
-      // In that case only the accepted frame reveals which requests share it.
-      if (
-        bodyInvalidated !== "all" &&
-        bodyInvalidated.length > 0 &&
-        !before.skeletonComplete
-      ) {
-        recovery.markRangesSuperseded({
-          epoch: input.epoch,
-          invalidated: recordSharingOrdinals(input.after, bodyInvalidated),
-        });
-      }
       recovery.markRangesSuperseded({ epoch: input.epoch, invalidated });
     };
 
@@ -10081,7 +10073,6 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (!streamingEcho && window !== beforeFold) {
           supersedeInFlightHydration({
             epoch: frame.epoch,
-            after: window,
             changes: frame.changes,
           });
         }

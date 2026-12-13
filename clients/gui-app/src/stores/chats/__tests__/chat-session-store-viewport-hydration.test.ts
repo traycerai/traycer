@@ -1576,25 +1576,31 @@ describe("chat session viewport hydration: a range answered out of order", () =>
   it.each([
     {
       label: "queue steer and rewritten slice",
-      partial: false,
+      partial: null,
       persisted: false,
       updated: 12,
     },
     {
       label: "persisted agent steer and rewritten slice",
-      partial: false,
+      partial: null,
       persisted: true,
       updated: 12,
     },
     {
       label: "a rewrite that first names a missing sibling",
-      partial: true,
+      partial: 12,
+      persisted: true,
+      updated: 12,
+    },
+    {
+      label: "a rewrite across a missing steer before the index completes",
+      partial: 11,
       persisted: true,
       updated: 12,
     },
     {
       label: "rewritten persisted agent steer",
-      partial: false,
+      partial: null,
       persisted: true,
       updated: 11,
     },
@@ -1628,8 +1634,8 @@ describe("chat session viewport hydration: a range answered out of order", () =>
           ...chunk,
           chunk: {
             ...chunk.chunk,
-            entries: partial ? entries.slice(0, updated) : entries,
-            isFinal: !partial,
+            entries: partial === null ? entries : entries.slice(0, partial),
+            isFinal: partial === null,
           },
         });
         harness.handle.store
@@ -1656,6 +1662,18 @@ describe("chat session viewport hydration: a range answered out of order", () =>
           }),
         );
 
+        if (partial !== null) {
+          harness.callbacks().onSkeletonChunk({
+            ...chunk,
+            chunk: {
+              ...chunk.chunk,
+              fromOrdinal: partial,
+              entries: entries.slice(partial),
+              isFinal: true,
+            },
+          });
+        }
+
         harness
           .callbacks()
           .onRange(
@@ -1676,6 +1694,55 @@ describe("chat session viewport hydration: a range answered out of order", () =>
       }
     },
   );
+
+  it("invalidates a queued steer’s own turn when another updated turn also reaches that steer", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      const chunk = turnSkeletonChunk();
+      const entries = [...chunk.chunk.entries];
+      entries[10] = {
+        ...entries[10],
+        rowId: "assistant:other",
+        role: "assistant",
+        createdAt: 100,
+      };
+      entries[11] = { ...entries[11], role: "user", createdAt: 200 };
+      entries[12] = { ...entries[12], role: "assistant", createdAt: 200 };
+      harness
+        .callbacks()
+        .onSkeletonChunk({ ...chunk, chunk: { ...chunk.chunk, entries } });
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 13 });
+      const requestId = harness.lastRangeRequestId();
+      harness.callbacks().onIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: 40,
+          indexRevision: 1,
+          changes: [
+            {
+              type: "updated",
+              entries: [10, 11].map((ordinal) => ({
+                ordinal,
+                entry: { ...entries[ordinal], byteLength: 4096 },
+              })),
+            },
+          ],
+        }),
+      );
+      harness
+        .callbacks()
+        .onRange(
+          turnRangeAnswering(requestId, 12, 13, [userMessage("old-copy", 200)]),
+        );
+      const held = harness.handle.store.getState().transcriptWindow;
+      expect(held.spans.some((span) => span.fromOrdinal === 12)).toBe(false);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
 
   it("still seats an answer when the rewritten row shares no turn with it", () => {
     // The bound. Widening to the turn must not become "discard whatever is in
