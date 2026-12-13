@@ -1029,6 +1029,9 @@ const SPACE_ACTIVATED_SELECTOR = [
   '[role="radio"]',
   '[role="tab"]',
   '[role="link"]',
+  // An element that takes Space itself: a bot's bubble on a touch screen,
+  // where Space shows or hides its actions.
+  "[data-space-activates]",
 ].join(",");
 
 function isEditableTarget(target: EventTarget | null): boolean {

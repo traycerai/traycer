@@ -363,7 +363,10 @@ function TouchLine(props: {
     const entry: CourierTouchEntry = { bubble, strip: null };
     entryRef.current = entry;
     const unregister = selection.register(key, entry);
+    // Space on it shows or hides its actions, so the chat does not scroll.
+    bubble.setAttribute("data-space-activates", "");
     return () => {
+      bubble.removeAttribute("data-space-activates");
       unregister();
       entryRef.current = null;
       selection.release(key, "now");
@@ -685,16 +688,28 @@ function placeTouchStrip(input: {
   // else its top, else the foot of the view), the first spot clear of every
   // control.
   const fromBottom = b.bottom <= view.bottom || b.top < view.top;
+  // The band it may stand in touches the part of the bubble in view, even a
+  // sliver shorter than the strip, and lies wholly in view.
+  const lowest = Math.max(shownTop - height, view.top);
+  const highest = Math.min(shownBottom, view.bottom - height);
+  if (lowest > highest) return null;
   const first = fromBottom
     ? Math.min(below, view.bottom - height)
     : Math.max(above, view.top);
-  const lowest = Math.max(shownTop - height, view.top);
-  const highest = Math.min(shownBottom, view.bottom - height);
-  for (let step = 0; ; step += HOLD_STEP_PX) {
-    const top = fromBottom ? first - step : first + step;
-    if (top < lowest || top > highest) return null;
-    if (clear(left, top)) return at("held", left, top);
+  const start = Math.min(Math.max(first, lowest), highest);
+  // Nearest that edge first, then further out on either side.
+  for (let step = 0; start - step >= lowest || start + step <= highest;) {
+    const tops = fromBottom
+      ? [start - step, start + step]
+      : [start + step, start - step];
+    for (const top of tops) {
+      if (top >= lowest && top <= highest && clear(left, top)) {
+        return at("held", left, top);
+      }
+    }
+    step += HOLD_STEP_PX;
   }
+  return null;
 }
 
 /** The controls in the conversation the strip's targets must not cover. */
