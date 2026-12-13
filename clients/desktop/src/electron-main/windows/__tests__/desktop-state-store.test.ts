@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { inspect } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type {
   PerWindowLandingDraft,
@@ -147,6 +149,104 @@ afterEach(async () => {
 });
 
 describe("DesktopStateStore writes", () => {
+  it("holds a pending return through a failed write and duplicate window copies", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    const row = { ...draft("returned"), closed: true };
+    const lookup = () => store.lookupPendingLandingReturn("alice", row.id);
+    const snapshot = {
+      ...snapshotWithTab("tab-a", "Alpha"),
+      landingDrafts: [row],
+    };
+    try {
+      await store.mountLandingAccount(
+        credentialAccountHash("alice"),
+        () => true,
+        () => true,
+      );
+      expect(lookup().kind).toBe("absent");
+      faults.tempOpenFailures = 1;
+      await expect(
+        afterBatch(store.setWindowSnapshots({ a: snapshot }, [], null)),
+      ).rejects.toThrow();
+      expect(lookup().kind).toBe("held");
+      await store.flush();
+      expect(lookup()).toEqual({
+        kind: "saved",
+        windowId: "a",
+        saved: row,
+        live: row,
+      });
+      expect(store.lookupPendingLandingReturn("bob", row.id).kind).toBe("held");
+
+      const duplicate = store.setWindowSnapshots(
+        { b: { ...snapshotWithTab("tab-b", "Beta"), landingDrafts: [row] } },
+        [],
+        null,
+      );
+      expect(lookup().kind).toBe("held");
+      await afterBatch(duplicate);
+      await store.flush();
+      expect(store.durableWindowSnapshots()?.b?.landingDrafts).toEqual([row]);
+      expect(lookup().kind).toBe("held");
+    } finally {
+      stop();
+      await store.flush();
+    }
+  });
+
+  it("keeps a legacy recovery offer undecided until its owner is durably known", async () => {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    const row = draft("returning-draft");
+    const offer = {
+      windowId: "window-a",
+      draftId: row.id,
+      fingerprint: landingDraftContentFingerprint(row.content),
+    };
+    await afterBatch(
+      seed.setWindowSnapshot(offer.windowId, {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        landingDrafts: [row],
+      }),
+    );
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    expect(store.hasDurableLandingRecoveryOffer("alice", offer)).toBe(true);
+    store.isolateLanding();
+    expect(store.hasDurableLandingRecoveryOffer("alice", offer)).toBeNull();
+
+    const claim = store.claimUnclaimedLanding(credentialAccountHash("alice"));
+    expect(store.hasDurableLandingRecoveryOffer("alice", offer)).toBeNull();
+    await afterBatch(claim);
+    await store.flush();
+
+    const cold = new DesktopStateStore({ filePath, logger });
+    faults.readFailures = 1;
+    await cold.load();
+    cold.isolateLanding();
+    expect(cold.hasDurableLandingRecoveryOffer("alice", offer)).toBeNull();
+    await afterBatch(cold.setWindowSnapshots({}, [], null));
+    await cold.flush();
+    expect(cold.hasDurableLandingRecoveryOffer("alice", offer)).toBe(true);
+    expect(cold.hasDurableLandingRecoveryOffer("bob", offer)).toBe(false);
+    expect(
+      cold.hasDurableLandingRecoveryOffer("alice", {
+        ...offer,
+        fingerprint: landingDraftContentFingerprint(null),
+      }),
+    ).toBe(false);
+    expect(
+      cold.hasDurableLandingRecoveryOffer("alice", {
+        ...offer,
+        windowId: "window-b",
+      }),
+    ).toBe(false);
+  });
+
   it("acknowledges a repeated window update with the saved revision and bytes", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

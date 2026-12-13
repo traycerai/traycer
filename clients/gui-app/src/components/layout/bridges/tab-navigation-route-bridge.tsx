@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter } from "@tanstack/react-router";
 import {
   routersWithRetiredIdentity,
@@ -10,6 +10,12 @@ import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent"
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import {
   consumeDesktopRestoredRoute,
+  desktopLandingRoutePending,
+  desktopRestoredRouteRevision,
+  desktopRestoredRouteWaiting,
+  desktopStartupNavigationObserved,
+  noteDesktopStartupNavigation,
+  subscribeDesktopRestoredRoute,
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 
@@ -63,6 +69,11 @@ export function TabNavigationRouteBridge(): null {
   const hydrationReadyRef = useRef(hydrationReady);
   const startupIntentBeforeHydrationRef = useRef(false);
   const skipRestoredRouteObservationRef = useRef(false);
+  const restoredRouteRevision = useSyncExternalStore(
+    subscribeDesktopRestoredRoute,
+    desktopRestoredRouteRevision,
+    desktopRestoredRouteRevision,
+  );
 
   useEffect(() => {
     const previous = previousPendingDraft.current;
@@ -88,6 +99,21 @@ export function TabNavigationRouteBridge(): null {
     }));
     const observe = (input: TabNavigationHistoryEvent): void => {
       if (skipRestoredRouteObservationRef.current) return;
+      if (
+        desktopLandingRoutePending() &&
+        input.action.type === "REPLACE" &&
+        ["/draft/new", "/home"].includes(input.location.pathname) &&
+        !isStartupNavigationIntent(input.location.state)
+      )
+        return;
+      if (
+        desktopRestoredRouteWaiting() &&
+        (input.action.type !== "REPLACE" ||
+          !["/", "/home", "/draft/new"].includes(input.location.pathname) ||
+          isStartupNavigationIntent(input.location.state))
+      ) {
+        noteDesktopStartupNavigation();
+      }
       // ONLY a DECLARED escape-hatch navigation counts as user intent here.
       // This used to latch on any pre-hydration commit, which was safe only
       // while this bridge mounted too late to see startup traffic: a cold
@@ -179,21 +205,34 @@ export function TabNavigationRouteBridge(): null {
         skipRestoredRouteObservationRef.current = false;
       }
     });
+    return cancelReplay;
+  }, [hydrationReady, restoredRouteRevision, router]);
+
+  useEffect(() => {
+    if (!hydrationReady) return;
     const cancelSynchronization = runWhenRouterSettled(router, () => {
       if (routersWithoutAuthAdmission.has(router)) return;
+      const deferredLandingBootstrap =
+        desktopLandingRoutePending() &&
+        ["/draft/new", "/home"].includes(router.state.location.pathname) &&
+        !desktopStartupNavigationObserved() &&
+        !isStartupNavigationIntent(router.state.location.state);
       // Subscribe before synchronizing so no committed entry can fall into the
       // setup window. This bridge remains mounted outside HostReadyGate.
-      tabNavigationController.synchronizeInitialLocation();
-      updateDesktopTabsActiveRoute(
-        `${router.state.location.pathname}${router.state.location.searchStr}`,
+      if (!deferredLandingBootstrap) {
+        tabNavigationController.synchronizeInitialLocation();
+        updateDesktopTabsActiveRoute(
+          `${router.state.location.pathname}${router.state.location.searchStr}`,
+        );
+      }
+      tabNavigationController.setHydrationReady(
+        true,
+        router.navigate,
+        deferredLandingBootstrap,
       );
-      tabNavigationController.setHydrationReady(true, router.navigate);
     });
-    return () => {
-      cancelReplay();
-      cancelSynchronization();
-    };
-  }, [hydrationReady, router]);
+    return cancelSynchronization;
+  }, [hydrationReady, restoredRouteRevision, router]);
 
   return null;
 }

@@ -1,0 +1,79 @@
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
+import { parsePendingLandingSourceRef, type PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
+import { parseStagedTarget } from "@/lib/sandboxes/returned-sandbox-target";
+import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+
+export interface PendingLandingReturnRecord {
+  readonly id: string;
+  readonly accountId: string;
+  readonly epicId: string;
+  readonly content: unknown;
+  readonly settings: unknown;
+  readonly target: StagedSandboxTarget;
+  readonly clientRequestId: string | null;
+  readonly landingSource?: PendingLandingSourceRef;
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+
+const fields = new Set([
+  "id", "userId", "epicId", "request", "content", "text", "settings", "createdAt",
+  "epicConfirmed", "delivery", "dispatch", "returnRequested", "createdSandbox",
+  "observationRequestedAt", "sandboxSetupFixFile", "sandboxSetupOrigin", "sandboxSetupStage", "intro", "landingSource",
+]);
+
+function exactKeys(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
+  return Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));
+}
+
+/** Only the recorded, unconfirmed landing return can use this recovery route. */
+export function pendingLandingReturnRecord(
+  text: string,
+  id: string,
+  accountId: string,
+): PendingLandingReturnRecord | null {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return null; }
+  if (!isFieldRecord(raw) || id.trim().length === 0 || accountId.trim().length === 0 ||
+      Object.keys(raw).some((key) => !fields.has(key)) || raw.id !== id || raw.userId !== accountId ||
+      typeof raw.epicId !== "string" || raw.epicId.trim().length === 0 ||
+      typeof raw.text !== "string" || typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt) ||
+      raw.epicConfirmed !== false || raw.delivery !== null || raw.dispatch !== null ||
+      !isFieldRecord(raw.request) || !exactKeys(raw.request, ["kind", "parentId", "placement"]) ||
+      raw.request.kind !== "chat" || raw.request.parentId !== null || raw.request.placement !== null ||
+      !isFieldRecord(raw.returnRequested) || !exactKeys(raw.returnRequested, ["saveInDrafts", "destination"]) ||
+      raw.returnRequested.saveInDrafts !== true || !isFieldRecord(raw.returnRequested.destination) ||
+      !exactKeys(raw.returnRequested.destination, ["target", "clientRequestId"]) ||
+      !Object.hasOwn(raw, "content") || !Object.hasOwn(raw, "settings")) return null;
+  const landingSource = Object.hasOwn(raw, "landingSource") ? parsePendingLandingSourceRef(raw.landingSource) : undefined;
+  if (landingSource === null || !pendingLandingDisplayMatches(raw.content, raw.text, Object.hasOwn(raw, "intro"))) return null;
+  if (Object.hasOwn(raw, "createdSandbox") &&
+      (!isFieldRecord(raw.createdSandbox) || !exactKeys(raw.createdSandbox, ["sandboxId", "rowSeen"]) ||
+       typeof raw.createdSandbox.sandboxId !== "string" || raw.createdSandbox.sandboxId.trim().length === 0 ||
+       typeof raw.createdSandbox.rowSeen !== "boolean")) return null;
+  if (Object.hasOwn(raw, "observationRequestedAt") &&
+      (typeof raw.observationRequestedAt !== "number" || !Number.isFinite(raw.observationRequestedAt))) return null;
+  const destination = raw.returnRequested.destination;
+  const clientRequestId = destination.clientRequestId;
+  if (clientRequestId !== null && (typeof clientRequestId !== "string" || clientRequestId.trim().length === 0))
+    return null;
+  const target = parseStagedTarget(destination.target);
+  if (target === null || !jsonValuesEqual(target, destination.target) ||
+      !pendingLandingTargetValid(target) || (target.kind === "existing" && clientRequestId !== null)) return null;
+  return { id, accountId, epicId: raw.epicId, content: raw.content, settings: raw.settings,
+    target, clientRequestId, ...(landingSource === undefined ? {} : { landingSource }), raw };
+}
+
+/** Reject identities and numeric values that the permissive GUI reader can normalize. */
+export function pendingLandingTargetValid(target: StagedSandboxTarget): boolean {
+  if (target.configuration.kind === "team" && target.configuration.teamId.trim().length === 0) return false;
+  if (target.kind === "existing")
+    return target.hostId.trim().length > 0 && target.sandboxId.trim().length > 0;
+  const shape = target.shape;
+  return Number.isFinite(shape.cpus) && Number.isFinite(shape.memoryMb) &&
+    Number.isFinite(shape.idleMinutes) &&
+    (shape.diskMb === null || Number.isFinite(shape.diskMb)) &&
+    (shape.destroyAfterRestingMinutes === null || Number.isFinite(shape.destroyAfterRestingMinutes)) &&
+    shape.region.trim().length > 0;
+}

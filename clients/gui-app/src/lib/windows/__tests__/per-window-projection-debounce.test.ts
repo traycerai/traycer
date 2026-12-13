@@ -164,6 +164,121 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
+  it("lets a later same-admission flush proceed after a refused recovery create and concurrent flush", async () => {
+    const main = mainWindowState();
+    const sent: DesktopPerWindowStatePatch[] = [];
+    let refuseCreate = true;
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        sent.push(patch);
+        if (refuseCreate) {
+          refuseCreate = false;
+          return Promise.resolve({ revision: 1, landingRejected: true });
+        }
+        return main.update(patch);
+      },
+    });
+    bridge.setLandingAdmission(17);
+    const create = {
+      kind: "create",
+      draft: {
+        id: "draft-a",
+        content: { type: "doc" },
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        closed: false,
+      },
+      clearRevision: 0,
+      recovery: {
+        scope: {
+          hostId: "synthetic-host",
+          accountId: "synthetic-account",
+          epicId: "synthetic-epic",
+          chatId: "synthetic-chat",
+        },
+        actionId: "synthetic-action",
+        complete: true,
+      },
+    } as const;
+
+    const refused = bridge.update({ landingDraftEdits: [create] });
+    const concurrentFlush = bridge.flush();
+    await expect(refused).rejects.toThrow("main refused the landing projection");
+    await expect(concurrentFlush).rejects.toThrow(
+      "landing projection admission changed or was refused",
+    );
+    expect(main.state).toEqual({});
+
+    await bridge.update({ activeTabId: "tab-a" });
+    await expect(bridge.flush()).resolves.toBeUndefined();
+    expect(sent).toEqual([
+      { landingAdmissionId: 17, landingDraftEdits: [create] },
+      { landingAdmissionId: 17, activeTabId: "tab-a" },
+    ]);
+    expect(main.state.activeTabId).toBe("tab-a");
+    bridge.dispose();
+  });
+
+  it("retries neutral changes after admission changes without replaying the old account's draft patch", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+    bridge.setLandingAdmission(17);
+    const draft = {
+      id: "draft-a",
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: false,
+    } as const;
+
+    main.ignoreNext = true;
+    await expect(
+      bridge.update({
+        epicTabs: [{ id: "tab-neutral", epicId: "epic-neutral", name: "Neutral" }],
+        activeTabId: "tab-neutral",
+        canvasByTabId: { "tab-neutral": { layout: "kept" } },
+        landingDrafts: [draft],
+        activeLandingDraftId: draft.id,
+      }),
+    ).rejects.toThrow("main did not apply the projection");
+
+    bridge.setLandingAdmission(18);
+    await bridge.flush();
+
+    expect(main.sent).toEqual([
+      {
+        landingAdmissionId: 17,
+        epicTabs: [
+          { id: "tab-neutral", epicId: "epic-neutral", name: "Neutral" },
+        ],
+        activeTabId: "tab-neutral",
+        canvasByTabId: { "tab-neutral": { layout: "kept" } },
+        landingDrafts: [draft],
+        activeLandingDraftId: draft.id,
+      },
+      {
+        landingAdmissionId: 18,
+        epicTabs: [
+          { id: "tab-neutral", epicId: "epic-neutral", name: "Neutral" },
+        ],
+        activeTabId: "tab-neutral",
+        canvasByTabId: { "tab-neutral": { layout: "kept" } },
+      },
+    ]);
+    expect(main.state).toMatchObject({
+      epicTabs: [{ id: "tab-neutral" }],
+      activeTabId: "tab-neutral",
+      canvasByTabId: { "tab-neutral": { layout: "kept" } },
+    });
+    expect(main.state).not.toHaveProperty("landingDrafts");
+    expect(main.state).not.toHaveProperty("activeLandingDraftId");
+    bridge.dispose();
+  });
+
   it.each([false, true])(
     "blocks Clear only if ordinary changes remain unapplied (%s)",
     async (withOrdinaryChange) => {

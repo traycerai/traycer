@@ -2,7 +2,6 @@ import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
@@ -35,7 +34,10 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
-import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
+import type {
+  LandingComposerSubmitArgs,
+  LandingStagedSandboxTaskArgs,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
@@ -693,6 +695,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
       const settled = testState.modelCatalogEnabled;
       return {
         ...query,
+        entryHash: query.entryHash,
         data: settled ? { harnessId, models: models ?? [] } : undefined,
         error: null,
         isError: false,
@@ -1786,7 +1789,13 @@ describe("LandingComposer direct submit gate", () => {
     // task, and the stage is the host the send needs.
     it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
+      testState.submit.mockImplementationOnce(
+        (args: LandingComposerSubmitArgs) => {
+          if (args.settled === null)
+            throw new Error("staged resubmit did not provide settlement");
+          return null;
+        },
+      );
       testState.pickHarness = "codex";
       testState.pickModel = "gpt-6.1-sol";
       testState.displayedHarness = "codex";
@@ -1866,6 +1875,9 @@ describe("LandingComposer direct submit gate", () => {
           selection: { harnessId: "codex", profileId: "codex-named" },
         },
       });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toBeNull(),
+      );
     });
 
     it("blocks a second Send while the captured chat waits for its sandbox handoff", async () => {
@@ -1874,7 +1886,6 @@ describe("LandingComposer direct submit gate", () => {
         landingDrafts.drafts = [];
       });
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
       testState.pickHarness = "codex";
       testState.pickModel = "gpt-6.1-sol";
       testState.displayedHarness = "codex";
@@ -1930,7 +1941,13 @@ describe("LandingComposer direct submit gate", () => {
         landingDrafts.drafts = [];
       });
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
+      testState.submit.mockImplementationOnce(
+        (args: LandingComposerSubmitArgs) => {
+          if (args.settled === null)
+            throw new Error("staged resubmit did not provide settlement");
+          return null;
+        },
+      );
       testState.pickHarness = "codex";
       testState.pickModel = "";
       testState.displayedHarness = "codex";
@@ -2378,9 +2395,10 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.submit).toHaveBeenCalledTimes(1);
   });
 
-  // Last in this file: once a window keeps its landing Sends in main, it
-  // keeps them for the rest of its life, as on the desktop.
-  it("keeps Send off on a draft another window's Send stamped, until that Send is given up", async () => {
+  // Another open window does not block Send. This window's own pending
+  // create does. That pending flag is only the button; the action test
+  // covers a second press while create is actually unanswered.
+  it("sends while another window is open, and holds Send for this window's own create", async () => {
     landingDrafts.drafts = [{ id: "draft-held", closed: false }];
     const main = await LandingSendsTestMain.start(null);
     onTestFinished(async () => {
@@ -2388,8 +2406,6 @@ describe("LandingComposer direct submit gate", () => {
       await main.remove();
     });
     installDesktopLandingSends(main.openWindow("w1").landingSends);
-    // Another window shows the same draft and presses Send; its host has
-    // not answered.
     const sibling = main.openWindow("w2");
     const row = {
       id: "draft-held",
@@ -2403,13 +2419,6 @@ describe("LandingComposer direct submit gate", () => {
     await sibling.updateWindowState({
       landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
     });
-    const stamp = {
-      epicId: "epic-1",
-      hostId: "host-test",
-      accountId: "user-1",
-      sentAt: 1,
-      fingerprint: landingDraftContentFingerprint(row.content),
-    };
     const view = render(
       <LandingComposer
         draftId="draft-held"
@@ -2431,27 +2440,21 @@ describe("LandingComposer direct submit gate", () => {
     const send = (): HTMLElement =>
       screen.getByRole("button", { name: "Submit landing" });
     expect(send()).toHaveProperty("disabled", false);
+    fireEvent.click(send());
+    expect(testState.submit).toHaveBeenCalledTimes(1);
 
-    act(() => {
-      sibling.landingSends.call({
-        kind: "stamp",
-        draftId: "draft-held",
-        stamp,
-      });
-    });
+    testState.createPending = true;
+    view.rerender(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
     expect(send()).toHaveProperty("disabled", true);
-
-    // Its deadline passed with no epic: the draft is an ordinary draft again.
-    act(() => {
-      sibling.landingSends.call({
-        kind: "settle",
-        draftId: "draft-held",
-        epicId: stamp.epicId,
-        sentAt: stamp.sentAt,
-        outcome: "given-up",
-      });
-    });
-    expect(send()).toHaveProperty("disabled", false);
+    fireEvent.click(send());
+    expect(testState.submit).toHaveBeenCalledTimes(1);
   });
 });
 

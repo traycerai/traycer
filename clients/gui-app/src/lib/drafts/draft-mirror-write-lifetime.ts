@@ -43,6 +43,17 @@ export function draftMirrorWriteSignal(): AbortSignal {
   return writes.signal;
 }
 
+/** A draft write that also ends with its submitting attempt. */
+export function draftMirrorAttemptSignal(attempt: AbortSignal): AbortSignal {
+  const parent = draftMirrorWriteSignal();
+  const signal = guardHostDispatch(
+    AbortSignal.any([parent, attempt]),
+    () => draftMirrorWriteIsCurrent(parent),
+  );
+  parentSignals.set(signal, parent);
+  return signal;
+}
+
 export function mirroredDraftWriteSignal(
   signal: AbortSignal,
   draftId: string,

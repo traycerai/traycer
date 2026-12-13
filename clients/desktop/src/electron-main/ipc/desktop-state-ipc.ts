@@ -204,9 +204,21 @@ export function registerDesktopStateIpc(
     bridge.disposeFns.push(
       () => void landingMigration.dispose(),
       windows.onDurableLandingLineage(() => {
-        service.pruneRetiredLandingPicks(() =>
-          windows.retiredLandingPickKeys(),
+        service.pruneRetiredLandingPicks((owner, accountId) =>
+          !windows.requiresLandingAdmission() && accountId !== null
+            ? windows.retiredLandingPickKeys(accountId)
+            : windows.retiredLandingPickKeysForOwner(owner),
         );
+      }),
+      windows.onDurableLandingClaim((accountId, isEligible) => {
+        const stillAdmitted = (): boolean =>
+          accounts.boundWindows().some(
+            (windowId) =>
+              bridge.windowRegistry.getRecordById(windowId) !== null &&
+              isEligible(windowId),
+          );
+        if (!stillAdmitted()) return;
+        landingMigration.accountBound(accountId, stillAdmitted);
       }),
     );
     if (retirements !== null) {
@@ -237,12 +249,17 @@ export function registerDesktopStateIpc(
     admission: { readonly admissionId: number | null },
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
+    const windowLifetime =
+      windowId === null ? undefined : accounts.windowLifetime(windowId);
     return service.admitting(
       (id) => {
         if (service.routeOf(id.key)?.scope !== "account") return;
         if (
           id.accountId === null ||
           windowId === null ||
+          windowLifetime === undefined ||
+          windowOf(event) !== windowId ||
+          accounts.windowLifetime(windowId) !== windowLifetime ||
           admission.admissionId === null ||
           !accounts.canWrite(windowId, id.accountId, admission.admissionId)
         ) {
@@ -263,6 +280,15 @@ export function registerDesktopStateIpc(
     async (event, raw): Promise<DesktopStateLoadAccountResult> => {
       const request = loadAccountSchema.parse(raw);
       const windowId = windowOf(event);
+      let windowLifetime: symbol | undefined;
+      const windowCurrent = (): boolean =>
+        windowId !== null && windowOf(event) === windowId;
+      const stillAdmitted = (): boolean =>
+        windowId !== null &&
+        windowCurrent() &&
+        windowLifetime !== undefined &&
+        accounts.windowLifetime(windowId) === windowLifetime &&
+        accounts.canWrite(windowId, request.accountId, request.admissionId);
       const importReport: DesktopStateImportReport = request.importReport;
       const loaded =
         windowId === null
@@ -274,25 +300,26 @@ export function registerDesktopStateIpc(
                 ? {}
                 : {
                     landingDraftKeysToPrune: () =>
-                      windows.retiredLandingPickKeys(),
+                      windows.retiredLandingPickKeys(request.accountId),
                   }),
               importReport,
               emailImport: request.emailImport,
               // A window that closed while the load was queued is not bound again.
-              admit: () =>
-                bridge.windowRegistry.getRecordById(windowId) !== null &&
-                accounts.bind(
-                  windowId,
-                  request.admissionId,
-                  request.accountId,
-                  request.appliedClearRevision,
-                ),
-              stillAdmitted: () =>
-                accounts.canWrite(
-                  windowId,
-                  request.accountId,
-                  request.admissionId,
-                ),
+              admit: () => {
+                if (
+                  !windowCurrent() ||
+                  !accounts.bind(
+                    windowId,
+                    request.admissionId,
+                    request.accountId,
+                    request.appliedClearRevision,
+                  )
+                )
+                  return false;
+                windowLifetime = accounts.windowLifetime(windowId);
+                return windowLifetime !== undefined;
+              },
+              stillAdmitted,
             });
       if (loaded === null) {
         return {
@@ -301,13 +328,25 @@ export function registerDesktopStateIpc(
           admission: accounts.current(),
         };
       }
+      if (
+        windowId !== null &&
+        windows !== undefined &&
+        (!stillAdmitted() ||
+          !(await windows.bindLandingAccount(
+            windowId,
+            request.accountId,
+            request.admissionId,
+          )) ||
+          !stillAdmitted())
+      ) {
+        return {
+          kind: "stale",
+          requestId: request.requestId,
+          admission: accounts.current(),
+        };
+      }
       if (windowId !== null) {
-        landingMigration?.accountBound(
-          request.accountId,
-          () =>
-            bridge.windowRegistry.getRecordById(windowId) !== null &&
-            accounts.canWrite(windowId, request.accountId, request.admissionId),
-        );
+        landingMigration?.accountBound(request.accountId, stillAdmitted);
       }
       return {
         kind: "loaded",

@@ -267,7 +267,15 @@ function useSurfaceHostPinResolved(
     resolvedHostId,
     readResolvedHostId: () => {
       const state = useSelectionAuthorityStore.getState();
-      const fleet = { authorityAttached: state.attached, leases: state.leases };
+      const membership = state.fleetMembership;
+      const fleet = {
+        authorityAttached: state.attached && fleetMembershipMatchesAccount(
+          membership,
+          useAuthStore.getState().profile?.userId ?? null,
+        ),
+        leases: state.leases,
+        membership,
+      };
       const taskHostId =
         isTaskPanel && epic !== null
           ? selectSoleEpicNodeHostId(epic.store.getState())

@@ -1,9 +1,11 @@
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
+import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -63,6 +65,14 @@ import {
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { AuthService, LocalCredentialRemovalFact } from "@/lib/auth/auth-service";
+import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import {
+  accountWriteLifetimeCurrent,
+  captureStagedHandoffLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
@@ -71,11 +81,15 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
+  attachHandoffOwnerClaimant,
   handoffOwnerLive,
   holdHandoffOwner,
+  wakeHandoffOwner,
   markStagedSandboxInUse,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
+  stagedSandboxLineage,
+  type StagedSandboxLineage,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
   useStagedSandbox,
@@ -325,6 +339,8 @@ export function useStagedSandboxSend(input: {
   readonly claimsSend: boolean;
   /** Refresh a refused captured launch before retrying the handoff. */
   readonly retryHandoff?: () => Promise<void> | null;
+  /** Capture the landing Retry click before any handoff preparation waits. */
+  readonly captureRetryAuthority?: (ownerId: string | null) => StagedRetryAuthority | null;
   /** What the line calls taking the stage off, for this surface's host. */
   readonly chooseAnotherHostLabel: string;
 }): StagedSandboxSend {
@@ -335,6 +351,7 @@ export function useStagedSandboxSend(input: {
     ownerId,
     claimsSend,
     retryHandoff,
+    captureRetryAuthority,
     chooseAnotherHostLabel,
   } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
@@ -379,6 +396,11 @@ export function useStagedSandboxSend(input: {
     const current = readStagedSandbox(surfaceKey);
     if (current === null) return;
     if (handoffOwnerLive(surfaceKey, current.ownerId)) {
+      if (captureRetryAuthority !== undefined) {
+        const authority = captureRetryAuthority(current.ownerId);
+        if (authority !== null) beginStagedRetry(surfaceKey, current, authority);
+        return;
+      }
       const proceed = (): void => {
         if (
           readStagedSandbox(surfaceKey) !== current ||
@@ -399,7 +421,7 @@ export function useStagedSandboxSend(input: {
     } else {
       useStagedSandboxStore.getState().clear(surfaceKey);
     }
-  }, [claimsSend, ownerId, retryHandoff, surfaceKey]);
+  }, [captureRetryAuthority, claimsSend, ownerId, retryHandoff, surfaceKey]);
   const newHost = useNewHostActions(
     surfaceKey,
     stage?.createdHostId ?? null,
@@ -664,49 +686,254 @@ function useSandboxGetStagedReadinessLine(
  * retried, or, while the send is still being prepared (its images read and
  * inlined), a promise of whether it reached its create.
  */
-export type StagedResubmit = boolean | "not-sent" | Promise<boolean>;
+export type StagedResubmit = boolean | "not-sent" | Promise<boolean | "stale">;
 
-/**
- * The handoff each surface's resubmit is still being prepared for, so the
- * sending draft's composer mounted again meanwhile (a draft switch and back)
- * waits for it rather than sending it a second time.
- */
-const resubmitsInFlight = new Map<string, string>();
-
-function handoffIdentity(stage: StagedSandbox): string {
-  return [stage.clientRequestId, stage.createdHostId, stage.ownerId].join(
-    "\u0000",
-  );
+/** The account evidence captured at the gesture that took a staged Send. */
+export interface StagedSendScope {
+  readonly auth: AuthService | null;
+  readonly signIn: PressSignIn | null;
+  readonly accountId: string | null;
+  readonly lifetime: AccountWriteLifetime;
+  readonly removal: LocalCredentialRemovalFact | null;
 }
 
-/**
- * A prepared resubmit's answer, for the handoff it was made for only: one
- * cleared or replaced meanwhile is not this send's. Sent, the stage ends;
- * stopped short, the line says so and Retry makes it again.
- */
+/** Recheck the original handoff ownership before an explicit Retry. */
+export function stagedScopeRetryCurrent(
+  scope: StagedSendScope,
+  auth: AuthService | null,
+  accountId: string | null,
+): boolean {
+  if (auth === null || scope.auth !== auth || accountId === null ||
+      scope.accountId !== accountId || scope.lifetime.accountId !== accountId ||
+      !accountWriteLifetimeCurrent(scope.lifetime) || signedInUserId() !== accountId ||
+      !auth.isCommittedLocalIdentityAdmitted(accountId)) return false;
+  const original = scope.removal;
+  const current = auth.captureLocalCredentialRemoval();
+  return original !== null && current !== null &&
+    auth.localCredentialEvidenceContinues(original, current) &&
+    original.pending === null && current.pending === null &&
+    original.outcome !== "removed" && original.outcome !== "revoked" &&
+    original.outcome !== "unknown" && current.outcome !== "removed" &&
+    current.outcome !== "revoked" && current.outcome !== "unknown";
+}
+
+/** The original Retry click, kept through the owner's model and Send waits. */
+export interface StagedRetryAuthority extends StagedSendScope {
+  readonly press: WritePress;
+  readonly current: () => boolean;
+  /** The Retry click's own issue authority after its handoff transfers. */
+  readonly issueCurrent: () => boolean;
+}
+
+interface RetryIntent {
+  readonly kind: "retry";
+  readonly ownerId: string | null;
+  readonly failure: StagedSandbox["failure"];
+  readonly authority: StagedRetryAuthority;
+  readOwner: object | null;
+  readyOwner: object | null;
+}
+
+/** One invocation owns an answer only while its handoff lineage is live. */
+interface ResubmitInvocation extends StagedSendScope {
+  readonly kind: "send";
+  readonly retry: boolean;
+  readonly ownerId: string | null;
+  waitingFor: Promise<void> | null;
+  owed: boolean;
+  claimant: (() => void) | null;
+}
+
+interface UnissuedRetry {
+  readonly kind: "unissued";
+  readonly ownerId: string | null;
+  readonly failure: StagedSandbox["failure"];
+  readonly auth: AuthService;
+  readonly accountId: string;
+  readonly lifetime: AccountWriteLifetime;
+  readonly removal: LocalCredentialRemovalFact;
+}
+
+// Weak keys let a detached stage disappear even if its old request never answers.
+const resubmitsInFlight = new WeakMap<StagedSandboxLineage, ResubmitInvocation | RetryIntent | UnissuedRetry | "blocked">();
+
+function unissuedRetryCurrent(previous: UnissuedRetry): boolean {
+  const current = previous.auth.captureLocalCredentialRemoval();
+  return current !== null && accountWriteLifetimeCurrent(previous.lifetime) &&
+    previous.auth.localCredentialEvidenceContinues(previous.removal, current) &&
+    previous.removal.pending === null && current.pending === null &&
+    previous.removal.outcome !== "removed" && previous.removal.outcome !== "revoked" &&
+    previous.removal.outcome !== "unknown" && current.outcome !== "removed" &&
+    current.outcome !== "revoked" && current.outcome !== "unknown" &&
+    previous.auth.isCommittedLocalIdentityAdmitted(previous.accountId);
+}
+
+function beginStagedRetry(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  authority: StagedRetryAuthority,
+): void {
+  if (stage.phase !== "handoff" || stage.failure === null || !authority.current()) return;
+  const lineage = stagedSandboxLineage(stage);
+  const previous = resubmitsInFlight.get(lineage);
+  if (previous !== undefined) {
+    if (previous === "blocked" || previous.kind !== "unissued" ||
+        previous.ownerId !== stage.ownerId || previous.failure !== stage.failure ||
+        previous.auth !== authority.auth || previous.accountId !== authority.accountId ||
+        !accountWriteLifetimeCurrent(authority.lifetime) ||
+        !unissuedRetryCurrent(previous) || !handoffOwnerLive(surfaceKey, stage.ownerId)) return;
+  }
+  const retryAuthority: StagedRetryAuthority = previous !== undefined
+    ? {
+        ...authority,
+        lifetime: previous.lifetime,
+        removal: previous.removal,
+        current: () => authority.current() &&
+          accountWriteLifetimeCurrent(authority.lifetime) && unissuedRetryCurrent(previous),
+      }
+    : authority;
+  const intent: RetryIntent = {
+    kind: "retry", ownerId: stage.ownerId, failure: stage.failure,
+    authority: retryAuthority, readOwner: null, readyOwner: null,
+  };
+  // A Send already waiting on this stage cannot revive after this Retry ends.
+  lineage.retryEpoch = {};
+  resubmitsInFlight.set(lineage, intent);
+  wakeHandoffOwner(surfaceKey, stage.ownerId);
+}
+
+/** An explicit Retry owns this handoff until it either stops or dispatches. */
+export function stagedHandoffRetryBusy(surfaceKey: string): boolean {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null || stage.phase !== "handoff" || stage.failure === null) return false;
+  const slot = resubmitsInFlight.get(stagedSandboxLineage(stage));
+  return slot !== undefined && slot !== "blocked" &&
+    (slot.kind === "retry" || (slot.kind === "send" && slot.retry));
+}
+
+function sameResubmitLineage(
+  surfaceKey: string,
+  lineage: StagedSandboxLineage,
+  invocation: ResubmitInvocation,
+): boolean {
+  const stage = readStagedSandbox(surfaceKey);
+  return resubmitsInFlight.get(lineage) === invocation &&
+    stage !== null && stage.phase === "handoff" &&
+    stage.ownerId === invocation.ownerId && stagedSandboxLineage(stage) === lineage;
+}
+
+function currentResubmit(
+  surfaceKey: string,
+  lineage: StagedSandboxLineage,
+  invocation: ResubmitInvocation,
+): boolean {
+  return sameResubmitLineage(surfaceKey, lineage, invocation) &&
+    handoffOwnerLive(surfaceKey, invocation.ownerId);
+}
+
+/** An invalid owner cannot cause the surviving old handoff to replay on remount. */
+function blockResubmit(
+  surfaceKey: string,
+  lineage: StagedSandboxLineage,
+  invocation: ResubmitInvocation,
+): void {
+  if (resubmitsInFlight.get(lineage) !== invocation) return;
+  invocation.claimant = null;
+  const stage = readStagedSandbox(surfaceKey);
+  if (invocation.retry && invocation.owed && stage?.phase === "handoff" &&
+      stage.failure !== null && stage.ownerId === invocation.ownerId &&
+      stagedSandboxLineage(stage) === lineage && invocation.auth !== null &&
+      invocation.accountId !== null && invocation.removal !== null) {
+    resubmitsInFlight.set(lineage, {
+      kind: "unissued", ownerId: invocation.ownerId, failure: stage.failure,
+      auth: invocation.auth, accountId: invocation.accountId,
+      lifetime: invocation.lifetime, removal: invocation.removal,
+    });
+  } else resubmitsInFlight.set(lineage, "blocked");
+}
+
+function retireResubmit(
+  surfaceKey: string,
+  lineage: StagedSandboxLineage,
+  invocation: ResubmitInvocation,
+): void {
+  if (resubmitsInFlight.get(lineage) !== invocation) return;
+  if (sameResubmitLineage(surfaceKey, lineage, invocation)) blockResubmit(surfaceKey, lineage, invocation);
+  else resubmitsInFlight.delete(lineage);
+}
+
+/** Resolve only the invocation that still owns this handoff. */
 function settleResubmit(
   surfaceKey: string,
-  handedOff: string,
-  accepted: boolean,
+  lineage: StagedSandboxLineage,
+  invocation: ResubmitInvocation,
+  outcome: boolean | "not-sent",
 ): void {
-  if (resubmitsInFlight.get(surfaceKey) === handedOff) {
-    resubmitsInFlight.delete(surfaceKey);
-  }
-  const current = readStagedSandbox(surfaceKey);
-  if (
-    current === null ||
-    current.phase !== "handoff" ||
-    handoffIdentity(current) !== handedOff
-  ) {
-    return;
-  }
-  if (accepted) {
+  if (!currentResubmit(surfaceKey, lineage, invocation)) return;
+  resubmitsInFlight.delete(lineage);
+  if (outcome === true) {
     useStagedSandboxStore.getState().clear(surfaceKey);
+  } else {
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      failure: { kind: outcome === "not-sent" ? "not-sent" : "no-provider" },
+    });
+  }
+}
+
+/** Publish a stopped Send only after the same account re-enters this handoff. */
+function settleOwedResubmit(
+  surfaceKey: string,
+  lineage: StagedSandboxLineage,
+  invocation: ResubmitInvocation,
+  auth: AuthService | null,
+): void {
+  if (!invocation.owed) return;
+  if (!currentResubmit(surfaceKey, lineage, invocation)) {
+    retireResubmit(surfaceKey, lineage, invocation);
     return;
   }
-  useStagedSandboxStore
-    .getState()
-    .report(surfaceKey, { failure: { kind: "not-sent" } });
+  if (
+    auth === null || invocation.auth === null || auth !== invocation.auth ||
+    invocation.accountId === null || invocation.lifetime.accountId !== invocation.accountId ||
+    !accountWriteLifetimeCurrent(invocation.lifetime)
+  ) {
+    blockResubmit(surfaceKey, lineage, invocation);
+    return;
+  }
+  const removal = invocation.removal;
+  const currentRemoval = auth.captureLocalCredentialRemoval();
+  if (removal?.outcome === "removed" || removal?.outcome === "revoked" ||
+      currentRemoval?.outcome === "removed" || currentRemoval?.outcome === "revoked") {
+    blockResubmit(surfaceKey, lineage, invocation);
+    return;
+  }
+  const pending = currentRemoval?.pending ?? removal?.pending ?? null;
+  if (pending !== null) {
+    if (invocation.waitingFor !== pending) {
+      invocation.waitingFor = pending;
+      // A held IPC cannot retain a detached draft or its auth objects.
+      const weak = new WeakRef(invocation);
+      void pending.then(() => {
+        const current = weak.deref();
+        if (current?.waitingFor !== pending) return;
+        current.waitingFor = null;
+        current.claimant?.();
+      });
+    }
+    return;
+  }
+  if (removal === null || currentRemoval === null ||
+      !auth.localCredentialEvidenceContinues(removal, currentRemoval) ||
+      removal.outcome === "unknown" || currentRemoval.outcome === "unknown") {
+    blockResubmit(surfaceKey, lineage, invocation);
+    return;
+  }
+  if (!auth.isCommittedLocalIdentityAdmitted(invocation.accountId)) return;
+  if (signedInUserId() !== invocation.accountId) {
+    blockResubmit(surfaceKey, lineage, invocation);
+    return;
+  }
+  settleResubmit(surfaceKey, lineage, invocation, "not-sent");
 }
 
 /**
@@ -727,8 +954,18 @@ export function useStagedSandboxHandoff(input: {
   readonly surfaceKey: string | null;
   readonly resolvedHostId: string | null;
   readonly canSubmit: boolean;
-  readonly submit: () => StagedResubmit;
-  readonly prepareHandoff: (hostId: string) => void;
+  readonly submit: (retry: StagedRetryAuthority | null, current: () => boolean, issueCurrent: () => boolean) => StagedResubmit;
+  /** Existing landing authentication projection, used only to wake its claim. */
+  readonly admissionWake?: object | null;
+  readonly admissionStatus?: string;
+  readonly admissionAuth?: AuthService | null;
+  /** Original user gesture that installed this transient landing launch. */
+  readonly readLaunchScope?: (launch: StagedChatLaunch) => StagedSendScope | null;
+  /** The owning landing composer refreshes its own captured model. */
+  readonly retryHandoff?: () => Promise<void> | null;
+  /** Identity of that model read, stable while its availability changes. */
+  readonly retryReadIdentity?: string;
+  readonly prepareHandoff: (hostId: string) => void | boolean;
   readonly ownerId: string | null;
   /** When the draft is gone once this unmounts; stable across renders. */
   readonly watchOwner: HandoffOwnerWatch;
@@ -738,24 +975,37 @@ export function useStagedSandboxHandoff(input: {
     resolvedHostId,
     canSubmit,
     submit,
+    admissionWake,
+    admissionStatus,
+    admissionAuth,
+    readLaunchScope,
+    retryHandoff,
+    retryReadIdentity,
     prepareHandoff,
     ownerId,
     watchOwner,
   } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
+  const auth = admissionAuth ?? null;
+  const hasLandingAdmission = admissionStatus !== undefined;
+  const live = useRef<{ mounted: boolean; auth: AuthService | null }>({ mounted: false, auth });
+  useLayoutEffect(() => {
+    live.current = { mounted: true, auth };
+    return () => { live.current.mounted = false; };
+  }, [auth, ownerId, resolvedHostId, retryReadIdentity, surfaceKey]);
   useEffect(() => {
     if (surfaceKey === null) return;
     return holdHandoffOwner(surfaceKey, ownerId, watchOwner);
   }, [ownerId, surfaceKey, watchOwner]);
-  // Once per handoff.
-  const handedOffRef = useRef<string | null>(null);
-  const preparedRef = useRef<string | null>(null);
-  // Counts preparations, so the effect runs again on the render that holds
-  // the prepared draft (a timestamp can repeat within a millisecond).
+  const handedOffRef = useRef<StagedSandboxLineage | null>(null);
   const [preparations, markPrepared] = useReducer(
     (count: number) => count + 1,
     0,
   );
+  useEffect(() => {
+    if (surfaceKey === null || !hasLandingAdmission) return;
+    return attachHandoffOwnerClaimant(surfaceKey, ownerId, markPrepared);
+  }, [hasLandingAdmission, ownerId, surfaceKey]);
   const handoff =
     stage !== null && stage.phase === "handoff" && stage.ownerId === ownerId
       ? stage
@@ -763,63 +1013,186 @@ export function useStagedSandboxHandoff(input: {
   const preparedHostId = handoff?.createdHostId ?? null;
   const handoffHostId =
     handoff !== null && handoff.failure === null ? handoff.createdHostId : null;
-  const handoffId = handoff === null ? null : handoffIdentity(handoff);
+  const lineage = handoff === null ? null : stagedSandboxLineage(handoff);
   useEffect(() => {
-    if (surfaceKey === null || preparedHostId === null || handoffId === null) {
-      // No handoff now: a later one to the same host runs again.
-      preparedRef.current = null;
+    if (surfaceKey === null || preparedHostId === null || lineage === null) {
       handedOffRef.current = null;
       return;
     }
-    if (handoffHostId === null) {
-      // Refused: Retry clears the refusal and the resubmit runs again.
-      handedOffRef.current = null;
+    const current = readStagedSandbox(surfaceKey);
+    if (current === null || stagedSandboxLineage(current) !== lineage) return;
+    const attachClaimant = (invocation: ResubmitInvocation): (() => void) => {
+      const claimant = (): void => {
+        if (live.current.mounted)
+          settleOwedResubmit(surfaceKey, lineage, invocation, live.current.auth);
+      };
+      invocation.claimant = claimant;
+      if (invocation.owed) claimant();
+      return () => {
+        if (invocation.claimant === claimant) invocation.claimant = null;
+      };
+    };
+    const pending = resubmitsInFlight.get(lineage);
+    if (pending === "blocked" || pending?.kind === "unissued") return;
+    if (pending?.kind === "send") return hasLandingAdmission ? attachClaimant(pending) : undefined;
+    let retryAuthority: StagedRetryAuthority | null = null;
+    if (pending?.kind === "retry") {
+      const stillCurrent = (): boolean => {
+        const liveStage = readStagedSandbox(surfaceKey);
+        return resubmitsInFlight.get(lineage) === pending &&
+          liveStage !== null && liveStage.phase === "handoff" &&
+          liveStage.ownerId === pending.ownerId && liveStage.failure === pending.failure &&
+          stagedSandboxLineage(liveStage) === lineage &&
+          handoffOwnerLive(surfaceKey, pending.ownerId) && pending.authority.current();
+      };
+      if (!stillCurrent()) {
+        if (resubmitsInFlight.get(lineage) === pending) resubmitsInFlight.delete(lineage);
+        return;
+      }
+      if (resolvedHostId !== preparedHostId) return;
+      const readOwner = live.current;
+      if (!readOwner.mounted) return;
+      if (pending.readyOwner !== readOwner && pending.readOwner !== readOwner) {
+        pending.readOwner = readOwner;
+        let work: Promise<void> | null;
+        try { work = retryHandoff?.() ?? null; } catch { work = null; }
+        if (work === null) pending.readyOwner = readOwner;
+        else {
+          const ready = (): void => {
+            if (pending.readOwner !== readOwner || live.current !== readOwner || !readOwner.mounted) return;
+            if (!stillCurrent()) {
+              if (resubmitsInFlight.get(lineage) === pending) resubmitsInFlight.delete(lineage);
+              return;
+            }
+            pending.readyOwner = readOwner;
+            wakeHandoffOwner(surfaceKey, pending.ownerId);
+          };
+          void work.then(ready, ready);
+          return;
+        }
+      }
+      if (pending.readyOwner !== readOwner || !canSubmit) return;
+      retryAuthority = pending.authority;
+    } else {
+      if (handoffHostId === null) {
+        handedOffRef.current = null;
+        return;
+      }
+      if (resolvedHostId !== handoffHostId) return;
+    }
+    const launchScope = retryAuthority ?? (current.chatLaunch == null
+      ? null
+      : (readLaunchScope?.(current.chatLaunch) ?? null));
+    if (hasLandingAdmission && current.chatLaunch != null && launchScope === null) {
+      resubmitsInFlight.set(lineage, "blocked");
       return;
     }
-    if (resolvedHostId !== handoffHostId) return;
-    const key = `${surfaceKey}\u0000${handoffHostId}`;
-    if (preparedRef.current !== key) {
-      preparedRef.current = key;
-      prepareHandoff(handoffHostId);
-      // A render with the prepared draft, whatever `prepareHandoff` changed,
-      // so the resubmit below reads it.
+    if (hasLandingAdmission && retryAuthority === null && launchScope !== null &&
+        launchScope.signIn !== null && !launchScope.signIn.isCurrent()) {
+      const stopped: ResubmitInvocation = {
+        kind: "send", retry: false, ownerId,
+        auth: launchScope.auth, signIn: launchScope.signIn,
+        accountId: launchScope.accountId, lifetime: launchScope.lifetime,
+        removal: launchScope.removal, waitingFor: null, owed: true, claimant: null,
+      };
+      resubmitsInFlight.set(lineage, stopped);
+      return attachClaimant(stopped);
+    }
+    if (lineage.preparation.preparedHostId !== preparedHostId) {
+      const preparedWorkspace = prepareHandoff(preparedHostId);
+      if (hasLandingAdmission && preparedWorkspace !== true) return;
+      const prepared = readStagedSandbox(surfaceKey);
+      if (prepared === null || prepared.phase !== "handoff" ||
+          stagedSandboxLineage(prepared).preparation !== lineage.preparation ||
+          prepared.ownerId !== ownerId || !handoffOwnerLive(surfaceKey, ownerId)) return;
+      lineage.preparation.preparedHostId = preparedHostId;
       markPrepared();
       return;
     }
-    if (handedOffRef.current === key || !canSubmit) return;
-    if (resubmitsInFlight.get(surfaceKey) === handoffId) return;
-    handedOffRef.current = key;
-    const outcome = submit();
-    if (outcome === true) {
-      useStagedSandboxStore.getState().clear(surfaceKey);
-      return;
+    if (retryAuthority === null && (handedOffRef.current === lineage || !canSubmit)) return;
+    const invocation: ResubmitInvocation = {
+      kind: "send",
+      retry: retryAuthority !== null,
+      ownerId,
+      auth: launchScope === null ? auth : launchScope.auth,
+      signIn: launchScope === null ? (auth === null ? null : pressSignIn(auth)) : launchScope.signIn,
+      accountId: launchScope === null ? signedInUserId() : launchScope.accountId,
+      lifetime: launchScope === null ? captureStagedHandoffLifetime() : launchScope.lifetime,
+      removal: launchScope === null ? (auth?.captureLocalCredentialRemoval() ?? null) : launchScope.removal,
+      waitingFor: null,
+      owed: false,
+      claimant: null,
+    };
+    // Claim before calling submit: it can synchronously re-enter the store.
+    resubmitsInFlight.set(lineage, invocation);
+    const detachClaimant = hasLandingAdmission ? attachClaimant(invocation) : () => {};
+    handedOffRef.current = lineage;
+    const settle = (outcome: boolean | "not-sent" | "stale"): void => {
+      if (!currentResubmit(surfaceKey, lineage, invocation)) {
+        retireResubmit(surfaceKey, lineage, invocation);
+        return;
+      }
+      if (hasLandingAdmission && (outcome === "stale" ||
+          (outcome !== true && invocation.signIn !== null && !invocation.signIn.isCurrent()))) {
+        invocation.owed = true;
+        invocation.claimant?.();
+        return;
+      }
+      settleResubmit(surfaceKey, lineage, invocation, outcome === "stale" ? "not-sent" : outcome);
+    };
+    let outcome: StagedResubmit;
+    try {
+      const issueSignIn = invocation.signIn;
+      const issueAccountId = invocation.accountId;
+      const issueAuth = invocation.auth;
+      const issueFact = issueAuth?.captureLocalCredentialRemoval() ?? null;
+      const issueCurrent = (): boolean =>
+        (!hasLandingAdmission || (issueAuth !== null &&
+          signedInUserId() === issueAccountId &&
+          (issueAccountId === null || (issueFact !== null && issueAuth.localCredentialIssueCurrent(issueFact))))) &&
+        (!hasLandingAdmission || (retryAuthority === null
+          ? accountWriteLifetimeCurrent(invocation.lifetime)
+          : retryAuthority.issueCurrent())) &&
+        (issueSignIn === null || issueSignIn.isCurrent());
+      outcome = submit(retryAuthority, () =>
+        currentResubmit(surfaceKey, lineage, invocation) &&
+        (!hasLandingAdmission || live.current.auth === invocation.auth) &&
+        issueCurrent(),
+        issueCurrent,
+      );
+    } catch (error) {
+      retireResubmit(surfaceKey, lineage, invocation);
+      detachClaimant();
+      throw error;
     }
-    if (outcome === "not-sent") {
-      settleResubmit(surfaceKey, handoffId, false);
-      return;
+    if (outcome instanceof Promise) {
+      void outcome.then(
+        (accepted) => settle(accepted === "stale" ? "stale" : accepted ? true : "not-sent"),
+        () => {
+          if (hasLandingAdmission) retireResubmit(surfaceKey, lineage, invocation);
+          else settle("not-sent");
+        },
+      );
+    } else {
+      settle(outcome);
     }
-    if (outcome === false) {
-      // Refused on the new host (no agent it can run): the sandbox stays
-      // awake, the draft stays, and the line says why with what to do next.
-      useStagedSandboxStore
-        .getState()
-        .report(surfaceKey, { failure: { kind: "no-provider" } });
-      return;
-    }
-    resubmitsInFlight.set(surfaceKey, handoffId);
-    void outcome
-      .catch(() => false)
-      .then((accepted) => {
-        settleResubmit(surfaceKey, handoffId, accepted);
-      });
+    return detachClaimant;
   }, [
+    auth,
+    admissionWake,
+    admissionStatus,
     canSubmit,
     handoffHostId,
-    handoffId,
+    hasLandingAdmission,
+    lineage,
+    ownerId,
     preparedHostId,
     preparations,
     prepareHandoff,
+    readLaunchScope,
     resolvedHostId,
+    retryHandoff,
+    retryReadIdentity,
     submit,
     surfaceKey,
   ]);

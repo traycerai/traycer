@@ -100,7 +100,13 @@ export type DraftSubmissionSettlement =
  * pending stays a standalone selection-only operation through to
  * `writeSelection`.
  */
-type PendingDraftWrite =
+export class DraftRuntimeGuardedFlushHeld extends Error {
+  constructor() {
+    super("Draft runtime write is held by an in-flight guarded flush");
+  }
+}
+
+export type PendingDraftWrite =
   | {
       readonly kind: "document";
       readonly content: JsonContent;
@@ -115,6 +121,12 @@ interface PendingHostProjection {
   readonly bodyChanged: boolean;
 }
 
+export interface DraftRuntimeConsumeClaim {
+  readonly draftId: string;
+  readonly current: () => boolean;
+  readonly consume: () => boolean;
+}
+
 export class DraftRuntime {
   readonly store: StoreApi<DraftRuntimeState>;
   private pending: PendingDraftWrite | null = null;
@@ -126,6 +138,13 @@ export class DraftRuntime {
   private applyingHostDocument = false;
   private hostProjection: PendingHostProjection | null = null;
   private closed = false;
+  private consumed = false;
+  private writerDisarmed = false;
+  private guardedFlush = false;
+  private ordinaryFlushDepth = 0;
+  private invalidationNotice = 0;
+  private readonly creationGeneration: number;
+  private displacedSurfaceReleases: Set<() => void> | null = null;
 
   constructor(
     readonly draftId: string,
@@ -133,6 +152,7 @@ export class DraftRuntime {
     private readonly source: () => DraftRuntimeSource | null,
     private readonly settlementGeneration: () => number,
   ) {
+    this.creationGeneration = this.settlementGeneration();
     this.store = createStore<DraftRuntimeState>(() => ({
       content: initial.content,
       selection: initial.selection,
@@ -147,10 +167,15 @@ export class DraftRuntime {
   }
 
   detach(): void {
-    this.flush();
+    if (!this.guardedFlush && !this.hasInvalidatedSource()) this.flush();
     this.attachmentCount = Math.max(0, this.attachmentCount - 1);
-    if (!this.attached())
-      this.confirmRecoveryUpgrade(this.store.getState().contentRevision);
+    if (!this.attached()) {
+      const releases = this.displacedSurfaceReleases;
+      this.displacedSurfaceReleases = null;
+      if (releases !== null) for (const release of releases) release();
+      if (!this.hasInvalidatedSource() && !this.guardedFlush)
+        this.confirmRecoveryUpgrade(this.store.getState().contentRevision);
+    }
   }
 
   attached(): boolean {
@@ -166,6 +191,7 @@ export class DraftRuntime {
    * caret move must go through `setSelection` instead and leave it alone.
    */
   setSnapshot(content: JsonContent, selection: DraftSelection | null): void {
+    if (!this.acceptsEdits()) return;
     const current = this.store.getState();
     this.confirmRecovery = null;
     this.hostProjection = null;
@@ -189,6 +215,7 @@ export class DraftRuntime {
    * (possibly multi-megabyte inline-image) document is never walked.
    */
   setSelection(selection: DraftSelection | null): void {
+    if (!this.acceptsEdits()) return;
     const current = this.store.getState();
     if (sameSelection(current.selection, selection)) return;
     this.hostProjection = null;
@@ -202,6 +229,7 @@ export class DraftRuntime {
 
   /** Drain a real local edit before deciding whether a host body may land. */
   prepareHostDocument(): void {
+    if (this.guardedFlush || this.writerDisarmed) throw new DraftRuntimeGuardedFlushHeld();
     const pending = this.pending;
     if (pending?.kind !== "document") return;
     try {
@@ -211,7 +239,7 @@ export class DraftRuntime {
         if (this.pending === null) this.pending = pending;
         else if (this.pending.kind === "selection")
           this.pending = { ...pending, selection: this.pending.selection };
-        if (this.timer === null) this.scheduleFlush();
+        if (!this.writerDisarmed && this.timer === null) this.scheduleFlush();
       }
       throw error;
     }
@@ -219,6 +247,7 @@ export class DraftRuntime {
 
   /** Retire stale transient state before a committed close can detach us. */
   prepareHostClose(content: JsonContent, takesHostSelection: boolean): void {
+    if (this.guardedFlush || this.writerDisarmed) throw new DraftRuntimeGuardedFlushHeld();
     if (this.pending?.kind === "document") return;
     this.hostProjection = null;
     const sameBody = sameDraftHostContent(
@@ -259,6 +288,7 @@ export class DraftRuntime {
     selection: DraftSelection | null,
     takesHostSelection: boolean,
   ): void {
+    if (this.guardedFlush || this.writerDisarmed) throw new DraftRuntimeGuardedFlushHeld();
     if (this.pending?.kind === "document") {
       this.prepareHostDocument();
       return;
@@ -298,6 +328,7 @@ export class DraftRuntime {
     content: JsonContent,
     onApplied: () => void,
   ): boolean {
+    if (this.guardedFlush || this.writerDisarmed) return false;
     const current = this.store.getState();
     if (
       this.pending?.kind === "document" ||
@@ -318,13 +349,14 @@ export class DraftRuntime {
   }
 
   confirmRecoveryUpgrade(revision: number): void {
-    if (this.store.getState().contentRevision !== revision) return;
+    if (this.guardedFlush || this.hasInvalidatedSource() || this.store.getState().contentRevision !== revision) return;
     const confirm = this.confirmRecovery;
     this.confirmRecovery = null;
     confirm?.();
   }
 
   private scheduleFlush(): void {
+    if (this.guardedFlush || this.writerDisarmed) return;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = window.setTimeout(
       () => this.flush(),
@@ -332,7 +364,26 @@ export class DraftRuntime {
     );
   }
 
+  /** A held flush owns the pending write until its own boundary exits. */
+  flushForSurfaceCleanup(): void {
+    if (this.guardedFlush || this.hasInvalidatedSource()) return;
+    this.flush();
+  }
+
   flush(): void {
+    if (this.hasInvalidatedSource()) return;
+    this.flushPending();
+  }
+
+  /** Teardown explicitly drains the outgoing generation before closing it. */
+  flushForTeardown(): void {
+    if (this.consumed || this.writerDisarmed) return;
+    this.flushPending();
+  }
+
+  private flushPending(): void {
+    if (this.guardedFlush) throw new DraftRuntimeGuardedFlushHeld();
+    if (this.writerDisarmed) return;
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -340,21 +391,133 @@ export class DraftRuntime {
     if (this.pending === null) return;
     const pending = this.pending;
     this.pending = null;
-    if (pending.kind === "document") {
-      this.source()?.write(this.draftId, pending.content, pending.selection);
-    } else {
-      this.source()?.writeSelection(this.draftId, pending.selection);
+    this.ordinaryFlushDepth += 1;
+    try {
+      if (pending.kind === "document") {
+        this.source()?.write(this.draftId, pending.content, pending.selection);
+      } else {
+        this.source()?.writeSelection(this.draftId, pending.selection);
+      }
+      notifyWorkSettled();
+    } finally {
+      this.ordinaryFlushDepth -= 1;
     }
-    notifyWorkSettled();
+  }
+
+  /**
+   * Flush a captured writer before a guarded handoff. The writer owns a
+   * call-local row witness and must check the captured account/Clear scope.
+   */
+  flushForGuardedConsume(
+    write: (pending: PendingDraftWrite | null) => boolean,
+    sourceCurrent: () => boolean,
+  ): "ready" | "changed" | "source-lost" | "retired" {
+    if (this.closed || this.hasInvalidatedSource() || this.guardedFlush ||
+        this.ordinaryFlushDepth > 0 || this.attempt !== null || this.workHolds > 0 || this.applyingHostDocument ||
+        this.hostProjection !== null || this.confirmRecovery !== null) return "changed";
+    if (!sourceCurrent()) {
+      this.disarmWriter();
+      return "source-lost";
+    }
+    const generation = this.settlementGeneration();
+    const before = this.store.getState();
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    const pending = this.pending;
+    this.pending = null;
+    this.guardedFlush = true;
+    const sameGeneration = (): boolean =>
+      generation === this.settlementGeneration() && !this.closed;
+    try {
+      const written = write(pending);
+      if (written && pending !== null) notifyWorkSettled();
+      if (!sameGeneration()) return "retired";
+      if (!written) this.restorePending(pending);
+      if (!sourceCurrent()) {
+        this.disarmWriter();
+        return "source-lost";
+      }
+      const after = this.store.getState();
+      return !written || this.pending !== null || after.contentRevision !== before.contentRevision ||
+        !sameSelection(after.selection, before.selection) ? "changed" : "ready";
+    } catch (error) {
+      if (sameGeneration()) {
+        this.restorePending(pending);
+        if (!sourceCurrent()) this.disarmWriter();
+      }
+      throw error;
+    } finally {
+      this.guardedFlush = false;
+      if (sameGeneration() && !this.writerDisarmed && this.pending !== null && this.timer === null)
+        this.scheduleFlush();
+    }
+  }
+
+  private restorePending(previous: PendingDraftWrite | null): void {
+    if (previous === null) return;
+    if (this.pending === null) this.pending = previous;
+    else if (previous.kind === "document" && this.pending.kind === "selection")
+      this.pending = { ...previous, selection: this.pending.selection };
+  }
+
+  private disarmWriter(): void {
+    this.writerDisarmed = true;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  isWriterDisarmed(): boolean {
+    return this.writerDisarmed;
+  }
+
+  bindDisplacedSurfaceRelease(release: () => void): boolean {
+    if (!this.writerDisarmed || !this.attached()) return false;
+    this.displacedSurfaceReleases ??= new Set();
+    this.displacedSurfaceReleases.add(release);
+    return true;
+  }
+
+  clearDisplacedSurfaceRelease(release: () => void): void {
+    this.displacedSurfaceReleases?.delete(release);
+    if (this.displacedSurfaceReleases?.size === 0) this.displacedSurfaceReleases = null;
+  }
+
+  hasInvalidatedSource(): boolean {
+    return this.consumed || this.writerDisarmed ||
+      this.creationGeneration !== this.settlementGeneration();
+  }
+
+  creationGenerationForLease(): number {
+    return this.creationGeneration;
+  }
+
+  canReattachAfterIdleDetach(): boolean {
+    return !this.closed && !this.hasInvalidatedSource() &&
+      this.creationGeneration === this.settlementGeneration();
+  }
+
+  invalidationVersion(): number {
+    return this.invalidationNotice;
+  }
+
+  notifyInvalidatedSource(): void {
+    this.invalidationNotice += 1;
+    this.store.setState((state) => ({ ...state }));
+  }
+
+  private canBeginSubmission(): boolean {
+    return this.attempt === null && !this.closed && !this.hasInvalidatedSource() && !this.guardedFlush;
   }
 
   startSubmission(
     placement: DraftSubmissionPlacement,
     onSettled: ((createStarted: boolean) => void) | null,
   ): DraftSubmissionAttempt | null {
-    if (this.attempt !== null || this.closed) return null;
+    if (!this.canBeginSubmission()) return null;
     this.flush();
-    if (this.source()?.read(this.draftId) === null) return null;
+    if (!this.canBeginSubmission()) return null;
+    const source = this.source()?.read(this.draftId);
+    if (source === null || source === undefined || !this.canBeginSubmission()) return null;
     const snapshot = this.store.getState();
     const attempt: DraftSubmissionAttempt = {
       id: uuidv4(),
@@ -377,6 +540,7 @@ export class DraftRuntime {
     const current = this.store.getState();
     return (
       this.attempt?.id === attempt.id &&
+      !this.hasInvalidatedSource() &&
       !attempt.abortController.signal.aborted &&
       !this.closed &&
       current.contentRevision === attempt.contentRevision &&
@@ -440,7 +604,7 @@ export class DraftRuntime {
   }
 
   canDispose(): boolean {
-    return !this.attached() && this.attempt === null;
+    return !this.attached() && this.attempt === null && !this.guardedFlush;
   }
 
   /**
@@ -476,6 +640,37 @@ export class DraftRuntime {
     );
   }
 
+  /** A consumed runtime must not route a late editor event to a successor. */
+  acceptsEdits(): boolean {
+    return !this.hasInvalidatedSource();
+  }
+
+  /** Seal the submitted writer without publishing a change inside the row update. */
+  sealConfirmedAttempt(attempt: DraftSubmissionAttempt): boolean {
+    if (!this.ownsAttempt(attempt) || !attempt.createStarted || this.hasInvalidatedSource() ||
+        this.guardedFlush || this.ordinaryFlushDepth !== 0 || this.applyingHostDocument ||
+        this.store.getState().contentRevision !== attempt.contentRevision) return false;
+    this.disarmWriter();
+    this.pending = null;
+    this.closed = true;
+    this.hostProjection = null;
+    return true;
+  }
+
+  /** Only an idle, fully projected runtime can be consumed without callbacks. */
+  canConsume(): boolean {
+    return !this.closed && !this.hasInvalidatedSource() && !this.guardedFlush &&
+      this.ordinaryFlushDepth === 0 && !this.workInFlight() &&
+      this.confirmRecovery === null && this.hostProjection === null && !this.applyingHostDocument;
+  }
+
+  consumeIfIdle(): boolean {
+    if (!this.canConsume()) return false;
+    this.consumed = true;
+    this.close();
+    return true;
+  }
+
   /**
    * Ends this runtime for a clear that removed its draft: the write it was
    * waiting to make is dropped, not made, and a send that had not begun
@@ -488,8 +683,19 @@ export class DraftRuntime {
       this.timer = null;
     }
     this.pending = null;
+    if (this.retireGuardedWriter()) return false;
     this.close();
     return this.attempt !== null;
+  }
+
+  /** Clear/teardown may retire a held idle writer but never restore its edits. */
+  retireGuardedWriter(): boolean {
+    if (!this.guardedFlush) return false;
+    this.pending = null;
+    this.disarmWriter();
+    this.closed = true;
+    this.hostProjection = null;
+    return true;
   }
 
   roots(): ReadonlySet<string> {
@@ -524,6 +730,7 @@ export class DraftRuntimeRegistry {
   /** Retired runtimes keep committed-attempt image roots until settlement. */
   private readonly retiredRuntimes = new Set<DraftRuntime>();
   private generation = 0;
+  private displacedLeaseController: AbortController | null = null;
 
   configure(source: DraftRuntimeSource): void {
     this.source = source;
@@ -532,7 +739,7 @@ export class DraftRuntimeRegistry {
   getOrHydrate(draftId: string | null): DraftRuntime | null {
     if (draftId === null) return null;
     const existing = this.runtimes.get(draftId);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined) return existing.hasInvalidatedSource() ? null : existing;
     const durable = this.source?.read(draftId);
     if (durable === null || durable === undefined) return null;
     const runtime = new DraftRuntime(
@@ -551,12 +758,81 @@ export class DraftRuntimeRegistry {
     return runtime;
   }
 
+  attachRuntime(runtime: DraftRuntime | null, sameSource: () => boolean): boolean {
+    if (runtime === null || runtime.hasInvalidatedSource()) return false;
+    const existing = this.runtimes.get(runtime.draftId);
+    if (existing !== runtime) {
+      if (existing !== undefined || !runtime.canReattachAfterIdleDetach() || !sameSource()) return false;
+      this.runtimes.set(runtime.draftId, runtime);
+    }
+    runtime.attach();
+    return true;
+  }
+
   detach(draftId: string | null): void {
     if (draftId === null) return;
     const runtime = this.runtimes.get(draftId);
     if (runtime === undefined) return;
     runtime.detach();
     if (runtime.canDispose()) this.runtimes.delete(draftId);
+  }
+
+  /** Detach only the runtime this surface actually attached. */
+  detachRuntime(runtime: DraftRuntime | null): void {
+    if (runtime === null) return;
+    if (this.runtimes.get(runtime.draftId) !== runtime && !runtime.hasInvalidatedSource()) return;
+    runtime.detach();
+    if (runtime.canDispose() && this.runtimes.get(runtime.draftId) === runtime)
+      this.runtimes.delete(runtime.draftId);
+  }
+
+  /** The caller captures revision and selection before the earlier guarded flush. */
+  captureIdleConsume(
+    runtime: DraftRuntime,
+    revision: number,
+    selection: DraftSelection | null,
+  ): DraftRuntimeConsumeClaim | null {
+    const current = (): boolean => {
+      const snapshot = runtime.store.getState();
+      return this.runtimes.get(runtime.draftId) === runtime && runtime.canConsume() &&
+        snapshot.contentRevision === revision && sameSelection(snapshot.selection, selection);
+    };
+    if (!current()) return null;
+    return {
+      draftId: runtime.draftId,
+      current,
+      consume: () => {
+        if (!current() || !runtime.consumeIfIdle()) return false;
+        // canConsume requires an idle runtime, so consumeIfIdle has no callback.
+        if (this.runtimes.get(runtime.draftId) !== runtime) return false;
+        this.runtimes.delete(runtime.draftId);
+        return true;
+      },
+    };
+  }
+
+  /** A lease exists only for an actual displaced snapshot under this generation. */
+  displacedLeaseSignal(runtime: DraftRuntime, operationOwns: boolean): AbortSignal | null {
+    if (!runtime.isWriterDisarmed() || this.runtimes.get(runtime.draftId) !== runtime ||
+        runtime.creationGenerationForLease() !== this.generation ||
+        (!operationOwns && !runtime.attached())) return null;
+    this.displacedLeaseController ??= new AbortController();
+    return this.displacedLeaseController.signal;
+  }
+
+  forgetDisarmedRuntime(runtime: DraftRuntime, witness: { unmapped: boolean }): boolean {
+    if (!runtime.isWriterDisarmed() || this.runtimes.get(runtime.draftId) !== runtime)
+      return false;
+    this.runtimes.delete(runtime.draftId);
+    witness.unmapped = true;
+    runtime.notifyInvalidatedSource();
+    return true;
+  }
+
+  /** Flush only the runtime captured by the unmounting surface. */
+  flushRuntime(runtime: DraftRuntime | null): void {
+    if (runtime === null || this.runtimes.get(runtime.draftId) !== runtime) return;
+    runtime.flushForSurfaceCleanup();
   }
 
   flush(draftId: string | null): void {
@@ -574,6 +850,18 @@ export class DraftRuntimeRegistry {
     takesHostSelection: boolean,
   ): void {
     this.runtimes.get(draftId)?.prepareHostClose(content, takesHostSelection);
+  }
+
+  isCurrentRuntime(runtime: DraftRuntime): boolean {
+    return this.runtimes.get(runtime.draftId) === runtime && !runtime.hasInvalidatedSource();
+  }
+
+  /** Keep the committed attempt's roots until its own completion, even across a same-ID remount. */
+  consumeConfirmed(runtime: DraftRuntime, attempt: DraftSubmissionAttempt): boolean {
+    if (!this.isCurrentRuntime(runtime) || !runtime.sealConfirmedAttempt(attempt)) return false;
+    this.retiredRuntimes.add(runtime);
+    this.runtimes.delete(runtime.draftId);
+    return true;
   }
 
   hasRuntime(draftId: string): boolean {
@@ -636,14 +924,13 @@ export class DraftRuntimeRegistry {
 
   complete(attempt: DraftSubmissionAttempt): void {
     const runtime = this.runtimeOwning(attempt);
-    if (runtime === null || !runtime.finishSubmission(attempt)) return;
-    notifyWorkSettled();
-    if (this.retiredRuntimes.delete(runtime)) return;
-    if (
-      runtime.canDispose() &&
-      this.runtimes.get(attempt.draftId) === runtime
-    ) {
-      this.runtimes.delete(attempt.draftId);
+    if (runtime === null) return;
+    try {
+      if (runtime.finishSubmission(attempt)) notifyWorkSettled();
+    } finally {
+      if (!runtime.ownsAttempt(attempt) && !this.retiredRuntimes.delete(runtime) &&
+          runtime.canDispose() && this.runtimes.get(attempt.draftId) === runtime)
+        this.runtimes.delete(attempt.draftId);
     }
   }
 
@@ -675,22 +962,35 @@ export class DraftRuntimeRegistry {
    * notice reaches the window first.
    */
   clearAll(): void {
+    const previousRuntimes = [...this.runtimes.entries()];
+    const previousLeaseController = this.displacedLeaseController;
+    this.displacedLeaseController = null;
     this.generation += 1;
-    for (const runtime of this.runtimes.values()) {
+    previousLeaseController?.abort();
+    for (const [id, runtime] of previousRuntimes) {
+      if (this.runtimes.get(id) !== runtime) continue;
       if (runtime.clearedAway()) this.retiredRuntimes.add(runtime);
+      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
     }
-    this.runtimes.clear();
   }
 
   teardown(): void {
+    const previousRuntimes = [...this.runtimes.entries()];
+    const previousLeaseController = this.displacedLeaseController;
+    this.displacedLeaseController = null;
     this.generation += 1;
-    for (const runtime of this.runtimes.values()) {
-      runtime.flush();
-      runtime.close();
-      if (runtime.canDispose()) continue;
-      this.retiredRuntimes.add(runtime);
+    previousLeaseController?.abort();
+    for (const [id, runtime] of previousRuntimes) {
+      if (this.runtimes.get(id) !== runtime) continue;
+      if (runtime.isWriterDisarmed()) {
+        if (runtime.clearedAway()) this.retiredRuntimes.add(runtime);
+      } else if (!runtime.retireGuardedWriter()) {
+        runtime.flushForTeardown();
+        runtime.close();
+        if (!runtime.canDispose()) this.retiredRuntimes.add(runtime);
+      }
+      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
     }
-    this.runtimes.clear();
   }
 
   liveImageRoots(): ReadonlySet<string> {
@@ -711,11 +1011,21 @@ export class DraftRuntimeRegistry {
   }
 
   resetForTesting(): void {
-    for (const runtime of this.runtimes.values()) runtime.close();
-    for (const runtime of this.retiredRuntimes) runtime.close();
-    this.runtimes.clear();
-    this.retiredRuntimes.clear();
-    this.generation = 0;
+    const previousRuntimes = [...this.runtimes.entries()];
+    const previousRetired = [...this.retiredRuntimes];
+    const previousLeaseController = this.displacedLeaseController;
+    this.displacedLeaseController = null;
+    this.generation += 1;
+    previousLeaseController?.abort();
+    for (const [id, runtime] of previousRuntimes) {
+      if (this.runtimes.get(id) !== runtime) continue;
+      runtime.clearedAway();
+      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
+    }
+    for (const runtime of previousRetired) {
+      runtime.clearedAway();
+      this.retiredRuntimes.delete(runtime);
+    }
   }
 }
 

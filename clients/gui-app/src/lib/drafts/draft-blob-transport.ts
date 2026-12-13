@@ -131,8 +131,8 @@ interface UploadGate {
 const uploadGates = new Map<string, UploadGate>();
 
 /**
- * Takes a slot SYNCHRONOUSLY when one is free (`null`), else returns the
- * promise that resolves once a released slot has been handed to this caller.
+ * Takes a slot SYNCHRONOUSLY when one is free (`null`), else waits for a
+ * released slot or removes the waiter when its lifetime ends.
  *
  * Synchronous on purpose, not `await`ed through a resolved promise: the
  * flight that follows captures the host's blob epoch at its START and
@@ -143,7 +143,11 @@ const uploadGates = new Map<string, UploadGate>();
  * flight would move that capture to after the caller's next synchronous
  * step.
  */
-function acquireUploadSlot(hostId: string): Promise<void> | null {
+function acquireUploadSlot(
+  hostId: string,
+  signal: AbortSignal,
+): Promise<boolean> | null {
+  if (signal.aborted) return Promise.resolve(false);
   const existing = uploadGates.get(hostId);
   const gate: UploadGate = existing ?? { inFlight: 0, waiters: [] };
   if (existing === undefined) uploadGates.set(hostId, gate);
@@ -152,7 +156,18 @@ function acquireUploadSlot(hostId: string): Promise<void> | null {
     return null;
   }
   return new Promise((resolve) => {
-    gate.waiters.push(resolve);
+    const onAbort = (): void => {
+      const index = gate.waiters.indexOf(take);
+      if (index !== -1) gate.waiters.splice(index, 1);
+      resolve(false);
+    };
+    const take = (): void => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    };
+    gate.waiters.push(take);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
   });
 }
 
@@ -522,8 +537,8 @@ export async function putDraftBlobsWithProgress(input: {
       if (joined !== null) {
         acknowledged = await joined;
       } else {
-        const slot = acquireUploadSlot(hostId);
-        if (slot !== null) await slot;
+        const slot = acquireUploadSlot(hostId, lifetime);
+        if (slot !== null && !(await slot)) return;
         // A flight for this digest that another caller started while this
         // one waited: joined AFTER the slot is given back, so the slot is
         // only ever held by a caller whose own request is on the wire. Held

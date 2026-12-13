@@ -22,6 +22,7 @@ import { config } from "../../config";
 import type {
   JsonValue,
   OwnershipEntry,
+  PerWindowLandingDraft,
   PerWindowSnapshot,
 } from "../../ipc-contracts/window-types";
 import {
@@ -36,6 +37,13 @@ import {
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { environmentSubdir } from "../host/host-paths";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
+import {
+  clearClosedLandingSelection,
+  isLandingDraftOpenHere,
+  isLandingDraftRoute,
+  projectLandingLayout,
+  retainLandingPlacements,
+} from "./landing-layout";
 
 const ORGANIZATION_LAYOUT_FIELDS = ["groups", "customizations"] as const;
 
@@ -108,10 +116,21 @@ export interface LandingRecoveryReceiptCandidate {
   readonly upgrade?: true;
 }
 
+export type PendingLandingReturnLookup =
+  | { readonly kind: "held" }
+  | { readonly kind: "absent" }
+  | {
+      readonly kind: "saved";
+      readonly windowId: string;
+      readonly saved: PerWindowLandingDraft;
+      readonly live: PerWindowLandingDraft;
+    };
+
 interface DesktopStatePayload {
   readonly version: number;
   readonly windows: Readonly<Record<string, PerWindowSnapshot>>;
   readonly ownership: readonly OwnershipEntry[];
+  readonly landingByAccount?: Readonly<Record<string, AccountLandingSection>>;
   readonly legacyLandingAccount?: string;
   readonly landingDraftLineage?: LandingDraftLineage;
   /**
@@ -119,7 +138,7 @@ interface DesktopStatePayload {
    * under; a file from before it has none and reads as generation 0.
    */
   readonly landingClearGeneration?: number;
-  /** Draft IDs written while the index could not supply a generation. */
+  /** Draft identities written while the index could not supply a generation. */
   readonly pendingLandingWrites?: Readonly<Record<string, string>>;
   /** Main-issued transfer claims saved in the same write as their drafts. */
   readonly landingRecoveryWrites?: readonly string[];
@@ -138,6 +157,7 @@ export interface LandingClearFence extends PendingIndexWriteLedger {
     readonly generation: number;
     readonly cutoff: number;
   } | null;
+  unreadIndexAllowsSends?(): boolean;
   onChange(listener: (change: { readonly kind: string }) => void): () => void;
 }
 
@@ -145,6 +165,41 @@ type LandingRows = Pick<
   PerWindowSnapshot,
   "landingDrafts" | "activeLandingDraftId"
 >;
+
+interface LocatedLandingDraft {
+  readonly windowId: string;
+  readonly draft: PerWindowLandingDraft;
+}
+
+interface AccountLandingWindow extends LandingRows {
+  readonly placements: readonly JsonValue[];
+  readonly activeRoute: string | null;
+}
+
+interface AccountLandingSection {
+  readonly windows: Readonly<Record<string, AccountLandingWindow>>;
+  readonly lineage: LandingDraftLineage;
+  readonly pendingLandingWrites?: Readonly<Record<string, string>>;
+  readonly pendingLineageWrites?: Readonly<Record<string, string>>;
+}
+
+function hasStoredLandingWindow(
+  window: AccountLandingWindow | undefined,
+): boolean {
+  return (
+    window !== undefined &&
+    (window.landingDrafts.length > 0 ||
+      window.activeLandingDraftId !== null ||
+      window.placements.length > 0 ||
+      window.activeRoute !== null)
+  );
+}
+
+interface PendingLandingClaim {
+  readonly owner: string;
+  readonly windows: Readonly<Record<string, AccountLandingWindow>>;
+  readonly lineage: LandingDraftLineage;
+}
 
 /** The file's landing drafts while the ledger cannot say whether a clear removed them. */
 interface HeldLandingRows {
@@ -208,21 +263,34 @@ export class DesktopStateStore {
     windows: {},
     ownership: [],
   };
+  private landingOwner: string | null = null;
+  private landingOwnerIndexHeld = false;
+  private landingIsolated = false;
+  private unclaimedLanding: Record<string, PerWindowSnapshot> = {};
+  private unclaimedLineage: LandingDraftLineage = {};
+  private pendingLandingClaims: PendingLandingClaim[] = [];
+  private landingClaimOwner: (() => string | null) | null = null;
+  private durableLandingSections: DesktopStatePayload["landingByAccount"] = {};
+  private writingLandingSections: DesktopStatePayload["landingByAccount"] = {};
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
   private durableText: string | null = null;
   private renamedText: string | null = null;
   private durableLandingDraftLineage: LandingDraftLineage = {};
+  private durableLandingGeneration = 0;
   /** The stash import's receipt as the file on disk holds it. */
   private durableLegacyStash: number | null = null;
   private readonly landingLineageListeners = new Set<() => void>();
+  private landingLineageWaiting = false;
   private clearFence: LandingClearFence | null = null;
   private heldLanding: HeldLandingRows | null = null;
+  private landingSweepWaiting = false;
   private readonly indexWriteId = newPendingIndexWriteId();
   private readonly savedIndexWriteIds = new Set<string>();
   private readonly landingRestoreListeners = new Set<
-    (restored: ReadonlyMap<string, readonly string[]>) => void
+    (restored: ReadonlyMap<string, readonly string[]>, durable: boolean) => void
   >();
+  private readonly landingClaimListeners = new Set<(owner: string) => void>();
   /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
   private authoritative = false;
   /** Applied to the windows a file read late brings back, before any write. */
@@ -230,13 +298,19 @@ export class DesktopStateStore {
     | ((windowId: string, snapshot: PerWindowSnapshot) => PerWindowSnapshot)
     | null = null;
   private readonly recoveredListeners = new Set<() => void>();
+  private readonly savedListeners = new Set<
+    (changeCount: number, sweepReady: boolean) => void
+  >();
   private durableRecoveryWrites: ReadonlySet<string> = new Set();
   private durableWindows: DesktopStatePayload["windows"] = {};
   private readonly offeredRecoveryUpgrades = new Set<string>();
   private readonly acknowledgedRecoveryUpgrades = new Set<string>();
   private readonly recoveryReceiptCandidates = new Map<
     string,
-    LandingRecoveryReceiptCandidate
+    {
+      readonly candidate: LandingRecoveryReceiptCandidate;
+      readonly owner: string | null;
+    }
   >();
   private landingRecoveryClaims: (() => ReadonlySet<string> | null) | null =
     null;
@@ -272,6 +346,8 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         this.payload = read.payload;
+        this.durableLandingSections = read.payload.landingByAccount;
+        this.durableLandingGeneration = read.payload.landingClearGeneration ?? 0;
         this.durableWindows = read.payload.windows;
         this.durableText = read.text;
         this.durableRecoveryWrites = new Set(
@@ -318,20 +394,41 @@ export class DesktopStateStore {
     this.clearFence = fence;
     const stopClearNames = fence.removeOnClear?.(() => [this.indexWriteId]);
     const stop = fence.onChange((change) => {
+      const hadHeldRows = this.heldLanding !== null;
       if (change.kind === "cleared") this.dropLandingRows();
-      else if (this.heldLanding !== null) this.judgeHeldLanding();
+      else {
+        const changed = this.admitArchivedLanding();
+        if (hadHeldRows) this.judgeHeldLanding();
+        if (
+          (!hadHeldRows && this.rebaseLandingGeneration("stored")) ||
+          changed
+        )
+          void this.scheduleWrite().catch(() => undefined);
+      }
+      if (this.landingSweepWaiting && this.landingSweepReady()) {
+        this.landingSweepWaiting = false;
+        if (!hadHeldRows || change.kind === "cleared")
+          for (const listener of this.landingRestoreListeners)
+            listener(new Map(), false);
+      }
+      this.releaseLandingLineageWait();
     });
     if (this.unread === null) {
+      const sectionsChanged = this.admitArchivedLanding();
+      const previousWindows = this.payload.windows;
       const windows = this.admitLandingRows(
-        this.payload.windows,
+        previousWindows,
         this.payload.landingClearGeneration ?? 0,
         this.payload.pendingLandingWrites ?? {},
       );
+      this.payload = { ...this.payload, windows };
+      const rebased = this.rebaseLandingGeneration("stored");
       if (
-        windows !== this.payload.windows ||
-        this.payload.pendingLandingWrites !== undefined
+        windows !== previousWindows ||
+        this.payload.pendingLandingWrites !== undefined ||
+        sectionsChanged ||
+        rebased
       ) {
-        this.payload = { ...this.payload, windows };
         if (this.heldLanding === null)
           void this.scheduleWrite().catch(() => undefined);
       }
@@ -346,22 +443,30 @@ export class DesktopStateStore {
     const held = this.heldLanding?.windows.get(windowId);
     const route = this.payload.windows[windowId]?.activeRoute;
     return held?.landingDrafts.find(
-      ({ id, closed }) =>
-        closed !== true &&
+      (draft) =>
+        isLandingDraftOpenHere(draft) &&
         (held.activeLandingDraftId === null ||
-          held.activeLandingDraftId === id) &&
-        buildDraftInitialRoute(id) === route,
+          held.activeLandingDraftId === draft.id) &&
+        isLandingDraftRoute(route, draft.id),
     )?.id;
   }
 
   /** Hear the held landing drafts the ledger let back, by window. */
   onLandingRowsRestored(
-    listener: (restored: ReadonlyMap<string, readonly string[]>) => void,
+    listener: (
+      restored: ReadonlyMap<string, readonly string[]>,
+      durable: boolean,
+    ) => void,
   ): () => void {
     this.landingRestoreListeners.add(listener);
     return () => {
       this.landingRestoreListeners.delete(listener);
     };
+  }
+
+  onDurableLandingClaim(listener: (owner: string) => void): () => void {
+    this.landingClaimListeners.add(listener);
+    return () => this.landingClaimListeners.delete(listener);
   }
 
   /**
@@ -385,6 +490,15 @@ export class DesktopStateStore {
     };
   }
 
+  onWindowFileSaved(
+    listener: (changeCount: number, sweepReady: boolean) => void,
+  ): () => void {
+    this.savedListeners.add(listener);
+    return () => {
+      this.savedListeners.delete(listener);
+    };
+  }
+
   /**
    * Whether the window snapshots this store serves are the file's: `false`
    * before `load` finishes, while a file that could not be read waits for a
@@ -393,6 +507,29 @@ export class DesktopStateStore {
    */
   loadedAuthoritatively(): boolean {
     return this.authoritative;
+  }
+
+  landingSweepReady(): boolean {
+    return (
+      this.authoritative &&
+      this.unread === null &&
+      !this.indexUnread() &&
+      this.heldLanding === null &&
+      (this.clearFence === null || this.clearFence.clearFence() !== null)
+    );
+  }
+
+  landingRowsJudged(): boolean {
+    return (
+      this.unread === null &&
+      !this.indexUnread() &&
+      this.heldLanding === null &&
+      (this.clearFence === null || this.clearFence.clearFence() !== null)
+    );
+  }
+
+  waitForLandingSweep(): void {
+    this.landingSweepWaiting = true;
   }
 
   setAccountRetirementEvidence(ready: () => boolean): void {
@@ -455,6 +592,23 @@ export class DesktopStateStore {
       this.organizationLayoutRevision += 1;
     this.retiredOrganizations.add(hash);
     let changed = false;
+    if (this.landingOwner === hash) {
+      this.sealLandingAccount();
+      changed = true;
+    }
+    if (this.payload.landingByAccount?.[hash] !== undefined) {
+      const sections = { ...this.payload.landingByAccount };
+      delete sections[hash];
+      this.payload = { ...this.payload, landingByAccount: sections };
+      changed = true;
+    }
+    const pending = this.pendingLandingClaims.filter(
+      (claim) => claim.owner !== hash,
+    );
+    if (pending.length !== this.pendingLandingClaims.length) {
+      this.pendingLandingClaims = pending;
+      changed = true;
+    }
     const windows = Object.fromEntries(
       Object.entries(this.payload.windows).map(([id, snapshot]) => {
         const next = this.withoutRetiredOrganizations(snapshot);
@@ -529,13 +683,22 @@ export class DesktopStateStore {
         throw error;
       }
       const payload = recoverWindowArchive(raw);
+      const landingByAccount = Object.fromEntries(
+        Object.entries(payload.landingByAccount ?? {}).filter(
+          ([hash]) => !this.retiredOrganizations.has(hash),
+        ),
+      );
       const windows = Object.fromEntries(
         Object.entries(payload.windows).map(([id, snapshot]) => [
           id,
           this.withoutRetiredOrganizations(snapshot),
         ]),
       );
-      const text = JSON.stringify({ ...payload, windows }, null, 2);
+      const text = JSON.stringify(
+        { ...payload, windows, landingByAccount },
+        null,
+        2,
+      );
       if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
     await syncDirectory(directory);
@@ -580,6 +743,479 @@ export class DesktopStateStore {
     return this.payload.windows;
   }
 
+  /** Reconcile every private landing copy before acknowledging a delivery. */
+  reconcileLandingCopies(
+    reconcile: (
+      windowId: string,
+      snapshot: PerWindowSnapshot,
+    ) => PerWindowSnapshot,
+  ): void {
+    this.unclaimedLanding = Object.fromEntries(
+      Object.entries(this.unclaimedLanding).map(([id, snapshot]) => [
+        id,
+        this.reconcileLandingWindow(id, snapshot, reconcile),
+      ]),
+    );
+    this.pendingLandingClaims = this.pendingLandingClaims.map((claim) => {
+      const windows = this.reconcileLandingSection(claim.windows, reconcile);
+      return windows === claim.windows ? claim : { ...claim, windows };
+    });
+    if (this.heldLanding !== null) {
+      const held = this.heldLanding;
+      this.heldLanding = {
+        ...held,
+        windows: new Map(
+          [...held.windows].map(([id, rows]) => {
+            const kept = reconcile(id, {
+              ...emptyPerWindowSnapshot(),
+              ...rows,
+            });
+            return [
+              id,
+              {
+                landingDrafts: kept.landingDrafts,
+                activeLandingDraftId: kept.activeLandingDraftId,
+              },
+            ];
+          }),
+        ),
+      };
+    }
+    const sections = Object.fromEntries(
+      Object.entries(this.payload.landingByAccount ?? {}).map(
+        ([owner, section]) => [
+          owner,
+          {
+            ...section,
+            windows: this.reconcileLandingSection(section.windows, reconcile),
+          },
+        ],
+      ),
+    );
+    this.payload = {
+      ...this.payload,
+      windows: Object.fromEntries(
+        Object.entries(this.payload.windows).map(([id, snapshot]) => [
+          id,
+          this.landingIsolated
+            ? this.reconcileLandingWindow(id, snapshot, reconcile)
+            : reconcile(id, snapshot),
+        ]),
+      ),
+      ...(this.payload.landingByAccount === undefined
+        ? {}
+        : { landingByAccount: sections }),
+    };
+  }
+
+  private reconcileLandingWindow(
+    windowId: string,
+    snapshot: PerWindowSnapshot,
+    reconcile: (
+      windowId: string,
+      snapshot: PerWindowSnapshot,
+    ) => PerWindowSnapshot,
+  ): PerWindowSnapshot {
+    const kept = reconcile(windowId, snapshot);
+    if (kept === snapshot) return snapshot;
+    const split = splitLandingSnapshot(kept);
+    const ids = new Set(kept.landingDrafts.map((draft) => draft.id));
+    return {
+      ...kept,
+      tabStripLayout: split.neutral.tabStripLayout,
+      landingPlacements: retainLandingPlacements(split.landing.placements, ids),
+      activeRoute:
+        kept.activeLandingDraftId !== null &&
+        isLandingDraftRoute(kept.activeRoute, kept.activeLandingDraftId)
+          ? kept.activeRoute
+          : split.neutral.activeRoute,
+    };
+  }
+
+  private reconcileLandingSection(
+    windows: Readonly<Record<string, AccountLandingWindow>>,
+    reconcile: (
+      windowId: string,
+      snapshot: PerWindowSnapshot,
+    ) => PerWindowSnapshot,
+  ): Readonly<Record<string, AccountLandingWindow>> {
+    let changed = false;
+    const result = Object.fromEntries(
+      Object.entries(windows).map(([id, landing]) => {
+        const snapshot = {
+          ...emptyPerWindowSnapshot(),
+          ...landing,
+          landingPlacements: landing.placements,
+        };
+        const kept = reconcile(id, snapshot);
+        if (kept === snapshot) return [id, landing];
+        changed = true;
+        const ids = new Set(kept.landingDrafts.map((draft) => draft.id));
+        return [
+          id,
+          {
+            ...landing,
+            landingDrafts: kept.landingDrafts,
+            activeLandingDraftId: kept.activeLandingDraftId,
+            activeRoute:
+              kept.activeLandingDraftId !== null &&
+              isLandingDraftRoute(landing.activeRoute, kept.activeLandingDraftId)
+                ? landing.activeRoute
+                : null,
+            placements: retainLandingPlacements(landing.placements, ids),
+          },
+        ];
+      }),
+    );
+    return changed ? result : windows;
+  }
+
+  /** Keep ownerless disk rows private until a verified account can claim them. */
+  isolateLanding(): void {
+    if (this.landingIsolated) return;
+    this.landingIsolated = true;
+    const lineage = this.payload.landingDraftLineage ?? {};
+    const fence = this.clearFence?.clearFence() ?? null;
+    this.unclaimedLineage =
+      fence === null
+        ? lineage
+        : this.admittedLandingLineage(
+            lineage,
+            this.payload.landingClearGeneration ?? 0,
+            this.payload.pendingLandingWrites ?? {},
+            fence.cutoff,
+          );
+    const windows = { ...this.payload.windows };
+    for (const [id, snapshot] of Object.entries(windows)) {
+      const { neutral, landing } = splitLandingSnapshot(snapshot);
+      if (
+        hasLandingRows(snapshot) ||
+        landing.placements.length > 0 ||
+        this.heldLanding?.windows.has(id) === true
+      )
+        this.intakeUnclaimed(id, snapshot);
+      windows[id] = neutral;
+    }
+    this.payload = { ...this.payload, windows, landingDraftLineage: {} };
+  }
+
+  followLandingClaimOwner(owner: () => string | null): () => void {
+    this.landingClaimOwner = owner;
+    return () => {
+      if (this.landingClaimOwner === owner) this.landingClaimOwner = null;
+    };
+  }
+
+  private intakeUnclaimed(windowId: string, snapshot: PerWindowSnapshot): void {
+    snapshot = clearClosedLandingSelection(snapshot);
+    if (snapshot.activeLandingDraftId === null) {
+      const routed = snapshot.landingDrafts.find(
+        (draft) =>
+          isLandingDraftOpenHere(draft) &&
+          isLandingDraftRoute(snapshot.activeRoute, draft.id),
+      );
+      if (routed !== undefined)
+        snapshot = { ...snapshot, activeLandingDraftId: routed.id };
+    }
+    if (
+      snapshot.landingPlacements !== undefined &&
+      snapshot.activeLandingDraftId !== null &&
+      snapshot.activeRoute?.startsWith("/draft/") !== true
+    )
+      snapshot = {
+        ...snapshot,
+        activeRoute: `/draft/${encodeURIComponent(snapshot.activeLandingDraftId)}`,
+      };
+    const current = this.unclaimedLanding[windowId];
+    if (current === undefined) {
+      this.unclaimedLanding[windowId] = snapshot;
+      return;
+    }
+    const present = new Set(current.landingDrafts.map(({ id }) => id));
+    this.unclaimedLanding[windowId] = {
+      ...snapshot,
+      landingDrafts: [
+        ...current.landingDrafts,
+        ...snapshot.landingDrafts.filter(({ id }) => !present.has(id)),
+      ],
+      activeLandingDraftId:
+        current.activeLandingDraftId ?? snapshot.activeLandingDraftId,
+      activeRoute: current.activeRoute?.startsWith("/draft/")
+        ? current.activeRoute
+        : snapshot.activeRoute?.startsWith("/draft/")
+          ? snapshot.activeRoute
+          : (current.activeRoute ?? snapshot.activeRoute),
+      tabStripLayout: current.tabStripLayout ?? snapshot.tabStripLayout,
+      ...(current.landingPlacements !== undefined ||
+      snapshot.landingPlacements !== undefined
+        ? {
+            landingPlacements: mergeLandingWindow(
+              splitLandingSnapshot(current).landing,
+              splitLandingSnapshot(snapshot).landing,
+            ).placements,
+          }
+        : {}),
+    };
+  }
+
+  private sealLandingAccount(): void {
+    const owner = this.landingOwner;
+    if (owner === null) return;
+    let claimChanged = false;
+    this.pendingLandingClaims = this.pendingLandingClaims.map((claim) => {
+      if (claim.owner !== owner) return claim;
+      let changed = false;
+      const windows = Object.fromEntries(
+        Object.entries(claim.windows).map(([id, landing]) => {
+          if (
+            landing.activeRoute === null ||
+            !isSelectedNeutralRoute(this.payload.windows[id]?.activeRoute)
+          )
+            return [id, landing];
+          changed = true;
+          return [id, { ...landing, activeRoute: null }];
+        }),
+      );
+      if (!changed) return claim;
+      claimChanged = true;
+      return { ...claim, windows };
+    });
+    const windows: Record<string, PerWindowSnapshot> = {};
+    const landing: Record<string, AccountLandingWindow> = {
+      ...this.payload.landingByAccount?.[owner]?.windows,
+    };
+    for (const [id, snapshot] of Object.entries(this.payload.windows)) {
+      const split = splitLandingSnapshot(snapshot);
+      windows[id] = split.neutral;
+      if (hasLandingRows(snapshot) || split.landing.placements.length > 0) {
+        landing[id] = this.landingOwnerIndexHeld
+          ? mergeLandingWindow(split.landing, landing[id] ?? split.landing)
+          : split.landing;
+      } else if (!this.landingOwnerIndexHeld) delete landing[id];
+      if (
+        this.landingOwnerIndexHeld &&
+        isSelectedNeutralRoute(snapshot.activeRoute) &&
+        landing[id] !== undefined
+      )
+        landing[id] = { ...landing[id], activeRoute: null };
+    }
+    const section = {
+      ...this.payload.landingByAccount?.[owner],
+      windows: landing,
+      lineage: this.landingOwnerIndexHeld
+        ? {
+            ...this.payload.landingByAccount?.[owner]?.lineage,
+            ...this.payload.landingDraftLineage,
+          }
+        : (this.payload.landingDraftLineage ?? {}),
+    };
+    this.payload = {
+      ...this.payload,
+      windows,
+      landingDraftLineage: {},
+      landingByAccount: { ...this.payload.landingByAccount, [owner]: section },
+    };
+    this.landingOwner = null;
+    this.landingOwnerIndexHeld = false;
+    if (claimChanged) void this.scheduleWrite().catch(() => undefined);
+  }
+
+  /** Reserve eligible legacy rows for the verified account present now. */
+  claimUnclaimedLanding(hash: string): Promise<void> {
+    if (
+      !this.authoritative ||
+      this.indexUnread() ||
+      this.heldLanding !== null ||
+      !this.accountEvidenceReady() ||
+      this.clearFence?.clearFence() === null ||
+      this.retiredOrganizations.has(hash) ||
+      (!Object.values(this.unclaimedLanding).some(hasLandingRows) &&
+        Object.keys(this.unclaimedLineage).length === 0)
+    )
+      return Promise.resolve();
+    const windows: Record<string, AccountLandingWindow> = {};
+    for (const [id, snapshot] of Object.entries(this.unclaimedLanding)) {
+      if (!hasLandingRows(snapshot)) continue;
+      const landing = splitLandingSnapshot(snapshot).landing;
+      const neutralRoute = this.payload.windows[id]?.activeRoute;
+      windows[id] = {
+        ...landing,
+        activeRoute:
+          neutralRoute != null && neutralRoute !== "/"
+            ? null
+            : (landing.activeRoute ??
+              (landing.activeLandingDraftId === null
+                ? null
+                : buildDraftInitialRoute(landing.activeLandingDraftId))),
+      };
+      delete this.unclaimedLanding[id];
+    }
+    this.pendingLandingClaims.push({
+      owner: hash,
+      windows,
+      lineage: this.unclaimedLineage,
+    });
+    this.unclaimedLineage = {};
+    return this.scheduleWrite();
+  }
+
+  async mountLandingAccount(
+    hash: string | null,
+    verified: () => boolean,
+    admitted: () => boolean,
+  ): Promise<boolean> {
+    this.isolateLanding();
+    if (hash !== null && !admitted()) return false;
+    if (this.landingOwner !== hash) this.sealLandingAccount();
+    if (hash === null) return true;
+    if (!this.authoritative && this.unread !== null)
+      await this.setWindowSnapshots({}, [], null);
+    const readyToMount = (): boolean =>
+      this.indexUnread()
+        ? this.clearFence?.unreadIndexAllowsSends?.() === true
+        : this.accountEvidenceReady() && this.clearFence?.clearFence() !== null;
+    // Quarantine has no legacy rows to claim, but sections created in this
+    // launch remain available to their owners after an account switch.
+    const quarantined = !this.authoritative && this.unread === null;
+    const indexUnread = this.indexUnread();
+    let startupIndexHeld = indexUnread
+      ? this.clearFence?.unreadIndexAllowsSends?.() === true
+      : this.heldLanding !== null;
+    if (
+      (!this.authoritative && !quarantined) ||
+      this.retiredOrganizations.has(hash) ||
+      !readyToMount()
+    )
+      throw new Error("Landing drafts are not ready for account admission");
+    if (!admitted()) return false;
+    if (!startupIndexHeld && verified()) await this.claimUnclaimedLanding(hash);
+    await this.flush();
+    if (!admitted()) return false;
+    if (!readyToMount())
+      throw new Error("Landing drafts are not ready for account admission");
+    if (this.indexUnread() || this.heldLanding !== null)
+      startupIndexHeld = true;
+    if (startupIndexHeld && !this.indexUnread() && this.heldLanding === null) {
+      startupIndexHeld = false;
+      if (verified()) await this.claimUnclaimedLanding(hash);
+      await this.flush();
+      if (!admitted()) return false;
+      if (!readyToMount())
+        throw new Error("Landing drafts are not ready for account admission");
+      if (this.indexUnread() || this.heldLanding !== null)
+        startupIndexHeld = true;
+    }
+    if (
+      this.landingOwner === hash &&
+      (startupIndexHeld || !this.landingOwnerIndexHeld)
+    )
+      return true;
+    if (startupIndexHeld) {
+      this.landingOwner = hash;
+      this.landingOwnerIndexHeld = true;
+      return true;
+    }
+    const section = this.payload.landingByAccount?.[hash];
+    const windows = { ...this.payload.windows };
+    for (const [id, landing] of Object.entries(section?.windows ?? {})) {
+      const neutral = windows[id] ?? emptyPerWindowSnapshot();
+      const merged = this.landingOwnerIndexHeld
+        ? mergeLandingWindow(splitLandingSnapshot(neutral).landing, landing)
+        : landing;
+      windows[id] = {
+        ...neutral,
+        landingDrafts: merged.landingDrafts,
+        activeLandingDraftId: merged.activeLandingDraftId,
+        neutralActiveRoute: this.landingOwnerIndexHeld
+          ? (splitLandingSnapshot(neutral).neutral.activeRoute ?? null)
+          : (neutral.activeRoute ?? null),
+        activeRoute:
+          this.landingOwnerIndexHeld && isSelectedNeutralRoute(neutral.activeRoute)
+            ? neutral.activeRoute
+            : (merged.activeRoute ?? neutral.activeRoute),
+        landingPlacements: merged.placements,
+      };
+    }
+    this.payload = {
+      ...this.payload,
+      windows,
+      landingDraftLineage: this.landingOwnerIndexHeld
+        ? { ...section?.lineage, ...this.payload.landingDraftLineage }
+        : (section?.lineage ?? {}),
+    };
+    this.landingOwner = hash;
+    this.landingOwnerIndexHeld = false;
+    return true;
+  }
+
+  allLandingRoots(): readonly unknown[] {
+    return [
+      this.unclaimedLanding,
+      this.unclaimedLineage,
+      this.pendingLandingClaims,
+      [...(this.heldLanding?.windows.values() ?? [])],
+      this.payload.landingByAccount,
+      this.durableLandingSections,
+      this.writingLandingSections,
+    ];
+  }
+
+  hasPendingLandingRoute(windowId: string, owner: string | null): boolean {
+    const owned =
+      owner === null
+        ? undefined
+        : this.payload.landingByAccount?.[owner]?.windows[windowId];
+    if (
+      owner !== null &&
+      (this.indexUnread() ||
+        this.heldLanding !== null ||
+        (this.landingOwner === owner && this.landingOwnerIndexHeld)) &&
+      owned !== undefined &&
+      mayHavePendingLandingSelection(
+        owned.activeLandingDraftId,
+        owned.landingDrafts,
+      )
+    )
+      return true;
+    const legacy = this.unclaimedLanding[windowId];
+    if (
+      legacy !== undefined &&
+      mayHavePendingLandingSelection(
+        legacy.activeLandingDraftId,
+        legacy.landingDrafts,
+      )
+    )
+      return true;
+    const held = this.heldLanding?.windows.get(windowId);
+    if (
+      (legacy?.activeRoute?.startsWith("/draft/") === true &&
+        !legacy.landingDrafts.some(
+          (draft) =>
+            isLandingDraftRoute(legacy.activeRoute, draft.id) &&
+            !isLandingDraftOpenHere(draft),
+        )) ||
+      (held !== undefined &&
+        mayHavePendingLandingSelection(
+          held.activeLandingDraftId,
+          held.landingDrafts,
+        ))
+    )
+      return true;
+    return this.pendingLandingClaims.some(
+      (claim) => {
+        const window = claim.windows[windowId];
+        return (
+          (owner === null || claim.owner === owner) &&
+          window !== undefined &&
+          mayHavePendingLandingSelection(
+            window.activeLandingDraftId,
+            window.landingDrafts,
+          )
+        );
+      },
+    );
+  }
+
   durableWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> | null {
     return this.loadedAuthoritatively() &&
       !this.indexUnread() &&
@@ -587,6 +1223,75 @@ export class DesktopStateStore {
       this.inFlight === null
       ? this.payload.windows
       : null;
+  }
+
+  async savePendingLandingReturn(
+    windowId: string,
+    snapshot: PerWindowSnapshot,
+  ): Promise<void> {
+    await this.setWindowSnapshots({ [windowId]: snapshot }, [], null);
+    // Receipts resolve before the write clears inFlight.
+    await this.inFlight;
+
+    // A saved listener may have queued an edit during the insert. Join
+    // just that batch. A further edit keeps the exact readback on hold.
+    if (this.inFlight === null) {
+      const next = this.queued.at(0);
+      if (next === undefined) return;
+      await next.promise;
+    }
+    await this.inFlight;
+  }
+
+  /** A returned send needs exactly one saved copy in its own account. */
+  lookupPendingLandingReturn(
+    accountId: string,
+    draftId: string,
+  ): PendingLandingReturnLookup {
+    const owner = credentialAccountHash(accountId);
+    const mounted = this.durableWindowSnapshots();
+    const fence = this.clearFence?.clearFence();
+    if (
+      mounted === null ||
+      !this.landingSweepReady() ||
+      !this.accountEvidenceReady() ||
+      this.landingOwner !== owner ||
+      this.landingOwnerIndexHeld ||
+      fence == null ||
+      this.durableLandingGeneration < fence.generation
+    )
+      return { kind: "held" };
+
+    const section = this.durableLandingSections?.[owner];
+    if (
+      Object.hasOwn(this.payload.pendingLandingWrites ?? {}, draftId) ||
+      Object.hasOwn(section?.pendingLandingWrites ?? {}, draftId) ||
+      locateLandingDraft(this.unclaimedLanding, draftId) !== null ||
+      this.pendingLandingClaims.some(
+        (claim) =>
+          claim.owner === owner &&
+          locateLandingDraft(claim.windows, draftId) !== null,
+      )
+    )
+      return { kind: "held" };
+
+    const saved = locateLandingDraft(section?.windows ?? {}, draftId);
+    const live = locateLandingDraft(mounted, draftId);
+    if (saved === null && live === null) return { kind: "absent" };
+    if (
+      saved === null ||
+      live === null ||
+      saved === "duplicate" ||
+      live === "duplicate" ||
+      saved.windowId !== live.windowId
+    )
+      return { kind: "held" };
+    return {
+      kind: "saved",
+      windowId: saved.windowId,
+      saved: saved.draft,
+      live: live.draft,
+    };
   }
 
   bindLandingRecoveryWrites(
@@ -601,7 +1306,10 @@ export class DesktopStateStore {
     candidates: readonly LandingRecoveryReceiptCandidate[],
   ): void {
     for (const candidate of candidates)
-      this.recoveryReceiptCandidates.set(candidate.token, candidate);
+      this.recoveryReceiptCandidates.set(candidate.token, {
+        candidate,
+        owner: this.landingOwner,
+      });
   }
 
   /**
@@ -616,7 +1324,12 @@ export class DesktopStateStore {
       if (this.durableRecoveryWrites.has(candidate.token)) continue;
       if (
         this.offeredRecoveryUpgrades.has(candidate.token) ||
-        containsLandingRecovery(this.durableWindows, candidate)
+        containsLandingRecovery(
+          this.landingOwner === null
+            ? this.durableWindows
+            : (this.durableLandingSections?.[this.landingOwner]?.windows ?? {}),
+          candidate,
+        )
       ) {
         this.acknowledgedRecoveryUpgrades.add(candidate.token);
       } else {
@@ -631,8 +1344,43 @@ export class DesktopStateStore {
     return this.durableWindowSnapshots() === null ? null : false;
   }
 
+  /** Whether this account's durable window file still holds an unconfirmed offer. */
+  hasDurableLandingRecoveryOffer(
+    accountId: string,
+    candidate: Pick<
+      LandingRecoveryReceiptCandidate,
+      "windowId" | "draftId" | "fingerprint"
+    >,
+  ): boolean | null {
+    if (this.durableWindowSnapshots() === null || !this.landingSweepReady())
+      return null;
+    const fence = this.clearFence?.clearFence();
+    if (fence != null && this.durableLandingGeneration < fence.generation)
+      return null;
+    if (Object.hasOwn(this.payload.pendingLandingWrites ?? {}, candidate.draftId))
+      return null;
+    if (!this.landingIsolated)
+      return containsLandingRecovery(this.durableWindows, candidate);
+
+    const owner = credentialAccountHash(accountId);
+    const section = this.durableLandingSections?.[owner];
+    if (Object.hasOwn(section?.pendingLandingWrites ?? {}, candidate.draftId))
+      return null;
+    if (containsLandingRecovery(section?.windows ?? {}, candidate)) return true;
+    if (
+      containsLandingRecovery(this.unclaimedLanding, candidate) ||
+      this.pendingLandingClaims.some(
+        (claim) =>
+          claim.owner === owner &&
+          containsLandingRecovery(claim.windows, candidate),
+      )
+    )
+      return null;
+    return false;
+  }
+
   getRestorableWindowEntries(): readonly RestorableWindowEntry[] {
-    return Object.entries(this.payload.windows)
+    return Object.entries(this.restorableWindowSnapshots())
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([windowId, snapshot]) => ({
         windowId,
@@ -640,17 +1388,44 @@ export class DesktopStateStore {
       }));
   }
 
+  private restorableWindowSnapshots(): Record<string, PerWindowSnapshot> {
+    const windows = { ...this.payload.windows };
+    for (const section of Object.values(this.payload.landingByAccount ?? {}))
+      for (const [id, landing] of Object.entries(section.windows))
+        if (hasStoredLandingWindow(landing))
+          windows[id] ??= emptyPerWindowSnapshot();
+    for (const claim of this.pendingLandingClaims)
+      for (const id of Object.keys(claim.windows))
+        windows[id] ??= emptyPerWindowSnapshot();
+    return windows;
+  }
+
   getOwnershipEntries(): readonly OwnershipEntry[] {
     return this.payload.ownership;
+  }
+
+  private retainsLandingWindow(windowId: string): boolean {
+    return (
+      this.unclaimedLanding[windowId] !== undefined ||
+      this.heldLanding?.windows.has(windowId) === true ||
+      this.pendingLandingClaims.some(
+        (claim) => claim.windows[windowId] !== undefined,
+      ) ||
+      Object.entries(this.payload.landingByAccount ?? {}).some(
+        ([owner, section]) =>
+          owner !== this.landingOwner &&
+          hasStoredLandingWindow(section.windows[windowId]),
+      )
+    );
   }
 
   reconcileRestoredWindows(
     reconciliation: DesktopStateRestoredWindowsReconciliation,
   ): DesktopStateRestoredWindowsReconciliationResult {
     const liveWindowIds = new Set(reconciliation.liveWindowIds);
-    const sortedWindowEntries = Object.entries(this.payload.windows).sort(
-      ([left], [right]) => left.localeCompare(right),
-    );
+    const sortedWindowEntries = Object.entries(
+      this.restorableWindowSnapshots(),
+    ).sort(([left], [right]) => left.localeCompare(right));
     const liveWindowEntries = sortedWindowEntries.filter(([windowId]) =>
       liveWindowIds.has(windowId),
     );
@@ -661,7 +1436,18 @@ export class DesktopStateStore {
     const nextPayload = {
       ...this.payload,
       version: DESKTOP_STATE_VERSION,
-      windows: repairedWindows.windows,
+      windows: {
+        ...Object.fromEntries(
+          sortedWindowEntries
+            .filter(
+              ([windowId]) =>
+                !liveWindowIds.has(windowId) &&
+                this.retainsLandingWindow(windowId),
+            )
+            .map(([windowId]) => [windowId, emptyPerWindowSnapshot()]),
+        ),
+        ...repairedWindows.windows,
+      },
       ownership: nextOwnership,
     };
     const prunedOwnershipCount = Math.max(
@@ -690,8 +1476,27 @@ export class DesktopStateStore {
     return this.payload.landingDraftLineage ?? {};
   }
 
-  getDurableLandingDraftLineage(): LandingDraftLineage {
-    return this.durableLandingDraftLineage;
+  getDurableLandingDraftLineage(accountId: string | null): LandingDraftLineage {
+    if (!this.landingIsolated) return this.durableLandingDraftLineage;
+    if (accountId !== null)
+      return this.getDurableLandingDraftLineageForOwner(
+        credentialAccountHash(accountId),
+      );
+    if (this.landingIsolated && this.landingOwner === null) return {};
+    return this.landingOwner === null
+      ? this.durableLandingDraftLineage
+      : (this.durableLandingSections?.[this.landingOwner]?.lineage ?? {});
+  }
+
+  getDurableLandingDraftLineageForOwner(owner: string): LandingDraftLineage {
+    if (this.landingIsolated) {
+      if (!this.durableLandingLineageReady()) {
+        this.landingLineageWaiting = true;
+        return {};
+      }
+      return this.durableLandingSections?.[owner]?.lineage ?? {};
+    }
+    return {};
   }
 
   onDurableLandingLineage(listener: () => void): () => void {
@@ -699,6 +1504,23 @@ export class DesktopStateStore {
     return () => {
       this.landingLineageListeners.delete(listener);
     };
+  }
+
+  private releaseLandingLineageWait(): void {
+    if (!this.landingLineageWaiting || !this.durableLandingLineageReady()) return;
+    this.landingLineageWaiting = false;
+    for (const listener of this.landingLineageListeners) listener();
+  }
+
+  private durableLandingLineageReady(): boolean {
+    const fence = this.clearFence?.clearFence();
+    return (
+      this.landingSweepReady() &&
+      (fence == null || this.durableLandingGeneration >= fence.generation) &&
+      Object.values(this.durableLandingSections ?? {}).every(
+        (section) => Object.keys(section.pendingLineageWrites ?? {}).length === 0,
+      )
+    );
   }
 
   /**
@@ -712,6 +1534,33 @@ export class DesktopStateStore {
   /** Carried by the next write, with the rows the stash import put. */
   recordLegacyStash(generation: number): void {
     this.payload = { ...this.payload, legacyStash: generation };
+  }
+
+  /** Put the legacy stash through the same unclaimed intake as window rows. */
+  stageUnclaimedLanding(
+    windowId: string,
+    rows: PerWindowSnapshot["landingDrafts"],
+    generation: number,
+  ): Promise<void> {
+    const neutral = this.payload.windows[windowId] ?? emptyPerWindowSnapshot();
+    const incoming = { ...emptyPerWindowSnapshot(), landingDrafts: rows };
+    this.intakeUnclaimed(windowId, incoming);
+    this.payload = {
+      ...this.payload,
+      windows: { ...this.payload.windows, [windowId]: neutral },
+      legacyStash: generation,
+      ...(this.indexUnread()
+        ? {
+            pendingLandingWrites: {
+              ...this.payload.pendingLandingWrites,
+              ...Object.fromEntries(
+                rows.map(({ id }) => [id, this.indexWriteId]),
+              ),
+            },
+          }
+        : {}),
+    };
+    return this.answerWrite([incoming], null);
   }
 
   getLegacyLandingAccount(): string | null {
@@ -748,6 +1597,61 @@ export class DesktopStateStore {
         this.withoutRetiredOrganizations(snapshot),
       ]),
     );
+    const indexUnread = this.indexUnread();
+    const judgmentHeld =
+      this.heldLanding !== null || this.landingOwnerIndexHeld;
+    if ((indexUnread || judgmentHeld) && this.landingOwner !== null) {
+      const owner = this.landingOwner;
+      const section = this.payload.landingByAccount?.[owner] ?? {
+        windows: {},
+        lineage: {},
+      };
+      const previousMarkers = section.pendingLandingWrites ?? {};
+      const changedIds = Object.entries(entries).flatMap(
+        ([windowId, snapshot]) => {
+          const previous = this.payload.windows[windowId];
+          const present = new Set(
+            previous?.landingDrafts.map((draft) => draft.id) ?? [],
+          );
+          return snapshot.landingDrafts.flatMap((draft) =>
+            indexUnread || !present.has(draft.id) ? [draft.id] : [],
+          );
+        },
+      );
+      const pending = {
+        ...previousMarkers,
+        ...Object.fromEntries(
+          changedIds
+            .filter((id) => !Object.hasOwn(previousMarkers, id))
+            .map((id) => [id, this.indexWriteId]),
+        ),
+      };
+      const previousLineageMarkers = section.pendingLineageWrites ?? {};
+      const pendingLineageWrites = {
+        ...previousLineageMarkers,
+        ...Object.fromEntries(
+          lineageEdits
+            .flatMap((edit) =>
+              edit.kind === "link"
+                ? [edit.draftId, edit.predecessor]
+                : [edit.draftId],
+            )
+            .filter((id) => !Object.hasOwn(previousLineageMarkers, id))
+            .map((id) => [id, this.indexWriteId]),
+        ),
+      };
+      this.payload = {
+        ...this.payload,
+        landingByAccount: {
+          ...this.payload.landingByAccount,
+          [owner]: {
+            ...section,
+            pendingLandingWrites: pending,
+            pendingLineageWrites,
+          },
+        },
+      };
+    }
     const lineage = this.getLandingDraftLineage();
     const nextLineage = applyLandingDraftLineageEdits(lineage, lineageEdits);
     this.payload = {
@@ -795,10 +1699,32 @@ export class DesktopStateStore {
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
     };
-    delete windows[windowId];
-    this.payload = { ...this.payload, windows };
-    this.unread?.windows.set(windowId, null);
-    if (this.heldLanding?.windows.has(windowId) === true) {
+    const sections = { ...this.payload.landingByAccount };
+    const owner = this.landingOwner;
+    if (
+      this.landingIsolated &&
+      owner !== null &&
+      sections[owner] !== undefined
+    ) {
+      const section = sections[owner];
+      const landing = { ...section.windows };
+      delete landing[windowId];
+      sections[owner] = { ...section, windows: landing };
+    }
+    const retained =
+      this.landingIsolated && this.retainsLandingWindow(windowId);
+    if (retained) windows[windowId] = emptyPerWindowSnapshot();
+    else delete windows[windowId];
+    this.payload = {
+      ...this.payload,
+      windows,
+      ...(this.landingIsolated ? { landingByAccount: sections } : {}),
+    };
+    this.unread?.windows.set(windowId, retained ? windows[windowId] : null);
+    if (
+      !this.landingIsolated &&
+      this.heldLanding?.windows.has(windowId) === true
+    ) {
       const held = new Map(this.heldLanding.windows);
       held.delete(windowId);
       this.heldLanding = { ...this.heldLanding, windows: held };
@@ -870,6 +1796,8 @@ export class DesktopStateStore {
     this.cancelRetry();
     const waiters = this.queued.splice(0);
     const publications = [...this.owedPublications.values()];
+    const writtenChanges = this.changes;
+    const sweepReady = this.landingSweepReady();
     this.dirty = false;
     this.inFlight = this.persist().then(
       () => {
@@ -877,6 +1805,18 @@ export class DesktopStateStore {
           this.logger.info?.("[desktop-state] state file saved again", null);
         this.retryAttempt = 0;
         this.unreadable = null;
+        for (const listener of this.savedListeners) {
+          try {
+            listener(writtenChanges, sweepReady);
+          } catch (error) {
+            this.logger.error(
+              "[desktop-state] could not settle a saved window",
+              {
+                error: loggableError(error),
+              },
+            );
+          }
+        }
         for (const waiter of waiters) waiter.resolve();
         for (const publication of publications)
           this.publishSnapshot(publication);
@@ -955,9 +1895,17 @@ export class DesktopStateStore {
   private async persist(): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
     this.pruneLandingRecoveryWrites();
-    const snapshot = this.writtenPayload();
-    const matching = [...this.recoveryReceiptCandidates.values()].filter(
-      (candidate) => containsLandingRecovery(snapshot.windows, candidate),
+    const owner = this.landingOwner;
+    const claims = [...this.pendingLandingClaims];
+    const snapshot = this.writtenPayload(claims);
+    const matching = [...this.recoveryReceiptCandidates.values()].flatMap(
+      ({ candidate, owner }) => {
+        const windows =
+          owner === null
+            ? snapshot.windows
+            : (snapshot.landingByAccount?.[owner]?.windows ?? {});
+        return containsLandingRecovery(windows, candidate) ? [candidate] : [];
+      },
     );
     const tokens = [
       ...new Set([
@@ -977,7 +1925,13 @@ export class DesktopStateStore {
               ...tokens,
             ],
           };
-    const pending = new Set(Object.values(written.pendingLandingWrites ?? {}));
+    const pending = new Set([
+      ...Object.values(written.pendingLandingWrites ?? {}),
+      ...Object.values(written.landingByAccount ?? {}).flatMap((section) => [
+        ...Object.values(section.pendingLandingWrites ?? {}),
+        ...Object.values(section.pendingLineageWrites ?? {}),
+      ]),
+    ]);
     if (
       pending.has(this.indexWriteId) &&
       !this.savedIndexWriteIds.has(this.indexWriteId)
@@ -988,7 +1942,37 @@ export class DesktopStateStore {
       await ledger.savePendingIndexWrite(this.indexWriteId);
       this.savedIndexWriteIds.add(this.indexWriteId);
     }
-    await this.writeWindowFile(this.filePath, JSON.stringify(written, null, 2));
+    this.writingLandingSections = written.landingByAccount;
+    try {
+      await this.writeWindowFile(
+        this.filePath,
+        JSON.stringify(written, null, 2),
+      );
+    } finally {
+      this.writingLandingSections = {};
+    }
+    const previousSections = this.durableLandingSections;
+    const previousGeneration = this.durableLandingGeneration;
+    this.durableLandingSections = written.landingByAccount;
+    this.durableLandingGeneration = written.landingClearGeneration ?? 0;
+    const sectionsChanged = Object.entries(written.landingByAccount ?? {}).some(
+      ([account, section]) =>
+        section.lineage !== previousSections?.[account]?.lineage,
+    );
+    const lineage =
+      owner === null
+        ? written.landingDraftLineage
+        : written.landingByAccount?.[owner]?.lineage;
+    const lineageChanged =
+      lineage !== undefined && lineage !== this.durableLandingDraftLineage;
+    if (
+      this.landingIsolated &&
+      (sectionsChanged ||
+        lineageChanged ||
+        previousGeneration !== this.durableLandingGeneration)
+    )
+      this.landingLineageWaiting = true;
+    this.completeLandingClaims(claims);
     if (this.loadedAuthoritatively() && !this.indexUnread()) {
       this.durableWindows = written.windows;
       for (const { token, upgrade } of matching) {
@@ -1028,11 +2012,18 @@ export class DesktopStateStore {
       this.savedIndexWriteIds.delete(marker);
     }
     this.durableLegacyStash = written.legacyStash ?? null;
-    const lineage = written.landingDraftLineage;
-    if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
+    if (lineageChanged) {
       this.durableLandingDraftLineage = lineage;
+    }
+    if (
+      !this.landingIsolated &&
+      (sectionsChanged ||
+        lineageChanged ||
+        previousGeneration !== this.durableLandingGeneration)
+    ) {
       for (const listener of this.landingLineageListeners) listener();
     }
+    this.releaseLandingLineageWait();
   }
 
   private pruneLandingRecoveryWrites(): void {
@@ -1100,6 +2091,7 @@ export class DesktopStateStore {
       case "payload":
         disk = read.payload;
         this.durableText = read.text;
+        this.durableLegacyStash = read.payload.legacyStash ?? null;
         break;
       case "missing":
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
@@ -1117,29 +2109,86 @@ export class DesktopStateStore {
       case "error":
         throw new DesktopStateFileUnreadableError(read.error);
     }
-    const unchanged = Object.fromEntries(
-      Object.entries(disk.windows).filter(
-        ([windowId]) => !changes.windows.has(windowId),
-      ),
-    );
+    const currentFence = this.clearFence?.clearFence() ?? null;
+    if (currentFence !== null) {
+      this.admitArchivedLanding();
+      if (this.heldLanding !== null) this.judgeHeldLanding();
+      else this.rebaseLandingGeneration("stored");
+    }
     const admitted = this.admitLandingRows(
-      unchanged,
+      disk.windows,
       disk.landingClearGeneration ?? 0,
       disk.pendingLandingWrites ?? {},
+    );
+    const recovered: Record<string, PerWindowSnapshot> = {};
+    for (const [windowId, snapshot] of Object.entries(admitted)) {
+      if (!this.landingIsolated) {
+        recovered[windowId] = snapshot;
+        continue;
+      }
+      const original = disk.windows[windowId] ?? snapshot;
+      const recoveredLanding = {
+        ...original,
+        landingDrafts: snapshot.landingDrafts,
+        activeLandingDraftId: snapshot.activeLandingDraftId,
+      };
+      const eligible =
+        currentFence !== null && !this.indexUnread()
+          ? (this.recoveredWindowFilter?.(windowId, recoveredLanding) ??
+            recoveredLanding)
+          : recoveredLanding;
+      const split = splitLandingSnapshot(eligible);
+      if (
+        hasLandingRows(eligible) ||
+        this.heldLanding?.windows.has(windowId) === true
+      )
+        this.intakeUnclaimed(windowId, eligible);
+      recovered[windowId] = split.neutral;
+    }
+    if (this.landingIsolated) {
+      const fence = this.clearFence?.clearFence() ?? null;
+      const diskLineage = disk.landingDraftLineage ?? {};
+      this.unclaimedLineage = {
+        ...(fence === null
+          ? diskLineage
+          : this.admittedLandingLineage(
+              diskLineage,
+              disk.landingClearGeneration ?? 0,
+              disk.pendingLandingWrites ?? {},
+              fence.cutoff,
+            )),
+        ...this.unclaimedLineage,
+      };
+    }
+    const unchanged = Object.fromEntries(
+      Object.entries(recovered).filter(
+        ([windowId]) => !changes.windows.has(windowId),
+      ),
     );
     const filter = this.recoveredWindowFilter;
     const windows: Record<string, PerWindowSnapshot> =
       filter === null
-        ? { ...admitted }
+        ? { ...unchanged }
         : Object.fromEntries(
-            Object.entries(admitted).map(([windowId, snapshot]) => [
+            Object.entries(unchanged).map(([windowId, snapshot]) => [
               windowId,
               filter(windowId, snapshot),
             ]),
           );
     for (const [windowId, snapshot] of changes.windows) {
       if (snapshot === null) {
-        delete windows[windowId];
+        const inDiskSection = Object.entries(disk.landingByAccount ?? {}).some(
+          ([owner, section]) =>
+            owner !== this.landingOwner &&
+            !this.retiredOrganizations.has(owner) &&
+            hasStoredLandingWindow(section.windows[windowId]),
+        );
+        if (
+          this.landingIsolated &&
+          (this.retainsLandingWindow(windowId) || inDiskSection)
+        )
+          windows[windowId] = emptyPerWindowSnapshot();
+        else delete windows[windowId];
       } else {
         windows[windowId] = snapshot;
       }
@@ -1154,9 +2203,85 @@ export class DesktopStateStore {
           ),
         ]
       : disk.ownership;
+    const sections = Object.fromEntries(
+      Object.entries(disk.landingByAccount ?? {}).map(([hash, section]) => {
+        for (const marker of Object.values(section.pendingLandingWrites ?? {}))
+          this.savedIndexWriteIds.add(marker);
+        for (const marker of Object.values(section.pendingLineageWrites ?? {}))
+          this.savedIndexWriteIds.add(marker);
+        const admittedSection =
+          currentFence === null
+            ? section
+            : this.admitLandingSection(
+                section,
+                disk.landingClearGeneration ?? 0,
+                currentFence.cutoff,
+              );
+        const filteredWindows =
+          this.recoveredWindowFilter === null ||
+          currentFence === null ||
+          this.indexUnread()
+            ? admittedSection.windows
+            : this.reconcileLandingSection(
+                admittedSection.windows,
+                this.recoveredWindowFilter,
+              );
+        if (currentFence === null)
+          return [hash, { ...admittedSection, windows: filteredWindows }];
+        const {
+          pendingLandingWrites: _pending,
+          pendingLineageWrites: _lineagePending,
+          ...judged
+        } = admittedSection;
+        return [hash, { ...judged, windows: filteredWindows }];
+      }),
+    );
+    for (const [hash, section] of Object.entries(
+      this.payload.landingByAccount ?? {},
+    )) {
+      const prior = sections[hash];
+      const pendingLandingWrites = {
+        ...prior?.pendingLandingWrites,
+        ...section.pendingLandingWrites,
+      };
+      const pendingLineageWrites = {
+        ...prior?.pendingLineageWrites,
+        ...section.pendingLineageWrites,
+      };
+      sections[hash] = {
+        windows: { ...prior?.windows, ...section.windows },
+        lineage: { ...prior?.lineage, ...section.lineage },
+        ...(Object.keys(pendingLandingWrites).length === 0
+          ? {}
+          : { pendingLandingWrites }),
+        ...(Object.keys(pendingLineageWrites).length === 0
+          ? {}
+          : { pendingLineageWrites }),
+      };
+    }
+    for (const hash of this.retiredOrganizations) delete sections[hash];
+    const { pendingLandingWrites: diskPending, ...diskWithoutPending } = disk;
+    const pendingLandingWrites = {
+      ...diskPending,
+      ...this.payload.pendingLandingWrites,
+    };
+    const diskLineage =
+      currentFence === null
+        ? (disk.landingDraftLineage ?? {})
+        : this.admittedLandingLineage(
+            disk.landingDraftLineage ?? {},
+            disk.landingClearGeneration ?? 0,
+            diskPending ?? {},
+            currentFence.cutoff,
+          );
     this.payload = {
-      ...disk,
+      ...diskWithoutPending,
       version: DESKTOP_STATE_VERSION,
+      ...(currentFence === null
+        ? Object.keys(pendingLandingWrites).length === 0
+          ? {}
+          : { pendingLandingWrites }
+        : { landingClearGeneration: currentFence.generation }),
       windows: Object.fromEntries(
         Object.entries(windows).map(([id, snapshot]) => [
           id,
@@ -1164,17 +2289,24 @@ export class DesktopStateStore {
         ]),
       ),
       ownership,
+      landingByAccount: sections,
       landingRecoveryWrites: [
         ...(disk.landingRecoveryWrites ?? []),
         ...(this.payload.landingRecoveryWrites ?? []),
       ],
-      landingDraftLineage: applyLandingDraftLineageEdits(
-        disk.landingDraftLineage ?? {},
-        changes.landingLineageEdits,
-      ),
+      landingDraftLineage: this.landingIsolated
+        ? this.payload.landingDraftLineage
+        : applyLandingDraftLineageEdits(
+            diskLineage,
+            changes.landingLineageEdits,
+          ),
     };
+    this.admitArchivedLanding();
     this.unread = null;
     this.authoritative = authoritative;
+    const owner = this.landingClaimOwner?.() ?? null;
+    if (owner !== null)
+      void this.claimUnclaimedLanding(owner).catch(() => undefined);
     this.recoveryUnwritten = authoritative;
     this.logger.warn(
       "[desktop-state] read the state file again and kept its windows",
@@ -1212,7 +2344,14 @@ export class DesktopStateStore {
       if (hasLandingRows(snapshot))
         held.set(windowId, {
           landingDrafts: snapshot.landingDrafts,
-          activeLandingDraftId: snapshot.activeLandingDraftId,
+          activeLandingDraftId:
+            snapshot.activeLandingDraftId ??
+            snapshot.landingDrafts.find(
+              (draft) =>
+                isLandingDraftOpenHere(draft) &&
+                isLandingDraftRoute(snapshot.activeRoute, draft.id),
+            )?.id ??
+            null,
         });
     }
     this.heldLanding = {
@@ -1240,7 +2379,9 @@ export class DesktopStateStore {
         : this.clearFence?.indexWriteWasCleared?.(marker) === false;
     });
     const activeLandingDraftId = landingDrafts.some(
-      ({ id }) => id === snapshot.activeLandingDraftId,
+      (draft) =>
+        draft.id === snapshot.activeLandingDraftId &&
+        isLandingDraftOpenHere(draft),
     )
       ? snapshot.activeLandingDraftId
       : null;
@@ -1250,11 +2391,291 @@ export class DesktopStateStore {
       : { ...snapshot, landingDrafts, activeLandingDraftId };
   }
 
+  private admittedLandingLineage(
+    lineage: LandingDraftLineage,
+    generation: number,
+    pending: Readonly<Record<string, string>>,
+    cutoff: number,
+  ): LandingDraftLineage {
+    const kept = Object.entries(lineage).filter(([id]) => {
+      const marker = Object.hasOwn(pending, id) ? pending[id] : undefined;
+      return marker === undefined
+        ? generation >= cutoff
+        : this.clearFence?.indexWriteWasCleared?.(marker) === false;
+    });
+    return kept.length === Object.keys(lineage).length
+      ? lineage
+      : Object.fromEntries(kept);
+  }
+
+  /** Apply the same Clear fence to inactive sections before any can be mounted. */
+  private admitArchivedLanding(): boolean {
+    const sectionMarkers = Object.values(
+      this.payload.landingByAccount ?? {},
+    ).flatMap((section) => [
+      ...Object.values(section.pendingLandingWrites ?? {}),
+      ...Object.values(section.pendingLineageWrites ?? {}),
+    ]);
+    for (const marker of sectionMarkers) this.savedIndexWriteIds.add(marker);
+    const fence = this.clearFence?.clearFence() ?? null;
+    if (fence === null) return false;
+    const generation = this.payload.landingClearGeneration ?? 0;
+    const pending = this.payload.pendingLandingWrites ?? {};
+    if (
+      generation >= fence.cutoff &&
+      Object.keys(pending).length === 0 &&
+      Object.values(this.payload.landingByAccount ?? {}).every(
+        (section) =>
+          Object.keys(section.pendingLandingWrites ?? {}).length === 0 &&
+          Object.keys(section.pendingLineageWrites ?? {}).length === 0,
+      )
+    )
+      return false;
+    let changed = false;
+    const sections = Object.fromEntries(
+      Object.entries(this.payload.landingByAccount ?? {}).map(
+        ([hash, section]) => {
+          const admitted = this.admitLandingSection(
+            section,
+            generation,
+            fence.cutoff,
+          );
+          if (admitted !== section) changed = true;
+          return [hash, admitted];
+        },
+      ),
+    );
+    let windows = this.payload.windows;
+    let lineage = this.payload.landingDraftLineage;
+    if (this.landingOwnerIndexHeld) {
+      const ownerPending =
+        this.landingOwner === null
+          ? pending
+          : (this.payload.landingByAccount?.[this.landingOwner]
+              ?.pendingLandingWrites ?? {});
+      const admittedLineage = this.admittedLandingLineage(
+        lineage ?? {},
+        generation,
+        this.landingOwner === null
+          ? pending
+          : (this.payload.landingByAccount?.[this.landingOwner]
+              ?.pendingLineageWrites ?? {}),
+        fence.cutoff,
+      );
+      if (admittedLineage !== lineage && lineage !== undefined) changed = true;
+      lineage = admittedLineage;
+      windows = Object.fromEntries(
+        Object.entries(windows).map(([id, snapshot]) => {
+          const admitted = this.admittedLandingRows(
+            snapshot,
+            generation,
+            ownerPending,
+            fence.cutoff,
+          );
+          const ids = new Set(admitted.landingDrafts.map((draft) => draft.id));
+          const placements =
+            admitted.landingPlacements === undefined
+              ? undefined
+              : retainLandingPlacements(admitted.landingPlacements, ids);
+          const activeRoute =
+            admitted.activeRoute?.startsWith("/draft/") === true &&
+            (admitted.activeLandingDraftId === null ||
+              !isLandingDraftRoute(
+                admitted.activeRoute,
+                admitted.activeLandingDraftId,
+              ))
+              ? (admitted.neutralActiveRoute ?? null)
+              : admitted.activeRoute;
+          if (
+            admitted === snapshot &&
+            activeRoute === admitted.activeRoute &&
+            (placements === undefined ||
+              (placements.length === admitted.landingPlacements?.length &&
+                placements.every(
+                  (placement, index) =>
+                    placement === admitted.landingPlacements?.[index],
+                )))
+          )
+            return [id, snapshot];
+          changed = true;
+          return [
+            id,
+            {
+              ...admitted,
+              activeRoute,
+              ...(placements === undefined
+                ? {}
+                : { landingPlacements: placements }),
+            },
+          ];
+        }),
+      );
+    }
+    if (changed)
+      this.payload = {
+        ...this.payload,
+        windows,
+        landingByAccount: sections,
+        landingDraftLineage: lineage,
+      };
+    // Even when every row survives, a durable rewrite must retire its markers.
+    return changed || sectionMarkers.length > 0;
+  }
+
+  private admitLandingSection(
+    section: AccountLandingSection,
+    generation: number,
+    cutoff: number,
+  ): AccountLandingSection {
+    const pending = section.pendingLandingWrites ?? {};
+    const lineage = this.admittedLandingLineage(
+      section.lineage,
+      generation,
+      section.pendingLineageWrites ?? {},
+      cutoff,
+    );
+    let changed = lineage !== section.lineage;
+    const windows = Object.fromEntries(
+      Object.entries(section.windows).map(([id, snapshot]) => {
+        const admitted = this.admittedLandingRows(
+          snapshot,
+          generation,
+          pending,
+          cutoff,
+        );
+        const ids = new Set(admitted.landingDrafts.map((draft) => draft.id));
+        const placements = retainLandingPlacements(admitted.placements, ids);
+        const activeRoute =
+          admitted.activeLandingDraftId !== null &&
+          isLandingDraftRoute(admitted.activeRoute, admitted.activeLandingDraftId)
+            ? admitted.activeRoute
+            : null;
+        if (
+          admitted === snapshot &&
+          placements.length === admitted.placements.length &&
+          placements.every(
+            (placement, index) => placement === admitted.placements[index],
+          ) &&
+          activeRoute === admitted.activeRoute
+        )
+          return [id, snapshot];
+        changed = true;
+        return [
+          id,
+          {
+            ...admitted,
+            activeRoute,
+            placements,
+          },
+        ];
+      }),
+    );
+    return changed ? { ...section, windows, lineage } : section;
+  }
+
+  /** Rebase only after each held contribution has been judged at its old fence. */
+  private rebaseLandingGeneration(rootRows: "stored" | "merged"): boolean {
+    const fence = this.clearFence?.clearFence() ?? null;
+    if (fence === null || this.heldLanding !== null) return false;
+    const generation = this.payload.landingClearGeneration ?? 0;
+    const pending = this.payload.pendingLandingWrites ?? {};
+    let changed =
+      generation !== fence.generation || Object.keys(pending).length > 0;
+    let windows = this.payload.windows;
+    let mountedLineage = this.payload.landingDraftLineage;
+    if (!this.landingIsolated) {
+      // The merge already judged the held rows. Its live rows were created
+      // during the hold and do not belong to the old file generation.
+      if (rootRows === "stored") {
+        windows = this.admitLandingRows(windows, generation, pending);
+        if (windows !== this.payload.windows) changed = true;
+      }
+      if (mountedLineage !== undefined) {
+        const admittedLineage = this.admittedLandingLineage(
+          mountedLineage,
+          generation,
+          pending,
+          fence.cutoff,
+        );
+        if (admittedLineage !== mountedLineage) changed = true;
+        mountedLineage = admittedLineage;
+      }
+    }
+    const unclaimed: Record<string, PerWindowSnapshot> = {};
+    for (const [id, snapshot] of Object.entries(this.unclaimedLanding)) {
+      const admitted = this.admittedLandingRows(
+        snapshot,
+        generation,
+        pending,
+        fence.cutoff,
+      );
+      if (admitted !== snapshot) changed = true;
+      if (!hasLandingRows(admitted)) continue;
+      const split = splitLandingSnapshot(admitted);
+      const ids = new Set(admitted.landingDrafts.map((draft) => draft.id));
+      unclaimed[id] = {
+        ...admitted,
+        tabStripLayout: split.neutral.tabStripLayout,
+        landingPlacements: retainLandingPlacements(
+          split.landing.placements,
+          ids,
+        ),
+        activeRoute:
+          admitted.activeLandingDraftId !== null &&
+          isLandingDraftRoute(admitted.activeRoute, admitted.activeLandingDraftId)
+            ? admitted.activeRoute
+            : split.neutral.activeRoute,
+      };
+    }
+    this.unclaimedLanding = unclaimed;
+    const lineage = this.admittedLandingLineage(
+      this.unclaimedLineage,
+      generation,
+      pending,
+      fence.cutoff,
+    );
+    if (lineage !== this.unclaimedLineage) changed = true;
+    this.unclaimedLineage = lineage;
+    const sections = Object.fromEntries(
+      Object.entries(this.payload.landingByAccount ?? {}).map(
+        ([id, section]) => {
+          const { pendingLandingWrites, pendingLineageWrites, ...rest } =
+            section;
+          if (
+            pendingLandingWrites !== undefined ||
+            pendingLineageWrites !== undefined
+          )
+            changed = true;
+          return [id, rest];
+        },
+      ),
+    );
+    const { pendingLandingWrites: _pending, ...payload } = this.payload;
+    this.payload = {
+      ...payload,
+      windows,
+      ...(mountedLineage === undefined
+        ? {}
+        : { landingDraftLineage: mountedLineage }),
+      ...(this.payload.landingByAccount === undefined
+        ? {}
+        : { landingByAccount: sections }),
+      landingClearGeneration: fence.generation,
+    };
+    return changed;
+  }
+
   /** The ledger can say now: the held drafts go, or come back. */
   private judgeHeldLanding(): void {
     const held = this.heldLanding;
     const fence = this.clearFence?.clearFence() ?? null;
     if (held === null || fence === null) return;
+    this.unclaimedLineage = this.admittedLandingLineage(
+      this.unclaimedLineage,
+      held.generation,
+      held.pending,
+      fence.cutoff,
+    );
     const restored = new Map<string, readonly string[]>();
     for (const windowId of held.windows.keys()) {
       if (this.heldLandingRoute(windowId) !== undefined)
@@ -1263,14 +2684,34 @@ export class DesktopStateStore {
     this.heldLanding = null;
     const windows = { ...this.payload.windows };
     for (const [windowId, heldRows] of held.windows) {
-      const current = windows[windowId];
-      if (current === undefined) continue;
+      const current = windows[windowId] ?? emptyPerWindowSnapshot();
       const rows = this.admittedLandingRows(
         heldRows,
         held.generation,
         held.pending,
         fence.cutoff,
       );
+      if (this.landingIsolated) {
+        const prior =
+          this.unclaimedLanding[windowId] ?? emptyPerWindowSnapshot();
+        const present = new Set(prior.landingDrafts.map(({ id }) => id));
+        const added = rows.landingDrafts.filter(({ id }) => !present.has(id));
+        if (added.length === 0 && prior.landingDrafts.length === 0) {
+          delete this.unclaimedLanding[windowId];
+          continue;
+        }
+        this.intakeUnclaimed(windowId, {
+          ...prior,
+          landingDrafts: added,
+          activeLandingDraftId:
+            prior.activeLandingDraftId ?? rows.activeLandingDraftId,
+        });
+        restored.set(
+          windowId,
+          added.map(({ id }) => id),
+        );
+        continue;
+      }
       const present = new Set(current.landingDrafts.map(({ id }) => id));
       const added = rows.landingDrafts.filter(({ id }) => !present.has(id));
       if (added.length === 0) continue;
@@ -1286,25 +2727,65 @@ export class DesktopStateStore {
         added.map(({ id }) => id),
       );
     }
-    this.payload = { ...this.payload, windows };
+    this.payload = {
+      ...this.payload,
+      windows,
+      pendingLandingWrites: {
+        ...held.pending,
+        ...this.payload.pendingLandingWrites,
+      },
+    };
+    this.rebaseLandingGeneration("merged");
     void this.scheduleWrite().catch(() => undefined);
-    for (const listener of this.landingRestoreListeners) listener(restored);
+    for (const listener of this.landingRestoreListeners)
+      listener(restored, false);
   }
 
   /** A clear the ledger holds removed every landing draft written before it. */
   private dropLandingRows(): void {
     const wasHeld = this.heldLanding !== null;
     this.heldLanding = null;
-    const windows = withoutLandingRows(this.payload.windows);
+    const hadUnclaimed =
+      Object.keys(this.unclaimedLanding).length > 0 ||
+      Object.keys(this.unclaimedLineage).length > 0 ||
+      this.pendingLandingClaims.length > 0;
+    this.unclaimedLanding = {};
+    this.unclaimedLineage = {};
+    this.pendingLandingClaims = [];
+    const windows = Object.fromEntries(
+      Object.entries(this.payload.windows).map(([id, snapshot]) => [
+        id,
+        clearLandingSnapshot(snapshot),
+      ]),
+    );
     if (this.unread !== null) {
       for (const [windowId, snapshot] of this.unread.windows) {
-        if (snapshot !== null && hasLandingRows(snapshot))
-          this.unread.windows.set(windowId, withoutLandingDrafts(snapshot));
+        if (snapshot !== null)
+          this.unread.windows.set(windowId, clearLandingSnapshot(snapshot));
       }
     }
-    const changed = windows !== this.payload.windows;
-    if (changed) this.payload = { ...this.payload, windows };
-    if (wasHeld || changed) void this.scheduleWrite().catch(() => undefined);
+    const changed =
+      Object.entries(windows).some(
+        ([id, snapshot]) => snapshot !== this.payload.windows[id],
+      ) ||
+      Object.keys(this.payload.landingByAccount ?? {}).length > 0 ||
+      Object.keys(this.payload.landingDraftLineage ?? {}).length > 0;
+    const generation =
+      this.clearFence?.clearFence()?.generation ??
+      this.payload.landingClearGeneration ??
+      0;
+    const generationChanged =
+      generation !== (this.payload.landingClearGeneration ?? 0);
+    const { pendingLandingWrites: _pending, ...payload } = this.payload;
+    this.payload = {
+      ...payload,
+      windows,
+      landingByAccount: {},
+      landingDraftLineage: {},
+      landingClearGeneration: generation,
+    };
+    if (wasHeld || hadUnclaimed || changed || generationChanged)
+      void this.scheduleWrite().catch(() => undefined);
   }
 
   /**
@@ -1312,12 +2793,192 @@ export class DesktopStateStore {
    * generation for it: a write taken before a clear is stamped before it.
    * Held drafts are written back under the generation they were read with.
    */
-  private writtenPayload(): DesktopStatePayload {
+  private writtenPayload(
+    claims: readonly PendingLandingClaim[],
+  ): DesktopStatePayload {
+    const payload = this.writtenPayloadWithHeldRows();
+    if (!this.landingIsolated) return payload;
+    const windows: Record<string, PerWindowSnapshot> = {};
+    const owner = this.landingOwner;
+    const section =
+      owner === null ? undefined : payload.landingByAccount?.[owner];
+    const landing = { ...section?.windows };
+    for (const id of new Set([
+      ...Object.keys(payload.windows),
+      ...Object.keys(this.unclaimedLanding),
+      ...Object.values(payload.landingByAccount ?? {}).flatMap((section) =>
+        Object.entries(section.windows).flatMap(([id, landing]) =>
+          hasStoredLandingWindow(landing) ? [id] : [],
+        ),
+      ),
+      ...claims.flatMap((claim) => Object.keys(claim.windows)),
+    ])) {
+      const live = this.payload.windows[id] ?? emptyPerWindowSnapshot();
+      const split = splitLandingSnapshot(live);
+      if (owner !== null) {
+        if (hasLandingRows(live) || split.landing.placements.length > 0)
+          landing[id] = this.landingOwnerIndexHeld
+            ? mergeLandingWindow(split.landing, landing[id] ?? split.landing)
+            : split.landing;
+        else if (!this.landingOwnerIndexHeld) delete landing[id];
+      }
+      const legacy = this.unclaimedLanding[id];
+      const held = this.heldLanding?.windows.get(id);
+      const legacyRows = legacy?.landingDrafts ?? [];
+      const legacyIds = new Set(legacyRows.map((row) => row.id));
+      const rows = [
+        ...legacyRows,
+        ...(held?.landingDrafts ?? []).filter((row) => !legacyIds.has(row.id)),
+      ];
+      const selected = [
+        legacy?.activeLandingDraftId,
+        held?.activeLandingDraftId,
+      ].find(
+        (candidate) =>
+          candidate != null &&
+          rows.some((row) => row.id === candidate && isLandingDraftOpenHere(row)),
+      );
+      windows[id] =
+        legacy === undefined && held === undefined
+          ? split.neutral
+          : {
+              ...split.neutral,
+              landingDrafts: rows,
+              activeLandingDraftId: selected ?? null,
+              landingPlacements:
+                legacy === undefined
+                  ? []
+                  : retainLandingPlacements(
+                      splitLandingSnapshot(legacy).landing.placements,
+                      new Set(rows.map((row) => row.id)),
+                    ),
+            };
+    }
+    const sections = { ...payload.landingByAccount };
+    if (owner !== null)
+      sections[owner] = {
+        ...section,
+        windows: landing,
+        lineage: this.landingOwnerIndexHeld
+          ? { ...section?.lineage, ...payload.landingDraftLineage }
+          : (payload.landingDraftLineage ?? {}),
+      };
+    for (const claim of claims) {
+      const windows =
+        claim.owner !== owner
+          ? claim.windows
+          : Object.fromEntries(
+              Object.entries(claim.windows).map(([id, incoming]) => {
+                const route = payload.windows[id]?.activeRoute;
+                return [
+                  id,
+                  isSelectedNeutralRoute(route)
+                    ? { ...incoming, activeRoute: null }
+                    : incoming,
+                ];
+              }),
+            );
+      sections[claim.owner] = mergeLandingClaim(sections[claim.owner], {
+        ...claim,
+        windows,
+      });
+    }
+    if (owner !== null && this.landingOwnerIndexHeld) {
+      const owned = sections[owner];
+      if (owned !== undefined) {
+        const ownedWindows = { ...owned.windows };
+        for (const [id, live] of Object.entries(this.payload.windows)) {
+          const saved = ownedWindows[id];
+          if (saved !== undefined && isSelectedNeutralRoute(live.activeRoute))
+            ownedWindows[id] = { ...saved, activeRoute: null };
+        }
+        sections[owner] = { ...owned, windows: ownedWindows };
+      }
+    }
+    return {
+      ...payload,
+      windows,
+      landingDraftLineage: this.unclaimedLineage,
+      landingByAccount: sections,
+    };
+  }
+
+  private completeLandingClaims(claims: readonly PendingLandingClaim[]): void {
+    if (!claims.some((claim) => this.pendingLandingClaims.includes(claim)))
+      return;
+    const restored = new Map<string, readonly string[]>();
+    let mountedClaim: string | null = null;
+    const sections = { ...this.payload.landingByAccount };
+    const windows = { ...this.payload.windows };
+    let lineage = this.payload.landingDraftLineage ?? {};
+    for (const claim of claims) {
+      if (!this.pendingLandingClaims.includes(claim)) continue;
+      this.pendingLandingClaims = this.pendingLandingClaims.filter(
+        (entry) => entry !== claim,
+      );
+      sections[claim.owner] = mergeLandingClaim(sections[claim.owner], claim);
+      for (const id of Object.keys(claim.windows))
+        windows[id] ??= emptyPerWindowSnapshot();
+      if (this.landingOwner !== claim.owner) continue;
+      mountedClaim = claim.owner;
+      lineage = { ...claim.lineage, ...lineage };
+      for (const [id, incoming] of Object.entries(claim.windows)) {
+        const current = windows[id] ?? emptyPerWindowSnapshot();
+        const existing = splitLandingSnapshot(current).landing;
+        const present = new Set(
+          existing.landingDrafts.map((draft) => draft.id),
+        );
+        const merged = mergeLandingWindow(existing, incoming);
+        windows[id] = {
+          ...current,
+          revision: (current.revision ?? 0) + 1,
+          landingDrafts: merged.landingDrafts,
+          activeLandingDraftId: merged.activeLandingDraftId,
+          neutralActiveRoute:
+            current.neutralActiveRoute ??
+            (current.activeRoute?.startsWith("/draft/") === true
+              ? null
+              : (current.activeRoute ?? null)),
+          activeRoute:
+            isSelectedNeutralRoute(current.activeRoute)
+              ? current.activeRoute
+              : (merged.activeRoute ?? current.activeRoute),
+          landingPlacements: merged.placements,
+        };
+        restored.set(id, [
+          ...new Set([
+            ...(restored.get(id) ?? []),
+            ...incoming.landingDrafts
+              .filter((draft) => !present.has(draft.id))
+              .map((draft) => draft.id),
+          ]),
+        ]);
+      }
+    }
+    this.payload = {
+      ...this.payload,
+      windows,
+      landingByAccount: sections,
+      landingDraftLineage: lineage,
+    };
+    if (restored.size > 0)
+      for (const listener of this.landingRestoreListeners)
+        listener(restored, true);
+    if (mountedClaim !== null)
+      for (const listener of this.landingClaimListeners) listener(mountedClaim);
+  }
+
+  private writtenPayloadWithHeldRows(): DesktopStatePayload {
     const held = this.heldLanding;
     if (held !== null) {
       const windows = { ...this.payload.windows };
-      const pending = new Map(Object.entries(held.pending));
-      if (held.startupIndexUnread) {
+      const pending = new Map(
+        Object.entries({
+          ...held.pending,
+          ...this.payload.pendingLandingWrites,
+        }),
+      );
+      if (held.startupIndexUnread && !this.landingIsolated) {
         for (const { landingDrafts } of Object.values(windows)) {
           for (const { id } of landingDrafts)
             pending.set(id, this.indexWriteId);
@@ -1338,13 +2999,22 @@ export class DesktopStateStore {
         };
       }
       const { pendingLandingWrites: _pending, ...payload } = this.payload;
+      const rows = this.landingIsolated
+        ? [...held.windows.values(), ...Object.values(this.unclaimedLanding)]
+        : Object.values(windows);
       const pendingLandingWrites = Object.fromEntries(
-        Object.values(windows).flatMap(({ landingDrafts }) =>
-          landingDrafts.flatMap(({ id }) => {
-            const marker = pending.get(id);
-            return marker === undefined ? [] : [[id, marker] as const];
-          }),
-        ),
+        [
+          ...rows.flatMap((snapshot) =>
+            snapshot.landingDrafts.map(({ id }) => id),
+          ),
+          ...Object.keys(this.unclaimedLineage),
+          ...(!this.landingIsolated
+            ? Object.keys(this.payload.landingDraftLineage ?? {})
+            : []),
+        ].flatMap((key) => {
+          const marker = pending.get(key);
+          return marker === undefined ? [] : [[key, marker] as const];
+        }),
       );
       return {
         ...payload,
@@ -1355,10 +3025,32 @@ export class DesktopStateStore {
           : { pendingLandingWrites }),
       };
     }
+    // A mounted section can remain unjudged after the index becomes readable;
+    // its original generation and pending markers still govern that image.
+    if (this.landingOwnerIndexHeld) return this.payload;
     const fence = this.clearFence?.clearFence() ?? null;
     if (fence === null) return this.payload;
     const { pendingLandingWrites: _pending, ...payload } = this.payload;
-    return { ...payload, landingClearGeneration: fence.generation };
+    const landingByAccount =
+      this.payload.landingByAccount === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(this.payload.landingByAccount).map(
+              ([owner, section]) => {
+                const {
+                  pendingLandingWrites: _pending,
+                  pendingLineageWrites: _lineagePending,
+                  ...rest
+                } = section;
+                return [owner, rest];
+              },
+            ),
+          );
+    return {
+      ...payload,
+      landingByAccount,
+      landingClearGeneration: fence.generation,
+    };
   }
 
   private async readFileState(): Promise<FileRead> {
@@ -1384,7 +3076,12 @@ export class DesktopStateStore {
     ) {
       return { kind: "unparsable" };
     }
-    const payload = parseDesktopStatePayload(parsed);
+    let payload: DesktopStatePayload;
+    try {
+      payload = parseDesktopStatePayload(parsed);
+    } catch (error) {
+      return { kind: "error", error };
+    }
     const lineage = payload.landingDraftLineage ?? {};
     const savedRows = new Set(
       Object.values(payload.windows).flatMap((snapshot) =>
@@ -1392,11 +3089,28 @@ export class DesktopStateStore {
       ),
     );
     const settled = settleSavedLandingUndoOffers(lineage, savedRows);
-    return settled === lineage
+    let settledUndo = settled !== lineage;
+    const sections = Object.fromEntries(
+      Object.entries(payload.landingByAccount ?? {}).map(([hash, section]) => {
+        const rows = new Set(
+          Object.values(section.windows).flatMap(({ landingDrafts }) =>
+            landingDrafts.map(({ id }) => id),
+          ),
+        );
+        const next = settleSavedLandingUndoOffers(section.lineage, rows);
+        if (next !== section.lineage) settledUndo = true;
+        return [hash, { ...section, lineage: next }];
+      }),
+    );
+    return !settledUndo
       ? { kind: "payload", payload, text: raw, settledUndo: false }
       : {
           kind: "payload",
-          payload: { ...payload, landingDraftLineage: settled },
+          payload: {
+            ...payload,
+            landingDraftLineage: settled,
+            landingByAccount: sections,
+          },
           text: raw,
           settledUndo: true,
         };
@@ -1426,10 +3140,28 @@ export class DesktopStateStore {
   }
 }
 
+function locateLandingDraft(
+  windows: Readonly<Record<string, LandingRows>>,
+  draftId: string,
+): LocatedLandingDraft | "duplicate" | null {
+  let found: LocatedLandingDraft | null = null;
+  for (const [windowId, snapshot] of Object.entries(windows)) {
+    for (const draft of snapshot.landingDrafts) {
+      if (draft.id !== draftId) continue;
+      if (found !== null) return "duplicate";
+      found = { windowId, draft };
+    }
+  }
+  return found;
+}
+
 /** Only the exact document in the serialized window batch can establish an offer. */
 function containsLandingRecovery(
-  windows: DesktopStatePayload["windows"],
-  { windowId, draftId, fingerprint }: LandingRecoveryReceiptCandidate,
+  windows: Readonly<Record<string, LandingRows>>,
+  { windowId, draftId, fingerprint }: Pick<
+    LandingRecoveryReceiptCandidate,
+    "windowId" | "draftId" | "fingerprint"
+  >,
 ): boolean {
   return (
     windows[windowId]?.landingDrafts.some(
@@ -1446,13 +3178,143 @@ function hasLandingRows(snapshot: PerWindowSnapshot): boolean {
   );
 }
 
+function splitLandingSnapshot(snapshot: PerWindowSnapshot): {
+  readonly neutral: PerWindowSnapshot;
+  readonly landing: AccountLandingWindow;
+} {
+  snapshot = clearClosedLandingSelection(snapshot);
+  const { landingPlacements, neutralActiveRoute, ...rest } = snapshot;
+  const layout =
+    landingPlacements === undefined
+      ? projectLandingLayout(snapshot.tabStripLayout ?? null)
+      : {
+          layout: snapshot.tabStripLayout ?? null,
+          placements: landingPlacements,
+        };
+  const draftRoute = snapshot.activeRoute?.startsWith("/draft/") === true;
+  return {
+    neutral: {
+      ...rest,
+      landingDrafts: [],
+      activeLandingDraftId: null,
+      tabStripLayout: layout.layout,
+      activeRoute:
+        neutralActiveRoute !== undefined
+          ? neutralActiveRoute?.startsWith("/draft/") === true
+            ? null
+            : neutralActiveRoute
+          : draftRoute
+            ? null
+            : snapshot.activeRoute,
+    },
+    landing: {
+      landingDrafts: snapshot.landingDrafts,
+      activeLandingDraftId: snapshot.activeLandingDraftId,
+      activeRoute: draftRoute ? (snapshot.activeRoute ?? null) : null,
+      placements: layout.placements,
+    },
+  };
+}
+
+function isSelectedNeutralRoute(route: string | null | undefined): boolean {
+  return route != null && route !== "/" && !route.startsWith("/draft/");
+}
+
+function mayHavePendingLandingSelection(
+  draftId: string | null | undefined,
+  drafts: readonly PerWindowLandingDraft[],
+): boolean {
+  if (draftId == null) return false;
+  const draft = drafts.find(({ id }) => id === draftId);
+  return draft === undefined || isLandingDraftOpenHere(draft);
+}
+
+function mergeLandingWindow(
+  current: AccountLandingWindow | undefined,
+  incoming: AccountLandingWindow,
+): AccountLandingWindow {
+  current ??= {
+    landingDrafts: [],
+    activeLandingDraftId: null,
+    activeRoute: null,
+    placements: [],
+  };
+  const ids = new Set(current.landingDrafts.map(({ id }) => id));
+  const drafts = [
+    ...current.landingDrafts,
+    ...incoming.landingDrafts.filter(({ id }) => !ids.has(id)),
+  ];
+  const selected =
+    [current.activeLandingDraftId, incoming.activeLandingDraftId].find(
+      (id) =>
+        id !== null &&
+        drafts.some((row) => row.id === id && isLandingDraftOpenHere(row)),
+    ) ?? null;
+  const route =
+    selected === current.activeLandingDraftId
+      ? current.activeRoute
+      : incoming.activeRoute;
+  const placementIds = new Set(
+    current.placements.flatMap((entry) =>
+      isRecord(entry) && isRecord(entry.ref) && typeof entry.ref.id === "string"
+        ? [entry.ref.id]
+        : [],
+    ),
+  );
+  return {
+    landingDrafts: drafts,
+    activeLandingDraftId: selected,
+    activeRoute:
+      selected === null || (route === null && incoming.activeRoute === null)
+        ? null
+        : buildDraftInitialRoute(selected),
+    placements: [
+      ...current.placements,
+      ...incoming.placements.filter(
+        (entry) =>
+          !isRecord(entry) ||
+          !isRecord(entry.ref) ||
+          typeof entry.ref.id !== "string" ||
+          !placementIds.has(entry.ref.id),
+      ),
+    ],
+  };
+}
+
+function mergeLandingClaim(
+  section: AccountLandingSection | undefined,
+  claim: PendingLandingClaim,
+): AccountLandingSection {
+  const windows = { ...section?.windows };
+  for (const [id, incoming] of Object.entries(claim.windows))
+    windows[id] = mergeLandingWindow(windows[id], incoming);
+  return {
+    ...section,
+    windows,
+    lineage: { ...claim.lineage, ...section?.lineage },
+  };
+}
+
 function withoutLandingDrafts(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+  snapshot = clearClosedLandingSelection(snapshot);
   return {
     ...snapshot,
     revision: (snapshot.revision ?? 0) + 1,
     landingDrafts: [],
     activeLandingDraftId: null,
   };
+}
+
+function clearLandingSnapshot(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+  const { neutral, landing } = splitLandingSnapshot(snapshot);
+  if (
+    !hasLandingRows(snapshot) &&
+    landing.placements.length === 0 &&
+    landing.activeRoute === null &&
+    !projectLandingLayout(snapshot.tabStripLayout ?? null).hasDraft
+  )
+    return snapshot;
+  return { ...neutral, revision: (snapshot.revision ?? 0) + 1 };
 }
 
 /** `windows` itself when none holds a landing draft. */
@@ -1473,11 +3335,13 @@ function emptyUnreadChanges(): UnreadChanges {
 }
 
 function recoverWindowArchive(raw: string): DesktopStatePayload {
+  let parsed: unknown;
   try {
-    return parseDesktopStatePayload(JSON.parse(raw));
+    parsed = JSON.parse(raw);
   } catch {
-    return parseDesktopStatePayload(recoverJsonProperties(raw, []));
+    parsed = recoverJsonProperties(raw, []);
   }
+  return parseDesktopStatePayload(parsed);
 }
 
 function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
@@ -1490,6 +3354,8 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
   }
 
   const obj = value as Record<string, unknown>;
+  if ("landingByAccount" in obj && !isRecord(obj.landingByAccount))
+    throw new Error("Saved account drafts are unreadable");
   const lineage = landingDraftLineageSchema.safeParse(
     obj.landingDraftLineage,
   ).data;
@@ -1497,6 +3363,9 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
     version: DESKTOP_STATE_VERSION,
     windows: parseWindowSnapshots(obj.windows),
     ownership: parseOwnershipEntries(obj.ownership),
+    ...(isRecord(obj.landingByAccount)
+      ? { landingByAccount: parseLandingAccounts(obj.landingByAccount) }
+      : {}),
     ...(lineage === undefined ? {} : { landingDraftLineage: lineage }),
     ...(typeof obj.landingClearGeneration === "number" &&
     Number.isSafeInteger(obj.landingClearGeneration) &&
@@ -1530,6 +3399,98 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
       ? { legacyStash: obj.legacyStash }
       : {}),
   };
+}
+
+function parseLandingAccounts(
+  value: Record<string, unknown>,
+): Readonly<Record<string, AccountLandingSection>> {
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([hash, raw]) => {
+      if (!isRecord(raw) || !isRecord(raw.windows))
+        throw new Error("Saved account drafts are unreadable");
+      const windows = Object.fromEntries(
+        Object.entries(raw.windows).flatMap(([id, entry]) => {
+          if (!isRecord(entry) || !Array.isArray(entry.landingDrafts))
+            throw new Error("Saved account drafts are unreadable");
+          const snapshot = parsePerWindowSnapshot(entry);
+          const placements = parseJsonValue(entry.placements);
+          if (
+            snapshot.landingDrafts.length !== entry.landingDrafts.length ||
+            !Array.isArray(placements) ||
+            (entry.activeRoute != null && typeof entry.activeRoute !== "string")
+          )
+            throw new Error("Saved account drafts are unreadable");
+          return [
+            [
+              id,
+              {
+                landingDrafts: snapshot.landingDrafts,
+                activeLandingDraftId: snapshot.activeLandingDraftId,
+                activeRoute: snapshot.activeRoute ?? null,
+                placements: Array.isArray(placements) ? placements : [],
+              },
+            ],
+          ];
+        }),
+      );
+      const lineage = landingDraftLineageSchema.safeParse(raw.lineage);
+      if (!lineage.success)
+        throw new Error("Saved account draft lineage is unreadable");
+      if (
+        raw.pendingLandingWrites !== undefined &&
+        (!isRecord(raw.pendingLandingWrites) ||
+          Object.values(raw.pendingLandingWrites).some(
+            (marker) =>
+              typeof marker !== "string" ||
+              !PENDING_INDEX_WRITE_ID.test(marker),
+          ))
+      )
+        throw new Error("Saved account draft markers are unreadable");
+      if (
+        raw.pendingLineageWrites !== undefined &&
+        (!isRecord(raw.pendingLineageWrites) ||
+          Object.values(raw.pendingLineageWrites).some(
+            (marker) =>
+              typeof marker !== "string" ||
+              !PENDING_INDEX_WRITE_ID.test(marker),
+          ))
+      )
+        throw new Error("Saved account lineage markers are unreadable");
+      return [
+        [
+          hash,
+          {
+            windows,
+            lineage: lineage.data,
+            ...(isRecord(raw.pendingLandingWrites)
+              ? {
+                  pendingLandingWrites: Object.fromEntries(
+                    Object.entries(raw.pendingLandingWrites).flatMap(
+                      ([id, marker]) =>
+                        typeof marker === "string"
+                          ? [[id, marker] as const]
+                          : [],
+                    ),
+                  ),
+                }
+              : {}),
+            ...(isRecord(raw.pendingLineageWrites)
+              ? {
+                  pendingLineageWrites: Object.fromEntries(
+                    Object.entries(raw.pendingLineageWrites).flatMap(
+                      ([id, marker]) =>
+                        typeof marker === "string"
+                          ? [[id, marker] as const]
+                          : [],
+                    ),
+                  ),
+                }
+              : {}),
+          },
+        ],
+      ];
+    }),
+  );
 }
 
 function parseWindowSnapshots(
@@ -1580,6 +3541,9 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     typeof obj.activeLandingDraftId === "string"
       ? obj.activeLandingDraftId
       : null;
+  const placements = parseJsonValue(obj.landingPlacements);
+  if ("landingPlacements" in obj && !Array.isArray(placements))
+    throw new Error("Saved draft placements are unreadable");
   return {
     revision:
       typeof obj.revision === "number" &&
@@ -1592,6 +3556,7 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     canvasByTabId: parseJsonRecord(obj.canvasByTabId),
     landingDrafts,
     activeLandingDraftId,
+    ...(Array.isArray(placements) ? { landingPlacements: placements } : {}),
     tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
     activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,
   };

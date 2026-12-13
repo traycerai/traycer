@@ -177,6 +177,7 @@ import {
 import { usernameFromAuthenticatedUser } from "@traycer/protocol/auth/request-context";
 import type { SubscriptionStatus } from "@traycer/protocol/auth/user";
 import {
+  admitsLocalPlaneOnShell,
   useAuthStore,
   type AuthContextMetadata,
   type AuthProfile,
@@ -358,7 +359,9 @@ interface UnverifiedSessionInput {
   readonly token: string;
   readonly user: StoredCredentials["user"];
   readonly desktopAvatar?: DesktopProvisionalAvatar | null;
+  readonly terminalRevocation?: true;
 }
+
 
 export interface AuthServiceOptions {
   readonly runnerHost: IRunnerHost;
@@ -736,6 +739,201 @@ export interface RevokedCloudAuthorization {
   readonly revocation: "user-epoch" | null;
 }
 
+/** A local credential-removal fact for one in-memory sign-in session. */
+export interface LocalCredentialRemovalFact {
+  readonly pending: Promise<void> | null;
+  readonly outcome: "none" | "retained" | "removed" | "unknown" | "revoked";
+}
+
+interface LocalCredentialSession {
+  readonly accountId: string;
+  familyId: string | null;
+  removed: boolean;
+  revoked: boolean;
+  count: number;
+  pending: Promise<void> | null;
+  release: (() => void) | null;
+  rawVerification: object | null;
+  activeVerification: object | null;
+}
+
+interface CleanCredentialEvidence {
+  valid: boolean;
+}
+
+interface LocalRemovalInterval {
+  recorded: "none" | "retained" | "unknown";
+}
+
+function newLocalCredentialSession(accountId: string, bearer: string): LocalCredentialSession {
+  return {
+    accountId, familyId: readAccessTokenFamilyId(bearer), removed: false,
+    revoked: false, count: 0, pending: null, release: null,
+    rawVerification: null, activeVerification: null,
+  };
+}
+
+class LocalCredentialRemoval implements LocalCredentialRemovalFact {
+  constructor(
+    private readonly session: LocalCredentialSession,
+    private readonly cleanContinuity: CleanCredentialEvidence,
+    private readonly issueIdentity: object,
+    private readonly interval: LocalRemovalInterval,
+  ) {}
+
+  get pending(): Promise<void> | null {
+    return this.session.pending;
+  }
+
+  get outcome(): LocalCredentialRemovalFact["outcome"] {
+    if (this.session.removed) return "removed";
+    return this.session.revoked ? "revoked" : this.interval.recorded;
+  }
+
+  cleanForInteractiveContinuation(): boolean {
+    return this.cleanContinuity.valid && this.outcome === "none" && this.pending === null &&
+      this.session.count === 0 && this.session.activeVerification === null &&
+      this.session.rawVerification === null;
+  }
+
+  belongsToAccount(accountId: string): boolean {
+    return this.session.accountId === accountId;
+  }
+
+  matchesKnownFamily(accountId: string, familyId: string): boolean {
+    return this.session.accountId === accountId && this.session.familyId === familyId;
+  }
+
+  sameKnownSession(accountId: string, bearer: string): boolean {
+    const familyId = readAccessTokenFamilyId(bearer);
+    return this.session.accountId === accountId && this.session.familyId !== null &&
+      familyId === this.session.familyId;
+  }
+
+  mayBeSameSession(accountId: string, bearer: string): boolean {
+    if (this.session.accountId !== accountId) return false;
+    const familyId = readAccessTokenFamilyId(bearer);
+    return this.session.familyId === null || familyId === null ||
+      familyId === this.session.familyId;
+  }
+
+  noteKnownFamily(bearer: string): void {
+    const familyId = readAccessTokenFamilyId(bearer);
+    if (familyId !== null) this.session.familyId = familyId;
+  }
+
+  continueAcrossInteractiveSession(accountId: string, bearer: string): LocalCredentialRemoval {
+    return new LocalCredentialRemoval(newLocalCredentialSession(accountId, bearer), this.cleanContinuity, {}, { recorded: "none" });
+  }
+
+  uncertainSessionInterval(): LocalCredentialRemoval {
+    return new LocalCredentialRemoval(this.session, { valid: true }, {}, { recorded: "unknown" });
+  }
+
+  canStartNewInterval(): boolean {
+    return this.outcome === "unknown" && this.pending === null &&
+      this.session.count === 0 && this.session.activeVerification === null;
+  }
+
+  newIntervalForSession(): LocalCredentialRemoval {
+    return new LocalCredentialRemoval(this.session, { valid: true }, this.issueIdentity,
+      this.outcome === "unknown" ? { recorded: "none" } : this.interval);
+  }
+
+  continuesCleanEvidence(other: LocalCredentialRemoval): boolean {
+    return this.cleanContinuity.valid && this.cleanContinuity === other.cleanContinuity;
+  }
+
+  invalidateCleanEvidence(): void {
+    this.cleanContinuity.valid = false;
+  }
+
+  canRenewCleanEvidence(): boolean {
+    return !this.cleanContinuity.valid && this.pending === null &&
+      this.session.count === 0 && this.session.activeVerification === null &&
+      (this.outcome === "none" || this.outcome === "retained");
+  }
+
+  sameIssueIdentity(other: LocalCredentialRemoval): boolean {
+    return this.issueIdentity === other.issueIdentity;
+  }
+
+  sameRemovalInterval(other: LocalCredentialRemoval): boolean {
+    return this.issueIdentity === other.issueIdentity && this.interval === other.interval;
+  }
+
+  markRevoked(): void {
+    this.invalidateCleanEvidence();
+    this.session.revoked = true;
+    this.session.activeVerification = null;
+    this.releasePending();
+  }
+
+  begin(): void {
+    // A newer operation supersedes the old read, even if IPC cannot cancel it.
+    this.session.activeVerification = null;
+    if (this.session.pending === null && this.outcome !== "removed" && this.outcome !== "revoked") {
+      this.session.pending = new Promise<void>((resolve) => { this.session.release = resolve; });
+    }
+    this.session.count += 1;
+  }
+
+  record(outcome: "retained" | "removed" | "unknown"): void {
+    if (this.session.removed) return;
+    if (outcome === "removed" || outcome === "unknown") this.invalidateCleanEvidence();
+    if (outcome === "removed") this.session.removed = true;
+    else if (this.session.revoked) return;
+    else if (outcome === "unknown" || this.interval.recorded === "none") this.interval.recorded = outcome;
+    if (outcome === "removed" || outcome === "unknown") this.session.activeVerification = null;
+    if (this.session.removed) this.releasePending();
+  }
+
+  startVerification(): object | null {
+    if (this.session.rawVerification !== null || this.outcome === "removed" ||
+        this.outcome === "revoked" || this.outcome === "unknown") return null;
+    const owner = {};
+    this.session.rawVerification = owner;
+    this.session.activeVerification = owner;
+    return owner;
+  }
+
+  finishVerification(owner: object, outcome: "retained" | "unknown"): void {
+    if (this.session.rawVerification !== owner) return;
+    this.session.rawVerification = null;
+    if (this.session.activeVerification === owner) {
+      this.session.activeVerification = null;
+      this.record(outcome);
+    }
+    this.releaseIfIdle();
+  }
+
+  end(): void {
+    this.session.count -= 1;
+    this.releaseIfIdle();
+  }
+
+  private releaseIfIdle(): void {
+    if (this.session.count === 0 && this.session.activeVerification === null) this.releasePending();
+  }
+
+  private releasePending(): void {
+    const release = this.session.release;
+    this.session.release = null;
+    this.session.pending = null;
+    release?.();
+  }
+}
+
+interface CleanCredentialContinuation {
+  readonly fact: LocalCredentialRemoval | null;
+  readonly generation: number;
+}
+
+interface LocalSignOutOperation {
+  readonly fact: LocalCredentialRemoval;
+  classified: boolean;
+}
+
 /**
  * GUI-owned auth service. Drives the sign-in flow through the shell-owned
  * runner host and projects the current authenticated session into:
@@ -965,6 +1163,8 @@ export class AuthService
   // Advances at the one commit site whenever the live account changes, local,
   // projected or reconciled, signed out included; a token rotation leaves it.
   private accountGeneration = 0;
+  // Replaced only with a different committed account/sign-in session.
+  private localCredentialRemoval: LocalCredentialRemoval | null = null;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -1192,6 +1392,57 @@ export class AuthService
     return this.identityGeneration;
   }
 
+  /** Capture only non-credential removal evidence for the current session. */
+  captureLocalCredentialRemoval(): LocalCredentialRemovalFact | null {
+    return this.localCredentialRemoval;
+  }
+
+  /** A new admitted gesture may start evidence after an inconclusive interval or invalidated continuity. */
+  beginLocalCredentialRemovalInterval(accountId: string): LocalCredentialRemovalFact | null {
+    const fact = this.localCredentialRemoval;
+    if (fact !== null && (fact.canStartNewInterval() || fact.canRenewCleanEvidence()) &&
+        this.isCommittedLocalIdentityAdmitted(accountId)) {
+      this.localCredentialRemoval = fact.newIntervalForSession();
+    }
+    return this.localCredentialRemoval;
+  }
+
+  /** A checked interactive commit can continue clean evidence across a new session. */
+  localCredentialEvidenceContinues(
+    original: LocalCredentialRemovalFact,
+    current: LocalCredentialRemovalFact,
+  ): boolean {
+    return original === current ||
+      (original instanceof LocalCredentialRemoval && current instanceof LocalCredentialRemoval &&
+        (original.sameRemovalInterval(current) || original.continuesCleanEvidence(current)));
+  }
+
+  /** A transferred request keeps the exact issuing session through its queue. */
+  localCredentialIssueCurrent(original: LocalCredentialRemovalFact): boolean {
+    const current = this.localCredentialRemoval;
+    return original instanceof LocalCredentialRemoval && current !== null &&
+      this.currentBearer !== null && this.currentProfile !== null &&
+      current.belongsToAccount(this.currentProfile.userId) &&
+      original.sameIssueIdentity(current) && original.pending === null && current.pending === null &&
+      original.outcome !== "removed" && original.outcome !== "revoked" &&
+      current.outcome !== "removed" && current.outcome !== "revoked";
+  }
+
+  /** Read-only identity admission; it does not renew an earlier write press. */
+  isCommittedLocalIdentityAdmitted(accountId: string): boolean {
+    const state = useAuthStore.getState();
+    const context = this.contextProvider.current();
+    return !this.disposed && !this.isInteractiveAttemptInFlight() &&
+      this.currentBearer !== null && this.currentProfile?.userId === accountId &&
+      context !== null && !context.isAborted && !context.credentials.isReleased &&
+      context.identity.userId === accountId && state.contextMetadata?.userId === accountId &&
+      admitsLocalPlaneOnShell({
+        status: state.status,
+        hasLocalHost: this.shellServesLocalPlane(),
+        hostRefusedHeldBearer: state.hostRefusedHeldBearer,
+      });
+  }
+
   /**
    * Live credential generation — advances on every bearer change, including
    * same-user rotations (see `RequestContextProvider.getCredentialGeneration`).
@@ -1304,6 +1555,7 @@ export class AuthService
     }
     const generation = this.identityGeneration;
     const end = snapshot.credentialEnd;
+    if (end !== undefined) this.recordCredentialEnd(end);
     const heldToken = this.currentBearer ?? this.pendingSignIn?.token ?? null;
     const heldAccountId =
       this.currentProfile?.userId ?? this.pendingSignIn?.accountId;
@@ -1436,7 +1688,7 @@ export class AuthService
 
     // Main can withdraw its verdict while this window was validating.
     if (this.mainWithdrewVerdict(inboundToken, snapshot.profile.userId)) return;
-    this.applySignedIn(inboundToken, outcome.user, snapshot.profile);
+    this.applySignedIn(inboundToken, outcome.user, snapshot.profile, null);
   }
 
   /**
@@ -1497,6 +1749,36 @@ export class AuthService
       // delivered its only file notice. Re-read after settling the old bearer.
       if (rerunReconcile) void this.requestReconcile();
     }
+  }
+
+  private recordCredentialEnd(end: DesktopCredentialEnd): void {
+    const fact = this.localCredentialRemoval;
+    if (end.retired && fact !== null && fact.belongsToAccount(end.accountId) &&
+        ((this.currentBearer !== null && this.currentProfile?.userId === end.accountId &&
+          sameSignInSession(this.currentBearer, end.token)) ||
+         fact.sameKnownSession(end.accountId, end.token)))
+      fact.record("removed");
+  }
+
+  private credentialFactFor(accountId: string, bearer: string): LocalCredentialRemoval | null {
+    const fact = this.localCredentialRemoval;
+    if (fact === null || !fact.belongsToAccount(accountId)) return null;
+    return (this.currentProfile?.userId === accountId && this.currentBearer !== null &&
+      sameSignInSession(this.currentBearer, bearer)) || fact.sameKnownSession(accountId, bearer)
+      ? fact : null;
+  }
+
+  private recordRotateRevocation(
+    rotated: TokenRotateResult,
+    accountId: string,
+    bearer: string,
+    captured: LocalCredentialRemoval | null,
+  ): void {
+    if (rotated.outcome !== "refresh-rejected-credential" ||
+        refreshRejectionRevocation(rotated.rejection) !== "user-epoch") return;
+    captured?.markRevoked();
+    const current = this.credentialFactFor(accountId, bearer);
+    if (current !== captured) current?.markRevoked();
   }
 
   private async initializeSignInStorageStatus(): Promise<void> {
@@ -1678,7 +1960,7 @@ export class AuthService
         return;
       }
       if (outcome.kind === "valid") {
-        this.applySignedIn(stored.token, outcome.user, undefined);
+        this.applySignedIn(stored.token, outcome.user, undefined, null);
         return;
       }
       if (outcome.kind === "network-error") {
@@ -1763,7 +2045,7 @@ export class AuthService
     if (this.mainAuthority === "unknown") return null;
     const main = this.mainVerifiedSession;
     if (main !== null && main.user.id !== stored.user.id) return null;
-    this.applySessionProjection(stored.token, snapshot, undefined, "defer");
+    this.applySessionProjection(stored.token, snapshot, undefined, "defer", null);
     return snapshot;
   }
 
@@ -1817,7 +2099,7 @@ export class AuthService
         outcome.user.userSubscription.subscriptionStatus,
       );
       if (outcome.user.user.id !== provisional.user.id) {
-        this.applySignedIn(stored.token, outcome.user, undefined);
+        this.applySignedIn(stored.token, outcome.user, undefined, null);
         return;
       }
       // Same user, but not necessarily the same PERSON-FACING identity: the
@@ -1974,6 +2256,7 @@ export class AuthService
     stillWanted: () => boolean,
     trigger: string,
   ): Promise<void> {
+    const capturedFact = this.credentialFactFor(stored.user.id, stored.token);
     let rotated: TokenRotateResult;
     try {
       rotated = await this.tokenStore.rotate({
@@ -1987,6 +2270,7 @@ export class AuthService
       this.markStoreUnavailable(`${trigger}.rotate`, error);
       return;
     }
+    this.recordRotateRevocation(rotated, stored.user.id, stored.token, capturedFact);
     if (!stillWanted() || this.hasVerifiedSession()) {
       return;
     }
@@ -2017,7 +2301,7 @@ export class AuthService
           return;
         }
         this.settleSessionRecovery("recovered");
-        this.applySignedIn(pair.token, revalidated.user, undefined);
+        this.applySignedIn(pair.token, revalidated.user, undefined, null);
         return;
       }
       if (revalidated.kind === "network-error") {
@@ -2093,7 +2377,10 @@ export class AuthService
           refreshRejectionRevocation(rejection) === "user-epoch"
             ? stored.token
             : null;
-        this.applyUnverifiedSession({ ...stored, desktopAvatar: null });
+        this.applyUnverifiedSession({
+          ...stored, desktopAvatar: null,
+          ...(refreshRejectionRevocation(rejection) === "user-epoch" ? { terminalRevocation: true } : {}),
+        });
         this.setSessionRecoveryTerminallyRejected("session-rejected");
         this.settleSessionRecovery("refresh-rejected-credential");
         return;
@@ -2516,7 +2803,7 @@ export class AuthService
       return;
     }
     this.settleSessionRecovery("recovered");
-    this.applySignedIn(stored.token, user, undefined);
+    this.applySignedIn(stored.token, user, undefined, null);
   }
 
   private shouldStopStartFlow(startGeneration: number): boolean {
@@ -2740,19 +3027,41 @@ export class AuthService
 
   prepareSessionRevocation(familyId: string | null): {
     readonly isCurrent: () => boolean;
+    readonly confirmRevoked: () => void;
     readonly finishSignOut: () => Promise<boolean>;
   } {
     const bearer = this.currentBearer;
+    const accountId = this.currentProfile?.userId ?? null;
+    const fact = this.localCredentialRemoval;
     const generation = this.identityGeneration;
     const matched =
       familyId === null ||
       (bearer !== null && readAccessTokenFamilyId(bearer) === familyId);
+    const confirmRevoked = (): void => {
+      if (accountId === null) return;
+      if (matched && bearer !== null) fact?.markRevoked();
+      const liveBearer = this.currentBearer;
+      if (familyId !== null &&
+          this.localCredentialRemoval?.matchesKnownFamily(accountId, familyId) === true)
+        this.localCredentialRemoval.markRevoked();
+      const liveIsTarget = this.currentProfile?.userId === accountId && liveBearer !== null &&
+        (familyId === null
+          ? bearer !== null && sameSignInSession(bearer, liveBearer)
+          : readAccessTokenFamilyId(liveBearer) === familyId);
+      if (liveIsTarget) this.localCredentialRemoval?.markRevoked();
+      else if (familyId !== null && !matched &&
+          this.localCredentialRemoval?.belongsToAccount(accountId) === true &&
+          !this.localCredentialRemoval.matchesKnownFamily(accountId, familyId) &&
+          (fact === null || !fact.sameIssueIdentity(this.localCredentialRemoval)))
+        this.localCredentialRemoval.invalidateCleanEvidence();
+    };
     return {
       isCurrent: () =>
         bearer !== null &&
         !this.isDisposed() &&
         this.identityGeneration === generation &&
         this.currentBearer === bearer,
+      confirmRevoked,
       finishSignOut: () =>
         matched ? this.finishSignOut(false, bearer) : Promise.resolve(true),
     };
@@ -2772,6 +3081,11 @@ export class AuthService
     // and is now awaiting its token save - the sign-out wins.
     const priorStatus = useAuthStore.getState().status;
     const priorBearer = this.currentBearer;
+    const priorAccountId = this.currentProfile?.userId ?? null;
+    const operation: LocalSignOutOperation | null = this.localCredentialRemoval === null
+      ? null
+      : { fact: this.localCredentialRemoval, classified: false };
+    operation?.fact.begin();
     const pending = this.pendingSignIn;
     const cancelling =
       pending !== null &&
@@ -2784,28 +3098,38 @@ export class AuthService
       this.localPreferenceAccount?.accountId ??
       null;
     this.pendingSignIn = null;
-    this.advanceIdentityGeneration();
-    const generation = this.identityGeneration;
-    // Stop the proactive refresh timer up front so a timer firing during the
-    // delete can't race a `rotate` against the credential removal; the
-    // recovery loop stands down for the same reason (explicit intent settles
-    // it - nothing to recover after a deliberate sign-out).
-    this.refreshScheduler.stop();
-    this.settleSessionRecovery("explicit-sign-out");
-    this.clearReconcileRetry();
-    this.clearPendingTimeout();
-    // Tear down any in-flight attempt: abort it and cancel its main-process
-    // device poll so no ~10-minute poll leaks.
-    this.discardActiveAttempt();
-    return this.commitSignOut({
-      accountId,
-      pendingToken: cancelling?.token ?? null,
-      authnBaseUrl: endServerSession ? this.runnerHost.authnBaseUrl : null,
-      expectedToken,
-      generation,
-      priorStatus,
-      priorBearer,
-    });
+    try {
+      this.advanceIdentityGeneration();
+      const generation = this.identityGeneration;
+      // Stop the proactive refresh timer up front so a timer firing during the
+      // delete can't race a `rotate` against the credential removal; the
+      // recovery loop stands down for the same reason (explicit intent settles
+      // it - nothing to recover after a deliberate sign-out).
+      this.refreshScheduler.stop();
+      this.settleSessionRecovery("explicit-sign-out");
+      this.clearReconcileRetry();
+      this.clearPendingTimeout();
+      // Tear down any in-flight attempt: abort it and cancel its main-process
+      // device poll so no ~10-minute poll leaks.
+      this.discardActiveAttempt();
+      return await this.commitSignOut({
+        accountId,
+        pendingToken: cancelling?.token ?? null,
+        authnBaseUrl: endServerSession ? this.runnerHost.authnBaseUrl : null,
+        expectedToken,
+        generation,
+        priorStatus,
+        priorBearer,
+        priorAccountId,
+        operation,
+        allowRetentionCheck: endServerSession,
+      });
+    } finally {
+      if (operation !== null) {
+        if (!operation.classified) operation.fact.record("unknown");
+        operation.fact.end();
+      }
+    }
   }
 
   private async commitSignOut({
@@ -2816,6 +3140,9 @@ export class AuthService
     generation,
     priorStatus,
     priorBearer,
+    priorAccountId,
+    operation,
+    allowRetentionCheck,
   }: {
     accountId: string | null;
     pendingToken: string | null;
@@ -2824,6 +3151,9 @@ export class AuthService
     generation: number;
     priorStatus: AuthStatus;
     priorBearer: string | null;
+    priorAccountId: string | null;
+    operation: LocalSignOutOperation | null;
+    allowRetentionCheck: boolean;
   }): Promise<boolean> {
     const deletion = await (
       accountId === null
@@ -2842,6 +3172,18 @@ export class AuthService
             expectedToken,
           )
     ).catch((error: unknown) => ({ kind: "error" as const, error }));
+    if (operation !== null && deletion.kind === "deleted" &&
+        pendingToken === null && priorAccountId !== null &&
+        deletion.accountId === priorAccountId && priorBearer !== null &&
+        sameSignInSession(priorBearer, deletion.token)) {
+      operation.fact.record("removed");
+      operation.classified = true;
+    } else if (operation !== null && deletion.kind !== "error") {
+      // Kept, absent and pending-sign-in cancellation do not prove that this
+      // particular prior session survived or was removed.
+      operation.fact.record("unknown");
+      operation.classified = true;
+    }
     if (this.isDisposed()) {
       return false;
     }
@@ -2865,6 +3207,24 @@ export class AuthService
       return true;
     if (deletion.kind === "error") {
       this.restoreAfterFailedSignOut(priorStatus, deletion.error);
+      const state = useAuthStore.getState();
+      if (
+        allowRetentionCheck && operation !== null && operation.fact.outcome !== "removed" &&
+        operation.fact.outcome !== "revoked" && operation.fact.outcome !== "unknown" && pendingToken === null && priorBearer !== null && priorAccountId !== null &&
+        accountId === priorAccountId && this.isIdentityCurrent(generation) &&
+        this.localCredentialRemoval === operation.fact &&
+        this.currentProfile?.userId === priorAccountId &&
+        state.contextMetadata?.userId === priorAccountId &&
+        (state.status === "signed-in" || state.status === "unverified") &&
+        sameSignInSession(priorBearer, this.currentBearer)
+      ) {
+        // A lost acknowledgement can look like a rejection. The UI's failed
+        // sign-out returns now; only this fact waits for the exact file read.
+        const owner = operation.fact.startVerification();
+        operation.classified = true;
+        if (owner === null) operation.fact.record("unknown");
+        else void this.verifyRetainedLocalCredential(operation.fact, owner, priorBearer, priorAccountId, generation);
+      }
       return false;
     }
     this.applySignOutRemoval(deletion, pendingToken !== null);
@@ -2874,6 +3234,34 @@ export class AuthService
     // delete landed; its adopt must not resurrect signed-in after we cleared).
     this.reconcileGeneration += 1;
     return true;
+  }
+
+  private async verifyRetainedLocalCredential(
+    fact: LocalCredentialRemoval,
+    owner: object,
+    priorBearer: string,
+    priorAccountId: string,
+    generation: number,
+  ): Promise<void> {
+    try {
+      const latest = await this.readTokenStore("verify.get", () =>
+        this.isIdentityCurrent(generation),
+      );
+      const stored = latest !== null && latest.token === priorBearer &&
+        latest.user.id === priorAccountId;
+      const state = useAuthStore.getState();
+      if (
+        stored && this.isIdentityCurrent(generation) &&
+        this.localCredentialRemoval === fact &&
+        this.currentProfile?.userId === priorAccountId &&
+        state.contextMetadata?.userId === priorAccountId &&
+        (state.status === "signed-in" || state.status === "unverified") &&
+        sameSignInSession(priorBearer, this.currentBearer)
+      ) fact.finishVerification(owner, "retained");
+      else fact.finishVerification(owner, "unknown");
+    } catch {
+      fact.finishVerification(owner, "unknown");
+    }
   }
 
   private applySignOutRemoval(
@@ -3184,7 +3572,7 @@ export class AuthService
       // COMMIT BEFORE EMIT (see `applySignedIn`) - the rotation notification
       // below is synchronous, and this projection path rotates just as often
       // as the local ones.
-      this.commitLiveCredential(session.token, session.profile);
+      this.commitLiveCredential(session.token, session.profile, null);
       this.commitSubscriptionStatus(
         session.user.userSubscription.subscriptionStatus,
       );
@@ -3230,7 +3618,7 @@ export class AuthService
       this.contextProvider.announceCloudVerdictChanged();
       return;
     }
-    this.applySignedIn(session.token, session.user, session.profile);
+    this.applySignedIn(session.token, session.user, session.profile, null);
   }
 
   /**
@@ -4737,7 +5125,7 @@ export class AuthService
       if (outcome.user.user.id !== currentUserId) {
         // The bearer now validates to a different user (a cross-user re-seed) -
         // treat as a fresh sign-in so the old context aborts cleanly.
-        this.applySignedIn(currentToken, outcome.user, undefined);
+        this.applySignedIn(currentToken, outcome.user, undefined, null);
       } else {
         // Same argument as the subscription commit above, applied to the rest
         // of the person-facing identity: a display name, avatar or team
@@ -4788,6 +5176,7 @@ export class AuthService
     currentToken: string,
     generation: number,
   ): Promise<ValidationOutcome | null> {
+    const capturedFact = this.credentialFactFor(userId, currentToken);
     let rotated: TokenRotateResult;
     try {
       rotated = await this.tokenStore.rotate({
@@ -4801,6 +5190,7 @@ export class AuthService
       this.markStoreUnavailable("reactive.rotate", error);
       return { kind: "rejected" };
     }
+    this.recordRotateRevocation(rotated, userId, currentToken, capturedFact);
     if (!this.isIdentityCurrent(generation)) {
       return null;
     }
@@ -4874,7 +5264,7 @@ export class AuthService
     // its rotation listeners synchronously. The profile is unchanged - a
     // rotation is the same account with a new token - and passing the live one
     // back through the single commit site keeps the pair written together.
-    this.commitLiveCredential(bearerToken, this.currentProfile);
+    this.commitLiveCredential(bearerToken, this.currentProfile, null);
     this.contextProvider.rotateCurrentBearer({ userId, bearerToken });
     this.emitSessionSnapshot();
     this.restoreRelayedAttemptDisplay();
@@ -5344,7 +5734,7 @@ export class AuthService
         return;
       }
       // Signed-out → present, or account switch: full signed-in projection.
-      this.applySignedIn(stored.token, outcome.user, undefined);
+      this.applySignedIn(stored.token, outcome.user, undefined, null);
       return;
     }
     if (outcome.kind === "network-error") {
@@ -5450,6 +5840,7 @@ export class AuthService
         return;
       }
     }
+    const capturedFact = this.credentialFactFor(expected.userId, expected.bearer);
     let rotated: TokenRotateResult;
     try {
       rotated = await this.tokenStore.rotate({
@@ -5463,6 +5854,7 @@ export class AuthService
       this.markStoreUnavailable("proactive.rotate", error);
       return;
     }
+    this.recordRotateRevocation(rotated, expected.userId, expected.bearer, capturedFact);
     if (!this.isLiveSessionAuthority(expected)) {
       return;
     }
@@ -5603,7 +5995,8 @@ export class AuthService
       this.setLastError(null);
       if (!this.tokenStore.retiresAccountsInMain)
         this.clearPendingSignIn(token);
-      this.applySignedIn(token, outcome.user, undefined);
+      this.applySignedIn(token, outcome.user, undefined,
+        { fact: this.localCredentialRemoval, generation });
       // Terminal success of an interactive device-flow attempt (this method's
       // only caller is `finalizeDeviceResult`). Passive token restores use a
       // different path and deliberately never count as sign-ins.
@@ -6131,7 +6524,7 @@ export class AuthService
     this.currentReconcile = null;
     this.clearReconcileRetry();
     this.authStoreUnsubscribe();
-    this.commitLiveCredential(null, null);
+    this.commitLiveCredential(null, null, null);
     this.contextProvider.dispose();
     this.listeners.clear();
     this.errorListeners.clear();
@@ -6266,9 +6659,10 @@ export class AuthService
     bearerToken: string,
     user: AuthenticatedUser,
     profileOverride: AuthProfile | undefined,
+    cleanContinuation: CleanCredentialContinuation | null,
   ): void {
     this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
-    this.applySessionProjection(bearerToken, user, profileOverride, "commit");
+    this.applySessionProjection(bearerToken, user, profileOverride, "commit", cleanContinuation);
     // Cache the identity for the NEXT launch's provisional apply. Here, and
     // not at each call site, so "a validated identity was projected" and "the
     // snapshot is current" cannot drift apart. Not awaited and unable to
@@ -6317,6 +6711,7 @@ export class AuthService
     user: AuthenticatedUser,
     profileOverride: AuthProfile | undefined,
     entitlement: "commit" | "defer",
+    cleanContinuation: CleanCredentialContinuation | null,
   ): void {
     if (this.disposed) {
       return;
@@ -6370,7 +6765,7 @@ export class AuthService
     // `commitLiveCredential`, which carries the full account, and the
     // `announceSessionVerified()` call at the end of this method, which is
     // what actually loads the directory for those transitions.
-    this.commitLiveCredential(bearerToken, profile);
+    this.commitLiveCredential(bearerToken, profile, cleanContinuation);
     // The window the note above describes, named for the fetch layer: from
     // here until the store reads `signed-in`, a cloud read the listeners
     // issue for the incoming era is refused without a request, and on a
@@ -6501,10 +6896,14 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    const outgoingFact = this.currentBearer !== null && this.currentProfile !== null
+      ? this.localCredentialRemoval : null;
     this.committedPresentation = null;
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     this.refreshScheduler.stop();
+    if (cause === "retired")
+      outgoingFact?.record("unknown");
     if (cause === "retired" && nameRetirement) this.retireLocalAuthCache(null);
     // COMMIT BEFORE EMIT (see `applySignedIn`). `signOut()` announces the
     // null context synchronously and the runtime refreshes the directory
@@ -6512,7 +6911,7 @@ export class AuthService
     // behalf of a signed-out session, and — if the registry happened to
     // accept it — would re-commit the signed-out user's hosts as the
     // signed-out directory.
-    this.commitLiveCredential(null, null);
+    this.commitLiveCredential(null, null, null);
     // The plan belongs to the account that just went away. Cleared alongside
     // the credential (`setSignedOut()` nulls the store's copy too) so no host
     // list can be projected against the departed account's entitlement.
@@ -6612,6 +7011,7 @@ export class AuthService
   private commitLiveCredential(
     bearer: string | null,
     profile: AuthProfile | null,
+    cleanContinuation: CleanCredentialContinuation | null,
   ): void {
     const outgoingUserId = this.currentProfile?.userId ?? null;
     if (!this.disposed && profile !== null)
@@ -6626,6 +7026,34 @@ export class AuthService
         retireStagedCreatesBeforeSignOut();
       }
       this.accountGeneration += 1;
+    }
+    const sameSession = bearer !== null && profile !== null &&
+      this.currentBearer !== null && outgoingUserId === profile.userId &&
+      sameSignInSession(this.currentBearer, bearer);
+    if (!sameSession) {
+      const previous = this.localCredentialRemoval;
+      if (bearer === null || profile === null) {
+        // A UI-only gap can precede a passive re-admission of this session.
+        if (this.disposed) this.localCredentialRemoval = null;
+      } else if (previous !== null && previous.sameKnownSession(profile.userId, bearer)) {
+        // A passive re-admission keeps the session veto, not the old handoff's
+        // clean continuity through an unclassified blank projection.
+        this.localCredentialRemoval = previous.uncertainSessionInterval();
+      } else if (previous !== null && previous.mayBeSameSession(profile.userId, bearer)) {
+        // Opaque credentials cannot establish a replacement. Retain the session's
+        // pending/removal veto but not an older handoff's clean evidence.
+        previous.noteKnownFamily(bearer);
+        this.localCredentialRemoval = previous.uncertainSessionInterval();
+      } else if (cleanContinuation !== null && cleanContinuation.fact !== null && cleanContinuation.fact === previous &&
+          this.isIdentityCurrent(cleanContinuation.generation) &&
+          cleanContinuation.fact.cleanForInteractiveContinuation() &&
+          cleanContinuation.fact.belongsToAccount(profile.userId)) {
+        this.localCredentialRemoval = cleanContinuation.fact.continueAcrossInteractiveSession(profile.userId, bearer);
+      } else {
+        this.localCredentialRemoval = new LocalCredentialRemoval(
+          newLocalCredentialSession(profile.userId, bearer), { valid: true }, {}, { recorded: "none" },
+        );
+      }
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
@@ -6772,7 +7200,7 @@ export class AuthService
         this.activeAttempt === null &&
         current.status !== "signing-in"
       ) {
-        this.applySignedIn(this.currentBearer, user, undefined);
+        this.applySignedIn(this.currentBearer, user, undefined, null);
       }
       return;
     }
@@ -6821,7 +7249,7 @@ export class AuthService
     // The bearer is passed through unchanged: this path re-projects an
     // identity, it does not mint a token, and the pair must be written
     // together rather than one field at a time.
-    this.commitLiveCredential(this.currentBearer, profile);
+    this.commitLiveCredential(this.currentBearer, profile, null);
     this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
     // The windows bridge holds a PUSHED copy of the same snapshot, so fixing
     // only the pull-side read would leave every other window on the old
@@ -7164,6 +7592,7 @@ export class AuthService
     readonly token: string;
     readonly user: StoredCredentials["user"];
     readonly desktopAvatar?: DesktopProvisionalAvatar | null;
+    readonly terminalRevocation?: true;
   }): boolean {
     if (this.disposed) {
       return false;
@@ -7178,6 +7607,9 @@ export class AuthService
       this.committedPresentation?.status === "unverified" &&
       !this.hasNewDesktopAvatarEvidence(session.desktopAvatar)
     ) {
+      if (session.terminalRevocation === true &&
+          this.localCredentialRemoval?.belongsToAccount(session.user.id) === true)
+        this.localCredentialRemoval.markRevoked();
       return false;
     }
     const profile = this.unverifiedProfile(session.user, session.desktopAvatar);
@@ -7208,7 +7640,10 @@ export class AuthService
     // length: the context transition below announces synchronously and its
     // listeners fetch, so every ambient auth read they can reach must already
     // hold its post-transition value.
-    this.commitLiveCredential(session.token, profile);
+    this.commitLiveCredential(session.token, profile, null);
+    if (session.terminalRevocation === true &&
+        this.localCredentialRemoval?.belongsToAccount(session.user.id) === true)
+      this.localCredentialRemoval.markRevoked();
     // RETAIN THE LIVE CONTEXT WHEN THERE IS ONE FOR THIS SAME IDENTITY.
     //
     // `setUnverified` mints a FRESH context and aborts the previous one as

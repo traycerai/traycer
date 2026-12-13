@@ -24,6 +24,7 @@ import {
 } from "@/stores/tabs/layout";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -141,6 +142,25 @@ function openTwoEpicTabs(): { readonly tabA: string; readonly tabB: string } {
   return {
     tabA: canvas.openEpicTabWithId("tab-a", "epic-a", "Alpha"),
     tabB: canvas.openEpicTabWithId("tab-b", "epic-b", "Beta"),
+  };
+}
+
+function holdDraftSubmission(draftId: string): () => void {
+  const runtime = draftRuntimeRegistry.attach(draftId);
+  if (runtime === null) throw new Error("expected draft runtime");
+  const attempt = runtime.startSubmission(
+    {
+      refKey: `draft:${draftId}`,
+      activeItemId: tabItemId({ kind: "draft", id: draftId }),
+      focusedRefKey: `draft:${draftId}`,
+      layoutRevision: "placement-test",
+    },
+    null,
+  );
+  if (attempt === null) throw new Error("expected pending submission");
+  return () => {
+    draftRuntimeRegistry.complete(attempt);
+    draftRuntimeRegistry.detach(draftId);
   };
 }
 
@@ -551,6 +571,210 @@ describe("desktop tabs persistence", () => {
   });
 
   describe("Home selection across the desktop snapshot", () => {
+    it("keeps Home selected while restoring an open draft placement", () => {
+      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+      const draftId = useLandingDraftStore.getState().createDraft(null);
+      const snapshot: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        activeRoute: "/home",
+        tabStripLayout: {
+          version: 2,
+          items: [],
+          activeItemId: null,
+          systemTabs: { history: null, settings: null },
+        },
+        landingPlacements: [
+          { ref: { kind: "draft", id: draftId }, index: 0 },
+        ],
+      };
+
+      const hydration = hydrateDesktopTabs(snapshot, true, null);
+
+      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
+        { kind: "draft", id: draftId },
+      ]);
+      expect(useTabsStore.getState().activeItemId).toBeNull();
+      expect(hydration.route).toBe("/home");
+    });
+
+    it("keeps a locally closed saved draft out of the restored route and strip", () => {
+      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+      const draftId = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId ? { ...draft, closedOnThisDevice: true } : draft,
+        ),
+        activeDraftId: null,
+      }));
+      const snapshot: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+        tabStripLayout: {
+          version: 2,
+          items: [],
+          activeItemId: null,
+          systemTabs: { history: null, settings: null },
+        },
+        landingPlacements: [
+          { ref: { kind: "draft", id: draftId }, index: 0 },
+        ],
+      };
+
+      const hydration = hydrateDesktopTabs(snapshot, true, null);
+
+      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([]);
+      expect(useTabsStore.getState().activeItemId).toBeNull();
+      expect(hydration.route).toBe("/home");
+      expect(useLandingDraftStore.getState().drafts).toEqual([
+        expect.objectContaining({ id: draftId, closedOnThisDevice: true }),
+      ]);
+    });
+
+    it("selects the saved draft when another placement is restored later", () => {
+      const first = useLandingDraftStore.getState().createDraft(null);
+      const releaseFirst = holdDraftSubmission(first);
+      try {
+        const second = useLandingDraftStore.getState().createDraft(null);
+        const snapshot: DesktopPerWindowSnapshot = {
+          ...emptySnapshot(),
+          activeLandingDraftId: first,
+          activeRoute: `/draft/${first}`,
+          tabStripLayout: {
+            version: 2,
+            items: [],
+            activeItemId: null,
+            systemTabs: { history: null, settings: null },
+          },
+          landingPlacements: [
+            { ref: { kind: "draft", id: first }, index: 0 },
+            { ref: { kind: "draft", id: second }, index: 1 },
+          ],
+        };
+
+        const hydration = hydrateDesktopTabs(snapshot, true, null);
+
+        expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
+          { kind: "draft", id: first },
+          { kind: "draft", id: second },
+        ]);
+        expect(useTabsStore.getState().activeItemId).toBe(
+          tabItemId({ kind: "draft", id: first }),
+        );
+        expect(hydration.route).toBe(`/draft/${first}`);
+      } finally {
+        releaseFirst();
+      }
+    });
+
+    it("keeps Settings selected when a draft placement restores its split", () => {
+      const draftId = useLandingDraftStore.getState().createDraft(null);
+      const settings = { kind: "settings" as const, id: "settings" };
+      const snapshot: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        activeRoute: "/settings/general",
+        tabStripLayout: {
+          version: 2,
+          items: [{ kind: "tab", id: tabItemId(settings), ref: settings }],
+          activeItemId: tabItemId(settings),
+          systemTabs: {
+            history: null,
+            settings: {
+              id: "settings",
+              kind: "settings",
+              name: "Settings",
+              lastPath: "/settings/general",
+            },
+          },
+        },
+        landingPlacements: [
+          {
+            ref: { kind: "draft", id: draftId },
+            index: 1,
+            placement: {
+              split: {
+                kind: "split",
+                id: "settings-draft-split",
+                left: { kind: "tab", ref: settings },
+                right: { kind: "tab", ref: { kind: "draft", id: draftId } },
+                focusedSide: "right",
+                routeBackingSide: "right",
+                leftRatio: 0.5,
+              },
+            },
+          },
+        ],
+      };
+
+      const hydration = hydrateDesktopTabs(snapshot, true, null);
+
+      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
+        settings,
+        { kind: "draft", id: draftId },
+      ]);
+      expect(useTabsStore.getState().activeItemId).toBe("settings-draft-split");
+      expect(useTabsStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          id: "settings-draft-split",
+          focusedSide: "left",
+          routeBackingSide: "left",
+        }),
+      );
+      expect(hydration.route).toBe("/settings/general");
+    });
+
+    it("keeps a saved empty split side focused when its draft backs the route", () => {
+      const first = useLandingDraftStore.getState().createDraft(null);
+      const releaseFirst = holdDraftSubmission(first);
+      try {
+        const second = useLandingDraftStore.getState().createDraft(null);
+        const draft = { kind: "draft" as const, id: first };
+        const snapshot: DesktopPerWindowSnapshot = {
+          ...emptySnapshot(),
+          activeLandingDraftId: first,
+          activeRoute: `/draft/${first}`,
+          tabStripLayout: {
+            version: 2,
+            items: [],
+            activeItemId: null,
+            systemTabs: { history: null, settings: null },
+          },
+          landingPlacements: [
+            {
+              ref: draft,
+              index: 0,
+              placement: {
+                split: {
+                  kind: "split",
+                  id: "saved-split",
+                  left: { kind: "tab", ref: draft },
+                  right: { kind: "empty" },
+                  focusedSide: "right",
+                  routeBackingSide: "left",
+                  leftRatio: 0.5,
+                },
+              },
+            },
+            { ref: { kind: "draft", id: second }, index: 1 },
+          ],
+        };
+
+        const hydration = hydrateDesktopTabs(snapshot, true, null);
+
+        expect(useTabsStore.getState().activeItemId).toBe("saved-split");
+        expect(useTabsStore.getState().items).toContainEqual(
+          expect.objectContaining({
+            id: "saved-split",
+            focusedSide: "right",
+            routeBackingSide: "left",
+          }),
+        );
+        expect(hydration.route).toBe(`/draft/${first}`);
+      } finally {
+        releaseFirst();
+      }
+    });
+
     it("restores a Home-selected snapshot with the null selection, both tabs, and the /home route", () => {
       useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
       const { tabA, tabB } = openTwoEpicTabs();

@@ -1,5 +1,4 @@
 import {
-  landingDraftContentFingerprint,
   landingSendsRequestSchema,
   type LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -18,7 +17,9 @@ import {
 /** Main's copy of every window's landing drafts. */
 export type LandingSendWindows = Pick<
   PerWindowState,
-  "get" | "hasDurableRecoveryDraft" | "removeDeliveredLandingDraft"
+  | "hasDurableRecoveryDraft"
+  | "removeDeliveredLandingDraft"
+  | "canRetireConfirmedLandingDraft"
 >;
 
 export interface LandingSendContents {
@@ -53,29 +54,12 @@ export interface LandingSendsIpcBridge {
   fanOut(channel: string, payload: unknown): void;
 }
 
-/**
- * One synchronous channel for the landing sends: a stamp is judged against
- * the sending window's own copy in main, and a confirmed landing removes
- * every copy still as sent before the answer. Every window hears the view
- * after each change.
- */
+/** Publish draft retirement and chat-send receipts to every window. */
 export function registerLandingSendsIpc(
   bridge: LandingSendsIpcBridge,
   store: LandingSendStore,
   windows: LandingSendWindows,
 ): void {
-  const copies: LandingDraftCopies = {
-    recovered: (draftId, fingerprint) =>
-      windows.hasDurableRecoveryDraft(draftId, fingerprint),
-    fingerprint: (windowId, draftId) => {
-      const copy = windows
-        .get(windowId)
-        .landingDrafts.find((draft) => draft.id === draftId);
-      return copy === undefined
-        ? null
-        : landingDraftContentFingerprint(copy.content);
-    },
-  };
   const fanOutView = (): void => {
     bridge.fanOut(RunnerHostEvent.landingSendsChange, store.view());
   };
@@ -125,6 +109,17 @@ export function registerLandingSendsIpc(
       if (windowId === null)
         return { kind: "unavailable", reason: "not a window" };
       observeDocument(event.sender, windowId);
+      const copies: LandingDraftCopies = {
+        canRetireConfirmed: (draftId, accountId, source) =>
+          windows.canRetireConfirmedLandingDraft(
+            windowId,
+            draftId,
+            accountId,
+            source,
+          ),
+        recovered: (draftId, fingerprint) =>
+          windows.hasDurableRecoveryDraft(windowId, draftId, fingerprint),
+      };
       const answer = store.call(request.data, windowId, copies);
       if (answer.delivered !== null) removeDraft(answer.delivered, windowId);
       if (answer.changed) fanOutView();

@@ -79,15 +79,19 @@ vi.mock("@/hooks/auth/use-revoke-all-sessions-mutation", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({
-    prepareSessionRevocation: () => ({
+    prepareSessionRevocation: (familyId: string | null) => ({
       isCurrent: () => true,
+      confirmRevoked: () => familyId === null ||
+        sessionState.sessions.some((session) => session.familyId === familyId && session.current),
       finishSignOut: signOutMock,
     }),
   }),
   useHostBinding: () => ({
     auth: {
-      prepareSessionRevocation: () => ({
+      prepareSessionRevocation: (familyId: string | null) => ({
         isCurrent: () => true,
+        confirmRevoked: () => familyId === null ||
+          sessionState.sessions.some((session) => session.familyId === familyId && session.current),
         finishSignOut: signOutMock,
       }),
     },

@@ -12,7 +12,9 @@ import type {
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import { bindDesktopAccountRetirement } from "../desktop-account-retirement";
 import {
   DesktopStateAdmissions,
   type DesktopStateAdmissionSession,
@@ -22,8 +24,15 @@ import {
   type DesktopStateAccountLoad,
   type DesktopStateAccountRecords,
 } from "../desktop-state-service";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { landingStagingShown } from "../../windows/landing-staging-shown";
 import { PerWindowState } from "../../windows/per-window-state";
+import { LandingSendStore } from "../landing-send-store";
+import {
+  nodeUndeliveredSendsFs,
+  UndeliveredSendsStore,
+} from "../undelivered-sends-store";
+import { pendingLandingRunExpectation } from "../../ipc/pending-landing-run-match";
 import {
   createTrackedFs,
   FakeClock,
@@ -31,7 +40,9 @@ import {
   holdFirstWrite,
   isStoreTemp,
   RecordingLogger,
+  type HeldWrite,
   type TrackedFs,
+  type WriteHold,
 } from "./desktop-state-test-support";
 
 vi.mock("../../app/logger", () => ({ log: { warn: () => undefined } }));
@@ -72,6 +83,65 @@ interface Harness {
   readonly clock: FakeClock;
   readonly fs: TrackedFs;
   readonly service: DesktopStateService;
+}
+
+interface RunWriteCase {
+  readonly directory: string;
+  run: Promise<void> | null;
+  cleanup: (() => Promise<void>) | null;
+}
+
+function guardRunWrite(
+  owner: RunWriteCase,
+  signal: AbortSignal,
+  control: FsControl,
+  hold: WriteHold,
+  fs: TrackedFs,
+) {
+  const state: { closed: boolean; held: HeldWrite | null; attempt: Promise<void> | null } = {
+    closed: false, held: null, attempt: null,
+  };
+  const aborted = Promise.withResolvers<{ kind: "aborted" }>();
+  const release = (error: NodeJS.ErrnoException | null): void => {
+    state.closed = true;
+    control.hold = null;
+    const held = state.held;
+    state.held = null;
+    held?.finish(error);
+  };
+  const onAbort = (): void => {
+    release(null);
+    aborted.resolve({ kind: "aborted" });
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  const captured = hold.wait().then((held) => {
+    if (state.closed) held.finish(null);
+    else state.held = held;
+    return { kind: "held" as const };
+  });
+  const cleanup = async (): Promise<void> => {
+    release(null);
+    if (owner.run !== null) await owner.run.catch(() => undefined);
+    if (state.attempt !== null) await state.attempt.catch(() => undefined);
+    await fs.settled();
+    signal.removeEventListener("abort", onAbort);
+  };
+  owner.cleanup = cleanup;
+  return {
+    aborted: aborted.promise,
+    finish: release,
+    async wait(attempt: Promise<void>): Promise<void> {
+      state.attempt = attempt;
+      const rejected = attempt.then(
+        () => new Promise<never>(() => {}),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      );
+      const result = await Promise.race([captured, rejected, aborted.promise]);
+      if (result.kind === "held" && !state.closed) return;
+      throw new Error(result.kind === "rejected" ? `run-settings attempt rejected: ${String(result.error)}` : "run-settings write was not captured before test abort");
+    },
+  };
 }
 
 function startWithFs(
@@ -367,6 +437,186 @@ async function seedAccountRecord(
   await seed.service.flush();
 }
 
+async function seedLandingRunSettings(
+  directory: string,
+  retiredDraftId: string,
+): Promise<void> {
+  const seed = startWithRoutes(
+    directory,
+    new FsControl(),
+    DESKTOP_STATE_ROUTES,
+  );
+  await seed.service.load();
+  for (const [accountId, prefix] of [
+    [ACCOUNT_A, "a"],
+    [ACCOUNT_B, "b"],
+  ] as const) {
+    await seed.service.setItem({
+      requestId: `seed-run-settings-${prefix}`,
+      id: { key: RUN_KEY, accountId },
+      value: {
+        version: 2,
+        state: {
+          landingRunSettingsByDraftId: {
+            [retiredDraftId]: {
+              settings: {
+                ultracode: false,
+                harnessId: "codex",
+                model: `${prefix}-retired`,
+                permissionMode: "supervised",
+                reasoningEffort: "medium",
+                serviceTier: null,
+                agentMode: "regular",
+                profileId: null,
+              },
+              followsDefault: false,
+            },
+            retained: {
+              settings: {
+                ultracode: false,
+                harnessId: "codex",
+                model: `${prefix}-retained`,
+                permissionMode: "supervised",
+                reasoningEffort: "medium",
+                serviceTier: null,
+                agentMode: "regular",
+                profileId: null,
+              },
+              followsDefault: false,
+            },
+          },
+        },
+      },
+    });
+  }
+  await seed.service.flush();
+  await seed.fs.settled();
+}
+
+interface AccountLandingWindow {
+  readonly store: DesktopStateStore;
+  readonly windows: PerWindowState;
+  readonly session: DesktopAuthSession;
+  readonly admissions: DesktopStateAdmissions;
+  readonly stopAccounts: () => void;
+}
+
+async function bindAccountLandingWindow(
+  directory: string,
+  service: DesktopStateService,
+  accountId: string,
+): Promise<AccountLandingWindow> {
+  const store = new DesktopStateStore({
+    filePath: join(directory, "desktop-windows.json"),
+    logger: new RecordingLogger(),
+  });
+  await store.load();
+  store.bindClearFence(service);
+  const session = new DesktopAuthSession();
+  session.setVerified(
+    {
+      status: "signed-in",
+      token: `synthetic-token-${accountId}`,
+      profile: {
+        userId: accountId,
+        userName: `Synthetic ${accountId}`,
+        email: "synthetic account fixture",
+      },
+      credentialVersion: 0,
+    },
+    session.beginSet(),
+  );
+  const admissions = new DesktopStateAdmissions(session);
+  const windows = new PerWindowState(store);
+  const stopAccounts = windows.followAccounts(admissions);
+  const admission = admissions.current();
+  if (
+    !admissions.bind(
+      "landing-window",
+      admission.admissionId,
+      accountId,
+      admission.clearRevision ?? 0,
+    ) ||
+    !(await windows.bindLandingAccount(
+      "landing-window",
+      accountId,
+      admission.admissionId,
+    ))
+  ) {
+    stopAccounts();
+    admissions.dispose();
+    throw new Error("synthetic account window binding failed");
+  }
+  return { store, windows, session, admissions, stopAccounts };
+}
+
+async function retireAccountLandingPick(
+  window: AccountLandingWindow,
+  draftId: string,
+): Promise<void> {
+  const admission = window.admissions.current();
+  const writeAdmissionId =
+    admission.writeAdmissionId ?? admission.admissionId;
+  await window.windows.update("landing-window", {
+    landingAdmissionId: writeAdmissionId,
+    landingDrafts: [
+      {
+        id: draftId,
+        content: { type: "doc", content: [] },
+        selection: null,
+        lastTouchedAt: START_MS,
+        settings: null,
+        workspace: null,
+        closed: false,
+      },
+    ],
+    activeLandingDraftId: draftId,
+    activeRoute: `/draft/${draftId}`,
+  });
+  await window.windows.update("landing-window", {
+    landingAdmissionId: writeAdmissionId,
+    landingDraftEdits: [
+      { kind: "remove", draftId, ownershipEpoch: null },
+    ],
+    landingLineageEdits: [{ kind: "retire", draftId }],
+    activeLandingDraftId: null,
+    activeRoute: null,
+  });
+  await window.store.flush();
+}
+
+function serviceHoldingSettingsReread(
+  directory: string,
+  accountId: string,
+): {
+  readonly harness: Harness;
+  readonly readStarted: Promise<void>;
+  readonly releaseRead: () => void;
+} {
+  const fs = createTrackedFs(new FsControl());
+  const readFile = fs.readFile;
+  const heldPath = accountPath(directory, RUN_FILE, accountId);
+  const readStarted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let attempts = 0;
+  fs.readFile = async (path) => {
+    if (path === heldPath) {
+      attempts += 1;
+      if (attempts === 1) throw transientIoError();
+      if (attempts === 2) {
+        readStarted.resolve();
+        await release.promise;
+      }
+    }
+    return readFile(path);
+  };
+  return {
+    harness: startWithFs(directory, fs, DESKTOP_STATE_ROUTES),
+    readStarted: readStarted.promise,
+    releaseRead: () => release.resolve(),
+  };
+}
+
 function expectAccountPicksAbsent(loaded: DesktopStateAccountRecords): void {
   expect(accountRoutes).toHaveLength(6);
   for (const route of accountRoutes) {
@@ -387,15 +637,27 @@ async function loadFreshAccount(
 }
 
 let directory: string | null = null;
+let activeRunCase: RunWriteCase | null = null;
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "traycer-desktop-state-account-"));
 });
 
 afterEach(async () => {
-  if (directory === null) return;
-  await rm(directory, { recursive: true, force: true });
+  const caseDirectory = directory;
+  const owner = activeRunCase;
   directory = null;
+  activeRunCase = null;
+  if (owner !== null) {
+    const cleanup = owner.cleanup;
+    if (cleanup !== null) await cleanup();
+    else {
+      if (owner.run !== null) await owner.run.catch(() => undefined);
+      if (owner.cleanup !== null) await owner.cleanup();
+    }
+  }
+  const path = owner?.directory ?? caseDirectory;
+  if (path !== null) await rm(path, { recursive: true, force: true });
 });
 
 function requireDirectory(): string {
@@ -2212,6 +2474,7 @@ function stagingBucket(branch: string, stagingGeneration: number): string {
               isPrimary: true,
               repoIdentifier: null,
               branch: { type: "existing", name: branch },
+              scripts: null,
             },
           ],
         },
@@ -2259,48 +2522,60 @@ async function importStaging(
 }
 
 describe("worktree staging records", () => {
-  it("keeps B's saved worktree choice when its open draft stays through a switch to A", async () => {
+  it("keeps A's selected computer, worktree, and draft through A→B→A and retires B while Desktop is open", async () => {
     const dir = requireDirectory();
     const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
     const { fs, service } = harness;
     await service.load();
-
-    const sessionListeners = new Set<
-      (snapshot: DesktopAuthSessionSnapshot) => void
-    >();
-    let sessionSnapshot: DesktopAuthSessionSnapshot = {
-      status: "signed-in",
-      token: "token-b",
-      profile: { userId: ACCOUNT_B, userName: ACCOUNT_B, email: EMAIL_E },
-      credentialVersion: 0,
-    };
-    const session: DesktopStateAdmissionSession = {
-      get: () => sessionSnapshot,
-      on: (_event, listener) => {
-        sessionListeners.add(listener);
-      },
-      off: (_event, listener) => {
-        sessionListeners.delete(listener);
-      },
-    };
-    const admissions = new DesktopStateAdmissions(session);
-
-    const windowId = "window-b";
-    const draftId = "draft-1";
-    const windows = new PerWindowState(null);
-    await windows.update(windowId, {
-      activeLandingDraftId: draftId,
-      landingDrafts: [
+    const session = new DesktopAuthSession();
+    const signIn = (accountId: string, token: string): void => {
+      session.setVerified(
         {
-          id: draftId,
-          content: { type: "doc" },
-          selection: null,
-          lastTouchedAt: 0,
-          settings: null,
-          workspace: null,
-          closed: false,
+          status: "signed-in",
+          token,
+          profile: {
+            userId: accountId,
+            userName: `Account ${accountId}`,
+            email: "synthetic test identity",
+          },
+          credentialVersion: 0,
         },
-      ],
+        session.beginSet(),
+      );
+    };
+    signIn(ACCOUNT_A, "synthetic-token-a");
+    const admissions = new DesktopStateAdmissions(session);
+    const windowId = "window-a";
+    const draftId = "draft-1";
+    const windowsStore = new DesktopStateStore({
+      filePath: join(dir, "desktop-windows.json"),
+      logger: new RecordingLogger(),
+    });
+    await windowsStore.load();
+    windowsStore.bindClearFence(service);
+    const windows = new PerWindowState(windowsStore);
+    const stopAccounts = windows.followAccounts(admissions);
+    const undelivered = new UndeliveredSendsStore({
+      directory: dir,
+      fs: nodeUndeliveredSendsFs,
+      clock: harness.clock,
+      logger: new RecordingLogger(),
+      ledger: service,
+    });
+    undelivered.load();
+    const landing = new LandingSendStore({
+      directory: dir,
+      fs: nodeUndeliveredSendsFs,
+      clock: harness.clock,
+      logger: new RecordingLogger(),
+      ledger: service,
+    });
+    landing.load();
+    const stopRetirement = bindDesktopAccountRetirement(service, session, {
+      undelivered,
+      landing,
+      windows: windowsStore,
+      liveWindows: () => windows,
     });
 
     const openWindows = new Set([windowId]);
@@ -2334,7 +2609,7 @@ describe("worktree staging records", () => {
       const loadBoundAccount = async (
         requestId: string,
         accountId: string,
-      ): Promise<void> => {
+      ): Promise<DesktopStateAccountRecords> => {
         const admission = admissions.current();
         const loaded = await service.loadAccount({
           requestId,
@@ -2354,75 +2629,300 @@ describe("worktree staging records", () => {
             admission.clearRevision ?? 0,
           ),
         ).toBe(true);
+        expect(
+          await windows.bindLandingAccount(
+            windowId,
+            accountId,
+            admission.admissionId,
+          ),
+        ).toBe(true);
+        return loaded;
       };
 
-      await loadBoundAccount("bind-b", ACCOUNT_B);
+      const aRecords = await loadBoundAccount("bind-a", ACCOUNT_A);
+      const aAdmission = admissions.current();
+      expect(valueOf(aRecords, RUN_KEY)).toBeNull();
+      expect(
+        admissions.canWrite(windowId, ACCOUNT_A, aAdmission.admissionId),
+      ).toBe(true);
+      await expect(
+        service.setPins({
+          requestId: "save-a-selected-computer",
+          id: { key: PINS_KEY, accountId: ACCOUNT_A },
+          version: 1,
+          clearRevision: 0,
+          changes: [{ surfaceKey: "landing", hostId: "computer-a" }],
+        }),
+      ).resolves.toMatchObject({ outcome: "applied" });
+      await expect(
+        service.setItem({
+          requestId: "save-a-worktree",
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          value: JSON.parse(stagingBucket("feat/a", 0)) as JsonValue,
+        }),
+      ).resolves.toMatchObject({ outcome: "applied" });
+      const draftA = {
+        id: draftId,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "A's saved draft" }],
+            },
+          ],
+        },
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        closed: false,
+      } as const;
+      await windows.update(windowId, {
+        landingAdmissionId: aAdmission.admissionId,
+        landingDrafts: [draftA],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      await windowsStore.flush();
+
+      expect(windows.get(windowId)).toMatchObject({
+        landingDrafts: [{ id: draftId, content: draftA.content }],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+
+      signIn(ACCOUNT_B, "synthetic-token-b");
+      const bRecords = await loadBoundAccount("switch-to-b", ACCOUNT_B);
       const bAdmission = admissions.current();
       expect(bAdmission.accountId).toBe(ACCOUNT_B);
-      expect(
-        admissions.canWrite(windowId, ACCOUNT_B, bAdmission.admissionId),
-      ).toBe(true);
+      expect(valueOf(bRecords, PINS_KEY)).toBeNull();
+      expect(valueOf(bRecords, STAGING_KEY)).toBeNull();
+      expect(windows.get(windowId)).toMatchObject({
+        landingDrafts: [],
+        activeLandingDraftId: null,
+      });
+      expect(windows.get(windowId).activeRoute).not.toBe(`/draft/${draftId}`);
+      await expect(
+        service.setPins({
+          requestId: "save-b-selected-computer",
+          id: { key: PINS_KEY, accountId: ACCOUNT_B },
+          version: 1,
+          clearRevision: 0,
+          changes: [{ surfaceKey: "landing", hostId: "computer-b" }],
+        }),
+      ).resolves.toMatchObject({ outcome: "applied" });
       await expect(
         service.setItem({
           requestId: "save-b-worktree",
           id: { key: STAGING_KEY, accountId: ACCOUNT_B },
-          value: {
-            version: 2,
-            state: {
-              intentByKey: {
-                "landing:host-1:draft-1": {
-                  entries: [
-                    {
-                      kind: "worktree",
-                      workspacePath: "/repo",
-                      isPrimary: true,
-                      repoIdentifier: null,
-                      branch: { type: "existing", name: "feat/b" },
-                    },
-                  ],
-                },
-              },
-              consumeIdBySlot: {},
-              stagingGeneration: 0,
-            },
-          },
+        value: JSON.parse(stagingBucket("feat/b", 0)) as JsonValue,
         }),
       ).resolves.toMatchObject({ outcome: "applied" });
       await service.flush();
       await fs.settled();
 
-      const path = accountPath(dir, STAGING_FILE, ACCOUNT_B);
-      const savedBeforeSwitch = await readFile(path);
-      expect(savedBeforeSwitch.toString()).toContain("feat/b");
+      const bPath = accountPath(dir, STAGING_FILE, ACCOUNT_B);
+      const savedBBeforeReturn = await readFile(bPath);
 
-      sessionSnapshot = {
-        status: "signed-in",
-        token: "token-a",
-        profile: { userId: ACCOUNT_A, userName: ACCOUNT_A, email: EMAIL_Y },
-        credentialVersion: 0,
-      };
-      for (const listener of sessionListeners) listener(sessionSnapshot);
+      signIn(ACCOUNT_A, "synthetic-token-a-return");
       expect(admissions.current().accountId).toBe(ACCOUNT_A);
       expect(
         admissions.canWrite(windowId, ACCOUNT_B, bAdmission.admissionId),
       ).toBe(false);
-      await loadBoundAccount("bind-a", ACCOUNT_A);
-      const aAdmission = admissions.current();
+      const returnedA = await loadBoundAccount("return-to-a", ACCOUNT_A);
+      const returnedAdmission = admissions.current();
       expect(
-        admissions.canWrite(windowId, ACCOUNT_A, aAdmission.admissionId),
+        admissions.canWrite(
+          windowId,
+          ACCOUNT_A,
+          returnedAdmission.admissionId,
+        ),
       ).toBe(true);
+      expect(valueOf(returnedA, PINS_KEY)).toMatchObject({
+        state: { selections: { landing: "computer-a" } },
+      });
+      expect(stagedBranch(valueOf(returnedA, STAGING_KEY))).toBe("feat/a");
+      expect(windows.get(windowId)).toMatchObject({
+        landingDrafts: [{ id: draftId, content: draftA.content }],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
 
       authority = selection("host-a", 2);
       expect(
         windows.savedLandingSnapshots().get(windowId)?.landingDrafts,
       ).toMatchObject([{ id: draftId, closed: false }]);
+      const stagingSlot = "landing:" + encodeURIComponent("host-a") + ":" + draftId;
+      const stagingIntent = {
+        entries: [
+          {
+            kind: "worktree" as const,
+            workspacePath: "/repo",
+            isPrimary: true,
+            repoIdentifier: null,
+            branch: { type: "existing" as const, name: "feat/a" },
+            scripts: null,
+          },
+        ],
+      };
+      await expect(
+        service.setItem({
+          requestId: "add-local-close-staging-slot",
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          edit: {
+            version: 2,
+            fields: [],
+            operation: { kind: "staging-set", slot: stagingSlot, intent: stagingIntent },
+          },
+        }),
+      ).resolves.toMatchObject({ outcome: "applied" });
+      const aStagingPath = accountPath(dir, STAGING_FILE, ACCOUNT_A);
+      const releaseObserved = (requestId: string) =>
+        service.setItem({
+          requestId,
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          edit: {
+            version: 2,
+            fields: [],
+            operation: {
+              kind: "staging-release-observed",
+              slot: stagingSlot,
+              expected: stagingIntent,
+              expectedConsumeId: null,
+            },
+          },
+        });
+      await expect(releaseObserved("keep-open-local-draft-staging"))
+        .resolves.toMatchObject({ outcome: "unchanged" });
+      await service.flush();
+      expect(await readFile(aStagingPath, "utf8")).toContain(stagingSlot);
+
+      const openDraft = windows.get(windowId).landingDrafts.find(
+        (draft) => draft.id === draftId,
+      );
+      if (openDraft === undefined) throw new Error("open A draft missing");
+      await windows.update(windowId, {
+        landingAdmissionId:
+          returnedAdmission.writeAdmissionId ?? returnedAdmission.admissionId,
+        landingDrafts: [{ ...openDraft, closedOnThisDevice: true }],
+        activeLandingDraftId: null,
+        activeRoute: null,
+      });
+      await windowsStore.flush();
+      expect(
+        windows.savedLandingSnapshots().get(windowId)?.landingDrafts,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: draftId,
+            closedOnThisDevice: true,
+            closed: false,
+          }),
+        ]),
+      );
+      await expect(releaseObserved("release-locally-closed-draft-staging"))
+        .resolves.toMatchObject({ outcome: "applied" });
+      await service.flush();
+      const retainedAStaging = await readFile(aStagingPath, "utf8");
+      expect(retainedAStaging).not.toContain(stagingSlot);
+      expect(retainedAStaging).toContain("landing:host-1:draft-1");
+      await windows.update(windowId, {
+        landingAdmissionId:
+          returnedAdmission.writeAdmissionId ?? returnedAdmission.admissionId,
+        landingDrafts: [draftA],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+      await windowsStore.flush();
       await service.flush();
       await fs.settled();
 
-      expect(await readFile(path)).toEqual(savedBeforeSwitch);
+      expect(await readFile(bPath)).toEqual(savedBBeforeReturn);
+      await service.retireAccount({
+        requestId: "cli-observed-retirement-b",
+        accountId: ACCOUNT_B,
+        accepted: () => undefined,
+      });
+      await clockAdvance(harness.clock, fs);
+      expect(windows.get(windowId)).toMatchObject({
+        landingDrafts: [{ id: draftId, content: draftA.content }],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      expect(await fileExists(accountPath(dir, PINS_FILE, ACCOUNT_B))).toBe(
+        false,
+      );
+      expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_B))).toBe(
+        false,
+      );
+
+      const reopenedWindowsStore = new DesktopStateStore({
+        filePath: join(dir, "desktop-windows.json"),
+        logger: new RecordingLogger(),
+      });
+      await reopenedWindowsStore.load();
+      const reopenedWindows = new PerWindowState(reopenedWindowsStore);
+      const stopReopenedAccounts = reopenedWindows.followAccounts(admissions);
+      try {
+        const reopenedAAdmission = admissions.current();
+        expect(
+          admissions.bind(
+            windowId,
+            reopenedAAdmission.admissionId,
+            ACCOUNT_A,
+            reopenedAAdmission.clearRevision ?? 0,
+          ),
+        ).toBe(true);
+        expect(
+          await reopenedWindows.bindLandingAccount(
+            windowId,
+            ACCOUNT_A,
+            reopenedAAdmission.admissionId,
+          ),
+        ).toBe(true);
+        expect(reopenedWindows.get(windowId)).toMatchObject({
+          landingDrafts: [{ id: draftId, content: draftA.content }],
+          activeLandingDraftId: draftId,
+          activeRoute: `/draft/${draftId}`,
+        });
+
+        signIn(ACCOUNT_B, "synthetic-token-b-after-retirement");
+        const reopenedBAdmission = admissions.current();
+        expect(
+          admissions.bind(
+            windowId,
+            reopenedBAdmission.admissionId,
+            ACCOUNT_B,
+            reopenedBAdmission.clearRevision ?? 0,
+          ),
+        ).toBe(true);
+        expect(
+          await reopenedWindows.bindLandingAccount(
+            windowId,
+            ACCOUNT_B,
+            reopenedBAdmission.admissionId,
+          ),
+        ).toBe(true);
+        expect(reopenedWindows.get(windowId)).toMatchObject({
+          landingDrafts: [],
+          activeLandingDraftId: null,
+        });
+        expect(reopenedWindows.get(windowId).activeRoute).not.toBe(
+          `/draft/${draftId}`,
+        );
+      } finally {
+        stopReopenedAccounts();
+        await reopenedWindowsStore.flush();
+      }
     } finally {
       stopMirroredDraftRetirements();
+      stopRetirement();
+      stopAccounts();
       admissions.dispose();
+      landing.dispose();
+      undelivered.dispose();
+      await windowsStore.flush();
     }
   });
 
@@ -2560,3 +3060,425 @@ async function clockAdvance(clock: FakeClock, fs: TrackedFs): Promise<void> {
   clock.advance(30_000);
   await fs.settled();
 }
+
+describe("retired landing picks across a held account settings read", () => {
+  it("queues a durable lineage notification during the reread and removes only that account's retired pick", async () => {
+    const dir = requireDirectory();
+    const retiredDraftId = "retired-draft-a";
+    await seedLandingRunSettings(dir, retiredDraftId);
+    for (const [accountId, prefix] of [
+      [ACCOUNT_A, "a"],
+      [ACCOUNT_B, "b"],
+    ] as const) {
+      expect(await readBody(accountPath(dir, RUN_FILE, accountId))).toMatchObject({
+        version: 2,
+        state: {
+          landingRunSettingsByDraftId: {
+            [retiredDraftId]: { settings: { model: `${prefix}-retired` } },
+            retained: { settings: { model: `${prefix}-retained` } },
+          },
+        },
+      });
+    }
+    const held = serviceHoldingSettingsReread(dir, ACCOUNT_A);
+    const { clock, fs, service } = held.harness;
+    await service.load();
+    await load(
+      service,
+      "discover-account-a-settings-unit",
+      ACCOUNT_A,
+      scan({}),
+    );
+    await load(service, "discover-account-b-settings-unit", ACCOUNT_B, scan({}));
+
+    const window = await bindAccountLandingWindow(dir, service, ACCOUNT_A);
+    let lineageNotifications = 0;
+    const stopLineage = window.windows.onDurableLandingLineage(() => {
+      lineageNotifications += 1;
+      service.pruneRetiredLandingPicks((owner) =>
+        window.windows.retiredLandingPickKeysForOwner(owner),
+      );
+    });
+    try {
+      await retireAccountLandingPick(window, retiredDraftId);
+      expect(lineageNotifications).toBeGreaterThan(0);
+      expect(window.windows.retiredLandingPickKeys(ACCOUNT_A)).toEqual(
+        new Set([retiredDraftId]),
+      );
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+      ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_B)),
+      ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
+
+      await service.open({
+        requestId: "barrier-after-durable-lineage-notice",
+        importReport: scan({}),
+      });
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+      ).toHaveProperty("state.landingRunSettingsByDraftId.retained.settings.model", "a-retained");
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_B)),
+      ).toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
+        "b-retired",
+      );
+
+      clock.advance(1_000);
+      await held.readStarted;
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+      ).toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
+        "a-retired",
+      );
+      held.releaseRead();
+      await service.flush();
+      await fs.settled();
+
+      const a = await load(service, "read-pruned-account-a", ACCOUNT_A, scan({}));
+      const b = await load(service, "read-retained-account-b", ACCOUNT_B, scan({}));
+      expect(valueOf(a, RUN_KEY)).not.toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}`,
+      );
+      expect(valueOf(a, RUN_KEY)).toHaveProperty(
+        "state.landingRunSettingsByDraftId.retained.settings.model",
+        "a-retained",
+      );
+      expect(valueOf(b, RUN_KEY)).toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
+        "b-retired",
+      );
+    } finally {
+      held.releaseRead();
+      stopLineage();
+      window.stopAccounts();
+      window.admissions.dispose();
+      await window.store.flush();
+      await service.flush();
+    }
+  });
+
+  it("uses already-durable account lineage when loadAccount meets the held settings file", async () => {
+    const dir = requireDirectory();
+    const retiredDraftId = "durably-retired-draft-a";
+    await seedLandingRunSettings(dir, retiredDraftId);
+    const seedService = startWithRoutes(
+      dir,
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+    );
+    await seedService.service.load();
+    const seededWindow = await bindAccountLandingWindow(
+      dir,
+      seedService.service,
+      ACCOUNT_A,
+    );
+    await retireAccountLandingPick(seededWindow, retiredDraftId);
+    expect(seededWindow.windows.retiredLandingPickKeys(ACCOUNT_A)).toEqual(
+      new Set([retiredDraftId]),
+    );
+    seededWindow.stopAccounts();
+    seededWindow.admissions.dispose();
+    await seededWindow.store.flush();
+
+    const held = serviceHoldingSettingsReread(dir, ACCOUNT_A);
+    const { clock, fs, service } = held.harness;
+    await service.load();
+    const window = await bindAccountLandingWindow(dir, service, ACCOUNT_A);
+    try {
+      expect(window.windows.retiredLandingPickKeys(ACCOUNT_A)).toEqual(
+        new Set([retiredDraftId]),
+      );
+      const loading = service.loadAccount({
+        requestId: "load-account-with-durable-lineage-and-held-file",
+        accountId: ACCOUNT_A,
+        landingDraftKeysToPrune: () =>
+          window.windows.retiredLandingPickKeys(ACCOUNT_A),
+        importReport: scan({}),
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      await expect(loading).resolves.not.toBeNull();
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+      ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
+
+      clock.advance(1_000);
+      await held.readStarted;
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+      ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
+      held.releaseRead();
+      await service.flush();
+      await fs.settled();
+
+      const a = await load(service, "read-pruned-account-a-after-recovery", ACCOUNT_A, scan({}));
+      const b = await load(service, "read-retained-account-b-after-recovery", ACCOUNT_B, scan({}));
+      expect(valueOf(a, RUN_KEY)).not.toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}`,
+      );
+      expect(valueOf(b, RUN_KEY)).toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
+        "b-retired",
+      );
+    } finally {
+      held.releaseRead();
+      window.stopAccounts();
+      window.admissions.dispose();
+      await window.store.flush();
+      await service.flush();
+    }
+  });
+
+  it("wakes pick pruning after a real ledger recovery rewrites pending lineage markers", async () => {
+    const dir = requireDirectory();
+    const retiredDraftId = "pending-lineage-draft-a";
+    await seedLandingRunSettings(dir, retiredDraftId);
+    const ledger = unreadableLedger();
+    const harness = startWithFs(dir, ledger.fs, DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+    const window = await bindAccountLandingWindow(
+      dir,
+      harness.service,
+      ACCOUNT_A,
+    );
+    const stopLineage = window.windows.onDurableLandingLineage(() =>
+      harness.service.pruneRetiredLandingPicks((owner) =>
+        window.windows.retiredLandingPickKeysForOwner(owner),
+      ),
+    );
+    try {
+      await retireAccountLandingPick(window, retiredDraftId);
+      expect(harness.service.sharedAccountRecordsReady()).toBe(false);
+      expect(window.windows.retiredLandingPickKeys(ACCOUNT_A)).toEqual(
+        new Set(),
+      );
+      expect(
+        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+      ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
+
+      ledger.recover();
+      await clockAdvance(harness.clock, harness.fs);
+      expect(harness.service.sharedAccountRecordsReady()).toBe(true);
+      await window.store.flush();
+      await harness.service.flush();
+      await harness.fs.settled();
+
+      expect(window.windows.retiredLandingPickKeys(ACCOUNT_A)).toEqual(
+        new Set([retiredDraftId]),
+      );
+      const a = await load(
+        harness.service,
+        "read-pruned-account-a-after-lineage-rewrite",
+        ACCOUNT_A,
+        scan({}),
+      );
+      const b = await load(
+        harness.service,
+        "read-retained-account-b-after-lineage-rewrite",
+        ACCOUNT_B,
+        scan({}),
+      );
+      expect(valueOf(a, RUN_KEY)).not.toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}`,
+      );
+      expect(valueOf(b, RUN_KEY)).toHaveProperty(
+        `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
+        "b-retired",
+      );
+    } finally {
+      ledger.recover();
+      await clockAdvance(harness.clock, harness.fs);
+      stopLineage();
+      window.stopAccounts();
+      window.admissions.dispose();
+      await window.store.flush();
+      await harness.service.flush();
+    }
+  });
+});
+
+describe("pending landing return run settings", () => {
+  const selection = {
+    settings: {
+      harnessId: "claude",
+      model: "sonnet",
+      permissionMode: "auto_accept_edits",
+      reasoningEffort: "medium",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    },
+    followsDefault: false,
+  };
+  const expected = pendingLandingRunExpectation({ ...selection.settings, ultracode: true });
+  if (expected === null) throw new Error("pending run settings are invalid");
+  const matches = expected.matches;
+
+  it("writes an absent admitted pick once and refuses a conflicting initializer across reopen", async () => {
+    const dir = requireDirectory();
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    await load(service, "account", ACCOUNT_A, scan({}));
+    const revision = service.clearFence()?.revision;
+    if (revision === undefined) throw new Error("clear fence unavailable");
+    let admitted = false;
+    await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => admitted, expected.selection, matches);
+    expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("absent");
+    admitted = true;
+    await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => admitted, expected.selection, matches);
+    expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("match");
+    const other = { ...selection, settings: { ...selection.settings, model: "other" } };
+    const matchesOther = (value: unknown): boolean => JSON.stringify(value) === JSON.stringify(other);
+    await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => admitted, other, matchesOther);
+    expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("match");
+    const reopened = start(dir, new FsControl()).service;
+    await reopened.load();
+    const loaded = await load(reopened, "reopened", ACCOUNT_A, scan({}));
+    expect(valueOf(loaded, RUN_KEY)).toMatchObject({
+      version: 2,
+      state: { landingRunSettingsByDraftId: { recovered: selection } },
+    });
+    expect(reopened.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matchesOther)).toBe("held");
+  });
+
+  it("does not force another write while the service owns a failed pick's retry", async ({ signal }) => {
+    const owner: RunWriteCase = { directory: requireDirectory(), run: null, cleanup: null };
+    activeRunCase = owner;
+    const run = (async (): Promise<void> => {
+      const dir = owner.directory;
+      const control = new FsControl();
+      const fs = createTrackedFs(control);
+      const write = fs.writeFile;
+      let writes = 0;
+      fs.writeFile = async (path, data) => {
+        if (isStoreTemp(path, RUN_FILE)) writes += 1;
+        await write(path, data);
+      };
+      const { service, clock } = startWithFs(dir, fs, routes);
+      await service.load();
+      signal.throwIfAborted();
+      await load(service, "account", ACCOUNT_A, scan({}));
+      signal.throwIfAborted();
+      const revision = service.clearFence()?.revision;
+      if (revision === undefined) throw new Error("clear fence unavailable");
+      const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
+      const guard = guardRunWrite(owner, signal, control, hold, fs);
+      const attempt = service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, expected.selection, matches);
+      await guard.wait(attempt);
+      let writesWhileHeld = 0;
+      try { clock.advance(100); writesWhileHeld = writes; }
+      finally { guard.finish(transientIoError()); }
+      await attempt;
+      expect(writesWhileHeld).toBe(1);
+      expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("held");
+      await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, expected.selection, matches);
+      await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, expected.selection, matches);
+      clock.advance(100);
+      await fs.settled();
+      expect(writes).toBe(1);
+      clock.advance(899);
+      await fs.settled();
+      expect(writes).toBe(1);
+      clock.advance(1);
+      await fs.settled();
+      expect(writes).toBe(2);
+      await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, expected.selection, matches);
+      expect(writes).toBe(2);
+      expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("match");
+    })();
+    owner.run = run;
+    await run;
+  });
+
+  it("does not start a second write when publication already queued the original batch", async ({ signal }) => {
+    const owner: RunWriteCase = { directory: requireDirectory(), run: null, cleanup: null };
+    activeRunCase = owner;
+    const run = (async (): Promise<void> => {
+      const dir = owner.directory;
+      const control = new FsControl();
+      const fs = createTrackedFs(control);
+      const write = fs.writeFile;
+      let writes = 0;
+      fs.writeFile = async (path, data) => {
+        if (isStoreTemp(path, RUN_FILE)) writes += 1;
+        await write(path, data);
+      };
+      const { service, clock } = startWithFs(dir, fs, routes);
+      await service.load();
+      signal.throwIfAborted();
+      await load(service, "account", ACCOUNT_A, scan({}));
+      signal.throwIfAborted();
+      const revision = service.clearFence()?.revision;
+      if (revision === undefined) throw new Error("clear fence unavailable");
+      const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
+      let advanced = false;
+      const stop = service.onChange((change) => {
+        if (!advanced && change.kind === "record" && change.id.key === RUN_KEY && change.applied?.outcome === "applied") {
+          advanced = true;
+          clock.advance(100);
+        }
+      });
+      const guard = guardRunWrite(owner, signal, control, hold, fs);
+      const attempt = service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, expected.selection, matches);
+      try {
+        await guard.wait(attempt);
+        let settledWhileHeld = false;
+        try {
+          settledWhileHeld = await Promise.race([
+            attempt.then(() => true),
+            guard.aborted.then(() => false),
+          ]);
+          clock.advance(100);
+        } finally {
+          guard.finish(null);
+          await attempt.catch(() => undefined);
+          await fs.settled();
+        }
+        expect(settledWhileHeld).toBe(true);
+        expect(advanced).toBe(true);
+        expect(writes).toBe(1);
+        expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("match");
+      } finally { stop(); }
+    })();
+    owner.run = run;
+    await run;
+  });
+
+  it("does not accept a pick in a newer run-settings envelope", async () => {
+    const dir = requireDirectory();
+    const newer = { version: 3, state: { landingRunSettingsByDraftId: { recovered: selection } } };
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, newer);
+    const path = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const before = await readFile(path, "utf8");
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    await load(service, "account", ACCOUNT_A, scan({}));
+    const revision = service.clearFence()?.revision;
+    if (revision === undefined) throw new Error("clear fence unavailable");
+    await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, expected.selection, matches);
+    expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("held");
+    expect(await readFile(path, "utf8")).toBe(before);
+  });
+
+  it("holds a mixed legacy envelope without altering its existing draft map", async () => {
+    const dir = requireDirectory();
+    const old = { version: 1, state: { landingRunSettingsByDraftId: { other: selection } } };
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, old);
+    const path = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const before = await readFile(path, "utf8");
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    await load(service, "account", ACCOUNT_A, scan({}));
+    const revision = service.clearFence()?.revision;
+    if (revision === undefined) throw new Error("clear fence unavailable");
+    await service.ensurePendingLandingRunPick(ACCOUNT_A, "recovered", revision, () => true, selection, matches);
+    expect(service.checkPendingLandingRunPick(ACCOUNT_A, "recovered", revision, matches)).toBe("held");
+    expect(await readFile(path, "utf8")).toBe(before);
+  });
+});

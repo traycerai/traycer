@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   UNDELIVERED_SEND_TOMBSTONE as UNDELIVERED_TOMBSTONE,
   undeliveredSendRecordKey,
@@ -134,6 +134,24 @@ async function launch(): Promise<Launch> {
 
 /** A launch whose clock reads `now`. */
 async function launchAt(now: number): Promise<Launch> {
+  const started = await openStore(now, directory, fs, serviceFs, null);
+  launches.push(started);
+  return started;
+}
+
+interface LaunchOwner {
+  readonly services: Set<DesktopStateService>;
+  readonly stores: Set<UndeliveredSendsStore>;
+  readonly current: () => void;
+}
+
+async function openStore(
+  now: number,
+  directory: string,
+  fs: FailingFs,
+  serviceFs: DesktopStateFs,
+  owner: LaunchOwner | null,
+): Promise<Launch> {
   const clock = new FakeClock(now);
   const service = new DesktopStateService({
     directory,
@@ -142,7 +160,9 @@ async function launchAt(now: number): Promise<Launch> {
     clock,
     logger: new RecordingLogger(),
   });
+  owner?.services.add(service);
   await service.load();
+  owner?.current();
   const store = new UndeliveredSendsStore({
     directory,
     fs,
@@ -150,16 +170,18 @@ async function launchAt(now: number): Promise<Launch> {
     logger: new RecordingLogger(),
     ledger: service,
   });
+  owner?.stores.add(store);
   store.load();
   service.registerLegacyFamily("sends", sendsLegacyApplier(store));
   await service.recoverLegacy();
+  owner?.current();
   const changes: (readonly string[])[] = [];
   store.onChange((keys) => changes.push(keys));
   const callAs = (
     windowId: string,
     request: UndeliveredSendsRequest,
   ): UndeliveredSendsResponse => store.call(request, { windowId }).response;
-  const started: Launch = {
+  return {
     service,
     store,
     clock,
@@ -167,8 +189,6 @@ async function launchAt(now: number): Promise<Launch> {
     call: (request) => callAs("w1", request),
     callAs,
   };
-  launches.push(started);
-  return started;
 }
 
 /** What an earlier build kept in Local Storage, offered to main's legacy import. */
@@ -231,6 +251,15 @@ async function heldJournals(): Promise<readonly string[]> {
 }
 
 async function seedHeldJournal(
+  name: string,
+  seq: number,
+  writes: Readonly<Record<string, string | null>>,
+): Promise<void> {
+  await writeHeldJournal(directory, name, seq, writes);
+}
+
+async function writeHeldJournal(
+  directory: string,
   name: string,
   seq: number,
   writes: Readonly<Record<string, string | null>>,
@@ -318,23 +347,273 @@ async function tombstonesOnDisk(
   ).length;
 }
 
-beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), "traycer-undelivered-sends-"));
-  fs = new FailingFs();
-  serviceFs = nodeDesktopStateFs;
-  launches.length = 0;
-});
+/** Own an incomplete launch before either service starts reading the directory. */
+async function openProofFixture(signal: AbortSignal) {
+  const ownedFs = new FailingFs();
+  let setupFailed = false;
+  const stores = new Set<UndeliveredSendsStore>();
+  const services = new Set<DesktopStateService>();
+  const pending = new Set<Promise<unknown>>();
+  const owner: { directory: string | null; closing: boolean } = {
+    directory: null,
+    closing: false,
+  };
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    pending.add(work);
+    void work.then(
+      () => { pending.delete(work); },
+      () => { pending.delete(work); },
+    );
+    return work;
+  };
+  const current = (): void => {
+    if (owner.closing) throw new Error("send-store fixture is closing");
+    signal.throwIfAborted();
+  };
+  const bounded = async <T>(work: Promise<T>, label: string): Promise<T> => {
+    if (signal.aborted) throw new Error(`${label}: interrupted`);
+    let timer: NodeJS.Timeout | null = null;
+    let abort: (() => void) | null = null;
+    const stop = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}: incomplete`)), 3_000);
+      abort = () => reject(new Error(`${label}: interrupted`));
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      return await Promise.race([work, stop]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      if (abort !== null) signal.removeEventListener("abort", abort);
+    }
+  };
+  onTestFinished(async () => {
+    owner.closing = true;
+    const failures: unknown[] = [];
+    for (const store of stores) {
+      try { store.dispose(); } catch (error) { failures.push(error); }
+    }
+    // Do not queue another operation behind a setup that may still be running.
+    if (pending.size !== 0) {
+      failures.push(new Error("send-store setup or operation remains active"));
+    } else {
+      // Both services use the same directory; never overlap their flushes.
+      for (const service of services) {
+        if (pending.size !== 0 || signal.aborted) {
+          failures.push(new Error("send-store service drain skipped while work remains"));
+          break;
+        }
+        try {
+          await bounded(track(service.flush()), "send-store service drain");
+          if (service.unsavedStores().length !== 0)
+            failures.push(new Error("send-store service has unsaved stores"));
+        } catch (error) { failures.push(error); }
+      }
+    }
+    if (signal.aborted || setupFailed || pending.size !== 0)
+      failures.push(new Error("send-store teardown interrupted or incomplete"));
+    if (failures.length !== 0 || owner.directory === null)
+      throw new AggregateError(failures, "send-store fixture incomplete; directory retained");
+    try {
+      await bounded(track(rm(owner.directory, { recursive: true, force: true })), "send-store removal");
+    } catch (error) {
+      throw new AggregateError([error], "send-store directory removal incomplete");
+    }
+  });
 
-afterEach(async () => {
-  for (const started of launches) {
-    started.store.dispose();
-    // A ledger write a call queued must land before the folder goes.
-    await started.service.flush();
-  }
-  await rm(directory, { recursive: true, force: true });
+  const directory = await track(mkdtemp(join(tmpdir(), "traycer-send-store-")).then((value) => {
+    owner.directory = value;
+    return value;
+  }));
+  current();
+  const launch = async (): Promise<Launch> => {
+    current();
+    try {
+      const started = await track(openStore(1_000, directory, ownedFs, nodeDesktopStateFs, {
+        services, stores, current,
+      }));
+      current();
+      return started;
+    } catch (error) {
+      setupFailed = true;
+      throw error;
+    }
+  };
+  return { launch, fs: ownedFs, directory, track, current };
+}
+
+describe("UndeliveredSendsStore record proofs", () => {
+  it("proves only the exact dispatch and stage after the current file is synced", async ({ signal }) => {
+    const { launch, fs } = await openProofFixture(signal);
+    const first = await launch();
+    const pendingKey = sendKey("durable-claim");
+    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:durable-claim");
+    const stage = JSON.stringify({ phase: "handoff" });
+    const original = send("durable-claim", { epicConfirmed: true });
+    const claim = send("durable-claim", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    expect(put(first, stageKey, stage, null).kind).toBe("written");
+    expect(put(first, pendingKey, original, null).kind).toBe("written");
+    const revision = revisionOf(first);
+    let renameCount = 0;
+    const rename = vi.spyOn(fs, "rename").mockImplementation((from, to) => {
+      renameCount += 1;
+      if (renameCount === 2) throw ioError("EIO");
+      nodeUndeliveredSendsFs.rename(from, to);
+    });
+    fs.failSyncs = 1;
+    try {
+      expect(put(first, pendingKey, claim, original).kind).toBe("undecided");
+    } finally { rename.mockRestore(); }
+    expect(first.store.matchesServedRecord(pendingKey, claim, revision)).toBe(true);
+    fs.failSyncs = 1;
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, `${stage} `, revision)).toBe(false);
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision + 1)).toBe(false);
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    first.store.dispose();
+    const reopened = await launch();
+    expect(read(reopened, pendingKey)).toBe(claim);
+    expect(read(reopened, stageKey)).toBe(stage);
+  });
+
+  it("refuses the sampled proof if a stage changes during directory sync", async ({ signal }) => {
+    const { launch, fs } = await openProofFixture(signal);
+    const first = await launch();
+    const pendingKey = sendKey("changed-claim");
+    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:changed-claim");
+    const stage = JSON.stringify({ phase: "handoff" });
+    const nextStage = JSON.stringify({ phase: "handoff", changed: true });
+    const claim = send("changed-claim", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    expect(put(first, stageKey, stage, null).kind).toBe("written");
+    expect(put(first, pendingKey, claim, null).kind).toBe("written");
+    const revision = revisionOf(first);
+    const responses: UndeliveredSendsResponse[] = [];
+    let changed = false;
+    const sync = vi.spyOn(fs, "syncDirectory").mockImplementation((path) => {
+      nodeUndeliveredSendsFs.syncDirectory(path);
+      if (!changed) {
+        changed = true;
+        responses.push(put(first, stageKey, nextStage, stage));
+      }
+    });
+    try {
+      expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
+    } finally { sync.mockRestore(); }
+    expect(responses).toMatchObject([{ kind: "written", outcomes: ["written"] }]);
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, nextStage, revision)).toBe(true);
+  });
+
+  it("does not certify old entries when a failed rollback leaves an unreadable file", async ({ signal }) => {
+    const { launch, fs } = await openProofFixture(signal);
+    const first = await launch();
+    const pendingKey = sendKey("invalid-proof");
+    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:invalid-proof");
+    const stage = JSON.stringify({ phase: "handoff" });
+    const old = send("invalid-proof", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    const unrelatedKey = sendKey("another-send");
+    const unrelated = send("another-send", {});
+    expect(put(first, stageKey, stage, null).kind).toBe("written");
+    expect(put(first, pendingKey, old, null).kind).toBe("written");
+    const revision = revisionOf(first);
+    const identity = first.store.dispatchProofIdentity();
+    expect(first.store.provePendingDispatchDurable(pendingKey, old, stageKey, stage, revision)).toBe(true);
+    expect(put(first, unrelatedKey, unrelated, null)).toMatchObject({ kind: "written", outcomes: ["written"] });
+    expect(first.store.dispatchProofIdentity()).toBe(identity);
+    let renameCount = 0;
+    const rename = vi.spyOn(fs, "rename").mockImplementation((from, to) => {
+      renameCount += 1;
+      if (renameCount === 2) {
+        nodeUndeliveredSendsFs.writeFile(to, "invalid-envelope");
+        throw ioError("EIO");
+      }
+      nodeUndeliveredSendsFs.rename(from, to);
+    });
+    fs.failSyncs = 1;
+    try {
+      const updated = send("another-send", { epicConfirmed: true });
+      expect(put(first, unrelatedKey, updated, unrelated).kind).toBe("unavailable");
+    } finally { rename.mockRestore(); }
+    expect(renameCount).toBe(2);
+    expect(first.store.dispatchProofIdentity()).not.toBe(identity);
+    expect(first.store.matchesServedRecord(pendingKey, old, revision)).toBe(true);
+    expect(first.store.provePendingDispatchDurable(pendingKey, old, stageKey, stage, revision)).toBe(false);
+  });
+
+  it("holds an exact dispatch proof while a journal or unreadable file remains", async ({ signal }) => {
+    const { launch, fs, directory, track, current } = await openProofFixture(signal);
+    const first = await launch();
+    const pendingKey = sendKey("held-claim");
+    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:held-claim");
+    const stage = JSON.stringify({ phase: "handoff" });
+    const claim = send("held-claim", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    expect(put(first, stageKey, stage, null).kind).toBe("written");
+    expect(put(first, pendingKey, claim, null).kind).toBe("written");
+    const revision = revisionOf(first);
+    const journal = "undelivered-sends.held-0000000000000001-proof.json";
+    await track(writeHeldJournal(directory, journal, 1, {}));
+    current();
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
+    await track(rm(join(directory, journal)));
+    current();
+    await track(writeFile(join(directory, "undelivered-sends.recovery-another-account.json"), "archived"));
+    current();
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    await track(writeFile(join(directory, journal + ".tmp"), "unfinished"));
+    current();
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    fs.failRead = ioError("EIO");
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
+    fs.failRead = null;
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+  });
+
+  it("only matches served exact bytes without retrying an unreadable store", async ({ signal }) => {
+    const { launch, fs } = await openProofFixture(signal);
+    const first = await launch();
+    const key = sendKey("source-proof");
+    const value = send("source-proof", {});
+    expect(put(first, key, value, null).kind).toBe("written");
+    const revision = revisionOf(first);
+    expect(first.store.matchesServedRecord(key, value, revision)).toBe(true);
+    expect(first.store.matchesServedRecord(key, `${value} `, revision)).toBe(false);
+    expect(first.store.matchesServedRecord(key, value, revision + 1)).toBe(false);
+    first.store.dispose();
+
+    fs.failRead = ioError("EIO");
+    let held: Launch;
+    try {
+      held = await launch();
+    } finally {
+      fs.failRead = null;
+    }
+    const reads = vi.spyOn(fs, "readFile");
+    try {
+      expect(held.store.matchesServedRecord(key, value, revision)).toBe(false);
+      expect(reads).not.toHaveBeenCalled();
+      expect(held.call({ kind: "get", key })).toMatchObject({ kind: "value", value });
+      expect(held.store.matchesServedRecord(key, value, revision)).toBe(true);
+    } finally {
+      reads.mockRestore();
+    }
+  });
 });
 
 describe("UndeliveredSendsStore", () => {
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "traycer-undelivered-sends-"));
+    fs = new FailingFs();
+    serviceFs = nodeDesktopStateFs;
+    launches.length = 0;
+  });
+
+  afterEach(async () => {
+    for (const started of launches) {
+      started.store.dispose();
+      // A ledger write a call queued must land before the folder goes.
+      await started.service.flush();
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+
   it("keeps an answered write across a relaunch", async () => {
     const first = await launch();
     const claimed = send("s1", { dispatch: { input: { chatId: "c" } } });

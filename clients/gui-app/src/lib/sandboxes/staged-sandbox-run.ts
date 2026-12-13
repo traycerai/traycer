@@ -670,10 +670,19 @@ async function startTarget(
       missingRowAfter: null,
     };
   }
+  const current = readStagedSandbox(surfaceKey);
+  if (current === null || current.phase !== "creating" ||
+      current.clientRequestId !== clientRequestId || current.target !== target)
+    return null;
   // Give an older persisted blank stage one name, retained across retries.
   const name = stagedSandboxName(target.name);
   if (name !== target.name) {
-    useStagedSandboxStore.getState().setTarget(surfaceKey, { ...target, name });
+    const named = { ...target, name };
+    useStagedSandboxStore.getState().setTarget(surfaceKey, named);
+    const afterNaming = readStagedSandbox(surfaceKey);
+    if (afterNaming === null || afterNaming.phase !== "creating" ||
+        afterNaming.clientRequestId !== clientRequestId || afterNaming.target !== named)
+      return null;
   }
   const request = stagedSandboxCreateRequest(
     target.shape,

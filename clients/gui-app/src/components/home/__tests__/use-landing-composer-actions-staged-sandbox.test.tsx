@@ -12,7 +12,10 @@ import {
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
-import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
+import {
+  type LandingStagedSandboxResult,
+  useLandingComposerActions,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { TEAM_PLAN_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-client/task-environment-attachment";
@@ -767,6 +770,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
 
   function hand(epicId: string) {
     return handLandingSandboxSend({
+      landingMode: "browser", desktopSource: null,
       fromSurfaceKey: SURFACE,
       epicId,
       content: MESSAGE_CONTENT,
@@ -809,7 +813,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         { wrapper: queryClientWrapper(queryClient) },
       );
 
-      let refusal: { readonly message: string } | null = {
+      let refusal: LandingStagedSandboxResult = {
         message: "unset",
       };
       act(() => {
@@ -1225,6 +1229,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
           text: SUBMITTED_PROMPT,
           hand: (epicId) =>
             handLandingSandboxSend({
+              landingMode: "browser", desktopSource: null,
               fromSurfaceKey: SURFACE,
               epicId,
               content: returnedDraft.content,
@@ -2720,7 +2725,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       { wrapper: queryClientWrapper(queryClient) },
     );
 
-    let refusal: { readonly message: string } | null = {
+    let refusal: LandingStagedSandboxResult = {
       message: "unset",
     };
     act(() => {
@@ -2751,7 +2756,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       { wrapper: queryClientWrapper(queryClient) },
     );
 
-    let refusal: { readonly message: string } | null = null;
+    let refusal: LandingStagedSandboxResult = null;
     act(() => {
       refusal = result.current.startTaskOnStagedSandbox({
         draftId: null,

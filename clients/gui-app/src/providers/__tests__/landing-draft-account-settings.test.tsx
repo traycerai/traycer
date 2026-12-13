@@ -1,4 +1,7 @@
 import { join } from "node:path";
+import type { LandingDraftLineageEdit } from "@traycer-clients/shared/landing-draft-lineage";
+import * as retirement from "@/lib/drafts/landing-draft-retirement";
+import * as landingSends from "@/lib/persist/landing-sends-port";
 import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
 import { PerWindowState } from "../../../../desktop/src/electron-main/windows/per-window-state";
 import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
@@ -28,7 +31,11 @@ import {
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { nodeDesktopStateFs } from "../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
+  accountWriteLifetimeCurrent,
   bindAccountPreferences,
+  captureAccountWriteLifetime,
+  desktopWriteAdmission,
+  preferenceStorage,
   installedAccountPreferences,
   openDesktopPreferences,
 } from "@/lib/persist/preference-storage";
@@ -357,7 +364,7 @@ describe("landing draft settings", () => {
     }
   });
   it.each([ALICE, BOB])(
-    "restores the undoing account's own draft pick for %s",
+    "restores a deleted draft only in its original account when Undo is pressed in %s",
     async (undoAccount) => {
       const main = await DesktopStateTestMain.create();
       try {
@@ -392,6 +399,7 @@ describe("landing draft settings", () => {
           throw new Error("Undo unavailable");
         await switchAccount(main, undoAccount);
         const undo = deleted.undo;
+        const draftsBeforeUndo = useLandingDraftStore.getState().drafts;
         act(() => {
           expect(
             undo({
@@ -399,18 +407,123 @@ describe("landing draft settings", () => {
               notice: { shows: () => false, hold: () => undefined },
               legs: new PressLegs(),
             }),
-          ).toBe(true);
+          ).toBe(undoAccount === ALICE);
         });
+        if (undoAccount === BOB) {
+          expect(useLandingDraftStore.getState().drafts).toEqual(draftsBeforeUndo);
+          return;
+        }
         const restored = useLandingDraftStore.getState().drafts[0];
         expect(restored.id).not.toBe(draftId);
         expect(restored.content).toEqual(draft.content);
         view.rerender(tree(restored.id));
-        const picker = screen.getByText(
-          undoAccount === ALICE ? "alice-draft-model medium" : "terra low",
-        );
-        expect(picker.dataset.followsDefault).toBe(String(undoAccount === BOB));
+        const picker = screen.getByText("alice-draft-model medium");
+        expect(picker.dataset.followsDefault).toBe("false");
       } finally {
         cleanup();
+        bindAccountPreferences(null);
+        await main.close();
+      }
+    },
+  );
+
+  it.each(["before Undo", "during allocation", "during draft admission"] as const)(
+    "refuses a deleted draft when Clear becomes visible %s while notices are held",
+    async (when) => {
+      const main = await DesktopStateTestMain.create();
+      const sibling = main.openWindow("other-window");
+      const lineage: LandingDraftLineageEdit[] = [];
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => {
+          lineage.push(...(patch.landingLineageEdits ?? []));
+          return Promise.resolve(true);
+        },
+      });
+      let hold = false;
+      const subscribe = main.bridge.onAdmission.bind(main.bridge);
+      main.bridge.onAdmission = (handler) =>
+        subscribe((admission) => {
+          if (!hold) handler(admission);
+        });
+      try {
+        await openDesktopPreferences(main.bridge);
+        setLandingDraftDesktopProjectionBridge(projection);
+        render(
+          <AccountPreferencesGate>
+            <div />
+          </AccountPreferencesGate>,
+        );
+        await switchAccount(main, ALICE);
+        const id = withText();
+        const deletion = deleteLandingDraftRow(savedDraft(id), null, null);
+        if (!deletion.deleted || deletion.undo === null)
+          throw new Error("Undo unavailable");
+        await projection.flush();
+        expect(lineage).toContainEqual(
+          expect.objectContaining({ kind: "offer-undo", draftId: id }),
+        );
+        const lifetime = captureAccountWriteLifetime();
+        const admission = desktopWriteAdmission();
+        expect(admission?.accountId).toBe(ALICE);
+        const previous = main.bridge.currentClearRevision();
+        expect(previous).toBe(lifetime.clearRevision);
+        hold = true;
+        main.bridge.holdCleared = true;
+        const cleared = await sibling.clear({ requestId: "sibling-clear" });
+        expect(cleared.revision).toBeGreaterThan(previous);
+        expect(main.bridge.currentClearRevision()).toBe(cleared.revision);
+        expect(desktopWriteAdmission()).toEqual(admission);
+        expect(accountWriteLifetimeCurrent(lifetime)).toBe(true);
+        expect(preferenceStorage.writeClearRevision()).toBe(previous);
+
+        // The sibling really cleared. For the two in-click cases, the sync
+        // reader sees that result only once the specified operation returns.
+        const allocate = landingSends.allocateLandingDraftId;
+        const check = retirement.landingDraftMayRestore;
+        const allocation = vi.spyOn(landingSends, "allocateLandingDraftId");
+        const admissionCheck = vi.spyOn(retirement, "landingDraftMayRestore");
+        if (when !== "before Undo") {
+          const read = vi
+            .spyOn(main.bridge, "currentClearRevision")
+            .mockReturnValue(previous);
+          if (when === "during allocation") {
+            allocation.mockImplementationOnce(() => {
+              const fresh = allocate();
+              read.mockRestore();
+              return fresh;
+            });
+          } else {
+            admissionCheck.mockImplementationOnce((draftId) => {
+              const allowed = check(draftId);
+              expect(allowed).toBe(true);
+              read.mockRestore();
+              return allowed;
+            });
+          }
+        }
+        const before = useLandingDraftStore.getState().drafts;
+        expect(before.some((row) => row.id === id)).toBe(false);
+        expect(
+          deletion.undo({
+            signIn: null,
+            notice: { shows: () => false, hold: () => undefined },
+            legs: new PressLegs(),
+          }),
+        ).toBe(false);
+        expect(allocation).toHaveBeenCalledTimes(when === "before Undo" ? 0 : 1);
+        expect(admissionCheck).toHaveBeenCalledTimes(
+          when === "during draft admission" ? 1 : 0,
+        );
+        expect(main.bridge.currentClearRevision()).toBe(cleared.revision);
+        expect(useLandingDraftStore.getState().drafts).toEqual(before);
+        await projection.flush();
+        expect(lineage).not.toContainEqual(
+          expect.objectContaining({ kind: "link", predecessor: id }),
+        );
+      } finally {
+        cleanup();
+        setLandingDraftDesktopProjectionBridge(null);
+        projection.dispose();
         bindAccountPreferences(null);
         await main.close();
       }

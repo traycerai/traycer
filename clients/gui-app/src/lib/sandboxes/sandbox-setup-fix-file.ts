@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { FileAttachmentAttrs } from "@traycer/protocol/common/file-attachment";
 import type { SandboxSetupBuildLogPage } from "@traycer-clients/shared/platform/sandbox-setup-builds";
@@ -13,15 +12,9 @@ import type {
   FileAttachmentUploadTarget,
 } from "@/lib/composer/file-attachment-upload";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { BUILD_LOG_FILE_NAME, type SandboxSetupFixFile } from "./sandbox-setup-fix-file-schema";
+export { BUILD_LOG_FILE_NAME, sandboxSetupFixFileSchema, type SandboxSetupFixFile } from "./sandbox-setup-fix-file-schema";
 
-export const sandboxSetupFixFileSchema = z.object({
-  environmentId: z.string().min(1),
-  versionId: z.string().min(1),
-  buildId: z.string().min(1),
-  nodeId: z.string().min(1),
-});
-export type SandboxSetupFixFile = z.infer<typeof sandboxSetupFixFileSchema>;
-export const BUILD_LOG_FILE_NAME = "build-log.txt";
 const maxAttachmentBytes = 64 * 1024;
 
 function setupFixNode(

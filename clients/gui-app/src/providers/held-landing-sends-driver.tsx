@@ -36,11 +36,7 @@ function subscribeClientChanges(listener: () => void): () => void {
   };
 }
 
-/**
- * Settles the desktop's stamped landing Sends at their deadlines, from load
- * until the window goes: a deadline passed while no window was open is met
- * on load.
- */
+/** Follows outstanding draft receipts and imported handoffs. */
 export function HeldLandingSendsDriver(): ReactNode {
   useEffect(() => {
     if (!desktopLandingSends()) return undefined;
