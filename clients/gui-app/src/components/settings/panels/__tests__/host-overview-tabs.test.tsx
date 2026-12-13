@@ -66,11 +66,25 @@ const cloudReads = vi.hoisted(() => ({
   requests: [] as string[],
   authorized: true,
   environments: {} as Record<string, EnvironmentAnswer>,
+  ownership: null as HostOwnership | null,
   park: null as {
+    environmentId: string;
     gate: Promise<void>;
     entered: PromiseWithResolvers<void>;
   } | null,
 }));
+vi.mock("@/hooks/auth/use-host-ownership", async () => {
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    useHostOwnership: (hostId: string | null, enabled: boolean) =>
+      useQuery({
+        queryKey: ["fake-ownership", hostId],
+        queryFn: () => cloudReads.ownership,
+        enabled: enabled && hostId !== null && cloudReads.ownership !== null,
+        gcTime: Infinity,
+      }),
+  };
+});
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -128,8 +142,11 @@ vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
           [],
         ).queryKey,
         queryFn: async () => {
-          cloudReads.park?.entered.resolve();
-          await cloudReads.park?.gate;
+          const { park } = cloudReads;
+          if (park?.environmentId === call.environmentId) {
+            park.entered.resolve();
+            await park.gate;
+          }
           return { hosts: cloudReads.environments[call.environmentId].hosts };
         },
         enabled: call.enabled && cloudReads.authorized,
@@ -166,6 +183,7 @@ import type {
 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -419,6 +437,7 @@ afterEach(() => {
   cloudReads.authorized = true;
   cloudReads.environments = {};
   cloudReads.park = null;
+  cloudReads.ownership = null;
 });
 
 describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
@@ -1079,6 +1098,7 @@ interface Binding {
   readonly environmentId: string;
   readonly ownerId: string;
   readonly generation: number;
+  readonly sharingGeneration: number;
   readonly owner: "user" | "organization";
   readonly explicit: boolean;
   readonly principal: ResponseOfMethod<
@@ -1092,6 +1112,7 @@ const PERSONAL: Binding = {
   environmentId: "env-personal",
   ownerId: "owner-a",
   generation: 1,
+  sharingGeneration: 1,
   owner: "user",
   explicit: false,
   principal: { kind: "personal" },
@@ -1110,6 +1131,7 @@ const TRANSFERRED: Binding = {
   environmentId: "env-team-b",
   ownerId: "team-b",
   generation: 2,
+  sharingGeneration: 2,
   principal: { kind: "team", teamName: "Beta" },
 };
 
@@ -1130,6 +1152,39 @@ function viewOwnedBy(owner: HostOwnerPrincipal): void {
       },
     }),
   };
+}
+
+/** What the computer's own ownership read says of a binding. */
+function ownershipOf(binding: Binding): HostOwnership {
+  return {
+    hostId: "host-a",
+    owner:
+      binding.owner === "user"
+        ? { kind: "user", id: binding.ownerId }
+        : { kind: "team", id: binding.ownerId, name: "Team" },
+    kind: binding.owner === "user" ? "personal" : "machine",
+    sharingGeneration: binding.sharingGeneration,
+    environmentId: binding.environmentId,
+  };
+}
+
+async function setOwnership(
+  client: QueryClient,
+  next: HostOwnership,
+): Promise<void> {
+  cloudReads.ownership = next;
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["fake-ownership", next.hostId] });
+  });
+}
+
+async function waitForBinding(client: QueryClient): Promise<void> {
+  const key = hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId);
+  await waitFor(() => {
+    const state = client.getQueryState(key);
+    expect(state?.status).toBe("success");
+    expect(state?.fetchStatus).toBe("idle");
+  });
 }
 
 function mountBound(hostId: string, binding: Binding) {
@@ -1155,7 +1210,7 @@ function mountBound(hostId: string, binding: Binding) {
           explicit: current.explicit,
           enrolledByUserId: null,
           canUnbind: false,
-          sharingGeneration: current.generation,
+          sharingGeneration: current.sharingGeneration,
         };
       },
       "environment.status": () =>
@@ -1169,11 +1224,23 @@ function mountBound(hostId: string, binding: Binding) {
   recordNegotiatedHostMethods(hostId, ALL_OVERVIEW_METHODS);
   recordNegotiatedHostManifest(hostId, {
     "environment.status": { major: 1, minor: 1 },
-    "environment.host.read": { major: 1, minor: 0 },
+    "environment.host.read": { major: 1, minor: 1 },
   });
   hostBindingMock.current = bindingWith(fixture.client);
   scopeOverrides.current = scopeFrom(hostId, fixture);
+  cloudReads.ownership = { ...ownershipOf(binding), hostId };
+  useSettingsEnvironmentPickStore.setState({
+    pick:
+      binding.owner === "user"
+        ? PERSONAL_PICK
+        : { kind: "team", environmentId: binding.environmentId },
+  });
   return {
+    /** The next binding read to be asked. */
+    nextRead: (): Promise<void> => {
+      entered = Promise.withResolvers<void>();
+      return entered.promise;
+    },
     /** Status answers `next` at once; the binding read parks until `until`. */
     change: (next: Binding, until: Promise<void>): Promise<void> => {
       current = next;
@@ -1355,6 +1422,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       const { bound, view, body, seen } = await visitTeam();
       const arrival = Promise.withResolvers<void>();
       const entered = bound.change(TRANSFERRED, arrival.promise);
+      await setOwnership(view.queryClient, ownershipOf(TRANSFERRED));
       viewOwnedBy(teamOwner(TRANSFERRED));
       view.rerender();
       await entered;
@@ -1392,41 +1460,142 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       viewOwnedBy(teamOwner(TRANSFERRED));
       view.rerender();
       await entered;
-      await waitFor(() => {
-        expect(
-          view.queryClient.getQueryState(
-            hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId),
-          )?.fetchStatus,
-        ).toBe("idle");
-      });
+      await waitForBinding(view.queryClient);
       expectOldNamesWithheld(body, seen);
     });
 
-    it("keeps the old names away when the binding read is cancelled", async () => {
+    it("recovers after a cancelled binding read without any ownership or generation change", async () => {
       const { bound, view, body, seen } = await visitTeam();
-      const entered = bound.change(
-        TRANSFERRED,
-        new Promise<void>(() => undefined),
+      const queryKey = hostEnvironmentBindingQueryKey(
+        "host-a",
+        cloudReads.viewerId,
       );
-      viewOwnedBy(teamOwner(TRANSFERRED));
-      view.rerender();
-      await entered;
+      const arrival = Promise.withResolvers<void>();
+      const first = bound.change(TEAM, arrival.promise);
+      act(() => {
+        void view.queryClient.invalidateQueries({ queryKey, exact: true });
+      });
+      await first;
+      const reread = bound.nextRead();
       await act(() =>
-        view.queryClient.cancelQueries({
-          queryKey: hostEnvironmentBindingQueryKey(
-            "host-a",
-            cloudReads.viewerId,
-          ),
-        }),
+        view.queryClient.cancelQueries({ queryKey, exact: true }),
       );
+      await reread;
       expectOldNamesWithheld(body, seen);
+
+      cloudReads.environments[TEAM.environmentId] = named(
+        "CURRENT_KEY",
+        "CURRENT_VAR",
+      );
+      arrival.resolve();
+      await within(body).findByText("CURRENT_KEY");
+      expect(body.textContent).toContain("CURRENT_VAR");
+      expect(body.textContent).not.toContain("TEAM_KEY");
     });
+
+    it("withholds the names at once when another team is picked while its membership is pending", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const key = membershipKey(TRANSFERRED.environmentId);
+      const destination = Promise.withResolvers<{
+        hosts: EnvironmentHostRecordV12[];
+      }>();
+      const cached = {
+        hosts: cloudReads.environments[TRANSFERRED.environmentId].hosts,
+      };
+      view.queryClient.setQueryData(key, cached);
+      const pending = view.queryClient.fetchQuery({
+        queryKey: key,
+        queryFn: () => destination.promise,
+      });
+      const bindingRead = bound.nextRead();
+      act(() => {
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "team", environmentId: TRANSFERRED.environmentId });
+      });
+      expectOldNamesWithheld(body, seen);
+      await bindingRead;
+      await waitForBinding(view.queryClient);
+      const original = membershipKey(TEAM.environmentId);
+      const before =
+        view.queryClient.getQueryState(original)?.dataUpdateCount ?? 0;
+      await refetchCloud(view.queryClient, TEAM.environmentId);
+      expect(
+        view.queryClient.getQueryState(original)?.dataUpdateCount,
+      ).toBeGreaterThan(before);
+      view.rerender();
+      expect(view.queryClient.getQueryState(key)?.fetchStatus).toBe("fetching");
+      expectOldNamesWithheld(body, seen);
+      destination.resolve({ hosts: [] });
+      await pending;
+    });
+
+    it.each([
+      [
+        "an owner that conflicts",
+        { owner: { kind: "team", id: "team-b", name: "Team" } },
+        false,
+      ],
+      ["an environment that conflicts", { environmentId: "env-team-b" }, false],
+      [
+        "a sharing generation ahead of the binding",
+        { sharingGeneration: 2 },
+        false,
+      ],
+      [
+        "a sharing generation confirmed by the binding",
+        { sharingGeneration: 2 },
+        true,
+      ],
+    ] satisfies ReadonlyArray<
+      readonly [string, Partial<HostOwnership>, boolean]
+    >)(
+      "withholds the names when the computer's own ownership read reports %s, with status and registry unchanged",
+      async (_name, patch, recovers) => {
+        const { bound, view, body, seen } = await visitTeam();
+        const arrival = Promise.withResolvers<void>();
+        const entered = bound.change(
+          recovers ? { ...TEAM, sharingGeneration: 2 } : TEAM,
+          arrival.promise,
+        );
+        await setOwnership(view.queryClient, {
+          ...ownershipOf(TEAM),
+          ...patch,
+        });
+        await entered;
+        expectOldNamesWithheld(body, seen);
+        const membership = Promise.withResolvers<void>();
+        const listStarted = Promise.withResolvers<void>();
+        if (recovers) {
+          cloudReads.park = {
+            environmentId: TEAM.environmentId,
+            gate: membership.promise,
+            entered: listStarted,
+          };
+        }
+        arrival.resolve();
+        await waitForBinding(view.queryClient);
+        view.rerender();
+        if (!recovers) {
+          expectOldNamesWithheld(body, seen);
+          return;
+        }
+        await listStarted.promise;
+        expectOldNamesWithheld(body, seen);
+        membership.resolve();
+        await within(body).findByText("TEAM_KEY");
+      },
+    );
 
     it("withholds the names while a refresh of the cached membership is parked or cancelled", async () => {
       const { view, body } = await visitTeam();
       const gate = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
-      cloudReads.park = { gate: gate.promise, entered };
+      cloudReads.park = {
+        environmentId: "env-team",
+        gate: gate.promise,
+        entered,
+      };
       const key = membershipKey("env-team");
       act(() => {
         void view.queryClient.invalidateQueries({ queryKey: key });
@@ -1448,9 +1617,9 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     "keeps Secrets and Costs off for %s",
     async (_name, binding) => {
       mountBound("host-a", binding);
-      renderPanel();
-      // This row replaces the loading skeleton once both reads have answered.
-      await screen.findByTestId("host-settings-source");
+      const view = renderPanelPersistent();
+      await waitForBinding(view.queryClient);
+      view.rerender();
       expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
       expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
     },

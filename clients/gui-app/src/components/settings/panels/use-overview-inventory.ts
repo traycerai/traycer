@@ -7,6 +7,16 @@ import {
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import {
+  generationsAgree,
+  type HostOwnership,
+} from "@traycer-clients/shared/host-client/host-ownership";
+import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
+import {
+  configurationOf,
+  type ConfigurationPick,
+} from "@/lib/settings-environment-pages";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
@@ -38,27 +48,51 @@ export function useInventoryAnswer<Data>(
     [enabled, hash, subject],
   );
   const [answer, setAnswer] = useState<typeof request>(null);
+  const [cancelled, setCancelled] = useState<typeof request>(null);
+  const bindingRead =
+    hostQueryKeys.matchesMethodOnAnyHost(key, "environment.host.read") ||
+    hostQueryKeys.matchesMethodOnAnyHost(key, "environment.binding.read");
   const refetch = query?.refetch;
   useEffect(() => {
     if (request === null || refetch === undefined) return;
     const cache = client.getQueryCache();
     void cache.get(request.hash)?.cancel({ revert: true });
+    let recovered = false;
     const unsubscribe = cache.subscribe((event) => {
       if (event.query.queryHash !== request.hash) return;
       if (event.type === "removed") setAnswer(null);
       if (event.type !== "updated") return;
       const { action } = event;
       if (action.type === "success") {
+        if (!action.manual) {
+          recovered = false;
+          setCancelled(null);
+        }
         setAnswer(action.manual === true ? null : request);
       } else if (action.type !== "fetch") {
         // Background polls share a current answer. Invalidation, failure
         // and cancellation revoke it until a real read succeeds again.
         setAnswer(null);
+        // A cancelled fetch reverts the entry to idle, possibly with the
+        // previous data. Binding reads have no poll to replace that answer.
+        if (
+          bindingRead &&
+          !recovered &&
+          action.type === "setState" &&
+          action.state.fetchStatus === "idle"
+        ) {
+          recovered = true;
+          setCancelled(request);
+        }
       }
     });
     void refetch();
     return unsubscribe;
-  }, [client, refetch, request]);
+  }, [bindingRead, client, refetch, request]);
+  useEffect(() => {
+    if (cancelled === null || cancelled !== request || !refetch) return;
+    void refetch({ cancelRefetch: false });
+  }, [cancelled, request, refetch]);
   if (request === null || answer !== request || !query?.isSuccess) return null;
   const state = client.getQueryCache().get(hash)?.state;
   return state !== undefined &&
@@ -69,21 +103,43 @@ export function useInventoryAnswer<Data>(
     : null;
 }
 
+interface InventoryAuthority {
+  readonly viewer: string;
+  readonly pick: ConfigurationPick;
+  readonly local: HostOwnership | null;
+}
+
+/** The local owner can advance before either registry or guest status. */
+function useInventoryAuthority(
+  scope: HostScope,
+  usable: boolean,
+): InventoryAuthority | null {
+  const viewer = useCloudChatViewerId();
+  const pick = configurationOf(useEnvironmentPick());
+  const local = scope.host?.isLocalMachine === true;
+  const ownership = useHostOwnership(scope.hostId, usable && local);
+  if (!usable || viewer.length === 0 || !pick) return null;
+  if (!local) return { viewer, pick, local: null };
+  if (
+    !ownership.isEnabled ||
+    !ownership.isSuccess ||
+    ownership.isFetching ||
+    ownership.data.hostId !== scope.hostId
+  )
+    return null;
+  return { viewer, pick, local: ownership.data };
+}
+
 function inventorySubject(
   scope: HostScope,
   requester: string | null,
-  viewer: string,
+  authority: InventoryAuthority | null,
 ): string | null {
   const { hostId, host } = scope;
-  if (
-    !hostId ||
-    requester !== hostId ||
-    host?.hostId !== hostId ||
-    viewer.length === 0
-  )
+  if (!hostId || requester !== hostId || host?.hostId !== hostId || !authority)
     return null;
   return JSON.stringify([
-    viewer,
+    authority,
     hostId,
     host.kind,
     host.item?.owner,
@@ -106,19 +162,52 @@ function bindingSubject(
   return JSON.stringify([identity, status.principal, status.bindingGeneration]);
 }
 
+function selectedEnvironment(
+  { viewer, pick, local }: InventoryAuthority,
+  binding: EnvironmentHostBinding,
+): boolean {
+  const { environment } = binding;
+  if (pick.kind === "team") {
+    if (
+      environment.ownerKind !== "organization" ||
+      environment.environmentId !== pick.environmentId
+    )
+      return false;
+  } else if (
+    environment.ownerKind !== "user" ||
+    environment.ownerId !== viewer
+  ) {
+    return false;
+  }
+  if (local === null) return true;
+  // The pooled and older host contracts omit the sharing generation.
+  const generation =
+    "sharingGeneration" in binding &&
+    typeof binding.sharingGeneration === "number"
+      ? binding.sharingGeneration
+      : null;
+  return (
+    local.owner.id === environment.ownerId &&
+    (local.owner.kind === "team") ===
+      (environment.ownerKind === "organization") &&
+    (local.environmentId === null ||
+      local.environmentId === environment.environmentId) &&
+    generationsAgree(local.sharingGeneration, generation)
+  );
+}
+
 function matchesPlacement(
   host: HostScopeOption,
   status: EnvironmentStatusResponseV13 | null,
   binding: EnvironmentHostBinding,
-  viewer: string,
+  authority: InventoryAuthority,
 ): boolean {
-  const { ownerKind, ownerId } = binding.environment;
-  const team = ownerKind === "organization";
+  const team = binding.environment.ownerKind === "organization";
   if (
     binding.hostId !== host.hostId ||
     binding.explicit !== team ||
     team !== (status?.principal?.kind === "team") ||
-    (!team && ownerId !== viewer)
+    !selectedEnvironment(authority, binding)
   )
     return false;
   return registryAgrees(host, binding.environment);
@@ -151,7 +240,7 @@ export function useOverviewInventoryBinding(
   usable: boolean,
 ): EnvironmentHostBinding | null {
   const { hostId, client, host } = scope;
-  const viewer = useCloudChatViewerId();
+  const authority = useInventoryAuthority(scope, usable);
   const requester = useRequesterHostId(client);
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
   const bindingSupported = useHostMethodSupport(
@@ -161,8 +250,8 @@ export function useOverviewInventoryBinding(
       : "environment.host.read",
   );
   const identity =
-    usable && statusSupported === true && bindingSupported === true
-      ? inventorySubject(scope, requester, viewer)
+    statusSupported === true && bindingSupported === true
+      ? inventorySubject(scope, requester, authority)
       : null;
   const enabled = identity !== null;
   const placement = useEnvironmentHostReadQuery(client, hostId, enabled);
@@ -180,7 +269,7 @@ export function useOverviewInventoryBinding(
     identity,
   );
   const binding = useInventoryAnswer(
-    hostEnvironmentBindingQueryKey(hostId ?? "", viewer),
+    hostEnvironmentBindingQueryKey(hostId ?? "", authority?.viewer ?? ""),
     placement.kind === "binding" ? placement.query : null,
     bindingSubject(identity, status),
   );
@@ -189,7 +278,8 @@ export function useOverviewInventoryBinding(
     !binding ||
     placement.kind !== "binding" ||
     placement.query.isFetching ||
-    !matchesPlacement(host, status, binding, viewer)
+    !authority ||
+    !matchesPlacement(host, status, binding, authority)
   )
     return null;
   return binding;

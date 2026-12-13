@@ -6784,9 +6784,12 @@ set-state-in-effect` forbids the effect form, and an effect would also
   events, and **Manage** opens that environment's Secrets page.
   On first visit to Secrets, the signed-in viewer's host list confirms the
   selected host belongs to the environment reported by its status and binding.
-  An owner, viewer or binding generation change hides the old inventory.
-  A fresh binding and membership answer must agree before a new names read.
-  A cancelled read cannot restore access from the cache.
+  Changing the selected configuration, viewer, owner or generation hides
+  the old inventory. The selected team must match the bound environment.
+  This computer's independent ownership read must also agree, including
+  its environment and sharing generation when present. A fresh binding and
+  membership answer must agree before a new names read. A cancelled binding
+  read gets one automatic retry and cannot restore access from the cache.
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants
