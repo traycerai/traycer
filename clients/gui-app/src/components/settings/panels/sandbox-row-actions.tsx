@@ -38,7 +38,6 @@ import {
   sandboxOperationShown,
   useSandboxOperation,
   type SandboxRowVerb,
-  type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
@@ -177,21 +176,6 @@ function settingsRowActions(props: SandboxRowActionsProps): RowActions {
   return { primary: actions.primary, menu: [...actions.menu, ...lifecycle] };
 }
 
-/** Retry needs the same permission as the menu. */
-function settingsRowOperation(
-  summary: SandboxSummary,
-  operation: SandboxRowOperation | null,
-  offered: (action: SandboxRowAction) => boolean,
-): SandboxRowOperation | null {
-  if (
-    summary.kind === "automation" &&
-    operation?.kind === "failed" &&
-    !offered(operation.verb)
-  )
-    return null;
-  return sandboxOperationShown(operation, offered);
-}
-
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & {
     readonly settingsFailure: boolean;
@@ -238,7 +222,11 @@ function SandboxLifecycleRowActions(
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   const [dialog, setDialog] = useRowDialog(offered);
-  const shownOperation = settingsRowOperation(summary, operation, offered);
+  const shownOperation = sandboxOperationShown(
+    summary.kind,
+    operation,
+    offered,
+  );
   const busy =
     pendingVerb !== null ||
     patch.isPending ||

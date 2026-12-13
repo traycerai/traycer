@@ -93,6 +93,7 @@ import {
   sandboxPublicState,
   sandboxRowKind,
   sandboxRowMatches,
+  sandboxVisibleName,
   sandboxRowShapeAndCostLine,
   sandboxTeamUsageUrl,
   sortSandboxRows,
@@ -487,38 +488,41 @@ function nameSandboxRows(
   configuration: SandboxPageConfiguration,
   automation: UseQueryResult<SandboxAutomationResponse | null>,
 ): readonly NamedSandboxRow[] {
+  if (configuration.kind !== "team")
+    return rows.map((row) => ({ row, targetName: row.displayName }));
   const pods = automation.isError ? [] : automation.data?.pods;
   const names = rows.map((row) => {
-    if (configuration.kind !== "team" || row.kind !== "automation")
-      return { row, targetName: row.displayName };
-    const pod = pods?.find(
-      ({ sandbox }) =>
-        sandbox.id === row.id && sandbox.environmentId === row.environmentId,
-    );
+    const name = sandboxVisibleName(row.displayName);
+    const pod =
+      row.kind === "automation"
+        ? pods?.find(
+            ({ sandbox }) =>
+              sandbox.id === row.id &&
+              sandbox.environmentId === row.environmentId,
+          )
+        : undefined;
     return {
       row,
-      targetName: pod
-        ? `${row.displayName} (Pod ${pod.ordinal + 1})`
-        : row.displayName,
+      name,
+      targetName: pod ? `${name} (Pod ${pod.ordinal + 1})` : name,
     };
   });
-  if (configuration.kind !== "team") return names;
 
   // A custom name can be another pod's numbered label, or even its fallback.
   // Reserve the complete list before assigning suffixes to collisions.
   const reserved = new Set(names.map(({ targetName }) => targetName));
   return names.map((named) => {
-    const { row, targetName } = named;
-    if (row.kind !== "automation") return named;
-    const peers = names.filter(({ row: other, targetName: label }) => {
-      if (other.id === row.id) return false;
+    const { row, name, targetName } = named;
+    if (row.kind !== "automation") return { row, targetName: row.displayName };
+    const peers = names.filter((other) => {
+      if (other.row.id === row.id) return false;
       // A known slot takes precedence over a matching unnumbered pod.
-      if (targetName !== row.displayName)
+      if (targetName !== name)
         return (
-          label === targetName &&
-          (other.kind !== "automation" || label !== other.displayName)
+          other.targetName === targetName &&
+          (other.row.kind !== "automation" || other.targetName !== other.name)
         );
-      return label === targetName || other.displayName === targetName;
+      return other.targetName === targetName || other.name === targetName;
     });
     if (peers.length === 0) return named;
     const label = uniquePodName(named, peers, reserved);

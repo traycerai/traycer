@@ -63,6 +63,7 @@ import {
   sandboxRetentionIsWithdrawn,
   sandboxSessionPills,
   sandboxSessionsLine,
+  sandboxVisibleName,
   type SandboxPageConfiguration,
   type SandboxPeriodDraft,
   type SandboxPeriodUnit,
@@ -360,6 +361,8 @@ function destroyWarning(
 
 export function SandboxDestroyDialog(
   props: SandboxDialogProps & {
+    /** The host registry can see a pod wake before the separate summary does. */
+    readonly hostAwake?: boolean;
     /** Called once the sandbox is gone, for a surface the row leaves. */
     readonly onDestroyed: (() => void) | null;
   },
@@ -374,14 +377,21 @@ export function SandboxDestroyDialog(
   }
   const destroy = useSandboxDestroy(props.sandbox);
   const operation = useSandboxOperation(props.sandbox.id);
-  const report = useDialogSessions(props.sandbox, props.open);
-  const name = props.targetName ?? props.sandbox.displayName;
-  const reason = sandboxTypedNameReason(typed, name);
+  const pod = props.sandbox.kind === "automation";
+  const state = pod && props.hostAwake ? "awake" : props.sandbox.state;
+  const report = useSandboxSessionReport(
+    props.sandbox.hostId,
+    props.open && state === "awake",
+  ).report;
+  const target = props.targetName ?? props.sandbox.displayName;
+  const name = pod ? sandboxVisibleName(target) : target;
+  const reason =
+    pod && name.length === 0
+      ? ""
+      : sandboxTypedNameReason(pod ? sandboxVisibleName(typed) : typed, name);
   // A row mid-destroy keeps the sentence it opened with.
   const runsNothing =
-    props.sandbox.state === "stopped" ||
-    props.sandbox.state === "released" ||
-    props.sandbox.state === "failed";
+    state === "stopped" || state === "released" || state === "failed";
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}
