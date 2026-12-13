@@ -2,14 +2,15 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { UsageChatBreakdown } from "@/components/usage-analytics/usage-chat-breakdown";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
-import {
-  __getOpenEpicRegistryForTests,
-  EpicSessionContext,
-} from "@/lib/registries/epic-session-registry";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
@@ -18,7 +19,7 @@ const handles: OpenedStoreForTest[] = [];
 
 afterEach(() => {
   cleanup();
-  __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
   for (const handle of handles) handle.dispose();
   handles.length = 0;
 });
@@ -346,21 +347,22 @@ describe("UsageChatBreakdown", () => {
       expect(rowMascot("chat-1")).toBe(standaloneMascot("chat-1", OTHER_LOOK));
     });
 
-    it("gives every row a lead slot that holds a mascot for a bot only, and keeps titles", () => {
+    it("gives every row a lead slot that holds its chat's mark, empty when the task has no record, and keeps titles", () => {
       renderRows(
         [
           chatProjection("chat-1", { chatKind: "bot" }),
-          chatProjection("chat-2", { chatKind: "thread" }),
+          chatProjection("chat-2", { chatKind: "thread", threadOf: "chat-1" }),
           chatProjection("thread-by-parent", { threadOf: "chat-1" }),
           chatProjection("agent-row", { parentId: "chat-1" }),
         ],
-        ["chat-1", "chat-2", "thread-by-parent", "agent-row"],
+        ["chat-1", "chat-2", "thread-by-parent", "agent-row", "unrecorded"],
       );
       for (const chatId of [
         "chat-1",
         "chat-2",
         "thread-by-parent",
         "agent-row",
+        "unrecorded",
       ]) {
         expect(
           screen
@@ -368,20 +370,71 @@ describe("UsageChatBreakdown", () => {
             .getAttribute("aria-hidden"),
         ).toBe("true");
       }
+      const lead = (chatId: string): HTMLElement =>
+        screen.getByTestId(`usage-chat-breakdown-lead-${chatId}`);
       expect(
-        within(
-          screen.getByTestId("usage-chat-breakdown-lead-chat-1"),
-        ).getByTestId("bot-mascot-chat-1"),
+        within(lead("chat-1")).getByTestId("bot-mascot-chat-1"),
       ).not.toBeNull();
-      for (const chatId of ["chat-2", "thread-by-parent", "agent-row"]) {
-        expect(
-          screen.getByTestId(`usage-chat-breakdown-lead-${chatId}`).children,
-        ).toHaveLength(0);
-        expect(screen.queryByTestId(`bot-mascot-${chatId}`)).toBeNull();
-      }
+      expect(within(lead("chat-2")).getByTestId("thread-mark")).not.toBeNull();
+      expect(
+        within(lead("thread-by-parent")).getByTestId("thread-mark"),
+      ).not.toBeNull();
+      expect(
+        within(lead("agent-row")).getByTestId("worker-mark"),
+      ).not.toBeNull();
+      expect(lead("unrecorded").children).toHaveLength(0);
+      expect(screen.queryByTestId("bot-mascot-chat-2")).toBeNull();
+      expect(screen.queryByTestId("bot-mascot-agent-row")).toBeNull();
       expect(
         screen.getByTestId("usage-chat-breakdown-row-chat-2").textContent,
       ).toContain("Subagent: verify the fix");
+    });
+
+    describe("with an epicId outside the task's session", () => {
+      function renderOutsideSession(): void {
+        render(
+          <UsageChatBreakdown
+            epicId="epic-reg"
+            rows={["bot-r", "thread-r", "worker-r", "unrecorded"].map(
+              (chatId) => bucket({ chatId }),
+            )}
+            chatTitles={new Map([["bot-r", "Registered bot"]])}
+          />,
+        );
+      }
+
+      it("resolves each row's mark from the open registry when the task is open", () => {
+        warmEpic("epic-reg", [
+          chatProjection("bot-r", { chatKind: "bot", appearance: LOOK }),
+          chatProjection("thread-r", { chatKind: "thread", threadOf: "bot-r" }),
+          chatProjection("worker-r", { chatKind: "agent", parentId: "bot-r" }),
+        ]);
+        renderOutsideSession();
+        const lead = (chatId: string): HTMLElement =>
+          screen.getByTestId(`usage-chat-breakdown-lead-${chatId}`);
+        expect(
+          drawn(within(lead("bot-r")).getByTestId("bot-mascot-bot-r")),
+        ).toBe(standaloneMascot("bot-r", LOOK));
+        expect(
+          within(lead("thread-r")).getByTestId("thread-mark"),
+        ).not.toBeNull();
+        expect(
+          within(lead("worker-r")).getByTestId("worker-mark"),
+        ).not.toBeNull();
+        expect(lead("unrecorded").children).toHaveLength(0);
+      });
+
+      it("leaves every lead slot empty when the task is closed", () => {
+        renderOutsideSession();
+        for (const chatId of ["bot-r", "thread-r", "worker-r", "unrecorded"]) {
+          expect(
+            screen.getByTestId(`usage-chat-breakdown-lead-${chatId}`).children,
+          ).toHaveLength(0);
+        }
+        expect(
+          screen.getByTestId("usage-chat-breakdown-row-bot-r").textContent,
+        ).toContain("Registered bot");
+      });
     });
 
     it("draws no mascot for a chat the task holds no record of", () => {

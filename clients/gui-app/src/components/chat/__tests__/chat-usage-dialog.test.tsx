@@ -1,4 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -15,6 +21,13 @@ import type {
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
@@ -444,5 +457,129 @@ describe("<ChatUsageDialog /> names the chat by its kind", () => {
     expect(screen.getByTestId("chat-usage-dialog").textContent).toContain(
       "Cost and token usage for this agent's full history.",
     );
+  });
+});
+
+describe("<ChatUsageDialog /> marks its chat from the task named by epicId", () => {
+  const EPIC_ID = "epic-usage-marks";
+  const HOST_ID = mockLocalHostEntry.hostId;
+  const LOOK: ChatAppearance = {
+    mark: { kind: "mascot", shape: "cat" },
+    color: "#63c58e",
+    eyewear: "none",
+    accessory: "horns",
+  };
+
+  afterEach(() => {
+    coolAllEpics();
+  });
+
+  function warmTask(overrides: Partial<ChatProjection>): void {
+    warmEpic(EPIC_ID, [
+      chatProjection("bot", {
+        chatKind: "bot",
+        hostId: HOST_ID,
+        appearance: LOOK,
+        ...overrides,
+      }),
+      chatProjection("thread", {
+        chatKind: "thread",
+        threadOf: "bot",
+        hostId: HOST_ID,
+        ...overrides,
+      }),
+      chatProjection("worker", {
+        chatKind: "agent",
+        parentId: "bot",
+        hostId: HOST_ID,
+        ...overrides,
+      }),
+    ]);
+  }
+
+  async function openFor(
+    chatId: string,
+    extra: {
+      epicId: string | null;
+      ownerUserId: string | null;
+      hostId: string;
+    },
+  ): Promise<HTMLElement> {
+    renderWithClient();
+    act(() => {
+      useChatUsageDialogStore.getState().open({
+        hostId: extra.hostId,
+        chatId,
+        chatTitle: "Fix the flaky test",
+        epicId: extra.epicId,
+        ownerUserId: extra.ownerUserId,
+      });
+    });
+    await screen.findByTestId("usage-cost-figure");
+    return screen.getByTestId("chat-usage-dialog");
+  }
+
+  const OPEN = { epicId: EPIC_ID, ownerUserId: null, hostId: HOST_ID };
+
+  it("draws a bot's mascot in its saved look in the title, and calls it a bot", async () => {
+    warmTask({});
+    const dialog = await openFor("bot", OPEN);
+    const mascot = within(dialog).getByTestId("bot-mascot-bot");
+    const drawn = (element: Element): string =>
+      element.outerHTML.replace(/_r_[a-z0-9]+_/g, "id");
+    const { container, unmount } = render(
+      <BotMascot chatId="bot" appearance={LOOK} />,
+    );
+    const standalone = drawn(within(container).getByTestId("bot-mascot-bot"));
+    unmount();
+    expect(drawn(mascot)).toBe(standalone);
+    expect(dialog.textContent).toContain("Usage — Fix the flaky test");
+    expect(dialog.textContent).toContain("this bot's full history");
+  });
+
+  it("draws a thread's mark and calls it a thread", async () => {
+    warmTask({});
+    const dialog = await openFor("thread", OPEN);
+    expect(within(dialog).getByTestId("thread-mark")).not.toBeNull();
+    expect(dialog.textContent).toContain("this thread's full history");
+  });
+
+  it("draws a worker's mark and calls it a worker", async () => {
+    warmTask({});
+    const dialog = await openFor("worker", OPEN);
+    expect(within(dialog).getByTestId("worker-mark")).not.toBeNull();
+    expect(dialog.textContent).toContain("this worker's full history");
+  });
+
+  it("draws no mark, and keeps 'agent', for a task that is not open", async () => {
+    const dialog = await openFor("bot", OPEN);
+    expect(dialog.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(within(dialog).queryByTestId("thread-mark")).toBeNull();
+    expect(within(dialog).queryByTestId("worker-mark")).toBeNull();
+    expect(dialog.textContent).toContain("this agent's full history");
+  });
+
+  it("draws no mark when the target names no task", async () => {
+    warmTask({});
+    const dialog = await openFor("bot", { ...OPEN, epicId: null });
+    expect(dialog.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+  });
+
+  it("draws no mark when the target's host is not the record's host", async () => {
+    warmTask({});
+    const dialog = await openFor("bot", { ...OPEN, hostId: "host-elsewhere" });
+    expect(dialog.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+  });
+
+  it("draws no mark when the target's owner did not write the record", async () => {
+    warmTask({ userId: "owner-1" });
+    const dialog = await openFor("bot", { ...OPEN, ownerUserId: "owner-2" });
+    expect(dialog.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+  });
+
+  it("draws the mark when the target's owner wrote the record", async () => {
+    warmTask({ userId: "owner-1" });
+    const dialog = await openFor("thread", { ...OPEN, ownerUserId: "owner-1" });
+    expect(within(dialog).getByTestId("thread-mark")).not.toBeNull();
   });
 });

@@ -45,6 +45,15 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 interface TestDndEvent {
   readonly active: {
     readonly data: { readonly current: unknown };
@@ -2675,5 +2684,90 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
     } finally {
       handle.dispose();
     }
+  });
+});
+
+describe("<QueuedMessagePanel /> received-from badge marks", () => {
+  const EPIC_ID = "epic-queued-sender";
+
+  afterEach(() => {
+    coolAllEpics();
+  });
+
+  function renderFromSender(agentId: string): HTMLElement {
+    warmEpic(EPIC_ID, [
+      chatProjection("bot-a", { chatKind: "bot", title: "Bot" }),
+      chatProjection("thread-a", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        title: "Thread",
+      }),
+      chatProjection("worker-a", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        title: "Worker",
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    const base = agentQueuedItem("queue-agent", "Agent response");
+    const item: OpenChatQueuedPromptItem = {
+      ...base,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId,
+        displayName: "Sender",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+    };
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <TooltipProvider delayDuration={0}>
+          <StatefulQueuePanel
+            input={{
+              queue: queueState([item]),
+              readOnly: false,
+              canAct: true,
+              onReorder: null,
+            }}
+          />
+        </TooltipProvider>
+      </EpicSessionContext.Provider>,
+    );
+    return screen.getByTestId("queued-message-sender-badge");
+  }
+
+  it.each([
+    ["bot-a", "bot-mascot-bot-a"],
+    ["thread-a", "thread-mark"],
+    ["worker-a", "worker-mark"],
+  ])(
+    "keeps the inbox glyph and draws %s's mark before its name",
+    (id, testId) => {
+      const badge = renderFromSender(id);
+
+      const inbox = badge.querySelector("svg.lucide-inbox");
+      const mark = within(badge).getByTestId(testId);
+      const name = within(badge).getByText("Sender");
+      expect(inbox).not.toBeNull();
+      expect(
+        inbox?.compareDocumentPosition(mark) ===
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(true);
+      expect(
+        mark.compareDocumentPosition(name) === Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(true);
+    },
+  );
+
+  it("draws only the inbox glyph and the name for a sender not in the open task", () => {
+    const badge = renderFromSender("elsewhere");
+
+    expect(badge.querySelector("svg.lucide-inbox")).not.toBeNull();
+    expect(within(badge).getByText("Sender")).not.toBeNull();
+    expect(badge.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(badge.querySelector('[data-testid="thread-mark"]')).toBeNull();
+    expect(badge.querySelector('[data-testid="worker-mark"]')).toBeNull();
   });
 });
