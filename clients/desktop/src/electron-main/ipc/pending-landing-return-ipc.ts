@@ -52,14 +52,14 @@ export function registerPendingLandingReturnIpc(
     const result = await returns.prepare(event.sender, frame, windowId, request.data);
     return result === null ? { kind: "held" } : { kind: "prepared", ...result };
   });
-  bridge.handleSync(RunnerHostSync.pendingLandingReturn, (event, raw): PendingLandingReturnFinish | PendingLandingConfirmSourceResult | PendingLandingDriverProofResult | PendingLandingDriverObservationResult | "cancelled" | "source-absent" | "driver-current" | "source-current" | "source-retired" | "claimed" | "recorded" => {
+  bridge.handleSync(RunnerHostSync.pendingLandingReturn, (event, raw): PendingLandingReturnFinish | PendingLandingConfirmSourceResult | PendingLandingDriverProofResult | PendingLandingDriverObservationResult | "cancelled" | "source-absent" | "driver-current" | "source-current" | "source-retired" | "claimed" | "recorded" | "source-removal-v1" => {
     const request = pendingLandingReturnSyncSchema.safeParse(raw);
     const frame = event.senderFrame;
     const windowId = bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId;
     if (!request.success || (frame === null || frame === undefined) || frame !== event.sender.mainFrame || windowId === undefined) return "held";
     switch (request.data.kind) {
-      // Advertise only after the source-removal operation is installed.
-      case "source-removal-capability": return "held";
+      // The source-removal operation is installed above: a desktop Start-page Send hands its source to main.
+      case "source-removal-capability": return "source-removal-v1";
       case "unclaimed-source-absence":
         return returns.unclaimedSourceAbsent(event.sender, frame, windowId, request.data) ? "source-absent" : "held";
       case "source-current":

@@ -246,14 +246,15 @@ describe("held desktop staged placement", () => {
       const pendingBridge = sends.bridgeForDocument("window-1", window.document);
       const finishPendingReturn = pendingBridge.finishLandingReturn;
       if (finishPendingReturn === undefined) throw new Error("missing pending return IPC");
-      expect(finishPendingReturn({ kind: "source-removal-capability" })).toBe("held");
+      expect(finishPendingReturn({ kind: "source-removal-capability" })).toBe("source-removal-v1");
       const heldReplies: unknown[] = [];
+      // A main that does not advertise source removal, as an older desktop: this window must hold the Send.
       const observedPendingBridge: typeof pendingBridge = {
         ...pendingBridge,
         finishLandingReturn: (request) => {
-          const reply = finishPendingReturn(request);
-          if (request.kind === "source-removal-capability") heldReplies.push(reply);
-          return reply;
+          if (request.kind !== "source-removal-capability") return finishPendingReturn(request);
+          heldReplies.push("held");
+          return "held";
         },
       };
       mark("load-sendsPort");
