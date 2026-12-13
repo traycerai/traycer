@@ -28,13 +28,21 @@ built in CI (`bun install --frozen-lockfile` + pre-commit run no build), so a
 consumer fail (`ERR_MODULE_NOT_FOUND` / `TS2307`, e.g. `packages/common`
 importing `@traycer/protocol/...`). This has regressed CI twice — do not do it.
 
-The publish-time flip is already wired and automatic: **`publishConfig.exports`
-(and `publishConfig.types`) point at the compiled `./dist/...` outputs.** npm
-applies `publishConfig` to the manifest at publish time, so `npm publish`
-(see `release-npm-protocol.yml`, which runs `bun run build` first) ships a
-`dist`-pointing package while the in-repo `exports` stay on source. No manual
-edit is needed at the repo split — the only remaining split-time chore is
-resolving the `catalog:` dev specifiers to concrete versions.
+The publish-time flip is wired into the pack. npm does not apply
+`publishConfig.exports` on pack, so `prepack` runs `bun run build` and then
+`scripts/pack-manifest.cjs apply`, which copies `publishConfig.exports` and
+`publishConfig.types` to the top level of the manifest the tarball carries;
+`postpack` runs `restore` and puts the repository manifest back byte for byte
+(a pack that died in between is repaired by the next `apply`). There is no
+publish workflow: a release is `npm pack` in this folder followed by
+`npm publish` of the tarball it wrote, so the registry sees the manifest that is
+inside the tarball. `__tests__/packed-exports-resolve.test.ts` packs the
+package into a temporary folder and imports every exported subpath from a
+consumer outside the workspace, so a subpath missing from `files` or `exports`
+fails it. A source export with no `publishConfig.exports` twin is not shipped;
+only the test helper `./host-transport/__tests__/chunk-reassembler-conformance`
+is meant to be one of those. The `catalog:` dependency specifiers still need
+resolving to concrete versions before a publish.
 
 The compiled `dist/` is raw-Node-ESM-loadable because `patch-dist-esm-imports.cjs`
 rewrites `tsconfig.build.json`'s extensionless relative specifiers (e.g.
