@@ -143,7 +143,7 @@ describe("a press on an agent in the working list", () => {
     const name = screen.getByRole("button", { name: "Integration tests" });
     await user.hover(name);
     expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "Open this worker",
+      "Integration testsOpen this worker",
     );
     await user.click(name);
 

@@ -318,8 +318,20 @@ function WorkerListPanel(props: {
       aria-label={LIST_NAMES[list]}
       data-worker-list={list}
       // Capped, so a long list leaves the conversation and the message box
-      // in view and scrolls on its own.
-      className="pointer-events-auto order-last flex max-h-[40vh] basis-full flex-col overflow-y-auto rounded-2xl border border-input bg-card p-1.25"
+      // in view and scrolls on its own. One grid whose columns every row
+      // shares (each row is a subgrid of it): the harness icon; the title,
+      // taking what is left; the state, as wide as the widest state up to
+      // 40% of the row, so every state starts at one x; and, in the working
+      // list, Stop, whose column is there on every row so the states do not
+      // move when it shows. The outer columns are sized by their content:
+      // a row's own padding counts as a margin on its first and last cells,
+      // and a fixed column would let it run into the gap.
+      className={cn(
+        "pointer-events-auto order-last grid max-h-[40vh] basis-full content-start gap-x-2.5 overflow-y-auto rounded-2xl border border-input bg-card p-1.25",
+        list === "working"
+          ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
+          : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
+      )}
     >
       {props.workers.map((worker) => (
         <CourierWorkerRow
@@ -417,63 +429,106 @@ function CourierWorkerRow(props: {
   const { epicId, worker, list, stopTarget } = props;
   const name = displayTitle(worker.title, "agent");
   return (
+    // A row of the list's shared columns. Every cell is at least the row's
+    // height and centres its content in it, and the row aligns them at the
+    // top: with a mouse a row is one line of one height. On touch, where no
+    // tooltip can hold the rest, the title and the state may each take two
+    // lines; the row grows to its tallest, never over the next row, and the
+    // icon, both first lines and Stop stay level.
     <div
-      className="group/agent-row flex min-h-8.5 min-w-0 items-center gap-2.5 rounded-md pr-1 pl-2.5 hover:bg-foreground/5"
+      className="group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5"
       data-testid="courier-worker-row"
       data-worker-state={workerState(worker, list)}
     >
-      <WorkerHarnessIcon harnessId={worker.harnessId} />
-      <TooltipWrapper
-        label={worker.pendingMove ? name : "Open this worker"}
-        side="top"
-        sideOffset={undefined}
-        align="start"
+      <span className={ROW_CELL}>
+        <WorkerHarnessIcon harnessId={worker.harnessId} />
+      </span>
+      <span
+        className={cn(
+          ROW_CELL,
+          "min-w-0 pointer-coarse:items-start pointer-coarse:py-2.25",
+        )}
       >
-        <Button
-          type="button"
-          variant="ghost"
-          size="inline-xs-wrap"
-          // A long name wraps in its half, leaving the rest for its state.
-          className="max-w-1/2"
-          // A worker whose chat is still being moved cannot be opened yet.
-          disabled={worker.pendingMove}
-          onClick={() => {
-            props.onOpenWorker(worker);
-          }}
+        <TooltipWrapper
+          label={
+            // A worker whose chat is still being moved cannot be opened yet,
+            // so its label is its name alone.
+            worker.pendingMove ? (
+              name
+            ) : (
+              <span className="flex flex-col">
+                <span>{name}</span>
+                <span>Open this worker</span>
+              </span>
+            )
+          }
+          side="top"
+          sideOffset={undefined}
+          align="start"
         >
-          {name}
-        </Button>
-      </TooltipWrapper>
+          <Button
+            type="button"
+            variant="ghost"
+            size="inline-xs"
+            // One line (two on touch), cut with an ellipsis where it runs out
+            // of room; the whole name is its tooltip and what a screen reader
+            // reads.
+            className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
+            disabled={worker.pendingMove}
+            onClick={() => {
+              props.onOpenWorker(worker);
+            }}
+          >
+            <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
+              {name}
+            </span>
+          </Button>
+        </TooltipWrapper>
+      </span>
       <WorkerStateText worker={worker} list={list} doing={props.doing} />
-      {stopTarget === null ? null : (
-        <span className="flex shrink-0 opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
-          <AgentStopButton
-            epicId={epicId}
-            agentId={stopTarget.id}
-            hostId={stopTarget.hostId}
-            label="Stop"
-            iconOnly
-            testId={undefined}
-          />
+      {list === "working" ? (
+        <span className={ROW_CELL}>
+          {stopTarget === null ? null : (
+            <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
+              <AgentStopButton
+                epicId={epicId}
+                agentId={stopTarget.id}
+                hostId={stopTarget.hostId}
+                label="Stop"
+                iconOnly
+                testId={undefined}
+              />
+            </span>
+          )}
         </span>
-      )}
+      ) : null}
     </div>
   );
 }
+
+/** A cell of a worker's row: the row's height, its content centred in it. */
+const ROW_CELL = "flex min-h-8.5 items-center";
 
 /** The worker's harness, or the worker mark where it names none this app draws. */
 function WorkerHarnessIcon(props: { readonly harnessId: string | null }) {
   const { harnessId } = props;
   if (harnessId !== null && Object.hasOwn(PROVIDER_ICON_CONFIG, harnessId)) {
-    return <HarnessIcon harnessId={harnessId} className="size-4" />;
+    return <HarnessIcon harnessId={harnessId} className="size-4 shrink-0" />;
   }
-  return <WorkerMark className="size-4" />;
+  return <WorkerMark className="size-4 shrink-0" />;
 }
 
 /**
- * What a row says of its worker: in the working list, typing dots and the
- * line its host reports (else "Working") while it is in a turn, else
- * "Waiting"; in the failed list, "Failed".
+ * A row's state cell: its first line level with the row's other cells
+ * (a 16px line padded to the row's 34px), its text starting at the column's
+ * start so every row's state starts at one x.
+ */
+const STATE_CELL = "flex min-w-0 items-start py-2.25 text-ui-xs";
+
+/**
+ * What a row says of its worker, in the state column: in the working list,
+ * typing dots and the line its host reports (else "Working") while it is in a
+ * turn, else "Waiting"; in the failed list, "Failed".
  */
 function WorkerStateText(props: {
   readonly worker: CourierWorker;
@@ -483,22 +538,25 @@ function WorkerStateText(props: {
   const state = workerState(props.worker, props.list);
   if (state === "failed") {
     return (
-      <small className="min-w-0 flex-1 truncate text-ui-xs text-destructive">
-        Failed
-      </small>
+      <span className={cn(STATE_CELL, "text-destructive")}>
+        <small className="min-w-0 truncate text-ui-xs">Failed</small>
+      </span>
     );
   }
   if (state === "waiting") {
     return (
-      <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
-        Waiting
-      </small>
+      <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
+        {/* Where a working row's typing dots stand (three 3px dots, 2.5px
+            apart), so its word lines up with theirs. */}
+        <span className="w-3.5 shrink-0" aria-hidden />
+        <small className="min-w-0 truncate text-ui-xs">Waiting</small>
+      </span>
     );
   }
   const doing = props.doing ?? "Working";
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground">
-      <span className="flex shrink-0">
+    <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
+      <span className="flex h-4 shrink-0 items-center">
         <AgentSpinningDots
           className={undefined}
           testId={undefined}
@@ -511,9 +569,9 @@ function WorkerStateText(props: {
         sideOffset={undefined}
         align="start"
       >
-        {/* Wraps on touch, where the tooltip that holds the rest cannot
-            open. */}
-        <small className="min-w-0 flex-1 truncate text-ui-xs pointer-coarse:whitespace-normal">
+        {/* Wraps to two lines on touch, where the tooltip that holds the
+            rest cannot open, then is cut. */}
+        <small className="min-w-0 flex-1 truncate text-ui-xs pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
           {doing}
         </small>
       </TooltipWrapper>

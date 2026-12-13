@@ -251,7 +251,7 @@ describe("Escape from a focused worker title", () => {
       expect(document.activeElement).toBe(title);
       // The tooltip is open: it takes the first Escape of its own accord.
       expect((await screen.findByRole("tooltip")).textContent).toBe(
-        "Open this worker",
+        "BuildOpen this worker",
       );
 
       await user.keyboard("{Escape}");
