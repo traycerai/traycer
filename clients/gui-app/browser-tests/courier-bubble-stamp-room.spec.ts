@@ -134,7 +134,10 @@ async function holdFont(page: Page): Promise<{
 
 /** Opens the fixture without waiting for the font, which is held. */
 async function openHeld(page: Page, query: string): Promise<void> {
-  await page.goto(`${fixture("courier-bubble-time")}${query}`);
+  // Not waiting for `load`: the held font keeps the page from finishing it.
+  await page.goto(`${fixture("courier-bubble-time")}${query}`, {
+    waitUntil: "commit",
+  });
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
   await page.evaluate(() => {
     document.documentElement.classList.add("dark");
