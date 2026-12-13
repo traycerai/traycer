@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -9,19 +10,23 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   LegacyBatch,
   LegacyFamily,
   LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import type { PerWindowLandingDraft } from "../../../ipc-contracts/window-types";
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import {
   PerWindowState,
   type PerWindowStateChange,
 } from "../../windows/per-window-state";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import { DesktopStateAdmissions } from "../desktop-state-admissions";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { stashLegacyApplier } from "../legacy-appliers";
 import {
@@ -42,6 +47,39 @@ import {
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const STAGE = "legacy-drafts.staged.json";
+
+const heldWindowWrite = vi.hoisted(() => ({
+  target: null as string | null,
+  pause: null as Promise<void> | null,
+  entered: null as (() => void) | null,
+}));
+
+const heldServiceUnlink = {
+  target: null as string | null,
+  pause: null as Promise<void> | null,
+  entered: null as (() => void) | null,
+};
+
+vi.mock("../../app/durable-file-write", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../app/durable-file-write")>();
+  return {
+    ...actual,
+    writeFileDurably: async (
+      ...args: Parameters<typeof actual.writeFileDurably>
+    ) => {
+      if (
+        heldWindowWrite.target !== null &&
+        heldWindowWrite.pause !== null &&
+        String(args[0]).startsWith(`${heldWindowWrite.target}.`)
+      ) {
+        heldWindowWrite.entered?.();
+        await heldWindowWrite.pause;
+      }
+      return actual.writeFileDurably(...args);
+    },
+  };
+});
 
 /** The folder's faults: a test turns each on and off. */
 const faults = {
@@ -77,6 +115,10 @@ const fs: DesktopStateFs = {
   },
   unlink: async (path) => {
     if (faults.unlink?.test(basename(path)) === true) throw new Error("EBUSY");
+    if (path === heldServiceUnlink.target && heldServiceUnlink.pause !== null) {
+      heldServiceUnlink.entered?.();
+      await heldServiceUnlink.pause;
+    }
     await nodeDesktopStateFs.unlink(path);
   },
 };
@@ -235,9 +277,10 @@ async function launchWithHeldDeliveries(): Promise<HeldDeliveriesLaunch> {
 }
 
 /**
- * `landing-sends.json` as an earlier launch left it: `draftId` delivered as
- * an empty doc at revision 1, and its retirement decided at `decidedAt`
- * where not `null`.
+ * `landing-sends.json` as an earlier launch left it: a landing delivery for
+ * `draftId` at revision 1. The reader drops that row and does not retire the
+ * draft. `decidedAt` records the old unread `retiring` object, which mints
+ * no retirement entry.
  */
 async function writeDelivered(
   draftId: string,
@@ -249,7 +292,6 @@ async function writeDelivered(
       formatVersion: 1,
       generation: 0,
       body: {
-        stamps: {},
         deliveries: [
           {
             draftId,
@@ -266,6 +308,25 @@ async function writeDelivered(
   );
 }
 
+function confirmLegacyDraftDelivery(
+  deliveries: LandingSendStore,
+  draftId: string,
+  clearRevision: number,
+) {
+  return deliveries.call(
+    {
+      kind: "retire-draft",
+      draftId,
+      clearRevision,
+      deleteTarget: null,
+      hostDeleted: true,
+      legacy: { confirmedAt: clock.now() },
+    },
+    null,
+    {},
+  );
+}
+
 /** The draft ids each landing restore told a window of, in order. */
 function restoredIds(changes: readonly PerWindowStateChange[]): unknown[] {
   return changes
@@ -279,18 +340,118 @@ function shownIds(perWindow: PerWindowState): string[] {
 
 type StashRow = LegacyBatch<"stash">["rows"][number];
 
+interface PersistedLandingDraft {
+  readonly id: string;
+  readonly content?: unknown;
+  readonly retainedEdit?: boolean;
+}
+
+interface PersistedLandingWindow {
+  readonly landingDrafts?: readonly PersistedLandingDraft[];
+  readonly activeLandingDraftId?: string | null;
+  readonly activeRoute?: string | null;
+}
+
+interface PersistedWindowImage {
+  readonly windows?: Readonly<Record<string, PersistedLandingWindow>>;
+  readonly landingByAccount?: Readonly<
+    Record<
+      string,
+      {
+        readonly windows?: Readonly<Record<string, PersistedLandingWindow>>;
+        readonly pendingLandingWrites?: Readonly<Record<string, string>>;
+      }
+    >
+  >;
+  readonly landingClearGeneration?: number;
+}
+
+function persistedWindowImage(text: string): PersistedWindowImage {
+  const image: PersistedWindowImage = JSON.parse(text);
+  return image;
+}
+
+function persistedAccountWindow(
+  image: PersistedWindowImage,
+  accountId: string,
+  windowId: string,
+): PersistedLandingWindow | undefined {
+  return image.landingByAccount?.[credentialAccountHash(accountId)]?.windows?.[
+    windowId
+  ];
+}
+
+function persistedDraftIds(
+  window: PersistedLandingWindow | undefined,
+): string[] {
+  return window?.landingDrafts?.map(({ id }) => id) ?? [];
+}
+
 function landingRow(id: string, content: StashRow): StashRow {
+  return {
+    ...windowDraft(id, content),
+    runSettingsKey: null,
+    composerMode: null,
+  };
+}
+
+function windowDraft(id: string, content: StashRow) {
   return {
     id,
     content,
     selection: null,
     lastTouchedAt: 0,
     settings: null,
-    runSettingsKey: null,
-    composerMode: null,
     workspace: null,
     closed: null,
-  };
+  } satisfies PerWindowLandingDraft;
+}
+
+const SYNTHETIC_ACCOUNT_A = "synthetic-account-a";
+
+function signInSyntheticAccount(
+  session: DesktopAuthSession,
+  accountId: string,
+  token: string,
+): void {
+  session.setVerified(
+    {
+      status: "signed-in",
+      token,
+      profile: {
+        userId: accountId,
+        userName: "Synthetic account",
+        email: "synthetic test identity",
+      },
+      credentialVersion: 0,
+    },
+    session.beginSet(),
+  );
+}
+
+async function bindSyntheticLandingAccount(
+  perWindow: PerWindowState,
+  admissions: DesktopStateAdmissions,
+  windowId: string,
+  accountId: string,
+): Promise<number> {
+  const admission = admissions.current();
+  expect(
+    admissions.bind(
+      windowId,
+      admission.admissionId,
+      accountId,
+      admission.clearRevision ?? 0,
+    ),
+  ).toBe(true);
+  expect(
+    await perWindow.bindLandingAccount(
+      windowId,
+      accountId,
+      admission.admissionId,
+    ),
+  ).toBe(true);
+  return admission.admissionId;
 }
 
 function stash(rows: readonly StashRow[]): LegacyImportRequest {
@@ -378,6 +539,9 @@ beforeEach(async () => {
   faults.write = null;
   faults.unlink = null;
   faults.read = null;
+  heldServiceUnlink.target = null;
+  heldServiceUnlink.pause = null;
+  heldServiceUnlink.entered = null;
 });
 
 afterEach(async () => {
@@ -666,8 +830,9 @@ describe("the legacy import's destinations and cutoffs", () => {
     expect(composerDrafts(service)).toBeNull();
   });
 
-  it("takes in no stash row until main has read its deliveries, then none it delivered", async () => {
-    // An earlier send delivered "stash-sent" as the stash holds it.
+  it("takes in no stash row until main has read its deliveries, then every row a dropped landing delivery left live", async () => {
+    // An earlier launch left a landing delivery for "stash-sent". That row
+    // retires nothing, so the draft stays live once the file can be read.
     await writeDelivered("stash-sent", null);
     const { service, perWindow, changes, readable } =
       await launchWithHeldDeliveries();
@@ -685,14 +850,14 @@ describe("the legacy import's destinations and cutoffs", () => {
 
     readable();
     await passTime(service);
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
-    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+    expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept", "stash-sent"]]);
     expect(await service.importLegacy(status("stash"))).toEqual({
       kind: "done",
     });
   });
 
-  it("gives a window none of a pending stash's saved rows while main cannot read its deliveries, then none it delivered", async () => {
+  it("gives a window none of a pending stash's saved rows while main cannot read its deliveries, then every row a dropped landing delivery left live", async () => {
     // An earlier launch saved the rows and their receipt, and stopped before
     // removing the stage.
     const first = await launchWithWindows();
@@ -706,7 +871,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     faults.unlink = null;
     stopMain();
     expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
-    // A send of "stash-sent" landed; its removal from the window file did not.
+    // A landing delivery for "stash-sent" retires nothing, so the saved row stays.
     await writeDelivered("stash-sent", null);
 
     const { service, windows, perWindow, changes, readable } =
@@ -720,10 +885,10 @@ describe("the legacy import's destinations and cutoffs", () => {
 
     readable();
     await passTime(service);
-    expect(shownIds(perWindow)).toEqual(["stash-kept"]);
-    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+    expect(shownIds(perWindow)).toEqual(["stash-kept", "stash-sent"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept", "stash-sent"]]);
     await windows.flush();
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
     expect(await service.importLegacy(status("stash"))).toEqual({
       kind: "done",
     });
@@ -748,7 +913,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     await windows.flush();
   });
 
-  it("takes back an unreadable stage's mark, and a later scan of its intact source brings back no draft main retired", async () => {
+  it("takes back an unreadable stage's mark, and a later scan brings back a draft a dropped landing delivery left live", async () => {
     await stageUnappliedStash([landingRow("stash-sent", { type: "doc" })]);
     // The stage holds bytes this build cannot read as a batch.
     const mark = (await marks()).stash as { generation: number };
@@ -773,7 +938,7 @@ describe("the legacy import's destinations and cutoffs", () => {
         ]),
       ),
     ).toEqual({ kind: "done" });
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(await savedStashIds()).toEqual(["stash-sent", "stash-kept"]);
   });
 
   it("keeps a saved stash row from renderers through a ledger unreadable at launch, while the deliveries stay unread", async () => {
@@ -859,5 +1024,1685 @@ describe("the legacy import's destinations and cutoffs", () => {
     expect(await service.importLegacy(status("stash"))).toEqual({
       kind: "done",
     });
+  });
+
+  it("uses a late window-file receipt before retrying an applied stash stage", async () => {
+    const content: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "recovered once" }],
+    };
+    await saveStashKeepingStage([landingRow("stash-late-read", content)]);
+    expect(await savedStashIds()).toEqual(["stash-late-read"]);
+    expect(await readdir(directory)).toContain("legacy-stash.staged.json");
+
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+    const savedWindowFile = await readFile(windowFile, "utf8");
+    await rm(windowFile);
+    await mkdir(windowFile);
+
+    faults.unlink = /^legacy-stash/u;
+    const { service, windows, perWindow } = await launchWithWindows();
+    expect(windows.loadedAuthoritatively()).toBe(false);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "unsettled",
+    });
+
+    await rm(windowFile, { recursive: true });
+    await writeFile(windowFile, savedWindowFile);
+    const writeEntered = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    heldWindowWrite.target = windowFile;
+    heldWindowWrite.pause = releaseWrite.promise;
+    heldWindowWrite.entered = () => writeEntered.resolve();
+
+    const update = perWindow.update("w2", { activeRoute: "/settings/general" });
+    update.catch(() => undefined);
+    const flush = windows.flush();
+    try {
+      await writeEntered.promise;
+      const changesBeforeRetry = windows.changeCount();
+      clock.advance(60_000);
+      await service.flush();
+      expect(windows.changeCount()).toBe(changesBeforeRetry);
+      expect(await service.importLegacy(status("stash"))).toEqual({
+        kind: "unsettled",
+      });
+    } finally {
+      releaseWrite.resolve();
+      heldWindowWrite.target = null;
+      heldWindowWrite.pause = null;
+      heldWindowWrite.entered = null;
+    }
+
+    await Promise.all([flush, update]);
+    faults.unlink = null;
+    await passTime(service);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
+    expect(await savedStashIds()).toEqual(["stash-late-read"]);
+    const savedWindow = JSON.parse(await readFile(windowFile, "utf8"));
+    expect(savedWindow.windows.w1.landingDrafts).toEqual([
+      expect.objectContaining({ id: "stash-late-read", content }),
+    ]);
+  });
+
+  it("removes a confirmed draft and keeps a current-marker create through held judgment", async () => {
+    const accountId = SYNTHETIC_ACCOUNT_A;
+    const oldId = "draft-archived-before-clear";
+    const postClearId = "draft-saved-after-clear";
+    const freshId = "draft-created-before-clear-judgment";
+    const old = windowDraft(oldId, { type: "doc" });
+    const postClearContent: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "saved after clear" }],
+    };
+    const freshContent: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "created during recovery" }],
+    };
+    let confirmedDeliveryRevision = 0;
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+
+    const seeded = await launch();
+    const seedStore = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: seedStore });
+    await seedStore.load();
+    seedStore.bindClearFence(seeded);
+    const seedSession = new DesktopAuthSession();
+    signInSyntheticAccount(seedSession, accountId, "synthetic-token-a");
+    const seedAdmissions = new DesktopStateAdmissions(seedSession);
+    const seedPerWindow = new PerWindowState(seedStore);
+    const stopSeedAccounts = seedPerWindow.followAccounts(seedAdmissions);
+    seedPerWindow.followAcceptedClear(() => seeded.publishedClearRevision());
+    let clearApplied = Promise.resolve();
+    const stopSeedClear = seeded.onChange((change) => {
+      if (change.kind !== "cleared") return;
+      clearApplied = seedPerWindow.clearLandingDrafts(change.revision);
+      seedAdmissions.renew(change.revision);
+    });
+    let stopRecoveryAccounts: (() => void) | null = null;
+    let stopRecoveryClear: (() => void) | null = null;
+    let recoveryAdmissions: DesktopStateAdmissions | null = null;
+    let recoveryWindows: DesktopStateStore | null = null;
+    let recoveryDeliveries: LandingSendStore | null = null;
+    let relaunchedService: DesktopStateService | null = null;
+    let restoreRemovalSpy: (() => void) | null = null;
+    let stopFreshMarkerSave: (() => void) | null = null;
+    try {
+      const initialAdmission = await bindSyntheticLandingAccount(
+        seedPerWindow,
+        seedAdmissions,
+        "w1",
+        accountId,
+      );
+      await seedPerWindow.update("w1", {
+        landingAdmissionId: initialAdmission,
+        landingDrafts: [old],
+        activeLandingDraftId: oldId,
+        activeRoute: `/draft/${oldId}`,
+      });
+      await seedStore.flush();
+
+      await seeded.clear({ requestId: "accept-clear-before-reopen" });
+      await clearApplied;
+      await seedStore.flush();
+      const postClearAdmission = await bindSyntheticLandingAccount(
+        seedPerWindow,
+        seedAdmissions,
+        "w1",
+        accountId,
+      );
+      const postClearDraft = {
+        ...windowDraft(postClearId, postClearContent),
+        lastTouchedAt: 2,
+      };
+      await seedPerWindow.update("w1", {
+        landingAdmissionId: postClearAdmission,
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: postClearDraft,
+            clearRevision: seeded.publishedClearRevision(),
+          },
+        ],
+        landingLineageEdits: [
+          {
+            kind: "link",
+            predecessor: oldId,
+            draftId: postClearId,
+            ownershipEpoch: null,
+          },
+        ],
+        activeLandingDraftId: postClearId,
+        activeRoute: `/draft/${postClearId}`,
+      });
+      await seedStore.flush();
+      const seededClearFence = seeded.clearFence();
+      if (seededClearFence === null)
+        throw new Error("expected the accepted Clear fence before reopen");
+      expect(seededClearFence.generation).toBeGreaterThan(0);
+      expect(
+        seedPerWindow.get("w1").landingDrafts.map(({ id }) => id),
+      ).toEqual([postClearId]);
+      expect(await readFile(windowFile, "utf8")).toContain(
+        "saved after clear",
+      );
+      const seededDeliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: seeded,
+      });
+      openedDeliveries.push(seededDeliveries);
+      seededDeliveries.load();
+      expect(seededDeliveries.retirementReady()).toBe(true);
+      expect(
+        confirmLegacyDraftDelivery(
+          seededDeliveries,
+          postClearId,
+          seeded.publishedClearRevision(),
+        ).response,
+      ).toMatchObject({ kind: "draft-retired" });
+      confirmedDeliveryRevision = seededDeliveries.deliveryRevision();
+      expect(confirmedDeliveryRevision).toBeGreaterThan(0);
+      expect(seededDeliveries.retiredState(postClearId)).toBe("retired");
+      stopSeedAccounts();
+      stopSeedClear();
+      seedAdmissions.dispose();
+      stopMain();
+
+      faults.read = /^import\.json$/u;
+      const windows = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: windows });
+      await windows.load();
+      const savedBeforeRecovery = persistedWindowImage(
+        await readFile(windowFile, "utf8"),
+      );
+      expect(
+        persistedDraftIds(
+          persistedAccountWindow(savedBeforeRecovery, accountId, "w1"),
+        ),
+      ).toEqual([postClearId]);
+      expect(persistedDraftIds(savedBeforeRecovery.windows?.w1)).not.toContain(
+        postClearId,
+      );
+      const service = new DesktopStateService({
+        directory,
+        // No device record can judge the window before ledger-ready in this
+        // deliberate no-earlier-record recovery branch.
+        routes: DESKTOP_STATE_ROUTES.filter(({ scope }) => scope === "account"),
+        fs,
+        clock,
+        logger: new RecordingLogger(),
+      });
+      const deliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: service,
+      });
+      openedDeliveries.push(deliveries);
+      const removalProofs: Array<{
+        readonly revision: number;
+        readonly sendReady: boolean;
+        readonly windowReady: boolean;
+        readonly image: PersistedWindowImage;
+      }> = [];
+      const removalsWritten = deliveries.removalsWritten.bind(deliveries);
+      const removalSpy = vi
+        .spyOn(deliveries, "removalsWritten")
+        .mockImplementation((revision) => {
+          if (removalProofs.length === 0) {
+            removalProofs.push({
+              revision,
+              sendReady: deliveries.retirementReady(),
+              windowReady: windows.landingSweepReady(),
+              image: persistedWindowImage(readFileSync(windowFile, "utf8")),
+            });
+          }
+          removalsWritten(revision);
+        });
+      restoreRemovalSpy = () => removalSpy.mockRestore();
+      await service.load();
+      windows.bindClearFence(service);
+      const recoveryEvents: string[] = [];
+      const stopRecoveryEvents = service.onChange((change) => {
+        recoveryEvents.push(change.kind);
+      });
+      const session = new DesktopAuthSession();
+      signInSyntheticAccount(session, accountId, "synthetic-token-a-reopened");
+      const admissions = new DesktopStateAdmissions(session);
+      recoveryAdmissions = admissions;
+      const perWindow = new PerWindowState(windows);
+      const stopAccounts = perWindow.followAccounts(admissions);
+      stopRecoveryAccounts = stopAccounts;
+      perWindow.followAcceptedClear(() => service.publishedClearRevision());
+      deliveries.load();
+      perWindow.bindDeliveredLandingDrafts(deliveries);
+      deliveries.attachWindows(() => ["w1"]);
+      service.registerLegacyFamily("stash", stashLegacyApplier(perWindow));
+      let clearWrite = Promise.resolve();
+      const stopClear = service.onChange((change) => {
+        if (change.kind !== "cleared") return;
+        clearWrite = perWindow.clearLandingDrafts(change.revision);
+        admissions.renew(change.revision);
+      });
+      stopRecoveryClear = stopClear;
+      const admissionId = await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        accountId,
+      );
+      expect(admissions.canWrite("w1", accountId, admissionId)).toBe(true);
+      expect(windows.landingSweepReady()).toBe(false);
+      expect(perWindow.landingProjection("w1")).toMatchObject({
+        landingDrafts: [],
+        activeLandingDraftId: null,
+        landingRoutePending: true,
+      });
+
+      const refreshFinished = Promise.withResolvers<void>();
+      const onRefresh = (change: PerWindowStateChange): void => {
+        if (change.windowId === "w1" && change.origin === "landing-restore")
+          refreshFinished.resolve();
+      };
+      perWindow.on("change", onRefresh);
+      perWindow.refreshLandingAccounts();
+      await refreshFinished.promise;
+      perWindow.off("change", onRefresh);
+      expect(windows.landingSweepReady()).toBe(false);
+      expect(perWindow.landingProjection("w1")).toMatchObject({
+        landingDrafts: [],
+        activeLandingDraftId: null,
+        landingRoutePending: true,
+      });
+
+      let createDuringRecovery: Promise<unknown> | null = null;
+      let sweepWasHeldAtCreate = false;
+      let rowsBeforeClearJudgment: string[] | null = null;
+      let routeBeforeClearJudgment: string | null | undefined;
+      let activeBeforeClearJudgment: string | null = null;
+      await windows.flush();
+      const freshUnreadyImageSaved =
+        Promise.withResolvers<PersistedWindowImage>();
+      let freshUnreadyImageCaptured = false;
+      stopFreshMarkerSave = windows.onWindowFileSaved(
+        (_changeCount, sweepReady) => {
+          if (
+            sweepReady ||
+            createDuringRecovery === null ||
+            freshUnreadyImageCaptured
+          )
+            return;
+          freshUnreadyImageCaptured = true;
+          freshUnreadyImageSaved.resolve(
+            persistedWindowImage(readFileSync(windowFile, "utf8")),
+          );
+        },
+      );
+      deliveries.onRetirementChange(() => {
+        if (!deliveries.retirementReady() || createDuringRecovery !== null)
+          return;
+        const current = admissions.current();
+        createDuringRecovery = perWindow.update("w1", {
+          landingAdmissionId: current.writeAdmissionId ?? current.admissionId,
+          landingDraftEdits: [
+            {
+              kind: "create",
+              draft: {
+                ...windowDraft(freshId, freshContent),
+                lastTouchedAt: 3,
+              },
+              clearRevision: service.publishedClearRevision(),
+            },
+          ],
+          activeLandingDraftId: freshId,
+          activeRoute: `/draft/${freshId}`,
+        });
+        void createDuringRecovery.catch(() => undefined);
+        void windows.flush().catch(() => undefined);
+        sweepWasHeldAtCreate = !windows.landingSweepReady();
+        const projection = perWindow.get("w1");
+        rowsBeforeClearJudgment = projection.landingDrafts.map(({ id }) => id);
+        routeBeforeClearJudgment = projection.activeRoute;
+        activeBeforeClearJudgment = projection.activeLandingDraftId;
+      });
+      await service.recoverLegacy();
+
+      faults.read = null;
+      await passTime(service);
+      const freshUnreadyImage = await freshUnreadyImageSaved.promise;
+      expect(sweepWasHeldAtCreate).toBe(true);
+      expect(rowsBeforeClearJudgment).toEqual([freshId]);
+      expect(rowsBeforeClearJudgment).not.toContain(oldId);
+      expect(rowsBeforeClearJudgment).not.toContain(postClearId);
+      expect(routeBeforeClearJudgment).not.toBe(`/draft/${postClearId}`);
+      expect(activeBeforeClearJudgment).not.toBe(postClearId);
+      expect(routeBeforeClearJudgment).toBe(`/draft/${freshId}`);
+      expect(activeBeforeClearJudgment).toBe(freshId);
+      const recoveredClearFence = service.clearFence();
+      if (recoveredClearFence === null)
+        throw new Error("expected a readable Clear fence after recovery");
+      expect(recoveredClearFence.generation).toBe(seededClearFence.generation);
+      expect(freshUnreadyImage.landingClearGeneration).toBe(
+        seededClearFence.generation,
+      );
+      expect(
+        persistedAccountWindow(freshUnreadyImage, accountId, "w1")?.landingDrafts,
+      ).toHaveLength(2);
+      expect(
+        persistedAccountWindow(freshUnreadyImage, accountId, "w1")?.landingDrafts,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: postClearId, content: postClearContent }),
+          expect.objectContaining({ id: freshId, content: freshContent }),
+        ]),
+      );
+      expect(
+        persistedAccountWindow(freshUnreadyImage, accountId, "w1"),
+      ).toMatchObject({
+        activeLandingDraftId: freshId,
+        activeRoute: `/draft/${freshId}`,
+      });
+      expect(
+        Object.hasOwn(
+          freshUnreadyImage.landingByAccount?.[
+            credentialAccountHash(accountId)
+          ]?.pendingLandingWrites ?? {},
+          freshId,
+        ),
+      ).toBe(true);
+      await windows.flush();
+      const createAcknowledgement = await createDuringRecovery;
+      expect(createAcknowledgement).not.toHaveProperty("landingRejected");
+      await clearWrite;
+      expect(windows.landingSweepReady()).toBe(true);
+      expect(perWindow.get("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: freshId, content: freshContent }),
+        ],
+        activeLandingDraftId: freshId,
+        activeRoute: `/draft/${freshId}`,
+      });
+      expect(deliveries.retiredState(freshId)).toBe("live");
+      expect(perWindow.get("w1").landingDrafts.map(({ id }) => id)).not.toContain(
+        postClearId,
+      );
+      expect(removalProofs.length).toBeGreaterThan(0);
+      const firstRemovalProof = removalProofs[0];
+      if (firstRemovalProof === undefined)
+        throw new Error("expected the first removal acknowledgement");
+      expect(firstRemovalProof).toMatchObject({
+        sendReady: true,
+        windowReady: true,
+      });
+      expect(firstRemovalProof.revision).toBe(confirmedDeliveryRevision);
+      const firstRemovalImage = firstRemovalProof.image;
+      const firstRemovalAccountWindow = persistedAccountWindow(
+        firstRemovalImage,
+        accountId,
+        "w1",
+      );
+      expect(firstRemovalAccountWindow?.landingDrafts).toEqual([
+        expect.objectContaining({ id: freshId, content: freshContent }),
+      ]);
+      expect(firstRemovalAccountWindow).toMatchObject({
+        activeLandingDraftId: freshId,
+        activeRoute: `/draft/${freshId}`,
+      });
+      expect(
+        Object.hasOwn(
+          firstRemovalImage.landingByAccount?.[
+            credentialAccountHash(accountId)
+          ]?.pendingLandingWrites ?? {},
+          freshId,
+        ),
+      ).toBe(false);
+      expect(persistedDraftIds(firstRemovalImage.windows?.w1)).toEqual([]);
+      expect(recoveryEvents).not.toContain("record");
+      expect(recoveryEvents).toContain("ledger-ready");
+      stopRecoveryEvents();
+
+      stopAccounts();
+      stopRecoveryAccounts = null;
+      stopClear();
+      stopRecoveryClear = null;
+      admissions.dispose();
+      recoveryAdmissions = null;
+      recoveryWindows = windows;
+      recoveryDeliveries = deliveries;
+
+      stopMain();
+      const relaunched = await launch();
+      relaunchedService = relaunched;
+      const reopened = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: reopened });
+      await reopened.load();
+      reopened.bindClearFence(relaunched);
+      const reopenedSession = new DesktopAuthSession();
+      signInSyntheticAccount(
+        reopenedSession,
+        accountId,
+        "synthetic-token-a-final-reopen",
+      );
+      const reopenedAdmissions = new DesktopStateAdmissions(reopenedSession);
+      const reopenedPerWindow = new PerWindowState(reopened);
+      reopenedPerWindow.followAccounts(reopenedAdmissions);
+      reopenedPerWindow.followAcceptedClear(() => relaunched.publishedClearRevision());
+      const reopenedDeliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: relaunched,
+      });
+      openedDeliveries.push(reopenedDeliveries);
+      reopenedDeliveries.load();
+      reopenedPerWindow.bindDeliveredLandingDrafts(reopenedDeliveries);
+      reopenedDeliveries.attachWindows(() => ["w1"]);
+      try {
+        await bindSyntheticLandingAccount(
+          reopenedPerWindow,
+          reopenedAdmissions,
+          "w1",
+          accountId,
+        );
+        expect(reopenedPerWindow.get("w1")).toMatchObject({
+          landingDrafts: [
+            expect.objectContaining({ id: freshId, content: freshContent }),
+          ],
+          activeLandingDraftId: freshId,
+          activeRoute: `/draft/${freshId}`,
+        });
+        expect(reopenedDeliveries.retiredState(postClearId)).toBe("retired");
+        expect(reopenedDeliveries.retiredState(freshId)).toBe("live");
+        expect(
+          reopenedPerWindow.get("w1").landingDrafts.map(({ id }) => id),
+        ).not.toContain(oldId);
+        expect(
+          reopenedPerWindow.get("w1").landingDrafts.map(({ id }) => id),
+        ).not.toContain(postClearId);
+      } finally {
+        reopenedAdmissions.dispose();
+      }
+    } finally {
+      restoreRemovalSpy?.();
+      stopFreshMarkerSave?.();
+      stopSeedAccounts();
+      stopSeedClear();
+      seedAdmissions.dispose();
+      stopRecoveryAccounts?.();
+      stopRecoveryClear?.();
+      recoveryAdmissions?.dispose();
+      if (recoveryWindows !== null) await recoveryWindows.flush();
+      recoveryDeliveries?.dispose();
+      await relaunchedService?.flush();
+    }
+  });
+
+  it("waits for Send readiness before acknowledging a record-first window Clear judgment", async () => {
+    const accountId = SYNTHETIC_ACCOUNT_A;
+    const draftId = "draft-removed-by-record-first-clear";
+    const content: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "pre-clear draft" }],
+    };
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+    let accountRecordName: string | null = null;
+
+    const seededService = await launch();
+    const seededWindows = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: seededWindows });
+    await seededWindows.load();
+    const seedSession = new DesktopAuthSession();
+    signInSyntheticAccount(seedSession, accountId, "synthetic-record-token-a");
+    const seedAdmissions = new DesktopStateAdmissions(seedSession);
+    const seedPerWindow = new PerWindowState(seededWindows);
+    const stopSeedAccounts = seedPerWindow.followAccounts(seedAdmissions);
+    try {
+      const admissionId = await bindSyntheticLandingAccount(
+        seedPerWindow,
+        seedAdmissions,
+        "w1",
+        accountId,
+      );
+      await seedPerWindow.update("w1", {
+        landingAdmissionId: admissionId,
+        landingDrafts: [windowDraft(draftId, content)],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      await expect(
+        seededService.setItem({
+          requestId: "seed-record-for-recovery-barrier",
+          id: {
+            key: "traycer-gui-app:composer-run-settings",
+            accountId,
+          },
+          value: { version: 2, state: {} },
+        }),
+      ).resolves.toMatchObject({ outcome: "applied" });
+      await seededService.flush();
+      const expectedAccountRecordName =
+        `composer-run-settings.${credentialAccountHash(accountId)}.json`;
+      expect(await readdir(directory)).toContain(expectedAccountRecordName);
+      accountRecordName = expectedAccountRecordName;
+      await seededWindows.flush();
+      await writeDelivered(draftId, null);
+      faults.unlink = /^composer-run-settings\./u;
+      await seededService.clear({ requestId: "record-first-clear" });
+      faults.unlink = null;
+      await seededWindows.flush();
+      const savedClear = JSON.parse(
+        await readFile(join(directory, "import.json"), "utf8"),
+      );
+      expect(savedClear.clearFiles).toContain(accountRecordName);
+      stopMain();
+    } finally {
+      stopSeedAccounts();
+      seedAdmissions.dispose();
+    }
+
+    faults.read = /^import\.json$/u;
+    const windows = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: windows });
+    await windows.load();
+    const savedBeforeRecovery = persistedWindowImage(
+      await readFile(windowFile, "utf8"),
+    );
+    expect(
+      persistedDraftIds(
+        persistedAccountWindow(savedBeforeRecovery, accountId, "w1"),
+      ),
+    ).toEqual([draftId]);
+    expect(savedBeforeRecovery.landingClearGeneration ?? 0).toBe(0);
+    expect(persistedDraftIds(savedBeforeRecovery.windows?.w1)).not.toContain(
+      draftId,
+    );
+    const service = new DesktopStateService({
+      directory,
+      routes: DESKTOP_STATE_ROUTES,
+      fs,
+      clock,
+      logger: new RecordingLogger(),
+    });
+    const deliveries = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock,
+      logger: new RecordingLogger(),
+      ledger: service,
+    });
+    openedDeliveries.push(deliveries);
+
+    const serviceChanges: string[] = [];
+    let currentServiceChange: string | null = null;
+    const stopServiceChanges = service.onChange((change) => {
+      currentServiceChange = change.kind;
+      serviceChanges.push(change.kind);
+      queueMicrotask(() => {
+        if (currentServiceChange === change.kind) currentServiceChange = null;
+      });
+    });
+    const recoveryUnlinkEntered = Promise.withResolvers<void>();
+    const releaseRecoveryUnlink = Promise.withResolvers<void>();
+    let recordJudgedBeforeSendReady = false;
+    let acknowledgementsAtRecordJudgment = -1;
+    let windowFileSavedBeforeSendReady = false;
+    let firstImageBeforeSendReady: unknown = null;
+    let sendReadyEvent = -1;
+    let acknowledgementEvent = -1;
+    let firstAcknowledgementWasReady = false;
+    let firstAcknowledgementWindowWasReady = false;
+    let firstAcknowledgedImage: unknown = null;
+    let knownDeliveryRevision = 0;
+    const eventOrder: string[] = [];
+    const acknowledgements: number[] = [];
+    const sendReady = Promise.withResolvers<void>();
+    let recovery: Promise<void> | null = null;
+    const originalRemovalsWritten = deliveries.removalsWritten.bind(deliveries);
+    const removalsWritten = vi
+      .spyOn(deliveries, "removalsWritten")
+      .mockImplementation((revision) => {
+        if (acknowledgements.length === 0) {
+          firstAcknowledgementWasReady = deliveries.retirementReady();
+          firstAcknowledgementWindowWasReady = windows.landingSweepReady();
+          firstAcknowledgedImage = JSON.parse(
+            readFileSync(windowFile, "utf8"),
+          );
+        }
+        acknowledgements.push(revision);
+        if (acknowledgementEvent === -1)
+          acknowledgementEvent = eventOrder.push("removals-written") - 1;
+        originalRemovalsWritten(revision);
+      });
+
+    let stopWindowRestored: (() => void) | null = null;
+    let stopWindowSaved: (() => void) | null = null;
+    let stopSendReady: (() => void) | null = null;
+    let stopAccounts: (() => void) | null = null;
+    let admissions: DesktopStateAdmissions | null = null;
+    try {
+      await service.load();
+      windows.bindClearFence(service);
+      const session = new DesktopAuthSession();
+      signInSyntheticAccount(session, accountId, "synthetic-record-token-a-reopen");
+      admissions = new DesktopStateAdmissions(session);
+      const perWindow = new PerWindowState(windows);
+      stopAccounts = perWindow.followAccounts(admissions);
+      perWindow.followAcceptedClear(() => service.publishedClearRevision());
+      deliveries.load();
+      knownDeliveryRevision = deliveries.deliveryRevision();
+      expect(knownDeliveryRevision).toBeGreaterThan(0);
+      perWindow.bindDeliveredLandingDrafts(deliveries);
+      deliveries.attachWindows(() => ["w1"]);
+      const admissionId = await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        accountId,
+      );
+      expect(admissions.canWrite("w1", accountId, admissionId)).toBe(true);
+      await windows.flush();
+
+      stopWindowRestored = windows.onLandingRowsRestored((_rows, durable) => {
+        if (durable || currentServiceChange !== "record") return;
+        recordJudgedBeforeSendReady = !deliveries.retirementReady();
+        acknowledgementsAtRecordJudgment = acknowledgements.length;
+        eventOrder.push("window-judged-on-record");
+      });
+      stopWindowSaved = windows.onWindowFileSaved((_count, sweepReady) => {
+        if (
+          sweepReady &&
+          recordJudgedBeforeSendReady &&
+          !deliveries.retirementReady()
+        ) {
+          windowFileSavedBeforeSendReady = true;
+          if (firstImageBeforeSendReady === null)
+            firstImageBeforeSendReady = JSON.parse(
+              readFileSync(windowFile, "utf8"),
+            );
+        }
+      });
+      stopSendReady = deliveries.onRetirementChange(() => {
+        if (!deliveries.retirementReady()) return;
+        if (sendReadyEvent === -1)
+          sendReadyEvent = eventOrder.push("send-ready") - 1;
+        sendReady.resolve();
+      });
+
+      if (accountRecordName === null)
+        throw new Error("the recovery barrier record was not seeded");
+      heldServiceUnlink.target = join(directory, accountRecordName);
+      heldServiceUnlink.pause = releaseRecoveryUnlink.promise;
+      heldServiceUnlink.entered = recoveryUnlinkEntered.resolve;
+      await service.recoverLegacy();
+      faults.read = null;
+      recovery = passTime(service);
+      const firstRecoverySignal = await Promise.race([
+        recoveryUnlinkEntered.promise.then(() => "unlink-entered"),
+        recovery.then(() => "recovery-finished"),
+      ]);
+      expect(firstRecoverySignal).toBe("unlink-entered");
+      expect(recordJudgedBeforeSendReady).toBe(true);
+      expect(acknowledgementsAtRecordJudgment).toBe(0);
+      await windows.flush();
+      expect(deliveries.retirementReady()).toBe(false);
+      expect(acknowledgements).toEqual([]);
+      expect(windows.landingSweepReady()).toBe(true);
+      if (firstImageBeforeSendReady === null)
+        throw new Error("expected the first judged window image");
+      const judgedImage = persistedWindowImage(
+        JSON.stringify(firstImageBeforeSendReady),
+      );
+      expect(
+        persistedDraftIds(persistedAccountWindow(judgedImage, accountId, "w1")),
+      ).not.toContain(draftId);
+      expect(persistedDraftIds(judgedImage.windows?.w1)).not.toContain(draftId);
+      releaseRecoveryUnlink.resolve();
+      await recovery;
+      await sendReady.promise;
+      await windows.flush();
+
+      const recordEvent = serviceChanges.indexOf("record");
+      const ledgerReadyEvent = serviceChanges.indexOf("ledger-ready");
+      expect(recordEvent).toBeGreaterThanOrEqual(0);
+      expect(ledgerReadyEvent).toBeGreaterThan(recordEvent);
+      expect(recordJudgedBeforeSendReady).toBe(true);
+      expect(acknowledgementsAtRecordJudgment).toBe(0);
+      expect(windowFileSavedBeforeSendReady).toBe(true);
+      expect(firstImageBeforeSendReady).not.toBeNull();
+      expect(firstAcknowledgementWasReady).toBe(true);
+      expect(firstAcknowledgementWindowWasReady).toBe(true);
+      if (firstAcknowledgedImage === null)
+        throw new Error("expected the first acknowledged window image");
+      const firstAckImage = persistedWindowImage(
+        JSON.stringify(firstAcknowledgedImage),
+      );
+      expect(
+        persistedDraftIds(
+          persistedAccountWindow(firstAckImage, accountId, "w1"),
+        ),
+      ).not.toContain(draftId);
+      expect(persistedDraftIds(firstAckImage.windows?.w1)).not.toContain(draftId);
+      expect(acknowledgements.length).toBeGreaterThan(0);
+      expect(acknowledgements[0]).toBe(knownDeliveryRevision);
+      expect(acknowledgementEvent).toBeGreaterThan(sendReadyEvent);
+    } finally {
+      releaseRecoveryUnlink.resolve();
+      await recovery?.catch(() => undefined);
+      heldServiceUnlink.target = null;
+      heldServiceUnlink.pause = null;
+      heldServiceUnlink.entered = null;
+      stopWindowRestored?.();
+      stopWindowSaved?.();
+      stopSendReady?.();
+      stopServiceChanges();
+      stopAccounts?.();
+      admissions?.dispose();
+      removalsWritten.mockRestore();
+      await windows.flush();
+    }
+  });
+
+  it("keeps a live allocated retained edit through a held window judgment and empty update", async () => {
+    const accountId = SYNTHETIC_ACCOUNT_A;
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+    const content: StashRow = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "allocated retained edit content" }],
+        },
+      ],
+    };
+    const seedService = await launch();
+    const seedWindows = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: seedWindows });
+    await seedWindows.load();
+    seedWindows.bindClearFence(seedService);
+    const seedPerWindow = new PerWindowState(seedWindows);
+    let seedClearWrite = Promise.resolve();
+    const stopSeedClear = seedService.onChange((change) => {
+      if (change.kind === "cleared")
+        seedClearWrite = seedPerWindow.clearLandingDrafts(change.revision);
+    });
+    let seedFence: { readonly revision: number; readonly generation: number } | null =
+      null;
+    try {
+      await seedService.clear({ requestId: "seed-retained-edit-clear-cutoff" });
+      await seedClearWrite;
+      seedFence = seedService.clearFence();
+      if (seedFence === null)
+        throw new Error("expected the accepted Clear fence before held launch");
+      expect(seedFence.generation).toBeGreaterThan(0);
+      await seedWindows.flush();
+      expect(
+        persistedWindowImage(await readFile(windowFile, "utf8"))
+          .landingClearGeneration,
+      ).toBe(seedFence.generation);
+    } finally {
+      stopSeedClear();
+      await seedClearWrite.catch(() => undefined);
+      await seedWindows.flush();
+      await seedService.flush();
+    }
+    if (seedFence === null)
+      throw new Error("expected the accepted Clear fence before held launch");
+    stopMain();
+
+    faults.read = /^import\.json$/u;
+    let windows: DesktopStateStore | null = null;
+    let perWindow: PerWindowState | null = null;
+    let service: DesktopStateService | null = null;
+    let deliveries: LandingSendStore | null = null;
+    let admissions: DesktopStateAdmissions | null = null;
+    let stopAccounts: (() => void) | null = null;
+    let stopClear: (() => void) | null = null;
+    let stopRestore: (() => void) | null = null;
+    let recovery: Promise<void> | null = null;
+    let restoredWindow: DesktopStateStore | null = null;
+    let restoredService: DesktopStateService | null = null;
+    let restoredDeliveries: LandingSendStore | null = null;
+    let restoredAdmissions: DesktopStateAdmissions | null = null;
+    let stopRestoredAccounts: (() => void) | null = null;
+    let emptyUpdate: Promise<unknown> | null = null;
+    let currentUpdate: Promise<unknown> | null = null;
+    let clearWrite: Promise<void> = Promise.resolve();
+    try {
+      windows = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: windows });
+      await windows.load();
+      service = new DesktopStateService({
+        directory,
+        routes: DESKTOP_STATE_ROUTES,
+        fs,
+        clock,
+        logger: new RecordingLogger(),
+      });
+      await service.load();
+      windows.bindClearFence(service);
+      expect(service.unreadIndexRevision()).not.toBeNull();
+      expect(windows.landingSweepReady()).toBe(false);
+
+      const session = new DesktopAuthSession();
+      signInSyntheticAccount(session, accountId, "synthetic-live-retained-held");
+      admissions = new DesktopStateAdmissions(session);
+      perWindow = new PerWindowState(windows);
+      stopAccounts = perWindow.followAccounts(admissions);
+      perWindow.followAcceptedClear(() => service?.publishedClearRevision() ?? 0);
+      stopClear = service.onChange((change) => {
+        if (change.kind !== "cleared") return;
+        clearWrite =
+          perWindow?.clearLandingDrafts(change.revision) ?? Promise.resolve();
+        admissions?.renew(change.revision);
+      });
+      deliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: service,
+      });
+      openedDeliveries.push(deliveries);
+      deliveries.load();
+      perWindow.bindDeliveredLandingDrafts(deliveries);
+      deliveries.attachWindows(() => ["w1"]);
+      const admissionId = await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        accountId,
+      );
+      expect(admissions.canWrite("w1", accountId, admissionId)).toBe(true);
+      const writeAdmissionId =
+        admissions.current().writeAdmissionId ?? admissions.current().admissionId;
+      expect(admissions.canWrite("w1", accountId, writeAdmissionId)).toBe(true);
+      expect(service.unreadIndexRevision()).not.toBeNull();
+      expect(windows.landingSweepReady()).toBe(false);
+
+      const allocated = deliveries.call(
+        { kind: "allocate-draft" },
+        "w1",
+        {},
+      ).response;
+      if (allocated.kind !== "draft-allocated")
+        throw new Error("expected LandingSendStore to allocate a held draft id");
+      const draftId = allocated.draftId;
+      expect(deliveries.retiredState(draftId)).toBe("live");
+      const draft: PerWindowLandingDraft = {
+        ...windowDraft(draftId, content),
+        lastTouchedAt: 1,
+        retainedEdit: true,
+        localContentEdit: true,
+      };
+      currentUpdate = perWindow.update("w1", {
+        landingAdmissionId: writeAdmissionId,
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft,
+            clearRevision: seedFence.revision,
+          },
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+      await windows.flush();
+      const createAcknowledgement = await currentUpdate;
+      expect(createAcknowledgement).not.toHaveProperty("landingRejected");
+      await clearWrite;
+      expect(deliveries.retiredState(draftId)).toBe("live");
+      expect(windows.landingSweepReady()).toBe(false);
+      const heldProjection = perWindow.landingProjection("w1");
+      expect(heldProjection.landingDrafts).toEqual([]);
+      expect(heldProjection.activeLandingDraftId).toBeNull();
+      expect(JSON.stringify(heldProjection)).not.toContain(
+        "allocated retained edit content",
+      );
+
+      emptyUpdate = perWindow.update("w1", {
+        landingAdmissionId: writeAdmissionId,
+        landingDrafts: [],
+      });
+      await windows.flush();
+      const emptyAcknowledgement = await emptyUpdate;
+      expect(emptyAcknowledgement).not.toHaveProperty("landingRejected");
+      expect(perWindow.landingProjection("w1").landingDrafts).toEqual([]);
+      const heldImage = persistedWindowImage(
+        await readFile(windowFile, "utf8"),
+      );
+      expect(heldImage.landingClearGeneration).toBe(seedFence.generation);
+      expect(
+        persistedAccountWindow(heldImage, accountId, "w1")?.landingDrafts,
+      ).toEqual([
+        expect.objectContaining({
+          id: draftId,
+          content,
+          retainedEdit: true,
+        }),
+      ]);
+
+      let restoreChange: PerWindowStateChange | null = null;
+      const onRestore = (change: PerWindowStateChange): void => {
+        if (
+          change.windowId === "w1" &&
+          change.origin === "landing-restore" &&
+          change.snapshot.landingAdmissionId === writeAdmissionId &&
+          change.snapshot.landingDraftsRestored?.includes(draftId) &&
+          change.snapshot.landingDrafts.some(({ id }) => id === draftId)
+        )
+          restoreChange = change;
+      };
+      perWindow.on("change", onRestore);
+      stopRestore = () => perWindow?.off("change", onRestore);
+      recovery = service.recoverLegacy();
+      faults.read = null;
+      await passTime(service);
+      await recovery;
+      await clearWrite;
+      await windows.flush();
+      expect(restoreChange).toMatchObject({
+        snapshot: {
+          landingAdmissionId: writeAdmissionId,
+          landingDraftsRestored: expect.arrayContaining([draftId]),
+        },
+      });
+      expect(windows.landingSweepReady()).toBe(true);
+      expect(deliveries.retiredState(draftId)).toBe("live");
+      expect(perWindow.landingProjection("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+      const judgedImage = persistedWindowImage(
+        await readFile(windowFile, "utf8"),
+      );
+      expect(
+        persistedAccountWindow(judgedImage, accountId, "w1")?.landingDrafts,
+      ).toEqual([
+        expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+      ]);
+
+      stopRestore?.();
+      stopRestore = null;
+      stopAccounts();
+      stopAccounts = null;
+      admissions.dispose();
+      admissions = null;
+      stopMain();
+      restoredService = await launch();
+      restoredWindow = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: restoredWindow });
+      await restoredWindow.load();
+      restoredWindow.bindClearFence(restoredService);
+      const restoredSession = new DesktopAuthSession();
+      signInSyntheticAccount(
+        restoredSession,
+        accountId,
+        "synthetic-live-retained-reopen",
+      );
+      restoredAdmissions = new DesktopStateAdmissions(restoredSession);
+      const restoredPerWindow = new PerWindowState(restoredWindow);
+      stopRestoredAccounts = restoredPerWindow.followAccounts(restoredAdmissions);
+      restoredPerWindow.followAcceptedClear(
+        () => restoredService?.publishedClearRevision() ?? 0,
+      );
+      restoredDeliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: restoredService,
+      });
+      openedDeliveries.push(restoredDeliveries);
+      restoredDeliveries.load();
+      restoredPerWindow.bindDeliveredLandingDrafts(restoredDeliveries);
+      restoredDeliveries.attachWindows(() => ["w1"]);
+      await bindSyntheticLandingAccount(
+        restoredPerWindow,
+        restoredAdmissions,
+        "w1",
+        accountId,
+      );
+      expect(restoredDeliveries.retiredState(draftId)).toBe("live");
+      expect(restoredPerWindow.landingProjection("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+    } finally {
+      faults.read = null;
+      stopRestore?.();
+      stopClear?.();
+      stopAccounts?.();
+      stopRestoredAccounts?.();
+      admissions?.dispose();
+      restoredAdmissions?.dispose();
+      await currentUpdate?.catch(() => undefined);
+      await emptyUpdate?.catch(() => undefined);
+      await recovery?.catch(() => undefined);
+      await clearWrite.catch(() => undefined);
+      await windows?.flush();
+      await restoredWindow?.flush();
+      await service?.flush();
+      await restoredService?.flush();
+    }
+  });
+
+  it("preserves a live retained edit through an empty update while Clear judgment is held", async () => {
+    const accountId = SYNTHETIC_ACCOUNT_A;
+    const draftId = "retained-edit-during-clear-judgment";
+    const content: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "edited after the send" }],
+    };
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+
+    const seededService = await launch();
+    const seededWindows = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: seededWindows });
+    await seededWindows.load();
+    seededWindows.bindClearFence(seededService);
+    const seedSession = new DesktopAuthSession();
+    signInSyntheticAccount(seedSession, accountId, "synthetic-retained-seed");
+    const seedAdmissions = new DesktopStateAdmissions(seedSession);
+    const seedPerWindow = new PerWindowState(seededWindows);
+    const stopSeedAccounts = seedPerWindow.followAccounts(seedAdmissions);
+    let clearApplied = Promise.resolve();
+    let seedClearGeneration = 0;
+    const stopSeedClear = seededService.onChange((change) => {
+      if (change.kind !== "cleared") return;
+      clearApplied = seedPerWindow.clearLandingDrafts(change.revision);
+      seedAdmissions.renew(change.revision);
+    });
+    let service: DesktopStateService | null = null;
+    let windows: DesktopStateStore | null = null;
+    let deliveries: LandingSendStore | null = null;
+    let admissions: DesktopStateAdmissions | null = null;
+    let stopAccounts: (() => void) | null = null;
+    let reopenedService: DesktopStateService | null = null;
+    let reopenedDeliveries: LandingSendStore | null = null;
+    let reopenedAdmissions: DesktopStateAdmissions | null = null;
+    try {
+      await seededService.clear({ requestId: "accept-clear-before-retained-edit" });
+      await clearApplied;
+      const seedFence = seededService.clearFence();
+      if (seedFence === null)
+        throw new Error("expected the accepted Clear fence before retained edit");
+      seedClearGeneration = seedFence.generation;
+      expect(seedClearGeneration).toBeGreaterThan(0);
+      const admissionId = await bindSyntheticLandingAccount(
+        seedPerWindow,
+        seedAdmissions,
+        "w1",
+        accountId,
+      );
+      const retainedEdit = {
+        ...windowDraft(draftId, content),
+        lastTouchedAt: 2,
+        retainedEdit: true as const,
+      };
+      const retainedCreate = seedPerWindow.update("w1", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: retainedEdit,
+            clearRevision: seededService.publishedClearRevision(),
+          },
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      await seededWindows.flush();
+      await retainedCreate;
+      expect(seedPerWindow.get("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      const seededImage = persistedWindowImage(
+        await readFile(windowFile, "utf8"),
+      );
+      expect(seededImage.landingClearGeneration).toBe(seedClearGeneration);
+      expect(
+        persistedAccountWindow(seededImage, accountId, "w1")?.landingDrafts,
+      ).toEqual([
+        expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+      ]);
+      stopSeedAccounts();
+      stopSeedClear();
+      seedAdmissions.dispose();
+      stopMain();
+
+      faults.read = /^import\.json$/u;
+      windows = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: windows });
+      await windows.load();
+      service = new DesktopStateService({
+        directory,
+        routes: DESKTOP_STATE_ROUTES,
+        fs,
+        clock,
+        logger: new RecordingLogger(),
+      });
+      await service.load();
+      windows.bindClearFence(service);
+      const session = new DesktopAuthSession();
+      signInSyntheticAccount(session, accountId, "synthetic-retained-held");
+      admissions = new DesktopStateAdmissions(session);
+      const perWindow = new PerWindowState(windows);
+      stopAccounts = perWindow.followAccounts(admissions);
+      perWindow.followAcceptedClear(() => service?.publishedClearRevision() ?? 0);
+      deliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: service,
+      });
+      openedDeliveries.push(deliveries);
+      deliveries.load();
+      perWindow.bindDeliveredLandingDrafts(deliveries);
+      deliveries.attachWindows(() => ["w1"]);
+      const retainedAdmissionId = await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        accountId,
+      );
+      expect(deliveries.retiredState(draftId)).toBe("unknown");
+      expect(perWindow.get("w1").landingDrafts).toEqual([]);
+
+      const current = admissions.current();
+      const emptyUpdate = perWindow.update("w1", {
+        landingAdmissionId: current.writeAdmissionId ?? current.admissionId,
+        landingDrafts: [],
+      });
+      await windows.flush();
+      await emptyUpdate;
+      expect(perWindow.get("w1").landingDrafts).toEqual([]);
+      const heldImage = persistedWindowImage(await readFile(windowFile, "utf8"));
+      expect(heldImage.landingClearGeneration).toBe(seedClearGeneration);
+      expect(
+        persistedAccountWindow(heldImage, accountId, "w1")?.landingDrafts,
+      ).toEqual([
+        expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+      ]);
+
+      const sendReady = Promise.withResolvers<void>();
+      const retainedPublication = Promise.withResolvers<void>();
+      const onRetainedPublication = (change: PerWindowStateChange): void => {
+        if (
+          change.windowId === "w1" &&
+          change.origin === "landing-restore" &&
+          change.snapshot.landingAdmissionId === retainedAdmissionId &&
+          change.snapshot.landingDraftsRestored?.includes(draftId) &&
+          change.snapshot.landingDrafts.some(({ id }) => id === draftId)
+        )
+          retainedPublication.resolve();
+      };
+      perWindow.on("change", onRetainedPublication);
+      const stopReady = deliveries.onRetirementChange(() => {
+        if (deliveries?.retirementReady()) sendReady.resolve();
+      });
+      await service.recoverLegacy();
+      faults.read = null;
+      await passTime(service);
+      await sendReady.promise;
+      await retainedPublication.promise;
+      await windows.flush();
+      expect(windows.landingSweepReady()).toBe(true);
+      const recoveredFence = service.clearFence();
+      if (recoveredFence === null)
+        throw new Error("expected the Clear fence after recovery");
+      expect(deliveries.retiredState(draftId)).toBe("live");
+      expect(perWindow.get("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      const judgedImage = persistedWindowImage(await readFile(windowFile, "utf8"));
+      expect(judgedImage.landingClearGeneration).toBe(recoveredFence.generation);
+      expect(
+        persistedAccountWindow(judgedImage, accountId, "w1")?.landingDrafts,
+      ).toEqual([
+        expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+      ]);
+      stopReady();
+      perWindow.off("change", onRetainedPublication);
+
+      reopenedService = await launch();
+      const reopened = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: reopened });
+      await reopened.load();
+      reopened.bindClearFence(reopenedService);
+      const reopenedSession = new DesktopAuthSession();
+      signInSyntheticAccount(reopenedSession, accountId, "synthetic-retained-reopen");
+      reopenedAdmissions = new DesktopStateAdmissions(reopenedSession);
+      const reopenedPerWindow = new PerWindowState(reopened);
+      reopenedPerWindow.followAccounts(reopenedAdmissions);
+      reopenedPerWindow.followAcceptedClear(() =>
+        reopenedService?.publishedClearRevision() ?? 0,
+      );
+      reopenedDeliveries = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: new RecordingLogger(),
+        ledger: reopenedService,
+      });
+      openedDeliveries.push(reopenedDeliveries);
+      reopenedDeliveries.load();
+      reopenedPerWindow.bindDeliveredLandingDrafts(reopenedDeliveries);
+      reopenedDeliveries.attachWindows(() => ["w1"]);
+      const reopenedAdmission = reopenedAdmissions.current();
+      const expectedReopenedWriteAdmissionId =
+        reopenedAdmission.writeAdmissionId ?? reopenedAdmission.admissionId;
+      const observedAccountChange: {
+        change: PerWindowStateChange | null;
+      } = { change: null };
+      const onRestored = (change: PerWindowStateChange): void => {
+        if (
+          change.windowId === "w1" &&
+          change.snapshot.landingAccountChanged === true &&
+          change.snapshot.landingAdmissionId ===
+            expectedReopenedWriteAdmissionId &&
+          change.snapshot.landingDrafts.some(({ id }) => id === draftId)
+        )
+          observedAccountChange.change = change;
+      };
+      reopenedPerWindow.on("change", onRestored);
+      try {
+        const reopenedAdmissionId = await bindSyntheticLandingAccount(
+          reopenedPerWindow,
+          reopenedAdmissions,
+          "w1",
+          accountId,
+        );
+        expect(reopenedAdmissionId).toBe(expectedReopenedWriteAdmissionId);
+        expect(
+          reopenedAdmissions.canWrite("w1", accountId, reopenedAdmissionId),
+        ).toBe(true);
+        expect(observedAccountChange.change).not.toBeNull();
+        const reopenedAccountChange = observedAccountChange.change;
+        if (reopenedAccountChange === null)
+          throw new Error("expected the admitted account-change projection");
+        expect(reopenedAccountChange.snapshot).toMatchObject({
+          landingAccountChanged: true,
+          landingAdmissionId: reopenedAdmissionId,
+          landingDrafts: [
+            expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+          ],
+        });
+      } finally {
+        reopenedPerWindow.off("change", onRestored);
+      }
+      expect(reopenedDeliveries.retiredState(draftId)).toBe("live");
+      expect(reopenedPerWindow.get("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+    } finally {
+      stopSeedAccounts();
+      stopSeedClear();
+      seedAdmissions.dispose();
+      stopAccounts?.();
+      admissions?.dispose();
+      reopenedAdmissions?.dispose();
+      await windows?.flush();
+      await service?.flush();
+      await reopenedService?.flush();
+    }
+  });
+
+  it("keeps a same-account draft created after Clear when the window file was quarantined", async () => {
+    const accountId = SYNTHETIC_ACCOUNT_A;
+    const draftId = "draft-after-quarantine-clear";
+    const content: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "saved after quarantined-file clear" }],
+    };
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+    await writeFile(windowFile, "{invalid synthetic window snapshot");
+
+    const windows = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: windows });
+    await windows.load();
+    expect(windows.loadedAuthoritatively()).toBe(false);
+    const service = await launch();
+    windows.bindClearFence(service);
+
+    const session = new DesktopAuthSession();
+    signInSyntheticAccount(session, accountId, "synthetic-quarantine-token-a");
+    const admissions = new DesktopStateAdmissions(session);
+    const perWindow = new PerWindowState(windows);
+    const stopAccounts = perWindow.followAccounts(admissions);
+    perWindow.followAcceptedClear(() => service.publishedClearRevision());
+    let clearApplied = Promise.resolve();
+    const stopClear = service.onChange((change) => {
+      if (change.kind !== "cleared") return;
+      clearApplied = perWindow.clearLandingDrafts(change.revision);
+      admissions.renew(change.revision);
+    });
+    let reopenedAdmissions: DesktopStateAdmissions | null = null;
+    let reopenedService: DesktopStateService | null = null;
+    try {
+      await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        accountId,
+      );
+      await service.clear({ requestId: "clear-quarantined-window-file" });
+      await clearApplied;
+      await windows.flush();
+
+      const admissionId = await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        accountId,
+      );
+      await perWindow.update("w1", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: {
+              ...windowDraft(draftId, content),
+              lastTouchedAt: 1,
+            },
+            clearRevision: service.publishedClearRevision(),
+          },
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      expect(perWindow.get("w1")).toMatchObject({
+        landingDrafts: [expect.objectContaining({ id: draftId, content })],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      await windows.flush();
+
+      const reopened = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: reopened });
+      await reopened.load();
+      const relaunchedService = new DesktopStateService({
+        directory,
+        routes: DESKTOP_STATE_ROUTES,
+        fs,
+        clock,
+        logger: new RecordingLogger(),
+      });
+      reopenedService = relaunchedService;
+      await relaunchedService.load();
+      reopened.bindClearFence(relaunchedService);
+      await relaunchedService.recoverLegacy();
+      expect(reopened.loadedAuthoritatively()).toBe(true);
+      const reopenedSession = new DesktopAuthSession();
+      signInSyntheticAccount(
+        reopenedSession,
+        accountId,
+        "synthetic-quarantine-token-a-reopened",
+      );
+      reopenedAdmissions = new DesktopStateAdmissions(reopenedSession);
+      const reopenedPerWindow = new PerWindowState(reopened);
+      reopenedPerWindow.followAccounts(reopenedAdmissions);
+      reopenedPerWindow.followAcceptedClear(() =>
+        relaunchedService.publishedClearRevision(),
+      );
+      await bindSyntheticLandingAccount(
+        reopenedPerWindow,
+        reopenedAdmissions,
+        "w1",
+        accountId,
+      );
+      expect(reopenedPerWindow.get("w1")).toMatchObject({
+        landingDrafts: [expect.objectContaining({ id: draftId, content })],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+    } finally {
+      stopAccounts();
+      stopClear();
+      admissions.dispose();
+      reopenedAdmissions?.dispose();
+      await windows.flush();
+      await reopenedService?.flush();
+    }
+  });
+
+  it("keeps a held ownerless row in the root while an unverified account selects its own draft", async () => {
+    const legacyId = "legacy-row-before-account-bind";
+    const accountDraftId = "unverified-account-draft";
+    const legacyContent: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "ownerless legacy content" }],
+    };
+    const accountContent: StashRow = {
+      type: "doc",
+      content: [{ type: "paragraph", text: "current account content" }],
+    };
+    const windowFile = join(windowsDirectory, "desktop-windows.json");
+
+    const seed = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: seed });
+    await seed.load();
+    await seed.setWindowSnapshot("w1", {
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [windowDraft(legacyId, legacyContent)],
+      activeLandingDraftId: null,
+      activeRoute: `/draft/${legacyId}`,
+    });
+    await seed.flush();
+
+    faults.read = /^import\.json$/u;
+    const service = new DesktopStateService({
+      directory,
+      routes: DESKTOP_STATE_ROUTES,
+      fs,
+      clock,
+      logger: new RecordingLogger(),
+    });
+    await service.load();
+    const windows = new DesktopStateStore({
+      filePath: windowFile,
+      logger: new RecordingLogger(),
+    });
+    openedWindowFiles.push({ folder: windowsDirectory, file: windows });
+    await windows.load();
+    windows.bindClearFence(service);
+
+    const session = new DesktopAuthSession();
+    const unverifiedToken = "synthetic-offline-token";
+    expect(
+      session.setLocal(
+        {
+          status: "unverified",
+          token: unverifiedToken,
+          profile: {
+            userId: "synthetic-unverified-account",
+            userName: "Synthetic account",
+            email: "Synthetic identity",
+          },
+          credentialVersion: 0,
+        },
+        session.beginSet(),
+      ),
+    ).toBe(true);
+    expect(session.get()).toMatchObject({
+      status: "unverified",
+      token: unverifiedToken,
+      profile: { userId: "synthetic-unverified-account" },
+      verified: false,
+    });
+    const admissions = new DesktopStateAdmissions(session);
+    const perWindow = new PerWindowState(windows);
+    const stopAccounts = perWindow.followAccounts(admissions);
+    let accountsActive = true;
+    try {
+      const admissionId = await bindSyntheticLandingAccount(
+        perWindow,
+        admissions,
+        "w1",
+        "synthetic-unverified-account",
+      );
+      expect(admissions.isVerified("synthetic-unverified-account")).toBe(false);
+      expect(windows.landingRowsJudged()).toBe(false);
+
+      const update = perWindow.update("w1", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: {
+              ...windowDraft(accountDraftId, accountContent),
+              lastTouchedAt: 1,
+            },
+            clearRevision: service.publishedClearRevision(),
+          },
+        ],
+        activeLandingDraftId: accountDraftId,
+        activeRoute: `/draft/${accountDraftId}`,
+      });
+      update.catch(() => undefined);
+      await windows.flush();
+      await update;
+
+      expect(perWindow.get("w1")).toMatchObject({
+        landingDrafts: [
+          expect.objectContaining({ id: accountDraftId, content: accountContent }),
+        ],
+        activeLandingDraftId: accountDraftId,
+        activeRoute: `/draft/${accountDraftId}`,
+      });
+      const written = JSON.parse(await readFile(windowFile, "utf8"));
+      expect(written.windows.w1.landingDrafts).toEqual([
+        expect.objectContaining({ id: legacyId, content: legacyContent }),
+      ]);
+      expect(written.windows.w1.activeLandingDraftId).not.toBe(accountDraftId);
+      expect(written.windows.w1.activeRoute).not.toBe(`/draft/${accountDraftId}`);
+
+      faults.read = null;
+      await passTime(service);
+      await windows.flush();
+      stopAccounts();
+      accountsActive = false;
+      admissions.dispose();
+
+      const reopened = new DesktopStateStore({
+        filePath: windowFile,
+        logger: new RecordingLogger(),
+      });
+      openedWindowFiles.push({ folder: windowsDirectory, file: reopened });
+      const reopenedService = new DesktopStateService({
+        directory,
+        routes: DESKTOP_STATE_ROUTES,
+        fs,
+        clock,
+        logger: new RecordingLogger(),
+      });
+      await reopenedService.load();
+      await reopened.load();
+      reopened.bindClearFence(reopenedService);
+      await reopenedService.recoverLegacy();
+      const nextSession = new DesktopAuthSession();
+      signInSyntheticAccount(
+        nextSession,
+        "synthetic-first-verified-account",
+        "synthetic-first-account-token",
+      );
+      const nextAdmissions = new DesktopStateAdmissions(nextSession);
+      const nextPerWindow = new PerWindowState(reopened);
+      const stopNextAccounts = nextPerWindow.followAccounts(nextAdmissions);
+      try {
+        await bindSyntheticLandingAccount(
+          nextPerWindow,
+          nextAdmissions,
+          "w1",
+          "synthetic-first-verified-account",
+        );
+        expect(nextPerWindow.get("w1").landingDrafts).toEqual([
+          expect.objectContaining({ id: legacyId, content: legacyContent }),
+        ]);
+        expect(nextPerWindow.get("w1").landingDrafts).not.toContainEqual(
+          expect.objectContaining({ id: accountDraftId }),
+        );
+      } finally {
+        stopNextAccounts();
+        nextAdmissions.dispose();
+        await reopenedService.flush();
+      }
+    } finally {
+      if (accountsActive) {
+        stopAccounts();
+        admissions.dispose();
+      }
+      await service.flush();
+      await windows.flush();
+    }
   });
 });

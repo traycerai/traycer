@@ -105,6 +105,8 @@ let writes: Promise<void> = Promise.resolve();
 let resetEpoch = 0;
 const pendingEpicPrunes = new Set<string>();
 const pendingDraftPrunes = new Set<string>();
+// Guarded sends may prune only the unread journal, never later local closes.
+const pendingRestoredDraftPrunes = new Set<string>();
 let pendingTilePrunes: Array<
   (tile: EpicCanvasTileRef, epicId: string) => boolean
 > = [];
@@ -113,6 +115,7 @@ interface PendingHistoryWork {
   readonly entries: readonly TabRecoveryEntry[];
   readonly epicPrunes: readonly string[];
   readonly draftPrunes: readonly string[];
+  readonly restoredDraftPrunes: readonly string[];
   readonly tilePrunes: typeof pendingTilePrunes;
 }
 const suspendedHistoryWork = new Map<string, PendingHistoryWork>();
@@ -120,6 +123,7 @@ const EMPTY_PENDING_HISTORY_WORK: PendingHistoryWork = {
   entries: [],
   epicPrunes: [],
   draftPrunes: [],
+  restoredDraftPrunes: [],
   tilePrunes: [],
 };
 
@@ -129,8 +133,10 @@ function applyPendingHistoryWork(
 ): void {
   pendingEpicPrunes.clear();
   pendingDraftPrunes.clear();
+  pendingRestoredDraftPrunes.clear();
   for (const id of pending.epicPrunes) pendingEpicPrunes.add(id);
   for (const id of pending.draftPrunes) pendingDraftPrunes.add(id);
+  for (const id of pending.restoredDraftPrunes) pendingRestoredDraftPrunes.add(id);
   pendingTilePrunes = [...pending.tilePrunes];
   useTabRecoveryHistory.setState({ entries: pending.entries, ready });
 }
@@ -149,6 +155,7 @@ function activateRecoveryBucket(
       entries: useTabRecoveryHistory.getState().entries,
       epicPrunes: [...pendingEpicPrunes],
       draftPrunes: [...pendingDraftPrunes],
+      restoredDraftPrunes: [...pendingRestoredDraftPrunes],
       tilePrunes: [...pendingTilePrunes],
     });
   }
@@ -206,10 +213,7 @@ function bounded(
   }
   return kept.reverse();
 }
-function persistHistory(): void {
-  const key = bucket;
-  if (key === null || !useTabRecoveryHistory.getState().ready) return;
-  const entries = useTabRecoveryHistory.getState().entries;
+function queueHistorySnapshot(key: string, entries: readonly TabRecoveryEntry[]): void {
   const epoch = resetEpoch;
   writes = writes
     .then(() =>
@@ -224,9 +228,44 @@ function persistHistory(): void {
     });
 }
 function replaceEntries(entries: readonly TabRecoveryEntry[]): void {
-  useTabRecoveryHistory.setState({ entries: bounded(entries) });
-  persistHistory();
+  const next = bounded(entries);
+  const key = bucket;
+  if (key !== null && useTabRecoveryHistory.getState().ready)
+    queueHistorySnapshot(key, next);
+  useTabRecoveryHistory.setState({ entries: next });
 }
+function applyExistingPendingPrunes(
+  entries: readonly TabRecoveryEntry[],
+  epicPrunes: ReadonlySet<string>,
+  draftPrunes: ReadonlySet<string>,
+  tilePrunes: readonly ((tile: EpicCanvasTileRef, epicId: string) => boolean)[],
+): readonly TabRecoveryEntry[] {
+  return entries.flatMap<TabRecoveryEntry>((entry) => {
+    const items = entry.items.flatMap<ClosedHeaderTab>((item) => {
+      if (item.kind === "draft") return draftPrunes.has(item.draftId) ? [] : [item];
+      if (epicPrunes.has(item.tab.epicId)) return [];
+      let current = item;
+      for (const predicate of tilePrunes) {
+        const canvas = current.canvas;
+        if (!Object.values(canvas.tilesByInstanceId).some(
+          (tile) => tile !== undefined && predicate(tile, current.tab.epicId),
+        )) continue;
+        const tilesByInstanceId = Object.fromEntries(
+          Object.entries(canvas.tilesByInstanceId).filter(
+            ([, tile]) => tile !== undefined && !predicate(tile, current.tab.epicId),
+          ),
+        );
+        const cleaned = parseEpicCanvasState({ ...canvas, tilesByInstanceId }) ?? canvas;
+        if (cleaned !== canvas) current = { ...current, canvas: cleaned };
+      }
+      return [current];
+    });
+    if (items.length === 0) return [];
+    return [items.length === entry.items.length && items.every((item, index) => item === entry.items[index])
+      ? entry : { ...entry, items }];
+  });
+}
+
 const HISTORY_READ_RETRY_DELAYS = [100, 300] as const;
 async function readRecoveryJournal(
   key: string,
@@ -259,20 +298,17 @@ export async function configureTabRecoveryHistory(
   const previous = bucket;
   bucket = next;
   const token = ++generation;
+  // Queue sign-out deletion before publication can synchronously re-admit.
+  if (next === null && previous !== null) {
+    const epoch = resetEpoch;
+    writes = writes
+      .then(() => epoch === resetEpoch ? del(previous, database()) : undefined)
+      .catch(() => undefined);
+  }
   // Pending work belongs to the bucket where it was captured, even if its
   // read is still in flight or storage is unavailable when accounts switch.
   activateRecoveryBucket(previous, next);
-  if (next === null) {
-    if (previous !== null) {
-      const epoch = resetEpoch;
-      writes = writes
-        .then(() =>
-          epoch === resetEpoch ? del(previous, database()) : undefined,
-        )
-        .catch(() => undefined);
-    }
-    return;
-  }
+  if (next === null) return;
   let restored: TabRecoveryEntry[] = [];
   try {
     const raw = await readRecoveryJournal(next, token);
@@ -296,20 +332,43 @@ export async function configureTabRecoveryHistory(
     return;
   }
   if (token !== generation) return;
-  useTabRecoveryHistory.setState({
-    entries: bounded([
-      ...restored,
-      ...useTabRecoveryHistory.getState().entries,
-    ]),
-    ready: true,
-  });
-  if (pendingEpicPrunes.size > 0) pruneRecoveryEpics([...pendingEpicPrunes]);
-  for (const id of pendingDraftPrunes) pruneRecoveryDraft(id);
-  pendingDraftPrunes.clear();
-  for (const predicate of pendingTilePrunes) pruneRecoveryTiles(predicate);
+  const before = useTabRecoveryHistory.getState();
+  const restoredPrunes = new Set(pendingRestoredDraftPrunes);
+  const epicPrunes = new Set(pendingEpicPrunes);
+  const draftPrunes = new Set(pendingDraftPrunes);
+  const tilePrunes = [...pendingTilePrunes];
+  let entries: readonly TabRecoveryEntry[];
+  try {
+    const admittedRestored = restored.flatMap<TabRecoveryEntry>((entry) => {
+      const items = entry.items.filter(
+        (item) => item.kind !== "draft" || !restoredPrunes.has(item.draftId),
+      );
+      if (items.length === entry.items.length) return [entry];
+      return items.length === 0 ? [] : [{ ...entry, items }];
+    });
+    const merged = bounded([...admittedRestored, ...before.entries]);
+    entries = bounded(applyExistingPendingPrunes(merged, epicPrunes, draftPrunes, tilePrunes));
+  } catch (error) {
+    appLogger.warn("[tab-recovery] history restore failed", {
+      error: describeLogError(error),
+    });
+    return;
+  }
+  const sameSet = (left: ReadonlySet<string>, right: ReadonlySet<string>): boolean =>
+    left.size === right.size && [...left].every((id) => right.has(id));
+  const live = useTabRecoveryHistory.getState();
+  if (token !== generation || bucket !== next || live.entries !== before.entries || live.ready !== before.ready ||
+      !sameSet(epicPrunes, pendingEpicPrunes) || !sameSet(draftPrunes, pendingDraftPrunes) ||
+      !sameSet(restoredPrunes, pendingRestoredDraftPrunes) ||
+      tilePrunes.length !== pendingTilePrunes.length ||
+      tilePrunes.some((predicate, index) => predicate !== pendingTilePrunes[index])) return;
+  // Queue one accepted snapshot before listeners can switch the active bucket.
+  queueHistorySnapshot(next, entries);
   pendingEpicPrunes.clear();
+  pendingDraftPrunes.clear();
+  pendingRestoredDraftPrunes.clear();
   pendingTilePrunes = [];
-  persistHistory();
+  useTabRecoveryHistory.setState({ entries, ready: true });
 }
 export function withoutTabRecovery<T>(run: () => T): T {
   suppressed += 1;
@@ -430,6 +489,102 @@ export function pruneRecoveryTiles(
     }),
   );
 }
+export interface GuardedRecoveryDraftPrune {
+  readonly draftId: string;
+  readonly windowId: string;
+  readonly targetBucket: string;
+  readonly activeBucket: string | null;
+  readonly generation: number;
+  readonly unread: boolean;
+  readonly items: ReadonlyMap<string, ReadonlySet<ClosedHeaderTab>>;
+}
+
+/** Capture the exact local recovery items before the guarded source is consumed. */
+export function captureGuardedRecoveryDraftPrune(
+  accountId: string,
+  windowId: string,
+  draftId: string,
+): GuardedRecoveryDraftPrune | null {
+  if (accountId.trim().length === 0 || windowId.trim().length === 0 ||
+      draftId.trim().length === 0 || landingImagePartition() !== windowId) return null;
+  const targetBucket = tabRecoveryKey(accountId, windowId);
+  const active = bucket === targetBucket;
+  const pending = active ? null : suspendedHistoryWork.get(targetBucket);
+  const state = useTabRecoveryHistory.getState();
+  const entries = active ? state.entries : pending?.entries ?? [];
+  const items = new Map<string, Set<ClosedHeaderTab>>();
+  for (const entry of entries) {
+    for (const item of entry.items) {
+      if (item.kind !== "draft" || item.draftId !== draftId) continue;
+      const held = items.get(entry.id) ?? new Set<ClosedHeaderTab>();
+      held.add(item);
+      items.set(entry.id, held);
+    }
+  }
+  return {
+    draftId, windowId, targetBucket, activeBucket: bucket, generation,
+    unread: active ? !state.ready : true,
+    items,
+  };
+}
+
+function withoutCapturedRecoveryItems(
+  entries: readonly TabRecoveryEntry[],
+  captured: ReadonlyMap<string, ReadonlySet<ClosedHeaderTab>>,
+): readonly TabRecoveryEntry[] {
+  return entries.flatMap<TabRecoveryEntry>((entry) => {
+    const held = captured.get(entry.id);
+    if (held === undefined) return [entry];
+    const items = entry.items.filter((item) => !held.has(item));
+    if (items.length === entry.items.length) return [entry];
+    return items.length === 0 ? [] : [{ ...entry, items }];
+  });
+}
+
+/** Apply only the captured items and, if unread, the prior journal on restore. */
+export function pruneGuardedRecoveryDraft(capture: GuardedRecoveryDraftPrune): boolean {
+  if (capture.generation !== generation || capture.activeBucket !== bucket ||
+      capture.windowId !== landingImagePartition()) return false;
+  if (bucket !== capture.targetBucket) {
+    const previous = suspendedHistoryWork.get(capture.targetBucket) ?? EMPTY_PENDING_HISTORY_WORK;
+    const restored = new Set(previous.restoredDraftPrunes);
+    if (capture.unread) restored.add(capture.draftId);
+    suspendedHistoryWork.set(capture.targetBucket, {
+      ...previous,
+      entries: withoutCapturedRecoveryItems(previous.entries, capture.items),
+      restoredDraftPrunes: [...restored],
+    });
+    return capture.generation === generation && capture.activeBucket === bucket &&
+      capture.windowId === landingImagePartition();
+  }
+  if (capture.unread === useTabRecoveryHistory.getState().ready) return false;
+  const before = useTabRecoveryHistory.getState().entries;
+  const filtered = withoutCapturedRecoveryItems(before, capture.items);
+  const changed = filtered.length !== before.length || filtered.some((entry, index) => entry !== before[index]);
+  if (changed) {
+    const result = { accepted: false };
+    const accepted = (): boolean => result.accepted;
+    useTabRecoveryHistory.setState((state) => {
+      if (capture.generation !== generation || capture.activeBucket !== bucket ||
+          capture.windowId !== landingImagePartition() || capture.unread === state.ready) return state;
+      const entries = withoutCapturedRecoveryItems(state.entries, capture.items);
+      const stillChanged = entries.length !== state.entries.length ||
+        entries.some((entry, index) => entry !== state.entries[index]);
+      if (capture.unread) pendingRestoredDraftPrunes.add(capture.draftId);
+      else if (stillChanged) queueHistorySnapshot(capture.targetBucket, entries);
+      result.accepted = true;
+      return stillChanged ? { entries } : state;
+    });
+    if (!accepted()) return false;
+  } else if (capture.unread) {
+    if (capture.generation !== generation || capture.activeBucket !== bucket ||
+        capture.windowId !== landingImagePartition() || useTabRecoveryHistory.getState().ready) return false;
+    pendingRestoredDraftPrunes.add(capture.draftId);
+  }
+  return capture.generation === generation && capture.activeBucket === bucket &&
+    capture.windowId === landingImagePartition() && capture.unread !== useTabRecoveryHistory.getState().ready;
+}
+
 /** Permanent deletion must not be undone by a later reopen command. */
 export function pruneRecoveryDraft(draftId: string): void {
   const { ready, entries } = useTabRecoveryHistory.getState();

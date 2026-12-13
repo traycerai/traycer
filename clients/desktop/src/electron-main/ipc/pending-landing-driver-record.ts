@@ -1,0 +1,127 @@
+import { createHash } from "node:crypto";
+import {
+  pendingSandboxSendActionId,
+  pendingSandboxSendChatId,
+  pendingSandboxSendMessageId,
+} from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { createChatRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { pendingLandingConfirmedUnclaimedRecord } from "@/lib/sandboxes/pending-landing-issue-record";
+import { parseStagedTarget } from "@/lib/sandboxes/returned-sandbox-target";
+import { pendingLandingIntroAdmitted } from "@/lib/sandboxes/pending-landing-marker";
+import { pendingLandingTargetValid } from "@/lib/sandboxes/pending-landing-return-record";
+import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
+
+export interface PendingLandingDriverRecord {
+  readonly raw: Readonly<Record<string, unknown>>;
+  readonly source: PendingLandingSourceRef;
+  readonly stage: Readonly<Record<string, unknown>>;
+  readonly state: "unclaimed" | "claimed";
+}
+
+/** Match the exact host-prepared image representation against its source hashes. */
+function preparedContentMatches(source: unknown, prepared: unknown, byHash: boolean): boolean {
+  const representations = new Map<string, "inline" | "hash">();
+  const visit = (left: unknown, right: unknown): boolean => {
+    if (!isFieldRecord(left) || !isFieldRecord(right) || left.type !== right.type) return false;
+    const keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length || keys.some((key) => !Object.hasOwn(right, key))) return false;
+    if (left.type === "imageAttachment") {
+      if (!isFieldRecord(left.attrs) || !isFieldRecord(right.attrs) ||
+          typeof left.attrs.hash !== "string" || !/^[a-f0-9]{64}$/.test(left.attrs.hash) ||
+          (left.attrs.b64content !== null && left.attrs.b64content !== undefined)) return false;
+      const hash = left.attrs.hash;
+      let representation: "inline" | "hash";
+      if (typeof right.attrs.b64content === "string") {
+        if (Object.hasOwn(right.attrs, "hash")) return false;
+        const bytes = Buffer.from(right.attrs.b64content, "base64");
+        if (bytes.toString("base64") !== right.attrs.b64content ||
+            createHash("sha256").update(bytes).digest("hex") !== hash) return false;
+        const { hash: _hash, b64content: _oldBytes, ...originalAttrs } = left.attrs;
+        const { b64content: _bytes, ...inlineAttrs } = right.attrs;
+        if (!jsonValuesEqual(originalAttrs, inlineAttrs)) return false;
+        representation = "inline";
+      } else {
+        if ((left.attrs.byHashEligible !== true && left.attrs.byHashEligible !== "true") ||
+            !jsonValuesEqual(left.attrs, right.attrs)) return false;
+        representation = "hash";
+      }
+      const previous = representations.get(hash);
+      if (previous !== undefined && previous !== representation) return false;
+      representations.set(hash, representation);
+    }
+    for (const key of keys) {
+      if (left.type === "imageAttachment" && key === "attrs") continue;
+      if (key === "content") {
+        const leftChildren = left.content;
+        const rightChildren = right.content;
+        if (!Array.isArray(leftChildren) || !Array.isArray(rightChildren) || leftChildren.length !== rightChildren.length ||
+            !leftChildren.every((child, index) => visit(child, rightChildren[index]))) return false;
+      } else if (!jsonValuesEqual(left[key], right[key])) return false;
+    }
+    return true;
+  };
+  return visit(source, prepared) && [...representations.values()].some((value) => value === "hash") === byHash;
+}
+
+/** Strictly identify one marked pending send and its handed stage. */
+export function pendingLandingDriverRecord(
+  text: string, stageText: string, id: string, accountId: string, clearRevision: number,
+): PendingLandingDriverRecord | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    const stage: unknown = JSON.parse(stageText);
+    if (!isFieldRecord(value) || !isFieldRecord(stage) || Object.hasOwn(stage, "retryRequest") ||
+        stage.userId !== accountId || stage.sendTaken !== true || stage.ownerId !== null ||
+        (stage.phase !== "staged" && stage.phase !== "creating" && stage.phase !== "handoff") || stage.failure !== null ||
+        typeof stage.clientRequestId !== "string" || stage.clientRequestId.trim().length === 0 ||
+        (stage.createdHostId !== null && typeof stage.createdHostId !== "string") ||
+        (stage.createdSandboxId !== null && typeof stage.createdSandboxId !== "string")) return null;
+    const target = parseStagedTarget(stage.target);
+    if (target === null || !pendingLandingTargetValid(target) || !jsonValuesEqual(target, stage.target)) return null;
+    if (target.kind === "existing" &&
+        ((stage.createdHostId !== null && stage.createdHostId !== target.hostId) ||
+         (stage.createdSandboxId !== null && stage.createdSandboxId !== target.sandboxId) ||
+         (stage.phase === "handoff" &&
+          (stage.createdHostId !== target.hostId || stage.createdSandboxId !== target.sandboxId)))) return null;
+    if (Object.hasOwn(value, "createdSandbox") && (!isFieldRecord(value.createdSandbox) ||
+        Object.keys(value.createdSandbox).length !== 2 || typeof value.createdSandbox.sandboxId !== "string" ||
+        value.createdSandbox.sandboxId.trim().length === 0 || typeof value.createdSandbox.rowSeen !== "boolean")) return null;
+    if (Object.hasOwn(value, "observationRequestedAt") &&
+        (typeof value.observationRequestedAt !== "number" || !Number.isFinite(value.observationRequestedAt))) return null;
+    const { dispatch, createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt, ...rest } = value;
+    const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify({ ...rest, dispatch: null }), id, accountId, clearRevision);
+    if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId) ||
+        (isFieldRecord(value.createdSandbox) && value.createdSandbox.sandboxId !== stage.createdSandboxId)) return null;
+    if (dispatch === null) return { raw: value, source: base.landingSource, stage, state: "unclaimed" };
+    if (!isFieldRecord(dispatch) || Object.keys(dispatch).length !== 3 ||
+        (dispatch.status !== "sending" && dispatch.status !== "uncertain") ||
+        !isFieldRecord(dispatch.input) || !isFieldRecord(dispatch.delivery) ||
+        stage.phase !== "handoff" || stage.failure !== null ||
+        typeof stage.createdHostId !== "string" || stage.createdHostId.trim().length === 0) return null;
+    const parsed = createChatRequestSchemaV15.safeParse(dispatch.input);
+    if (!parsed.success || !jsonValuesEqual(parsed.data, dispatch.input)) return null;
+    const input = parsed.data;
+    const message = input.initialMessage;
+    const delivery = dispatch.delivery;
+    if (!isFieldRecord(value.settings) || !isFieldRecord(input.settings)) return null;
+    // A different resolved model needs independent catalog evidence; hold it here.
+    if (!jsonValuesEqual(value.settings, input.settings)) return null;
+    if (message === null || message === undefined || input.epicId !== value.epicId || input.hostId !== stage.createdHostId ||
+        input.parentId !== null || input.title !== "" || input.workspaceMode !== "folderless" ||
+        input.worktreeIntent !== null || input.forkSource !== undefined ||
+        input.chatId !== pendingSandboxSendChatId(id) ||
+        message.messageId !== pendingSandboxSendMessageId(id) ||
+        message.clientActionId !== pendingSandboxSendActionId(id) ||
+        message.sender.type !== "user" || message.sender.userId !== accountId ||
+        !jsonValuesEqual(input.settings, message.settings) || Object.hasOwn(message, "browserAnnotations") ||
+        (message.attachmentsByHash !== undefined && message.attachmentsByHash !== true) ||
+        !preparedContentMatches(value.content, message.content, message.attachmentsByHash === true) ||
+        delivery.chatId !== input.chatId || delivery.hostId !== input.hostId ||
+        delivery.sandboxId !== (stage.createdSandboxId ?? "") ||
+        typeof delivery.readySeconds !== "number" || !Number.isSafeInteger(delivery.readySeconds) ||
+        delivery.readySeconds < 0 || Object.keys(delivery).length !== 4) return null;
+    return { raw: value, source: base.landingSource, stage, state: "claimed" };
+  } catch { return null; }
+}

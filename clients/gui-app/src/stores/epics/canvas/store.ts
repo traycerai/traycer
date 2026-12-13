@@ -301,6 +301,23 @@ function closeRequestedTabs(
   );
 }
 
+/** Call-local source prepared for a guarded draft replacement. */
+export interface GuardedEpicTabClaim {
+  readonly tab: EpicViewTab;
+  readonly canvas: EpicCanvasState;
+}
+
+export function prepareGuardedEpicTab(
+  tabId: string,
+  epicId: string,
+  name: string | undefined,
+): GuardedEpicTabClaim {
+  return {
+    tab: { tabId, epicId, name: name ?? UNTITLED_EPIC_TITLE },
+    canvas: createEmptyCanvas(),
+  };
+}
+
 export interface TabMoveArgs {
   readonly sourcePaneId: string;
   // Tab instanceId (per-tab identity), not the content id.
@@ -424,6 +441,9 @@ export interface EpicCanvasStore {
     epicId: string,
     name: string | undefined,
   ) => string;
+  /** Coordinator-only source whose insertion can be compensated exactly. */
+  openGuardedEpicTab: (claim: GuardedEpicTabClaim) => boolean;
+  discardGuardedEpicTab: (claim: GuardedEpicTabClaim) => boolean;
   /** Coordinator-only stable-id source creation for a Phase migration tab. */
   openPhaseMigrationTabWithId: (
     tabId: string,
@@ -2086,6 +2106,45 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             activeTabId: tab.tabId,
           }));
           return tab.tabId;
+        },
+
+        openGuardedEpicTab: (claim) => {
+          const { tab, canvas } = claim;
+          const inserted = { current: false };
+          set((state) => {
+            if (state.tabsById[tab.tabId] !== undefined || state.openTabOrder.includes(tab.tabId))
+              return state;
+            const next = appendedEpicTabState(state, tab);
+            inserted.current = true;
+            return { ...next, canvasByTabId: { ...next.canvasByTabId, [tab.tabId]: canvas } };
+          });
+          return inserted.current;
+        },
+
+        discardGuardedEpicTab: (claim) => {
+          const tab = claim.tab;
+          const canvas = claim.canvas;
+          const result: { tabs: Readonly<Record<string, EpicViewTab | undefined>> | null } = { tabs: null };
+          set((state) => {
+            if (state.tabsById[tab.tabId] !== tab || state.canvasByTabId[tab.tabId] !== canvas ||
+                !state.openTabOrder.includes(tab.tabId) ||
+                isTabStructurallyLocked({ kind: "epic", id: tab.tabId })) return state;
+            const removed = new Set([tab.tabId]);
+            const nextTabs = withoutTabIds(state.tabsById, removed);
+            result.tabs = nextTabs;
+            return {
+              tabsById: nextTabs,
+              canvasByTabId: withoutCanvasByTabIds(state.canvasByTabId, removed),
+              closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(state.closedTilePayloadsByTabId, removed),
+              openTabOrder: state.openTabOrder.filter((id) => id !== tab.tabId),
+              activeTabId: state.activeTabId === tab.tabId
+                ? nextOpenTabAfterClose(state.openTabOrder, tab.tabId) : state.activeTabId,
+              mostRecentTabIdByEpicId: withoutRecentTabIds(state.mostRecentTabIdByEpicId, removed),
+            };
+          });
+          if (result.tabs === null) return false;
+          if (get().tabsById === result.tabs) discardRecoveryTab(tab.tabId);
+          return true;
         },
 
         openPhaseMigrationTabWithId: (tabId, phaseId, name) => {

@@ -1,0 +1,583 @@
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
+  UNDELIVERED_SEND_STORE_NAMES,
+  UNDELIVERED_SEND_TOMBSTONE,
+  undeliveredSendRecordKey,
+  undeliveredSendImageHashes,
+} from "@traycer-clients/shared/undelivered-sends-operations";
+import { pendingSandboxRecoveryDraftId, PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
+import type { PendingLandingReturnRequest, PendingLandingReturnFinish, PendingLandingSourceRemoveRequest, PendingLandingSourceRetireRequest, PendingLandingReturnSync, PendingLandingConfirmSourceResult } from "@traycer-clients/shared/pending-landing-return-operations";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
+import type { DesktopStateService } from "../desktop-state/desktop-state-service";
+import type { UndeliveredSendsAnswer, UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
+import type { DraftImageStore } from "../draft-images/draft-image-store";
+import type { PerWindowState } from "../windows/per-window-state";
+import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
+import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
+import { pendingLandingIssueRecord, pendingLandingConfirmedUnclaimedRecord } from "@/lib/sandboxes/pending-landing-issue-record";
+import { pendingLandingContentMatch, pendingLandingSetupFileLinked } from "./pending-landing-content-match";
+import { pendingLandingSetup } from "./pending-landing-setup";
+import { pendingLandingSourceMatch } from "./pending-landing-source-match";
+import { pendingLandingIntroAdmitted } from "@/lib/sandboxes/pending-landing-marker";
+import { pendingLandingReturnRecord, type PendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
+import { pendingLandingRowMatch, type PendingLandingRowMatch } from "./pending-landing-row-match";
+import { pendingLandingRunExpectation } from "./pending-landing-run-match";
+import { pendingLandingImagesReadable } from "./pending-landing-image-proof";
+import { pendingLandingReturnProposal } from "./pending-landing-return-proposal";
+import { pendingLandingDriverRecord } from "./pending-landing-driver-record";
+import { PendingReturnProofSlot, type ProofDocument } from "./pending-return-proof-slot";
+
+interface Admission {
+  readonly accountId: string;
+  readonly clearRevision: number;
+  readonly writeId: number;
+  readonly windowLifetime: symbol;
+  readonly windowId: string;
+  readonly landingCurrent: () => boolean;
+}
+
+interface Snapshot {
+  readonly raw: string;
+  readonly record: PendingLandingReturnRecord;
+  readonly draftId: string;
+  readonly ownerWindowId: string;
+  readonly ownershipEpoch: string | null;
+  readonly row: PendingLandingRowMatch;
+  readonly draft: PerWindowLandingDraft;
+}
+
+interface ReturnEvidence {
+  readonly kind: "return";
+  readonly admission: Admission;
+  readonly snapshot: Snapshot;
+  readonly pendingId: string;
+}
+
+interface SourceEvidence {
+  readonly kind: "source";
+  readonly admission: Admission;
+  readonly pendingId: string;
+  readonly pendingKey: string;
+  readonly pendingRaw: string;
+  readonly stageKey: string;
+  readonly stageRaw: string;
+  readonly storeIdentity: symbol;
+  readonly source: import("@/lib/sandboxes/pending-landing-source-ref").PendingLandingSourceRef;
+  readonly mirrorHostId: string | null;
+  retired: boolean;
+  retiring: boolean;
+}
+
+interface DriverEvidence {
+  readonly kind: "driver";
+  readonly admission: Admission;
+  readonly pendingId: string;
+  readonly pendingKey: string;
+  readonly pendingRaw: string;
+  readonly state: "unclaimed" | "claimed";
+  readonly stageKey: string;
+  readonly stageRaw: string;
+  readonly storeIdentity: symbol;
+  readonly source: import("@/lib/sandboxes/pending-landing-source-ref").PendingLandingSourceRef;
+}
+
+type Evidence = ReturnEvidence | DriverEvidence | SourceEvidence;
+
+/** The bridge preserves the existing undelivered writer/other-window fanout. */
+export class PendingLandingReturnMain {
+  private readonly slots = new PendingReturnProofSlot<Evidence>();
+  constructor(
+    private readonly accounts: DesktopStateAdmissions,
+    private readonly windows: PerWindowState,
+    private readonly preferences: DesktopStateService,
+    private readonly sends: UndeliveredSendsStore,
+    private readonly images: DraftImageStore,
+    private readonly windowFor: (document: ProofDocument) => string | null,
+    private readonly captureNotify: (windowId: string) => (answer: UndeliveredSendsAnswer) => void,
+  ) {}
+
+  private admit(windowId: string, request: PendingLandingReturnRequest): Admission | null {
+    const current = this.accounts.current();
+    const writeId = current.writeAdmissionId ?? current.admissionId;
+    const windowLifetime = this.accounts.windowLifetime(windowId);
+    if (request.pendingId.trim().length === 0 || request.accountId.trim().length === 0 ||
+        !Number.isSafeInteger(request.clearRevision) || request.clearRevision < 0 ||
+        current.accountId !== request.accountId || (current.clearRevision ?? 0) !== request.clearRevision ||
+        windowLifetime === undefined || !this.accounts.canWrite(windowId, request.accountId, writeId)) return null;
+    return { accountId: request.accountId, clearRevision: request.clearRevision, writeId, windowLifetime,
+      windowId, landingCurrent: this.windows.landingMoveLifetime(windowId, writeId) };
+  }
+
+  private admitted(admission: Admission): boolean {
+    const current = this.accounts.current();
+    return current.accountId === admission.accountId &&
+      (current.writeAdmissionId ?? current.admissionId) === admission.writeId &&
+      (current.clearRevision ?? 0) === admission.clearRevision &&
+      this.accounts.windowLifetime(admission.windowId) === admission.windowLifetime &&
+      this.accounts.canWrite(admission.windowId, admission.accountId, admission.writeId) &&
+      admission.landingCurrent();
+  }
+
+  private snapshot(admission: Admission, pendingId: string): Snapshot | null {
+    try { return this.snapshotUnchecked(admission, pendingId); } catch { return null; }
+  }
+
+  private source(admission: Admission, pendingId: string): {
+    readonly key: string; readonly raw: string; readonly record: PendingLandingReturnRecord;
+  } | null {
+    if (!this.admitted(admission)) return null;
+    const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], pendingId);
+    if (key.length > 1024) return null;
+    const read = this.sends.call({ kind: "get", key }, { windowId: admission.windowId }).response;
+    if (read.kind !== "value" || read.revision !== admission.clearRevision || read.value === null) return null;
+    const record = pendingLandingReturnRecord(read.value, pendingId, admission.accountId);
+    if (record === null || !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId)) return null;
+    if (record.landingSource !== undefined &&
+        (record.landingSource.clearRevision !== admission.clearRevision ||
+         !this.windows.stagedLandingSourceAbsent(admission.windowId, admission.accountId,
+           admission.writeId, record.landingSource))) return null;
+    if (!this.admitted(admission)) return null;
+    return { key, raw: read.value, record };
+  }
+
+  private snapshotUnchecked(admission: Admission, pendingId: string): Snapshot | null {
+    const source = this.source(admission, pendingId);
+    if (source === null) return null;
+    const { key, raw, record } = source;
+    const draftId = pendingSandboxRecoveryDraftId(pendingId);
+    const found: { row: PendingLandingRowMatch | null; draft: PerWindowLandingDraft | null } =
+      { row: null, draft: null };
+    const owner = this.windows.checkPendingLandingReturn(admission.windowId, admission.accountId,
+      admission.clearRevision, draftId, (saved, live) => {
+        found.row = pendingLandingRowMatch(record, draftId, saved, live);
+        found.draft = found.row === null ? null : saved;
+        return found.row !== null;
+      });
+    if (owner.kind !== "match" || found.row === null || found.draft === null || !this.admitted(admission)) return null;
+    if (found.row.images.length > 0) {
+      const roots = undeliveredSendImageHashes(new Map([[key, raw]]));
+      if (found.row.images.some((image) => !roots.has(image.hash))) return null;
+    }
+    if (!this.admitted(admission)) return null;
+    return { raw, record, draftId, ownerWindowId: owner.windowId,
+      ownershipEpoch: owner.ownershipEpoch, row: found.row, draft: found.draft };
+  }
+
+  private same(admission: Admission, pendingId: string, original: Snapshot): boolean {
+    const live = this.snapshot(admission, pendingId);
+    return live !== null && live.raw === original.raw && live.draftId === original.draftId &&
+      live.ownerWindowId === original.ownerWindowId && live.ownershipEpoch === original.ownershipEpoch &&
+      jsonValuesEqual(live.row, original.row) && jsonValuesEqual(live.draft, original.draft);
+  }
+
+  private settings(admission: Admission, snapshot: Snapshot): boolean {
+    const expected = pendingLandingRunExpectation(snapshot.record.settings);
+    if (expected === null) return false;
+    try {
+      return this.preferences.checkPendingLandingRunPick(admission.accountId,
+        snapshot.row.runSettingsKey, admission.clearRevision, expected.matches) === "match";
+    } catch { return false; }
+  }
+
+  /** Recheck a recorded source without deriving issue or return authority from its absence. */
+  unclaimedSourceAbsent(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "unclaimed-source-absence" }>): boolean {
+    try {
+      if (document.isDestroyed() || document.mainFrame !== frame || this.windowFor(document) !== windowId) return false;
+      const admission = this.admit(windowId, request);
+      if (admission === null || admission.writeId !== request.writeAdmissionId) return false;
+      const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
+      if (key.length > 1024 || !this.sends.matchesServedRecord(key, request.expectedRaw, admission.clearRevision)) return false;
+      const record = pendingLandingIssueRecord(request.expectedRaw, request.pendingId,
+        admission.accountId, admission.clearRevision) ??
+        pendingLandingConfirmedUnclaimedRecord(request.expectedRaw, request.pendingId,
+          admission.accountId, admission.clearRevision);
+      if (record === null || !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
+          pendingLandingRunExpectation(record.raw.settings) === null) return false;
+      const setup = pendingLandingSetup(record.raw);
+      if (setup === null || pendingLandingContentMatch(record.raw.content, record.raw.content) === null ||
+          !pendingLandingSetupFileLinked(record.raw.content, setup.sandboxSetupFixFile)) return false;
+      const source = record.landingSource;
+      return source.clearRevision === admission.clearRevision &&
+        this.admitted(admission) &&
+        this.windows.stagedLandingSourceAbsent(windowId, admission.accountId, admission.writeId, source) &&
+        this.sends.matchesServedRecord(key, request.expectedRaw, admission.clearRevision) &&
+        this.admitted(admission) && !document.isDestroyed() && document.mainFrame === frame &&
+        this.windowFor(document) === windowId;
+    } catch { return false; }
+  }
+
+  /** Confirm only the exact pending/stage pair while its admitted source is absent. */
+  confirmSource(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "confirm-source" }>): PendingLandingConfirmSourceResult {
+    let notify: (answer: UndeliveredSendsAnswer) => void;
+    try { notify = this.captureNotify(windowId); } catch { return "held"; }
+    const admission = this.admit(windowId, request);
+    if (admission === null || admission.writeId !== request.writeAdmissionId) return "held";
+    const evidence = this.slots.read(document, frame, request.pendingId, request.token);
+    if (evidence?.kind !== "source" || !evidence.retired || evidence.pendingRaw !== request.expectedRaw ||
+        evidence.stageRaw !== request.expectedStageRaw || evidence.admission.writeId !== admission.writeId ||
+        !this.sourceEvidenceCurrent(document, frame, windowId, request.token, evidence) ||
+        !this.windows.stagedLandingSourceRetired(windowId, admission.accountId, admission.writeId,
+          request.pendingId, evidence.source)) return "held";
+    const pendingKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
+    const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
+    const record = pendingLandingIssueRecord(request.expectedRaw, request.pendingId, admission.accountId, admission.clearRevision);
+    let stage: unknown;
+    try { stage = JSON.parse(request.expectedStageRaw); } catch { return "held"; }
+    if (pendingKey.length > 1024 || stageKey.length > 1024 || record === null ||
+        !isFieldRecord(stage) || Object.hasOwn(stage, "retryRequest")) return "held";
+    const current = (raw: string): boolean => this.sends.dispatchProofIdentity() === evidence.storeIdentity &&
+      !document.isDestroyed() && document.mainFrame === frame &&
+      this.windowFor(document) === windowId && this.admitted(admission) &&
+      this.sends.matchesServedRecord(pendingKey, raw, admission.clearRevision) &&
+      this.sends.matchesServedRecord(stageKey, request.expectedStageRaw, admission.clearRevision) &&
+      this.windows.stagedLandingSourceRetired(windowId, admission.accountId, admission.writeId,
+        request.pendingId, record.landingSource) &&
+      this.admitted(admission) && !document.isDestroyed() && document.mainFrame === frame &&
+      this.windowFor(document) === windowId && this.sends.dispatchProofIdentity() === evidence.storeIdentity;
+    let attempted = false;
+    try {
+      if (!this.sourceEvidenceCurrent(document, frame, windowId, request.token, evidence) ||
+          !current(request.expectedRaw)) return "held";
+      const confirmedRaw = JSON.stringify({ ...record.raw, epicConfirmed: true });
+      let answer: UndeliveredSendsAnswer;
+      try {
+        attempted = true;
+        answer = this.sends.call({ kind: "write", clearRevision: admission.clearRevision,
+          writes: [{ kind: "put", key: pendingKey, expected: request.expectedRaw, value: confirmedRaw }] }, { windowId });
+      } catch { return "uncertain"; }
+      let notified = true;
+      try { notify(answer); } catch { notified = false; }
+      if (answer.response.kind !== "written" || answer.response.revision !== admission.clearRevision ||
+          answer.response.outcomes[0] !== "written") return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
+      if (!notified || !current(confirmedRaw)) return "uncertain";
+      const successor = this.slots.beginPairIfAbsent(document, frame, request.pendingId, pendingKey, stageKey);
+      if (successor === null) return "uncertain";
+      let published = false;
+      try {
+        if (!current(confirmedRaw) || !successor.isCurrent()) return "uncertain";
+        const token = successor.publish({ ...evidence, pendingRaw: confirmedRaw });
+        if (token === null || !successor.isCurrent() || !current(confirmedRaw)) return "uncertain";
+        published = true;
+        return { kind: "confirmed", token };
+      } finally { if (!published) successor.cancel(); }
+    } catch { return attempted ? "uncertain" : "held"; }
+  }
+
+  /** An exclusive driver can prove one exact marked pending/stage pair once. */
+  prepareDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "prepare-driver" }>): { readonly kind: "driver-ready"; readonly token: string; readonly state: "unclaimed" | "claimed" } | { readonly kind: "held" } {
+    const held = { kind: "held" } as const;
+    try {
+      if (document.isDestroyed() || document.mainFrame !== frame || this.windowFor(document) !== windowId) return held;
+      const admission = this.admit(windowId, request);
+      if (admission === null || admission.writeId !== request.writeAdmissionId) return held;
+      const pendingKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
+      const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
+      const parsed = pendingLandingDriverRecord(request.expectedRaw, request.expectedStageRaw,
+        request.pendingId, admission.accountId, admission.clearRevision);
+      if (parsed === null || !pendingLandingIntroAdmitted(parsed.raw.intro, admission.accountId) ||
+          pendingLandingRunExpectation(parsed.raw.settings) === null) return held;
+      const setup = pendingLandingSetup(parsed.raw);
+      if (setup === null || pendingLandingContentMatch(parsed.raw.content, parsed.raw.content) === null ||
+          !pendingLandingSetupFileLinked(parsed.raw.content, setup.sandboxSetupFixFile)) return held;
+      const slot = this.slots.beginPair(document, frame, request.pendingId, pendingKey, stageKey);
+      if (slot === null) return held;
+      let published = false;
+      try {
+        const storeIdentity = this.sends.dispatchProofIdentity();
+        const evidence: DriverEvidence = { kind: "driver", admission, pendingId: request.pendingId,
+          pendingKey, pendingRaw: request.expectedRaw, state: parsed.state, stageKey, stageRaw: request.expectedStageRaw,
+          storeIdentity, source: parsed.source };
+        const current = (): boolean => slot.isCurrent() && this.driverCurrent(document, frame, windowId, evidence);
+        if (!current() || !this.sends.provePendingDispatchDurable(pendingKey, request.expectedRaw,
+          stageKey, request.expectedStageRaw, admission.clearRevision) || !current()) return held;
+        const token = slot.publish(evidence);
+        if (token === null || !current()) return held;
+        published = true;
+        return { kind: "driver-ready", token, state: parsed.state };
+      } finally { if (!published) slot.cancel(); }
+    } catch { return held; }
+  }
+
+  /** Cheap recheck; changed records and document invalidation retire the slot. */
+  checkDriver(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string): boolean {
+    const evidence = this.slots.read(document, frame, pendingId, token);
+    const current = evidence?.kind === "driver" && this.driverCurrent(document, frame, windowId, evidence) &&
+      this.slots.read(document, frame, pendingId, token) === evidence;
+    if (!current) this.slots.take(document, frame, pendingId, token);
+    return current;
+  }
+
+  /** Claim one validated unclaimed record in the same main turn as the final source checks. */
+  claimDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "claim-driver" }>): "claimed" | "held" | "uncertain" {
+    let attempted = false;
+    try {
+      const evidence = this.slots.read(document, frame, request.pendingId, request.token);
+      if (evidence?.kind !== "driver" || evidence.state !== "unclaimed" ||
+          !this.driverCurrent(document, frame, windowId, evidence)) return "held";
+      const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+      const candidate = pendingLandingDriverRecord(request.claimedRaw, evidence.stageRaw,
+        request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
+      if (original?.state !== "unclaimed" || candidate?.state !== "claimed" ||
+          !isFieldRecord(candidate.raw.dispatch) || candidate.raw.dispatch.status !== "sending" ||
+          typeof candidate.raw.observationRequestedAt !== "number") return "held";
+      const { dispatch: _oldDispatch, observationRequestedAt: _oldObservation, ...before } = original.raw;
+      const { dispatch: _newDispatch, observationRequestedAt: _newObservation, ...after } = candidate.raw;
+      if (!jsonValuesEqual(before, after)) return "held";
+      const notify = this.captureNotify(windowId);
+      if (!this.driverCurrent(document, frame, windowId, evidence) ||
+          this.slots.take(document, frame, request.pendingId, request.token) !== evidence ||
+          !this.driverCurrent(document, frame, windowId, evidence)) return "held";
+      attempted = true;
+      const answer = this.sends.call({ kind: "write", clearRevision: evidence.admission.clearRevision,
+        writes: [{ kind: "put", key: evidence.pendingKey, expected: evidence.pendingRaw, value: request.claimedRaw }] }, { windowId });
+      let notified = true;
+      try { notify(answer); } catch { notified = false; }
+      if (answer.response.kind !== "written" || answer.response.revision !== evidence.admission.clearRevision ||
+          answer.response.outcomes[0] !== "written") return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
+      const claimed: DriverEvidence = { ...evidence, pendingRaw: request.claimedRaw, state: "claimed" };
+      return notified && this.driverCurrent(document, frame, windowId, claimed) ? "claimed" : "uncertain";
+    } catch { return attempted ? "uncertain" : "held"; }
+    finally { try { this.slots.take(document, frame, request.pendingId, request.token); } catch { /* Navigation already invalidated this proof. */ } }
+  }
+
+  private driverCurrent(document: ProofDocument, frame: object, windowId: string, evidence: DriverEvidence): boolean {
+    try {
+      const { admission } = evidence;
+      return this.sends.dispatchProofIdentity() === evidence.storeIdentity &&
+        admission.windowId === windowId && !document.isDestroyed() && document.mainFrame === frame &&
+        this.windowFor(document) === windowId && this.admitted(admission) &&
+        this.sends.matchesServedRecord(evidence.pendingKey, evidence.pendingRaw, admission.clearRevision) &&
+        this.sends.matchesServedRecord(evidence.stageKey, evidence.stageRaw, admission.clearRevision) &&
+        this.windows.stagedLandingSourceRetired(windowId, admission.accountId, admission.writeId,
+          evidence.pendingId, evidence.source) &&
+        this.sends.matchesServedRecord(evidence.pendingKey, evidence.pendingRaw, admission.clearRevision) &&
+        this.sends.matchesServedRecord(evidence.stageKey, evidence.stageRaw, admission.clearRevision) &&
+        this.admitted(admission) && !document.isDestroyed() && document.mainFrame === frame &&
+        this.windowFor(document) === windowId && this.sends.dispatchProofIdentity() === evidence.storeIdentity;
+    } catch { return false; }
+  }
+
+  /** Prove the one removal caused by this admitted, still-unissued handoff. */
+  async removeSource(document: ProofDocument, frame: object, windowId: string,
+    request: PendingLandingSourceRemoveRequest): Promise<string | null> {
+    if (document.isDestroyed() || document.mainFrame !== frame || this.windowFor(document) !== windowId) return null;
+    const admission = this.admit(windowId, request);
+    if (admission === null || admission.writeId !== request.writeAdmissionId) return null;
+    const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
+    if (key.length > 1024) return null;
+    const read = this.sends.call({ kind: "get", key }, { windowId }).response;
+    if (read.kind !== "value" || read.revision !== admission.clearRevision || read.value !== request.expectedRaw) return null;
+    const record = pendingLandingIssueRecord(request.expectedRaw, request.pendingId,
+      admission.accountId, admission.clearRevision);
+    const expected = parseLandingDraft(request.expectedSource);
+    if (record === null || expected === null || !jsonValuesEqual(expected, request.expectedSource) ||
+        record.landingSource.windowId !== windowId || record.landingSource.draftId !== expected.id ||
+        record.landingSource.ownershipEpoch !== (expected.ownershipEpoch ?? null) ||
+        !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
+        pendingLandingRunExpectation(record.raw.settings) === null) return null;
+    const future = pendingLandingDriverRecord(JSON.stringify({ ...record.raw, epicConfirmed: true }),
+      request.expectedStageRaw, request.pendingId, admission.accountId, admission.clearRevision);
+    if (future?.state !== "unclaimed") return null;
+    const images = pendingLandingSourceMatch(record.raw, admission.accountId, expected, request.command);
+    if (images === null) return null;
+    const roots = undeliveredSendImageHashes(new Map([[key, request.expectedRaw]]));
+    if (images.some((image) => !roots.has(image.hash))) return null;
+    if (!this.admitted(admission) || document.isDestroyed() || document.mainFrame !== frame ||
+        this.windowFor(document) !== windowId) return null;
+    const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
+    if (stageKey.length > 1024 || !this.sends.matchesServedRecord(stageKey, request.expectedStageRaw, admission.clearRevision)) return null;
+    const slot = this.slots.beginPairIfAbsent(document, frame, request.pendingId, key, stageKey);
+    if (slot === null) return null;
+    let published = false;
+    const storeIdentity = this.sends.dispatchProofIdentity();
+    try {
+      const current = (): boolean => this.sends.dispatchProofIdentity() === storeIdentity && slot.isCurrent() && this.windowFor(document) === windowId &&
+        this.admitted(admission) && this.sends.matchesServedRecord(key, request.expectedRaw, admission.clearRevision) &&
+        this.sends.matchesServedRecord(stageKey, request.expectedStageRaw, admission.clearRevision) && slot.isCurrent() &&
+        this.windowFor(document) === windowId && this.sends.dispatchProofIdentity() === storeIdentity;
+      if (!current() || !this.sends.provePendingDispatchDurable(key, request.expectedRaw, stageKey,
+        request.expectedStageRaw, admission.clearRevision) || !current() || !await pendingLandingImagesReadable(images, admission.clearRevision,
+        current, (hash) => this.images.get(hash)) || !current()) return null;
+      if (!await this.windows.removeStagedLandingDraft(windowId, admission.accountId, admission.writeId,
+        admission.clearRevision, expected, current) || !current()) return null;
+      const evidence: SourceEvidence = { kind: "source", admission, pendingId: request.pendingId,
+        pendingKey: key, pendingRaw: request.expectedRaw, stageKey, stageRaw: request.expectedStageRaw, storeIdentity,
+        source: record.landingSource, mirrorHostId: expected.mirrorHostId ?? null, retired: false, retiring: false };
+      const token = slot.publish(evidence);
+      if (token === null || !current()) return null;
+      published = true;
+      return token;
+    } catch { return null; }
+    finally { if (!published) slot.cancel(); }
+  }
+
+  private sourceEvidenceCurrent(document: ProofDocument, frame: object, windowId: string,
+    token: string, evidence: SourceEvidence): boolean {
+    try {
+      const { admission } = evidence;
+      return this.sends.dispatchProofIdentity() === evidence.storeIdentity &&
+        this.slots.read(document, frame, evidence.pendingId, token) === evidence &&
+        admission.windowId === windowId && this.windowFor(document) === windowId && this.admitted(admission) &&
+        this.sends.matchesServedRecord(evidence.pendingKey, evidence.pendingRaw, admission.clearRevision) &&
+        this.sends.matchesServedRecord(evidence.stageKey, evidence.stageRaw, admission.clearRevision) &&
+        this.admitted(admission) && this.windowFor(document) === windowId &&
+        this.slots.read(document, frame, evidence.pendingId, token) === evidence &&
+        this.sends.dispatchProofIdentity() === evidence.storeIdentity;
+    } catch { return false; }
+  }
+
+  sourceCurrent(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string): boolean {
+    const evidence = this.slots.read(document, frame, pendingId, token);
+    return evidence?.kind === "source" && this.sourceEvidenceCurrent(document, frame, windowId, token, evidence);
+  }
+
+  async retireSource(document: ProofDocument, frame: object, windowId: string,
+    request: PendingLandingSourceRetireRequest): Promise<boolean> {
+    const evidence = this.slots.read(document, frame, request.pendingId, request.token);
+    if (evidence?.kind !== "source" || evidence.retired || evidence.retiring) return false;
+    evidence.retiring = true;
+    const current = (): boolean => this.sourceEvidenceCurrent(document, frame, windowId, request.token, evidence);
+    let completed = false;
+    try {
+      if (!current() || !await this.windows.retireStagedLandingSource(windowId, evidence.admission.accountId,
+        evidence.admission.writeId, request.pendingId, evidence.source, evidence.mirrorHostId, current) || !current() ||
+        !this.windows.stagedLandingSourceRetired(windowId, evidence.admission.accountId, evidence.admission.writeId,
+          request.pendingId, evidence.source) || !current()) return false;
+      evidence.retired = true;
+      completed = true;
+      return true;
+    } catch { return false; }
+    finally {
+      if (!completed) this.slots.take(document, frame, request.pendingId, request.token);
+    }
+  }
+
+  sourceRetired(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "source-retired" }>): boolean {
+    try {
+      const admission = this.admit(windowId, request);
+      if (admission === null || admission.writeId !== request.writeAdmissionId) return false;
+      const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
+      const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
+      const record = pendingLandingIssueRecord(request.expectedRaw, request.pendingId, admission.accountId, admission.clearRevision) ??
+        pendingLandingConfirmedUnclaimedRecord(request.expectedRaw, request.pendingId, admission.accountId, admission.clearRevision);
+      if (record === null || key.length > 1024 || stageKey.length > 1024) return false;
+      const current = (): boolean => !document.isDestroyed() && document.mainFrame === frame &&
+        this.windowFor(document) === windowId && this.admitted(admission) &&
+        this.sends.matchesServedRecord(key, request.expectedRaw, admission.clearRevision) &&
+        this.sends.matchesServedRecord(stageKey, request.expectedStageRaw, admission.clearRevision);
+      return current() && this.windows.stagedLandingSourceRetired(windowId, admission.accountId, admission.writeId,
+        request.pendingId, record.landingSource) && current();
+    } catch { return false; }
+  }
+
+  async prepare(document: ProofDocument, frame: object, windowId: string, request: PendingLandingReturnRequest): Promise<{
+    readonly token: string;
+  } | null> {
+    if (document.isDestroyed() || document.mainFrame !== frame || this.windowFor(document) !== windowId) return null;
+    const admission = this.admit(windowId, request);
+    if (admission === null) return null;
+    const source = (() => {
+      try { return this.source(admission, request.pendingId); } catch { return null; }
+    })();
+    if (source === null || source.raw !== request.expectedRaw || document.isDestroyed() ||
+        document.mainFrame !== frame || this.windowFor(document) !== windowId || !this.admitted(admission)) return null;
+    const slot = this.slots.begin(document, frame, request.pendingId, source.key);
+    if (slot === null) return null;
+    let published = false;
+    try {
+      const sourceCurrent = (): boolean => {
+        if (!slot.isCurrent() || this.windowFor(document) !== windowId) return false;
+        const live = this.source(admission, request.pendingId);
+        return live !== null && live.raw === source.raw && slot.isCurrent() &&
+          this.windowFor(document) === windowId;
+      };
+      let snapshot = this.snapshot(admission, request.pendingId);
+      let inserted = false;
+      if (snapshot === null) {
+        const draftId = pendingSandboxRecoveryDraftId(request.pendingId);
+        const proposal = pendingLandingReturnProposal(source.record, draftId, Date.now());
+        if (proposal === null || !sourceCurrent() ||
+            this.windows.checkPendingLandingReturn(windowId, admission.accountId,
+              admission.clearRevision, draftId, () => false).kind !== "absent") return null;
+        if (proposal.row.images.length > 0) {
+          const roots = undeliveredSendImageHashes(new Map([[source.key, source.raw]]));
+          if (proposal.row.images.some((image) => !roots.has(image.hash))) return null;
+        }
+        if (!await pendingLandingImagesReadable(proposal.row.images, admission.clearRevision,
+          sourceCurrent, (hash) => this.images.get(hash)) || !sourceCurrent()) return null;
+        if (!await this.windows.insertPendingLandingReturn(windowId, admission.accountId,
+          admission.clearRevision, proposal.draft, sourceCurrent) || !sourceCurrent()) return null;
+        inserted = true;
+        snapshot = this.snapshot(admission, request.pendingId);
+      }
+      if (snapshot === null || snapshot.raw !== source.raw) return null;
+      if (!inserted && (!sourceCurrent() ||
+          !this.windows.restorePendingLandingReturn(windowId, admission.accountId, admission.clearRevision,
+            snapshot.ownerWindowId, snapshot.draft) || !sourceCurrent() ||
+          !this.same(admission, request.pendingId, snapshot))) return null;
+      const accepted = snapshot;
+      const expected = pendingLandingRunExpectation(accepted.record.settings);
+      if (expected === null) return null;
+      const current = (): boolean => slot.isCurrent() && this.windowFor(document) === windowId &&
+        this.same(admission, request.pendingId, accepted) && slot.isCurrent() && this.windowFor(document) === windowId;
+      if (!current()) return null;
+      await this.preferences.ensurePendingLandingRunPick(admission.accountId, accepted.row.runSettingsKey,
+        admission.clearRevision, current, expected.selection, expected.matches);
+      if (!current() || !this.settings(admission, accepted)) return null;
+      if (!await pendingLandingImagesReadable(accepted.row.images, admission.clearRevision,
+        current, (hash) => this.images.get(hash))) return null;
+      if (!current() || !this.settings(admission, accepted)) return null;
+      const token = slot.publish({ kind: "return", admission, snapshot: accepted, pendingId: request.pendingId });
+      if (token === null) return null;
+      published = true;
+      return { token };
+    } catch { return null; }
+    finally { if (!published) slot.cancel(); }
+  }
+
+  finish(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string): PendingLandingReturnFinish {
+    const current = (): boolean => !document.isDestroyed() && document.mainFrame === frame &&
+      this.windowFor(document) === windowId;
+    if (!current()) return "held";
+    const proof = this.slots.take(document, frame, pendingId, token);
+    if (proof === null || proof.kind !== "return" || proof.pendingId !== pendingId || proof.admission.windowId !== windowId) return "held";
+    return this.commit(proof, current);
+  }
+
+  private commit(proof: ReturnEvidence, current: () => boolean): PendingLandingReturnFinish {
+    const pendingId = proof.pendingId;
+    let notify: (answer: UndeliveredSendsAnswer) => void;
+    try { notify = this.captureNotify(proof.admission.windowId); } catch { return "held"; }
+    if (!current() || !this.same(proof.admission, pendingId, proof.snapshot) ||
+        !this.settings(proof.admission, proof.snapshot) || !this.admitted(proof.admission) || !current()) return "held";
+    let answer: UndeliveredSendsAnswer;
+    try {
+      const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], pendingId);
+      answer = this.sends.call({ kind: "write", clearRevision: proof.admission.clearRevision,
+        writes: [{ kind: "put", key, expected: proof.snapshot.raw, value: UNDELIVERED_SEND_TOMBSTONE }] },
+        { windowId: proof.admission.windowId });
+    } catch { return "uncertain"; }
+    let notified = true;
+    try { notify(answer); } catch { notified = false; }
+    if (answer.response.kind === "written" && answer.response.revision === proof.admission.clearRevision &&
+        answer.response.outcomes[0] === "written") return notified ? "committed" : "committed-notify-failed";
+    return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
+  }
+
+  invalidate(keys: readonly string[], wholeStore: boolean): void {
+    this.slots.invalidate(keys, wholeStore);
+  }
+
+  cancel(document: ProofDocument, frame: object, pendingId: string, token: string): void {
+    this.slots.take(document, frame, pendingId, token);
+  }
+
+  dispose(): void { this.slots.dispose(); }
+}

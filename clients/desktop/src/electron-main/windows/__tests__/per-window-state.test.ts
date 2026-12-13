@@ -1,11 +1,39 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
-import { DesktopStateStore } from "../desktop-state-store";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  PerWindowLandingDraft,
+  PerWindowSnapshot,
+  PerWindowStateUpdateAcknowledgement,
+} from "../../../ipc-contracts/window-types";
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
+import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
+import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
+import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../../desktop-state/desktop-state-service";
+import {
+  LANDING_SENDS_FILE_NAME,
+  LandingSendStore,
+} from "../../desktop-state/landing-send-store";
+import { nodeUndeliveredSendsFs } from "../../desktop-state/undelivered-sends-store";
+import {
+  DesktopStateStore,
+  type PendingLandingReturnLookup,
+} from "../desktop-state-store";
 import { EpicWindowOwnership } from "../epic-window-ownership";
-import { PerWindowState, type PerWindowStateChange } from "../per-window-state";
+import {
+  createEmptyPerWindowSnapshot,
+  PerWindowState,
+  type PerWindowStateChange,
+} from "../per-window-state";
+import { landingStagingShown } from "../landing-staging-shown";
 
 const logger = {
   warn: vi.fn(),
@@ -23,17 +51,1170 @@ const DRAFT_SETTINGS_PAYLOAD = {
 
 let tempDir: string;
 
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-"));
+let retirementRun: Promise<void> | null = null;
+
+beforeEach(async ({ signal }) => {
+  const directory = await mkdtemp(join(tmpdir(), "traycer-desktop-state-"));
+  signal.throwIfAborted();
+  tempDir = directory;
   logger.warn.mockClear();
   logger.error.mockClear();
-});
-
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
+  return async () => {
+    const work = retirementRun;
+    retirementRun = null;
+    if (work !== null) {
+      // A timeout can start cleanup before acquisition or the body unwinds.
+      const passed = await work.then(
+        () => true,
+        () => false,
+      );
+      if (!passed || signal.aborted) return;
+    }
+    await rm(directory, { recursive: true, force: true });
+  };
 });
 
 describe("PerWindowState + EpicWindowOwnership persistence", () => {
+  async function openReturnWindows(
+    input: string | { filePath: string; signal: AbortSignal },
+  ) {
+    const filePath = typeof input === "string" ? input : input.filePath;
+    const signal = typeof input === "string" ? null : input.signal;
+    signal?.throwIfAborted();
+    const session = new DesktopAuthSession();
+    session.setVerified(
+      {
+        status: "signed-in",
+        token: "synthetic-alice",
+        profile: {
+          userId: "alice",
+          userName: "Alice",
+          email: "alice@example.test",
+        },
+        credentialVersion: 0,
+      },
+      session.beginSet(),
+    );
+    const accounts = new DesktopStateAdmissions(session);
+    const options = {
+      directory: join(dirname(filePath), "preferences"),
+      clock: systemDesktopStateClock,
+      logger: { ...logger, info: vi.fn() },
+    };
+    const preferences = new DesktopStateService({
+      ...options,
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+    });
+    const store = new DesktopStateStore({ filePath, logger });
+    const dispose = [() => accounts.dispose()];
+    const errors: unknown[] = [];
+    const stop = () => {
+      for (const release of dispose.splice(0).reverse()) {
+        try {
+          release();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+    };
+    const close = async () => {
+      signal?.removeEventListener("abort", stop);
+      stop();
+      for (const service of [store, preferences]) {
+        try {
+          await service.flush();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (
+        signal !== null &&
+        (!store.isDrained() ||
+          !preferences.isDrained() ||
+          preferences.unsavedStores().length !== 0)
+      )
+        errors.push(new Error("staged retirement writes still outstanding"));
+      if (errors.length > 0)
+        throw new AggregateError(errors, "return window cleanup incomplete");
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      await preferences.load();
+      signal?.throwIfAborted();
+      await store.load();
+      signal?.throwIfAborted();
+      dispose.push(store.bindClearFence(preferences));
+      const windows = new PerWindowState(store);
+      dispose.push(windows.followAccounts(accounts));
+      const sendFs = { ...nodeUndeliveredSendsFs };
+      const retryClock = signal === null ? null : new FakeClock(1);
+      const sends = new LandingSendStore({
+        ...options,
+        clock: retryClock ?? options.clock,
+        fs: sendFs,
+        ledger: preferences,
+      });
+      dispose.push(() => sends.dispose());
+      windows.followAcceptedClear(() => preferences.publishedClearRevision());
+      windows.bindDeliveredLandingDrafts(sends);
+      const bind = async (windowId: string) => {
+        signal?.throwIfAborted();
+        const { admissionId } = accounts.current();
+        expect(accounts.bind(windowId, admissionId, "alice", 0)).toBe(true);
+        expect(
+          await windows.bindLandingAccount(windowId, "alice", admissionId),
+        ).toBe(true);
+        signal?.throwIfAborted();
+      };
+      return {
+        accounts,
+        bind,
+        close,
+        preferences,
+        retryClock,
+        sendFs,
+        sends,
+        session,
+        store,
+        windows,
+      };
+    } catch (error) {
+      try {
+        await close();
+      } catch (cleanup) {
+        throw new AggregateError(
+          [error, cleanup],
+          "return window setup and cleanup failed",
+        );
+      }
+      throw error;
+    }
+  }
+
+  it("checks a pending return against the saved owner before a sibling binds and after a move", async () => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const draft = {
+      id: "returned",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: true,
+    };
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await seed.mountLandingAccount(
+      credentialAccountHash("alice"),
+      () => true,
+      () => true,
+    );
+    await seed.setWindowSnapshots(
+      { owner: { ...createEmptyPerWindowSnapshot(), landingDrafts: [draft] } },
+      [],
+      null,
+    );
+    await seed.flush();
+
+    const { accounts, bind, close, preferences, sends, store, windows } =
+      await openReturnWindows(filePath);
+    const matches = (
+      saved: PerWindowLandingDraft,
+      live: PerWindowLandingDraft,
+    ) =>
+      saved.closed === true &&
+      isDeepStrictEqual(saved.content, draft.content) &&
+      isDeepStrictEqual(saved, live);
+    const check = (accountId: string) =>
+      windows.checkPendingLandingReturn(
+        "reader",
+        accountId,
+        0,
+        draft.id,
+        matches,
+      );
+    try {
+      await bind("reader");
+      expect(check("alice").kind).toBe("held");
+      sends.load();
+      await store.flush();
+      expect(windows.get("owner").landingDrafts).toEqual([]);
+      expect(check("alice")).toEqual({
+        kind: "match",
+        windowId: "owner",
+        ownershipEpoch: null,
+      });
+      const notice = vi.fn();
+      windows.on("change", notice);
+      try {
+        expect(
+          windows.restorePendingLandingReturn(
+            "reader",
+            "alice",
+            0,
+            "owner",
+            draft,
+          ),
+        ).toBe(true);
+        expect(notice).not.toHaveBeenCalled();
+      } finally {
+        windows.off("change", notice);
+      }
+      expect(check("bob").kind).toBe("held");
+      accounts.forgetWindow("reader");
+      expect(check("alice").kind).toBe("held");
+      await bind("reader");
+      await bind("owner");
+      const move = windows.moveLandingDraft("owner", "reader", draft.id);
+      if (move === null) throw new Error("expected draft move");
+      await move.accepted;
+      await store.flush();
+      const opened = windows.get("reader").landingDrafts[0];
+      if (opened === undefined) throw new Error("missing moved draft");
+      expect(opened.closed).toBe(false);
+      expect(
+        windows.restorePendingLandingReturn(
+          "reader",
+          "alice",
+          0,
+          "reader",
+          opened,
+        ),
+      ).toBe(false);
+      expect(check("alice").kind).toBe("held");
+
+      const rollback = windows.rollbackLandingDraftMove(move);
+      if (rollback === null) throw new Error("expected draft rollback");
+      await rollback;
+      await store.flush();
+      const restored = windows.get("owner").landingDrafts[0];
+      if (restored?.ownershipEpoch === undefined)
+        throw new Error("missing rollback epoch");
+      const beforeReset = check("alice");
+      expect(beforeReset).toEqual({
+        kind: "match",
+        windowId: "owner",
+        ownershipEpoch: restored.ownershipEpoch,
+      });
+
+      accounts.renewCurrentAccount();
+      await bind("reader");
+      expect(store.lookupPendingLandingReturn("alice", draft.id)).toEqual({
+        kind: "saved",
+        windowId: "owner",
+        saved: restored,
+        live: restored,
+      });
+      expect(check("alice").kind).toBe("held");
+      await bind("owner");
+      expect(check("alice")).toEqual(beforeReset);
+
+      await preferences.clear({ requestId: "clear-after-return" });
+      expect(check("alice").kind).toBe("held");
+      expect(windows.get("owner").landingDrafts).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  function pendingReturnDraft(id: string): PerWindowLandingDraft {
+    return {
+      id,
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "return" }] },
+        ],
+      },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
+      workspaceSeedPending: false,
+      closed: true,
+    };
+  }
+
+  it.each([
+    "original",
+    "moved in",
+    "pending changed",
+    "lost binding",
+    "replacement",
+    "busy save",
+  ])("proves the staged removal for its own receipt: %s", async (lane) => {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const base = pendingReturnDraft("staged-source");
+    const intro = {
+      kind: "factory",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      accountId: "alice",
+      hostId: "host-a",
+      openedAt: 1,
+      badgeColor: "blue",
+    };
+    const draft = {
+      ...base,
+      closed: false,
+      content: null,
+      deviceOnly: { content: base.content, intro },
+    };
+    const replacement = {
+      ...draft,
+      deviceOnly: { content: { type: "doc", content: [] }, intro },
+    };
+    const owner = lane === "moved in" ? "destination" : "source";
+    let pending = true;
+    let competing: Promise<PerWindowStateUpdateAcknowledgement> | undefined;
+    const { admissionId } = accounts.current();
+    const remove = (expected: PerWindowLandingDraft) =>
+      windows.removeStagedLandingDraft(
+        owner,
+        "alice",
+        admissionId,
+        0,
+        expected,
+        () => pending,
+      );
+    try {
+      sends.load();
+      await bind("source");
+      await bind("destination");
+      await windows.update("source", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+        activeLandingDraftId: draft.id,
+      });
+      if (lane === "moved in") {
+        const move = windows.moveLandingDraft("source", owner, draft.id);
+        if (move === null) throw new Error("missing staged source transfer");
+        await move.accepted;
+      }
+      await store.flush();
+      const expected = windows.get(owner).landingDrafts[0];
+      if (expected === undefined) throw new Error("missing staged source");
+      const before = store.changeCount();
+      if (lane === "moved in") {
+        expect(expected.ownershipEpoch).toBeDefined();
+        expect(await remove(draft)).toBe(false);
+      }
+      if (lane === "original") expect(await remove(replacement)).toBe(false);
+      expect(store.changeCount()).toBe(before);
+
+      const stop = store.onWindowFileSaved(() => {
+        if (lane === "busy save" && competing === undefined)
+          competing = windows.update("destination", {
+            landingAdmissionId: admissionId,
+            activeRoute: "/settings",
+          });
+      });
+      try {
+        const receipt = remove(expected);
+        const removed = windows.get(owner).landingDrafts;
+        if (lane === "pending changed") pending = false;
+        if (lane === "lost binding") accounts.forgetWindow(owner);
+        if (lane === "replacement")
+          competing = windows.update(owner, {
+            landingAdmissionId: admissionId,
+            landingDraftEdits: [
+              { kind: "create", draft: replacement, clearRevision: 0 },
+            ],
+          });
+        expect(await receipt).toBe(lane === "original" || lane === "moved in");
+        expect(removed).toEqual([]);
+      } finally {
+        stop();
+        await competing;
+      }
+      await store.flush();
+      const saved = store.lookupPendingLandingReturn("alice", draft.id);
+      if (lane === "replacement") {
+        expect(saved).toEqual({
+          kind: "saved",
+          windowId: owner,
+          saved: replacement,
+          live: replacement,
+        });
+      } else {
+        expect(saved).toEqual({ kind: "absent" });
+      }
+      if (lane === "busy save")
+        expect(store.durableWindowSnapshots()?.destination?.activeRoute).toBe(
+          "/settings",
+        );
+      if (lane === "original") {
+        expect(await remove(draft)).toBe(false);
+        expect(store.changeCount()).toBe(before + 1);
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  for (const lane of [
+    "committed",
+    "moved in",
+    "rename failed",
+    "directory sync failed",
+    "rebound before retry",
+    "replacement before retry",
+    "invalidated at publication",
+  ]) {
+    it(`retires only the accepted staged source: ${lane}`, async ({
+      signal,
+    }) => {
+      const filePath = join(tempDir, "desktop-windows.json");
+      retirementRun = checkStagedRetirement(lane, filePath, signal);
+      await retirementRun;
+    });
+  }
+
+  async function checkStagedRetirement(
+    lane: string,
+    filePath: string,
+    signal: AbortSignal,
+  ) {
+    const first = await openReturnWindows({ filePath, signal });
+    const { accounts, bind, sends, session, store, windows } = first;
+    const draft = {
+      ...pendingReturnDraft("staged"),
+      closed: false,
+      runSettingsKey: "original-key",
+      mirrorHostId: "original-host",
+    };
+    const pendingId = "pending-staged";
+    const owner = lane === "moved in" ? "reader" : "writer";
+    const { admissionId } = accounts.current();
+    let current = true;
+    let epoch: string | null = null;
+    try {
+      sends.bindDraftAccountSession(session);
+      sends.load();
+      await bind("writer");
+      await bind("reader");
+      await windows.update("writer", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+        landingLineageEdits: [
+          { kind: "link", draftId: draft.id, predecessor: "original-key" },
+        ],
+      });
+      if (lane === "moved in") {
+        const move = windows.moveLandingDraft("writer", owner, draft.id);
+        if (move?.draft.ownershipEpoch === undefined)
+          throw new Error("missing source transfer");
+        epoch = move.draft.ownershipEpoch;
+        await move.accepted;
+      }
+      await store.flush();
+      const expected = windows.get(owner).landingDrafts[0];
+      if (expected === undefined) throw new Error("missing staged draft");
+      const source = {
+        draftId: draft.id,
+        windowId: owner,
+        ownershipEpoch: epoch,
+        clearRevision: 0,
+      };
+      const retire = () => {
+        signal.throwIfAborted();
+        return windows.retireStagedLandingSource(
+          owner,
+          "alice",
+          admissionId,
+          pendingId,
+          source,
+          expected.mirrorHostId ?? null,
+          () => current,
+        );
+      };
+      const proven = (id: string) =>
+        windows.stagedLandingSourceRetired(
+          owner,
+          "alice",
+          admissionId,
+          id,
+          source,
+        );
+      if (lane === "committed") expect(await retire()).toBe(false);
+      signal.throwIfAborted();
+      expect(
+        await windows.removeStagedLandingDraft(
+          owner,
+          "alice",
+          admissionId,
+          0,
+          expected,
+          () => current,
+        ),
+      ).toBe(true);
+      if (lane === "committed") {
+        current = false;
+        expect(await retire()).toBe(false);
+        expect(sends.retiredState(draft.id)).toBe("live");
+        expect(
+          windows.retiredLandingPickKeys("alice").has("original-key"),
+        ).toBe(false);
+        current = true;
+      }
+
+      const rename =
+        lane === "rename failed" ||
+        lane === "rebound before retry" ||
+        lane === "replacement before retry";
+      const sync = lane === "directory sync failed";
+      let synced = false;
+      if (rename || sync) {
+        const fail = () => {
+          throw new Error("synthetic retirement write failure");
+        };
+        if (rename)
+          vi.spyOn(first.sendFs, "rename").mockImplementationOnce(fail);
+        else {
+          first.sendFs.syncDirectory = (directory) => {
+            if (directory !== join(dirname(filePath), "preferences"))
+              throw new Error("unexpected retirement directory");
+            nodeUndeliveredSendsFs.syncDirectory(directory);
+            synced = true;
+          };
+          vi.spyOn(first.sendFs, "syncDirectory").mockImplementationOnce(fail);
+        }
+      }
+      const stop = sends.onRetirementChange(() => {
+        if (
+          lane === "invalidated at publication" &&
+          sends.retiredState(draft.id) === "retired"
+        )
+          current = false;
+      });
+      try {
+        expect(await retire()).toBe(
+          !rename && !sync && lane !== "invalidated at publication",
+        );
+        if (lane === "invalidated at publication") expect(current).toBe(false);
+      } finally {
+        stop();
+      }
+      if (rename || sync) {
+        signal.throwIfAborted();
+        expect(sends.hasPendingRetirement(draft.id)).toBe(true);
+        expect(proven(pendingId)).toBe(false);
+        expect(
+          windows.retiredLandingPickKeys("alice").has("original-key"),
+        ).toBe(false);
+        if (sync) {
+          const file = join(
+            dirname(filePath),
+            "preferences",
+            LANDING_SENDS_FILE_NAME,
+          );
+          const renamed = await readFile(file, "utf8");
+          expect(renamed).toContain('"stagedScopeHash":');
+          expect(synced).toBe(false);
+          let readAfterSync = false;
+          first.sendFs.readFile = (path) => {
+            const contents = nodeUndeliveredSendsFs.readFile(path);
+            if (path === file && contents === renamed && synced)
+              readAfterSync = true;
+            return contents;
+          };
+          signal.throwIfAborted();
+          sends.load();
+          expect(readAfterSync).toBe(true);
+          await store.flush();
+          expect(sends.retiredState(draft.id)).toBe("retired");
+          expect(proven(pendingId)).toBe(false);
+        }
+        if (lane === "rebound before retry") {
+          accounts.forgetWindow(owner);
+          await bind(owner);
+        }
+        if (lane === "replacement before retry") {
+          await windows.update("reader", {
+            landingAdmissionId: admissionId,
+            landingDraftEdits: [
+              {
+                kind: "create",
+                draft: { ...draft, lastTouchedAt: 2 },
+                clearRevision: 0,
+              },
+            ],
+          });
+          await store.flush();
+        }
+        signal.throwIfAborted();
+        if (lane === "rename failed") {
+          if (first.retryClock === null) throw new Error("missing retry clock");
+          first.retryClock.advance(1_000);
+          expect(sends.hasPendingRetirement(draft.id)).toBe(false);
+          expect(store.isDrained()).toBe(false);
+        }
+        await sends.flushLandingRetirementsAtQuit();
+        if (lane === "rename failed" || sync) {
+          expect(proven(pendingId)).toBe(true);
+          expect(store.isDrained()).toBe(true);
+        }
+        expect(sends.hasPendingRetirement(draft.id)).toBe(false);
+        if (
+          lane === "rebound before retry" ||
+          lane === "replacement before retry"
+        ) {
+          if (lane === "replacement before retry")
+            expect(
+              store.lookupPendingLandingReturn("alice", draft.id),
+            ).toMatchObject({
+              kind: "saved",
+              windowId: "reader",
+              saved: { lastTouchedAt: 2 },
+              live: { lastTouchedAt: 2 },
+            });
+          expect(sends.retiredState(draft.id)).toBe("live");
+          expect(proven(pendingId)).toBe(false);
+          expect(
+            windows.retiredLandingPickKeys("alice").has("original-key"),
+          ).toBe(false);
+          return;
+        }
+      }
+      expect(proven(pendingId)).toBe(true);
+      expect(proven("another-send")).toBe(false);
+      expect(
+        windows.stagedLandingSourceAbsent(owner, "alice", admissionId, source),
+      ).toBe(false);
+      expect(windows.retiredLandingPickKeys("alice").has("original-key")).toBe(
+        true,
+      );
+      expect(sends.view()?.deliveries).toMatchObject([
+        {
+          draftId: draft.id,
+          deleteTarget: { accountId: "alice", hostId: "original-host" },
+        },
+      ]);
+    } finally {
+      await first.close();
+    }
+
+    if (lane !== "committed" && lane !== "moved in") return;
+    const cold = await openReturnWindows({ filePath, signal });
+    try {
+      cold.sends.bindDraftAccountSession(cold.session);
+      cold.sends.load();
+      await cold.bind("reader");
+      await cold.store.flush();
+      const check = (windowId: string, ownershipEpoch: string | null) =>
+        cold.windows.stagedLandingSourceRetired(
+          "reader",
+          "alice",
+          cold.accounts.current().admissionId,
+          pendingId,
+          { draftId: draft.id, windowId, ownershipEpoch, clearRevision: 0 },
+        );
+      expect(cold.sends.retiredState(draft.id)).toBe("retired");
+      expect(check(owner, epoch)).toBe(epoch === null);
+      expect(check("unrelated-window", null)).toBe(false);
+      expect(check(owner, epoch === null ? "" : null)).toBe(false);
+      expect(
+        cold.windows.retiredLandingPickKeys("alice").has("original-key"),
+      ).toBe(true);
+    } finally {
+      await cold.close();
+    }
+  }
+
+  it("checks staged source absence from a sibling across a cold reopen", async () => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const original = { ...pendingReturnDraft("original"), closed: false };
+    const retained = { ...original, id: "retained" };
+    const moved = { ...original, id: "moved" };
+    const source = {
+      draftId: original.id,
+      windowId: "writer",
+      ownershipEpoch: null,
+      clearRevision: 0,
+    };
+    const first = await openReturnWindows(filePath);
+    let epoch: string;
+    try {
+      first.sends.load();
+      await first.bind("writer");
+      await first.bind("reader");
+      const admission = first.accounts.current().admissionId;
+      await first.windows.update("writer", {
+        landingAdmissionId: admission,
+        landingDraftEdits: [original, retained, moved].map((draft) => ({
+          kind: "create" as const,
+          draft,
+          clearRevision: 0,
+        })),
+      });
+      const transfer = first.windows.moveLandingDraft(
+        "writer",
+        "reader",
+        moved.id,
+      );
+      if (transfer?.draft.ownershipEpoch === undefined)
+        throw new Error("missing staged source epoch");
+      epoch = transfer.draft.ownershipEpoch;
+      await transfer.accepted;
+      await first.store.flush();
+
+      const remove = (windowId: string, draft: PerWindowLandingDraft) =>
+        first.windows.removeStagedLandingDraft(
+          windowId,
+          "alice",
+          admission,
+          0,
+          draft,
+          () => true,
+        );
+      const pending = remove("writer", original);
+      const whileSaving = first.windows.stagedLandingSourceAbsent(
+        "reader",
+        "alice",
+        admission,
+        source,
+      );
+      expect(await pending).toBe(true);
+      expect(whileSaving).toBe(false);
+      expect(await remove("reader", transfer.draft)).toBe(true);
+
+      // The original writer is now the sibling asking about the moved row.
+      const absent = (windowId: string) =>
+        first.windows.stagedLandingSourceAbsent("writer", "alice", admission, {
+          ...source,
+          draftId: moved.id,
+          windowId,
+          ownershipEpoch: epoch,
+        });
+      expect(absent("writer")).toBe(false);
+      expect(absent("reader")).toBe(true);
+    } finally {
+      await first.close();
+    }
+
+    const cold = await openReturnWindows(filePath);
+    try {
+      cold.sends.load();
+      await cold.bind("reader");
+      await cold.store.flush();
+      const { admissionId } = cold.accounts.current();
+      const { windows, store } = cold;
+      const absent = () =>
+        windows.stagedLandingSourceAbsent("reader", "alice", admissionId, source);
+      const before = store.changeCount();
+      expect(absent()).toBe(true);
+      expect(
+        windows.stagedLandingSourceAbsent("reader", "alice", admissionId, {
+          ...source,
+          draftId: retained.id,
+        }),
+      ).toBe(false);
+      expect(store.lookupPendingLandingReturn("alice", moved.id).kind).toBe(
+        "absent",
+      );
+      expect(
+        windows.stagedLandingSourceAbsent("reader", "alice", admissionId, {
+          ...source,
+          windowId: "reader",
+          draftId: moved.id,
+          ownershipEpoch: epoch,
+        }),
+      ).toBe(false);
+      expect(
+        windows.stagedLandingSourceAbsent("reader", "bob", admissionId, source),
+      ).toBe(false);
+      expect(
+        windows.stagedLandingSourceAbsent(
+          "reader",
+          "alice",
+          admissionId + 1,
+          source,
+        ),
+      ).toBe(false);
+      expect(
+        windows.stagedLandingSourceAbsent("reader", "alice", admissionId, {
+          ...source,
+          clearRevision: 1,
+        }),
+      ).toBe(false);
+      cold.accounts.forgetWindow("reader");
+      expect(absent()).toBe(false);
+      expect(store.changeCount()).toBe(before);
+    } finally {
+      await cold.close();
+    }
+  });
+
+  it("inserts an absent pending return once and restores only the writer after the save", async () => {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const proposal = pendingReturnDraft("pending-recovery");
+    const fresh = { ...proposal, id: "fresh-recovery" };
+    const restores: {
+      change: PerWindowStateChange;
+      saved: PendingLandingReturnLookup;
+    }[] = [];
+    const observed = (change: PerWindowStateChange) => {
+      if (change.origin !== "landing-restore") return;
+      const id = change.snapshot.landingDraftsRestored?.[0];
+      if (id === undefined) throw new Error("missing restored draft ID");
+      restores.push({
+        change,
+        saved: store.lookupPendingLandingReturn("alice", id),
+      });
+    };
+    let current = true;
+    const insert = (draft: PerWindowLandingDraft) =>
+      windows.insertPendingLandingReturn(
+        "writer",
+        "alice",
+        0,
+        draft,
+        () => current,
+      );
+    try {
+      sends.load();
+      await bind("writer");
+      await bind("sibling");
+      await store.flush();
+      const { admissionId } = accounts.current();
+      windows.on("change", observed);
+      expect(
+        windows.checkPendingLandingReturn(
+          "writer",
+          "alice",
+          0,
+          proposal.id,
+          isDeepStrictEqual,
+        ),
+      ).toEqual({ kind: "absent" });
+
+      // A sibling wins this ID after lookup, before the proposed insert.
+      const competing = {
+        ...proposal,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "sibling edit" }],
+            },
+          ],
+        },
+      };
+      await windows.update("sibling", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          { kind: "create", draft: competing, clearRevision: 0 },
+        ],
+      });
+      await store.flush();
+      const before = store.changeCount();
+      expect(await insert(proposal)).toBe(false);
+      expect(windows.get("sibling").landingDrafts).toMatchObject([competing]);
+      expect(windows.get("writer").landingDrafts).toEqual([]);
+
+      current = false;
+      expect(await insert(fresh)).toBe(false);
+      expect(store.changeCount()).toBe(before);
+      expect(restores).toEqual([]);
+
+      current = true;
+      const written = insert(fresh);
+      expect(restores).toEqual([]);
+      expect(await written).toBe(true);
+      expect(restores).toMatchObject([
+        {
+          saved: {
+            kind: "saved",
+            windowId: "writer",
+            saved: fresh,
+            live: fresh,
+          },
+          change: {
+            windowId: "writer",
+            snapshot: {
+              landingAdmissionId: admissionId,
+              landingDraftsRestored: [fresh.id],
+              landingDrafts: [fresh],
+              activeLandingDraftId: null,
+            },
+          },
+        },
+      ]);
+      expect(await insert(fresh)).toBe(false);
+
+      const released = { ...proposal, id: "released-before-save" };
+      const stale = insert(released);
+      current = false;
+      expect(await stale).toBe(false);
+      expect(restores).toHaveLength(2);
+      expect(restores[1]).toMatchObject({
+        saved: {
+          kind: "saved",
+          windowId: "writer",
+          saved: released,
+          live: released,
+        },
+        change: {
+          windowId: "writer",
+          snapshot: {
+            landingDraftsRestored: [released.id],
+            landingDraftsRestoredIfMissing: true,
+          },
+        },
+      });
+    } finally {
+      windows.off("change", observed);
+      await close();
+    }
+  });
+
+  it.each(["current", "expired"])(
+    "waits for one competing Settings save before restoring a pending return (%s request)",
+    async (request) => {
+      const { accounts, bind, close, sends, store, windows } =
+        await openReturnWindows(join(tempDir, "desktop-windows.json"));
+      const draft = pendingReturnDraft("queued-recovery");
+      const offers: {
+        change: PerWindowStateChange;
+        readerRoute: string | null | undefined;
+      }[] = [];
+      const observe = (change: PerWindowStateChange) => {
+        if (change.origin !== "landing-restore") return;
+        offers.push({
+          change,
+          readerRoute: store.durableWindowSnapshots()?.reader?.activeRoute,
+        });
+      };
+      try {
+        sends.load();
+        await bind("owner");
+        await bind("reader");
+        await store.flush();
+        const { admissionId } = accounts.current();
+        const before = store.changeCount();
+        windows.on("change", observe);
+        let current = true;
+        let settings: Promise<PerWindowStateUpdateAcknowledgement> | undefined;
+        const stop = store.onWindowFileSaved(() => {
+          if (settings === undefined) {
+            settings = windows.update("reader", {
+              landingAdmissionId: admissionId,
+              activeRoute: "/settings",
+            });
+            return;
+          }
+          stop();
+          current = request === "current";
+        });
+        try {
+          const accepted = await windows.insertPendingLandingReturn(
+            "owner",
+            "alice",
+            0,
+            draft,
+            () => current,
+          );
+          expect(accepted).toBe(request === "current");
+          expect(offers).toMatchObject([
+            {
+              readerRoute: "/settings",
+              change: {
+                windowId: "owner",
+                snapshot: {
+                  landingDraftsRestored: [draft.id],
+                  landingDraftsRestoredIfMissing: true,
+                  landingDrafts: [draft],
+                },
+              },
+            },
+          ]);
+          expect(store.changeCount()).toBe(before + 2);
+        } finally {
+          stop();
+          await settings;
+        }
+      } finally {
+        windows.off("change", observe);
+        await close();
+      }
+    },
+  );
+
+  it("reoffers only the original closed owner row after a second competing save", async () => {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const draft = pendingReturnDraft("delayed-recovery");
+    const restore = () =>
+      windows.restorePendingLandingReturn("reader", "alice", 0, "owner", draft);
+    const restores: PerWindowStateChange[] = [];
+    const observe = (change: PerWindowStateChange) => {
+      if (change.origin === "landing-restore") restores.push(change);
+    };
+    try {
+      sends.load();
+      await bind("owner");
+      await bind("reader");
+      await store.flush();
+      const { admissionId } = accounts.current();
+      windows.on("change", observe);
+
+      // Each save queues a different edit before its own receipt resolves.
+      const writes: Promise<PerWindowStateUpdateAcknowledgement>[] = [];
+      const stop = store.onWindowFileSaved(() => {
+        const first = writes.length === 0;
+        if (!first) stop();
+        writes.push(
+          windows.update("reader", {
+            landingAdmissionId: admissionId,
+            activeRoute: first ? "/settings" : "/settings/general",
+          }),
+        );
+      });
+      try {
+        expect(
+          await windows.insertPendingLandingReturn(
+            "owner",
+            "alice",
+            0,
+            draft,
+            () => true,
+          ),
+        ).toBe(false);
+        expect(writes).toHaveLength(2);
+        expect(store.lookupPendingLandingReturn("alice", draft.id).kind).toBe(
+          "held",
+        );
+        expect(restores).toEqual([]);
+      } finally {
+        stop();
+        await Promise.all(writes);
+      }
+
+      expect(store.durableWindowSnapshots()?.reader?.activeRoute).toBe(
+        "/settings/general",
+      );
+      const before = store.changeCount();
+      expect(
+        windows.restorePendingLandingReturn(
+          "reader",
+          "alice",
+          0,
+          "reader",
+          draft,
+        ),
+      ).toBe(false);
+      expect(restore()).toBe(true);
+      expect(store.changeCount()).toBe(before);
+      expect(restores).toMatchObject([
+        {
+          windowId: "owner",
+          snapshot: {
+            landingDraftsRestored: [draft.id],
+            landingDraftsRestoredIfMissing: true,
+            landingDrafts: [draft],
+            activeLandingDraftId: null,
+          },
+        },
+      ]);
+      expect(windows.get("reader").landingDrafts).toEqual([]);
+
+      const edited = {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "newer" }] },
+        ],
+      };
+      await windows.update("owner", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          {
+            kind: "set",
+            draftId: draft.id,
+            ownershipEpoch: null,
+            clearRevision: 0,
+            fields: { content: edited },
+          },
+        ],
+      });
+      await store.flush();
+      expect(restore()).toBe(false);
+      expect(restores).toHaveLength(1);
+      const latest = store.lookupPendingLandingReturn("alice", draft.id);
+      expect(latest).toMatchObject({
+        kind: "saved",
+        windowId: "owner",
+        saved: { content: edited, closed: true },
+        live: { content: edited, closed: true },
+      });
+    } finally {
+      windows.off("change", observe);
+      await close();
+    }
+  });
+
+  it("opens a locally closed draft at a move destination and restores the original on rollback", async () => {
+    const windows = new PerWindowState(null);
+    const draft = {
+      id: "locally-closed-draft",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: null,
+      closedOnThisDevice: true as const,
+      namedHostId: "host-1",
+    };
+    await windows.update("window-a", {
+      landingDrafts: [draft],
+      activeLandingDraftId: draft.id,
+      activeRoute: `/draft/${draft.id}?view=compose`,
+    });
+    expect(windows.get("window-a")).toMatchObject({
+      landingDrafts: [draft],
+      activeLandingDraftId: null,
+      activeRoute: null,
+    });
+    const shown = landingStagingShown(windows, () => true, () => null);
+    const slot = `landing:host-1:${draft.id}`;
+    const pins = new Map<string, string>();
+    expect(shown(slot, pins)).toBe(false);
+
+    const transfer = windows.moveLandingDraft("window-a", "window-b", draft.id);
+    if (transfer === null) throw new Error("expected draft move");
+    await transfer.accepted;
+    expect(windows.get("window-b")).toMatchObject({
+      landingDrafts: [
+        expect.objectContaining({ id: draft.id, content: draft.content }),
+      ],
+      activeLandingDraftId: draft.id,
+      activeRoute: `/draft/${draft.id}`,
+    });
+    expect(windows.get("window-b").landingDrafts[0]).not.toHaveProperty(
+      "closedOnThisDevice",
+    );
+    expect(shown(slot, pins)).toBe(true);
+
+    const rollback = windows.rollbackLandingDraftMove(transfer);
+    if (rollback === null) throw new Error("expected move rollback");
+    await rollback;
+    expect(windows.get("window-a")).toMatchObject({
+      landingDrafts: [expect.objectContaining(draft)],
+      activeLandingDraftId: null,
+      activeRoute: null,
+    });
+    expect(windows.get("window-b").landingDrafts).toEqual([]);
+    expect(shown(slot, pins)).toBe(false);
+  });
+
   it("acknowledges the persisted revision and preserves opaque layout with its route", async () => {
     const perWindowState = new PerWindowState(null);
 
@@ -291,8 +1472,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       tabStripLayout: null,
       activeRoute: null,
     });
-    // `clear` enqueues an async disk delete; await it before `afterEach`
-    // removes the temp dir, or the in-flight write races teardown (ENOTEMPTY).
+    // Wait for the queued delete before cleanup removes the directory.
     await store.flush();
   });
 

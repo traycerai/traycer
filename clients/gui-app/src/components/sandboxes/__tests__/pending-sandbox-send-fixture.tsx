@@ -60,7 +60,10 @@ import type {
   SandboxCreateFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type {
+  CreateChatMutationInput,
+  PendingChatMutationInput,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type {
   EpicStreamClientFactory,
@@ -738,7 +741,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     client: FakeClient | null,
     _ownerUserId: string | null,
   ) => ({
-    mutateAsync: (input: CreateChatMutationInput) => {
+    mutateAsync: ({ request: input }: PendingChatMutationInput) => {
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,

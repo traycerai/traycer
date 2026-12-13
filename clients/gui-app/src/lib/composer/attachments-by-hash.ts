@@ -209,6 +209,7 @@ export async function confirmAttachmentsByHash(input: {
   readonly client: DraftBlobClient;
   readonly plan: AttachmentsByHashPlan;
   readonly ownerUserId: string | null;
+  readonly writeSignal?: AbortSignal;
   /**
    * Upload progress for the surface that is waiting on it, or `null`. The
    * landing composer shows "k of N" from it; a surface with nowhere to put it
@@ -225,6 +226,7 @@ export async function confirmAttachmentsByHash(input: {
       client: input.client,
       hashes: pending,
       ownerUserId: input.ownerUserId,
+      ...(input.writeSignal === undefined ? {} : { writeSignal: input.writeSignal }),
       onProgress: input.onProgress,
     });
   }

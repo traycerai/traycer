@@ -237,6 +237,8 @@ import type {
   DesktopRuntimePlatform,
   DesktopTopLevelMenuId,
   MenuCommandPayload,
+  MarkedDraftMoveCompletion,
+  MarkedDraftMoveRequest,
   OpenDraftInNewWindowResult,
   OpenEpicInNewWindowResult,
   OwnershipClaimResult,
@@ -935,7 +937,13 @@ export interface DesktopWindowsBridge {
   ): Promise<OpenEpicInNewWindowResult>;
   requestOpenDraftInNewWindow(
     draftId: string,
+    admissionId: number | undefined,
+    marked: MarkedDraftMoveRequest | undefined,
   ): Promise<OpenDraftInNewWindowResult>;
+  finishMarkedDraftMove?(
+    attemptId: string,
+    completion: MarkedDraftMoveCompletion | null,
+  ): Promise<boolean>;
   ownership: {
     snapshot(): Promise<readonly OwnershipEntry[]>;
     claim(tabId: string, epicId: string): Promise<OwnershipClaimResult>;

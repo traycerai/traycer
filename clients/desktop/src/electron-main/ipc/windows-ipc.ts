@@ -1,7 +1,8 @@
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
 import { movedTabLayout } from "../windows/moved-tab-layout";
-import { dialog } from "electron";
+import { dialog, type IpcMainInvokeEvent } from "electron";
+import { z } from "zod";
 import { config } from "../../config";
 import { log } from "../app/logger";
 import {
@@ -10,6 +11,7 @@ import {
   RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import type {
+  MarkedDraftMoveRequest,
   OpenDraftInNewWindowResult,
   OpenEpicInNewWindowResult,
   PerWindowEpicViewTab,
@@ -22,6 +24,13 @@ import {
   parseOptionalTitle,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+
+const markedMoveRequest = z.object({
+  attemptId: z.string().min(1),
+  recoveryDraftId: z.string().min(1),
+  ownershipEpoch: z.string().min(1).nullable(),
+  clearRevision: z.number().int().nonnegative(),
+});
 
 export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(RunnerHostInvoke.workspaceFoldersPick, async () => {
@@ -86,7 +95,7 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
-    async (event, draftId: unknown) => {
+    async (event, draftId: unknown, admissionId: unknown, marked: unknown) => {
       assertString(draftId, "windows.requestOpenDraftInNewWindow");
       const sourceWindowId = bridge.resolveSenderWindowId(event);
       if (sourceWindowId === null) {
@@ -96,7 +105,18 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
         );
         return { result: "not-found", windowId: "" };
       }
-      return openDraftInNewWindow(bridge, sourceWindowId, draftId);
+      const parsed = markedMoveRequest.optional().safeParse(marked);
+      if (!parsed.success) return { result: "not-found", windowId: "" };
+      return openDraftInNewWindow(
+        bridge,
+        event,
+        sourceWindowId,
+        draftId,
+        typeof admissionId === "number" && Number.isSafeInteger(admissionId)
+          ? admissionId
+          : undefined,
+        parsed.data,
+      );
     },
   );
 
@@ -315,34 +335,68 @@ async function openEpicInNewWindow(
  * IndexedDB partition the main process cannot reach, so the renderer stages
  * them in a handoff DB before invoking this (see `landing-image-move.ts`).
  *
- * The source snapshot is trusted as current because the renderer flushes its
- * per-window projection before invoking this - the same barrier the epic move
- * uses. A draft absent from the flushed snapshot is a refused move, never a
- * guess.
+ * The renderer flushes before requesting a move. Edits can still reach main
+ * before acceptance, so only the actual transfer can identify what moved.
  */
 async function openDraftInNewWindow(
   bridge: RunnerIpcBridge,
+  event: IpcMainInvokeEvent,
   sourceWindowId: string,
   draftId: string,
+  admissionId: number | undefined,
+  marked: MarkedDraftMoveRequest | undefined,
 ): Promise<OpenDraftInNewWindowResult> {
   const refused = { result: "not-found", windowId: "" } as const;
-  if (
+  const bound = bridge.perWindowState.landingMoveLifetime(
+    sourceWindowId,
+    admissionId,
+  );
+  if (!bound()) return refused;
+  const sourceRetired =
     bridge.perWindowState.landingDraftMoveAdmission(sourceWindowId, draftId) ===
-    "retired"
-  )
-    return refused;
+    "retired";
+  if (sourceRetired && marked === undefined) return refused;
+  const notTransferred =
+    marked === undefined
+      ? refused
+      : { ...refused, notTransferredAttemptId: marked.attemptId };
+  const lifetime = new AbortController();
+  const attempt =
+    marked === undefined
+      ? null
+      : bridge.beginMarkedDraftMove?.(
+          event,
+          sourceWindowId,
+          marked,
+          bound,
+          lifetime,
+          sourceRetired,
+        ) ?? null;
+  if (attempt === "declined") return notTransferred;
+  if (marked !== undefined && attempt === null) return refused;
+  const current = (): boolean =>
+    attempt === null
+      ? bound()
+      : !lifetime.signal.aborted && attempt.current();
+  const request = {
+    draftId,
+    current,
+    marked:
+      attempt !== null && marked !== undefined
+        ? { ...marked, witness: attempt.witness }
+        : undefined,
+  };
   const move: {
     windowId: string | null;
     transfer: LandingDraftTransfer | null;
     pending: Promise<LandingDraftTransfer | null> | null;
-    refused: boolean;
+    refusal: OpenDraftInNewWindowResult | null;
   } = {
     windowId: null,
     transfer: null,
     pending: null,
-    refused: false,
+    refusal: null,
   };
-  const lifetime = new AbortController();
   const windowChanged = (): void => {
     if (move.windowId === null) return;
     const records = bridge.windowRegistry.records();
@@ -353,12 +407,19 @@ async function openDraftInNewWindow(
     )
       lifetime.abort();
   };
-  bridge.windowRegistry.on("change", windowChanged);
   try {
+    if (!current()) return refused;
+    bridge.windowRegistry.on("change", windowChanged);
     const destinationWindowId = await bridge.windowRegistry.create({
-      initialRoute: buildDraftInitialRoute(draftId),
+      initialRoute: bridge.perWindowState.requiresLandingAdmission()
+        ? "/"
+        : buildDraftInitialRoute(draftId),
       beforeLoad: async (windowId) => {
         move.windowId = windowId;
+        if (!current()) {
+          move.refusal = refused;
+          throw new Error("The source draft account changed");
+        }
         if (
           bridge.perWindowState.landingDraftMoveAdmission(
             sourceWindowId,
@@ -368,7 +429,7 @@ async function openDraftInNewWindow(
           move.pending = bridge.perWindowState.waitForLandingDraftMove(
             sourceWindowId,
             windowId,
-            draftId,
+            request,
             lifetime.signal,
           );
           return;
@@ -376,26 +437,39 @@ async function openDraftInNewWindow(
         const transfer = bridge.perWindowState.moveLandingDraft(
           sourceWindowId,
           windowId,
-          draftId,
+          request,
         );
         if (transfer === null) {
-          move.refused = true;
+          // Only an explicit null establishes that main declined the move.
+          // An exception can follow publication before the transfer returns.
+          move.refusal = lifetime.signal.aborted ? refused : notTransferred;
           throw new Error("The source draft is no longer open");
         }
         move.transfer = transfer;
         await transfer.accepted;
       },
     });
-    bridge.windowRegistry.focusById(destinationWindowId);
     if (move.pending !== null) {
       move.transfer = await move.pending;
       if (move.transfer === null) {
+        // Closing the unused destination can itself abort the wait.
+        const answer = lifetime.signal.aborted ? refused : notTransferred;
         await closeWindowHoldingNoTabs(bridge, destinationWindowId);
-        return refused;
+        return answer;
       }
       await move.transfer.accepted;
     }
-    return { result: "moved", windowId: destinationWindowId };
+    if (!current()) return refused;
+    bridge.windowRegistry.focusById(destinationWindowId);
+    const landingDraftMove = move.transfer?.readSourceMove?.(
+      sourceWindowId,
+      "reply",
+    );
+    return {
+      result: "moved",
+      windowId: destinationWindowId,
+      ...(landingDraftMove === undefined ? {} : { landingDraftMove }),
+    };
   } catch (error) {
     lifetime.abort();
     if (move.pending !== null && move.transfer === null)
@@ -416,11 +490,12 @@ async function openDraftInNewWindow(
         }
       }
     }
-    if (move.refused) return refused;
+    if (move.refusal !== null) return move.refusal;
     throw error;
   } finally {
     lifetime.abort();
     bridge.windowRegistry.off("change", windowChanged);
+    attempt?.returned();
   }
 }
 

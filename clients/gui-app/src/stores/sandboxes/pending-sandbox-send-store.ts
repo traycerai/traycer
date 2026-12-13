@@ -20,6 +20,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
 import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
@@ -144,6 +145,8 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  /** The original desktop landing source; it is not permission to issue or remove. */
+  readonly landingSource?: PendingLandingSourceRef;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
@@ -354,6 +357,15 @@ function sandboxPresenceForWrite(
     : send.createdSandbox;
 }
 
+/** The record written for a pending send, including stripped image payloads. */
+export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
+  return {
+    ...send,
+    createdSandbox: sandboxPresenceForWrite(send),
+    content: stripBase64ImageNodes(send.content),
+  };
+}
+
 /** Presence is owner metadata; failed persistence never authorizes absence. */
 function persistSandboxPresence(
   id: string,
@@ -396,6 +408,7 @@ function durableSendMatches(
 ): boolean {
   if (
     stored === null ||
+    Object.hasOwn(stored, "landingSource") || Object.hasOwn(send, "landingSource") ||
     (stored.ended === true) !== (send.ended === true) ||
     (stored.stopRequested === true) !== (send.stopRequested === true) ||
     JSON.stringify(stored.returnRequested ?? null) !==
@@ -571,6 +584,7 @@ export function pendingSandboxDispatchCurrent(
   const stored = storedSend(id);
   if (
     stored === null ||
+    Object.hasOwn(stored, "landingSource") ||
     stored.delivery !== null ||
     stored.returnRequested !== undefined ||
     !isRecord(stored.dispatch)
@@ -802,6 +816,7 @@ export const usePendingSandboxSendStore =
           set((state) => {
             if (!Object.hasOwn(state.sends, id)) return state;
             const send = state.sends[id];
+            if (Object.hasOwn(send, "landingSource")) return state;
             if (
               !pendingDecision(
                 send,
@@ -864,7 +879,7 @@ export const usePendingSandboxSendStore =
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
-          if (send.returnRequested !== undefined) return false;
+          if (Object.hasOwn(send, "landingSource") || send.returnRequested !== undefined) return false;
           const stage = readStagedSandbox(pendingSendSurfaceKey(id));
           if (
             !pendingDecision(send, "prepared", {
@@ -1088,6 +1103,7 @@ export const usePendingSandboxSendStore =
         remove: (id) =>
           set((state) => {
             if (!Object.hasOwn(state.sends, id)) return state;
+            if (Object.hasOwn(state.sends[id], "landingSource")) return state;
             if (
               !pendingDecision(
                 state.sends[id],
@@ -1166,6 +1182,7 @@ export const usePendingSandboxSendStore =
           set((state) => {
             const sends = { ...state.sends };
             for (const send of Object.values(state.sends)) {
+              if (Object.hasOwn(send, "landingSource")) continue;
               const plan = pendingDecision(
                 send,
                 "account-away",
@@ -1189,11 +1206,7 @@ export const usePendingSandboxSendStore =
           sends: Object.fromEntries(
             Object.entries(state.sends).map(([id, send]) => [
               id,
-              {
-                ...send,
-                createdSandbox: sandboxPresenceForWrite(send),
-                content: stripBase64ImageNodes(send.content),
-              },
+              pendingSandboxSendStorageRecord(send),
             ]),
           ),
         }),

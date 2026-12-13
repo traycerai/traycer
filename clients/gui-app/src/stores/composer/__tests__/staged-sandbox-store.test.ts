@@ -11,6 +11,7 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  handOverStagedSandbox,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
@@ -357,20 +358,81 @@ describe("staged sandbox store", () => {
     },
   );
 
-  it("moves a surface's stage to a pending send's key as it stands, key included", () => {
-    const store = useStagedSandboxStore.getState();
-    store.stage(SURFACE, NEW_TARGET);
-    const clientRequestId = store.begin(SURFACE, false, 1_000, false);
-    const key = pendingSendSurfaceKey("send-1");
+  it.each([
+    "still owned",
+    "authority ended",
+    "new composer pick",
+    "new pending pick",
+    "publication threw",
+  ] as const)(
+    "restores a handed-off create only to its original surface (%s)",
+    (condition) => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, NEW_TARGET);
+      const clientRequestId = store.begin(SURFACE, false, 1_000, false);
+      expect(clientRequestId).not.toBeNull();
+      const key = pendingSendSurfaceKey("send-1");
+      const source = stageOf(SURFACE);
+      const owner = new AbortController();
+      const stop = useStagedSandboxStore.subscribe((state) => {
+        if (
+          condition === "publication threw" &&
+          state.bySurface[key] !== undefined
+        )
+          throw new Error("stage observer failed");
+      });
+      try {
+        const handoff = handOverStagedSandbox(
+          SURFACE,
+          key,
+          null,
+          source,
+          () => readStagedSandbox(SURFACE) === source,
+          {
+            clientRequestId,
+            ownerId: null,
+            sendTaken: true,
+            openTerminal: false,
+          },
+          () => !owner.signal.aborted,
+        );
+        if (handoff === null) throw new Error("stage was not handed off");
+        expect(handoff.uncertain).toBe(condition === "publication threw");
+        expect(readStagedSandbox(SURFACE)).toBeNull();
+        const pending = stageOf(key);
+        expect(pending).toMatchObject({
+          phase: "creating",
+          clientRequestId,
+          sendTaken: true,
+        });
+        if (condition === "authority ended") owner.abort();
+        if (condition === "new composer pick")
+          store.stage(SURFACE, EXISTING_TARGET);
+        if (condition === "new pending pick") store.stage(key, EXISTING_TARGET);
 
-    store.adopt(SURFACE, key, null);
+        const restored = handoff.restore();
+        if (condition === "still owned" || condition === "publication threw") {
+          expect(restored).toBe(true);
+          expect(readStagedSandbox(SURFACE)).toBe(source);
+          expect(readStagedSandbox(key)).toBeNull();
+          expect(store.begin(SURFACE, false, 2_000, false)).toBe(
+            clientRequestId,
+          );
+          return;
+        }
 
-    expect(readStagedSandbox(SURFACE)).toBeNull();
-    expect(readStagedSandbox(key)).toMatchObject({
-      phase: "creating",
-      clientRequestId,
-    });
-  });
+        expect(restored).toBe(false);
+        if (condition === "new composer pick")
+          expect(stageOf(SURFACE).target).toEqual(EXISTING_TARGET);
+        else expect(readStagedSandbox(SURFACE)).toBeNull();
+        if (condition === "new pending pick")
+          expect(stageOf(key).target).toEqual(EXISTING_TARGET);
+        else expect(readStagedSandbox(key)).toBe(pending);
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("takes up a run a reload stopped with its step and times, while a send starts them again", () => {
     const store = useStagedSandboxStore.getState();

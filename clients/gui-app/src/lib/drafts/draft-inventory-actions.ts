@@ -27,7 +27,10 @@ import {
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import {
+  accountWriteLifetimeCurrent,
   accountPreferencesServedByMainProcess,
+  captureAccountWriteLifetime,
+  currentDesktopClearRevision,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
@@ -253,43 +256,61 @@ export function deleteLandingDraftRow(
   client: DraftClient,
 ): DraftRowDeleteOutcome {
   const draftId = draft.id;
-  // Undo restores what the person had: the edit the editor has not written
-  // yet is written first (`deleteLandingDraftWithUndo` reads the row after
-  // it). A draft with work still on its way into it (an upload, a dictation,
-  // a send, one waiting for a sandbox to start) is not deleted, by the same
-  // guard a close uses (`draftHasWorkInFlight`): that work would land in a
-  // draft that is gone, or be dropped with it, and Undo could not bring it
-  // back.
-  draftRuntimeRegistry.flush(draftId);
-  const stored = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === draftId);
-  if (draftHasWorkInFlight(stored ?? draft)) {
-    return { deleted: false, busy: true };
-  }
-  const removeLocal = (): void =>
-    useLandingDraftStore.getState().deleteDraft(draftId);
-  // With no resolved host there is nowhere to route a delete or a retract, and
-  // a local-only delete of a row with a cloud copy would leave that copy to be
-  // ingested straight back. Only a row nobody else owns is safe.
+  // A row with a cloud copy needs its host to delete or retract it.
   if (
     !canDeleteLandingDraft(
       draft.ownerHostId !== null || draft.origin === "replica",
       hostId,
     )
-  ) {
+  )
     return { deleted: false };
+  const lifetime = captureAccountWriteLifetime();
+  const owner = currentDraftBlobOwnerId();
+  const current = (): boolean =>
+    owner === currentDraftBlobOwnerId() &&
+    accountWriteLifetimeCurrent(lifetime);
+  const desktop = accountPreferencesServedByMainProcess();
+  const canRestore = (): boolean =>
+    current() &&
+    (!desktop ||
+      (currentDesktopClearRevision() === lifetime.clearRevision && current()));
+  // Undo restores what the person had: the edit the editor has not written
+  // yet is written first, then the stored row is captured for Undo. A draft
+  // with work still on its way into it (an upload, a dictation,
+  // a send, one waiting for a sandbox to start) is not deleted, by the same
+  // guard a close uses (`draftHasWorkInFlight`): that work would land in a
+  // draft that is gone, or be dropped with it, and Undo could not bring it
+  // back.
+  draftRuntimeRegistry.flush(draftId);
+  if (!current()) return { deleted: false };
+  const stored = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  if (
+    stored === undefined ||
+    (stored.ownershipEpoch ?? null) !== (draft.ownershipEpoch ?? null) ||
+    stored.origin !== draft.origin ||
+    stored.ownerHostId !== draft.ownerHostId
+  )
+    return { deleted: false };
+  if (draftHasWorkInFlight(stored)) {
+    return { deleted: false, busy: true };
   }
+  const removeLocal = (): void =>
+    useLandingDraftStore.getState().deleteDraft(draftId);
   if (hostId === null) {
-    return deleteLandingDraftWithUndo(draft, removeLocal);
+    return deleteLandingDraftWithUndo(stored, removeLocal, current, canRestore);
   }
-  if (draft.origin !== "replica" && draft.ownerHostId === hostId) {
-    return deleteLandingDraftWithUndo(draft, () =>
-      deleteLandingDraftThroughHost(draftId, hostId, client),
+  if (stored.origin !== "replica" && stored.ownerHostId === hostId) {
+    return deleteLandingDraftWithUndo(
+      stored,
+      () => deleteLandingDraftThroughHost(draftId, hostId, client),
+      current,
+      canRestore,
     );
   }
-  if (draft.origin !== "replica" && draft.ownerHostId === null) {
-    return deleteLandingDraftWithUndo(draft, removeLocal);
+  if (stored.origin !== "replica" && stored.ownerHostId === null) {
+    return deleteLandingDraftWithUndo(stored, removeLocal, current, canRestore);
   }
   removeLocal();
   return {
@@ -301,38 +322,35 @@ export function deleteLandingDraftRow(
 }
 
 function deleteLandingDraftWithUndo(
-  listed: LandingDraftTab,
+  draft: LandingDraftTab,
   remove: () => void,
+  current: () => boolean,
+  canRestore: () => boolean,
 ): DraftRowDeleteOutcome {
-  // The row as stored now, with the edit the delete just wrote: what Undo
-  // puts back.
-  const draft =
-    useLandingDraftStore
-      .getState()
-      .drafts.find((entry) => entry.id === listed.id) ?? listed;
   const key = accountPreferencesServedByMainProcess()
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
   const retirement =
     key === undefined ? undefined : offerDesktopLandingUndo(draft);
+  if (!current()) return { deleted: false };
   try {
     remove();
     if (
       useLandingDraftStore.getState().drafts.some(({ id }) => id === draft.id)
     ) {
-      retirement?.cancel();
+      if (current()) retirement?.cancel();
       return { deleted: false };
     }
   } catch (error) {
-    retirement?.cancel();
+    if (current()) retirement?.cancel();
     throw error;
   }
   let undoAvailable = true;
   return {
     deleted: true,
     undo: untilCleared(() => {
-      if (!undoAvailable) return false;
-      const restoredId = restoreLandingDraft(draft, key);
+      if (!undoAvailable || !canRestore()) return false;
+      const restoredId = restoreLandingDraft(draft, key, canRestore);
       if (restoredId === null) return false;
       undoAvailable = false;
       retirement?.restore(restoredId);
@@ -343,7 +361,7 @@ function deleteLandingDraftWithUndo(
       : {
           expireUndo: () => {
             undoAvailable = false;
-            retirement.finish();
+            if (current()) retirement.finish();
           },
         }),
   };
@@ -358,8 +376,10 @@ function deleteLandingDraftWithUndo(
 function restoreLandingDraft(
   draft: LandingDraftTab,
   runSettingsKey: string | undefined,
+  canRestore: () => boolean,
 ): string | null {
   const id = allocateLandingDraftId();
+  if (!canRestore()) return null;
   const restored = useLandingDraftStore.getState().installLandingDraft({
     ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
     ...(draft.workspaceSeedPending === undefined
@@ -379,6 +399,7 @@ function restoreLandingDraft(
     // And the environment it was started under: a New task or New factory
     // comes back as one, so it stays on this device and sends where it did.
     ...(draft.intro === undefined ? {} : { intro: draft.intro }),
+    undoStillCurrent: canRestore,
     // The deleted row is gone: memory is the last copy of it.
     durability: "in-memory",
   });

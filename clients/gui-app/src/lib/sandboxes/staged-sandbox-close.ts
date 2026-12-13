@@ -51,6 +51,7 @@ export interface LandingDraftSandboxMove {
 export function prepareLandingDraftSandboxMove(
   windowId: string,
   draftId: string,
+  accountCurrent: () => boolean,
 ): LandingDraftSandboxMove | "already-moving" | null {
   const drafts = useLandingDraftStore.getState();
   const draft = drafts.drafts.find((entry) => entry.id === draftId);
@@ -87,7 +88,7 @@ export function prepareLandingDraftSandboxMove(
     );
   const finish = (moved: boolean): void => {
     hold.finish(moved);
-    if (!moved && destinationStillCurrent()) {
+    if (!moved && accountCurrent() && destinationStillCurrent()) {
       useLandingDraftStore
         .getState()
         .setDraftReturnedSandbox(draftId, draft.returnedSandbox);

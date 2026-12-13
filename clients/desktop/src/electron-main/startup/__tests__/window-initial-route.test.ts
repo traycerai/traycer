@@ -123,7 +123,10 @@ describe("initialRouteForWindowSnapshot", () => {
     ).toBe("/draft/draft-a");
   });
 
-  it("does not restore a closed landing draft into the tab strip route", () => {
+  it.each([
+    { closed: true, locallyClosed: false },
+    { closed: null, locallyClosed: true },
+  ])("does not restore a closed landing draft into the tab strip route", (closure) => {
     expect(
       initialRouteForWindowSnapshot({
         ...EMPTY_SNAPSHOT,
@@ -137,7 +140,8 @@ describe("initialRouteForWindowSnapshot", () => {
             lastTouchedAt: 0,
             settings: null,
             workspace: null,
-            closed: true,
+            closed: closure.closed,
+            ...(closure.locallyClosed ? { closedOnThisDevice: true as const } : {}),
           },
         ],
         activeLandingDraftId: "draft-a",
@@ -199,8 +203,6 @@ describe("initialRouteForRestoredWindow", () => {
     const windows = new PerWindowState(null);
     windows.bindDeliveredLandingDrafts({
       retiredState: () => "unknown",
-      sentFingerprints: () => new Set(),
-      latestSendSequence: () => null,
       retirementReady: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,

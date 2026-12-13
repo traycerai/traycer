@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import {
   HostMethodVersionUnsatisfiedError,
+  HostRequestAbortedError,
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
@@ -14,6 +15,8 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { isHostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   ListTasksFacets,
   ListTasksResponse,
@@ -58,14 +61,16 @@ import {
   createLeftNoAnswer,
   createOutcomeIsDecidable,
 } from "@/lib/epics/epic-existence-poll";
-import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
+import type { LandingSendDeadline } from "@/lib/epics/held-landing-sends";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
+  putDraftBlobsWithProgress,
 } from "@/lib/drafts/draft-blob-transport";
+import { draftMirrorWriteIsCurrent } from "@/lib/drafts/draft-mirror-write-lifetime";
 import {
   armEpicCreateSeedHoldTimer,
   invalidateBindingListingsExceptHeld,
@@ -88,6 +93,29 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
+type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+  readonly deadline?: LandingSendDeadline;
+  readonly deadlineOwnsOutcome?: true;
+  readonly repairSignal?: AbortSignal;
+  /** The action can outlive a render that changed the mutation's requester. */
+  readonly issueCurrent?: ((client: HostClient<HostRpcRegistry> | null) => boolean) | undefined;
+};
+
+function createAborted(): HostRequestAbortedError {
+  return new HostRequestAbortedError({
+    message: "The create request was cancelled.",
+    requestId: "client-cancelled",
+    method: "epic.create",
+    mayHaveDispatched: true,
+  });
+}
+
+function checkCreateDeadline(deadline: LandingSendDeadline | undefined): void {
+  if (deadline === undefined) return;
+  if (deadline.pastDeadline()) deadline.expire();
+  if (deadline.signal.aborted) throw createAborted();
+}
+
 /**
  * `epic.create` on an explicit client.
  *
@@ -108,7 +136,7 @@ export function useEpicCreateForClient(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "epic.create">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "epic.create">,
+  CreateEpicVariables,
   CreateEpicMutationContext
 > {
   const queryClient = useQueryClient();
@@ -118,11 +146,20 @@ export function useEpicCreateForClient(
   return useHostMutation<
     HostRpcRegistry,
     "epic.create",
-    CreateEpicMutationContext
+    CreateEpicMutationContext,
+    CreateEpicVariables
   >({
     client,
     method: "epic.create",
     mapVariables: (variables) => {
+      if (variables.issueCurrent?.(client) === false) {
+        throw new HostRequestAbortedError({
+          message: "The original Send is no longer current.",
+          requestId: "client-cancelled",
+          method: "epic.create",
+          mayHaveDispatched: false,
+        });
+      }
       const clientHostId = client?.getActiveHostId() ?? null;
       const chat = variables.chat ?? null;
       if (chat !== null && chat.hostId !== clientHostId) {
@@ -137,7 +174,14 @@ export function useEpicCreateForClient(
           fatalDetails: null,
         });
       }
-      return variables;
+      const {
+        deadline: _deadline,
+        deadlineOwnsOutcome: _deadlineOwnsOutcome,
+        repairSignal: _repairSignal,
+        issueCurrent: _issueCurrent,
+        ...request
+      } = variables;
+      return request;
     },
     requiredHostMethodVersion: (variables) =>
       createFloorFor(variables.owner ?? null),
@@ -204,23 +248,61 @@ export function useEpicCreateForClient(
       // carries it, which then skips the upload on a disproved ack.
       invalidateDraftBlobConfirmations(hostId, hashes);
       try {
-        await putDraftBlobs(
-          hostId,
-          blobClientOnPress(press, client),
-          hashes,
-          currentDraftBlobOwnerId(),
-        );
+        checkCreateDeadline(variables.deadline);
+        if (variables.deadline === undefined) {
+          await putDraftBlobs(
+            hostId,
+            blobClientOnPress(press, client),
+            hashes,
+            currentDraftBlobOwnerId(),
+          );
+        } else {
+          const writeSignal = variables.repairSignal;
+          if (writeSignal === undefined || !draftMirrorWriteIsCurrent(writeSignal))
+            throw createAborted();
+          await putDraftBlobsWithProgress({
+            hostId,
+            client: blobClientOnPress(press, client),
+            hashes,
+            ownerUserId: currentDraftBlobOwnerId(),
+            writeSignal,
+            onProgress: null,
+          });
+          if (!draftMirrorWriteIsCurrent(writeSignal)) throw createAborted();
+        }
       } catch (error: unknown) {
+        checkCreateDeadline(variables.deadline);
         if (writePressEnded(press)) return finish(response);
         throw error;
       }
+      checkCreateDeadline(variables.deadline);
       if (writePressEnded(press)) return finish(response);
       return finish(await redispatch());
     },
-    mapDispatchError: asCreateWithoutCloudVerdictError,
-    // A landing Send's create is cancelled at its deadline, so a host that
-    // comes back later never receives it from this window.
-    signalFor: (variables) => landingSendDeadlineSignal(variables.epic.id),
+    mapDispatchError: (cause, variables) => {
+      if (
+        variables.deadline?.signal.aborted === true &&
+        isHostRequestControlFlowError(cause) &&
+        cause.reason === "waiter-cancelled"
+      )
+        return createAborted();
+      return asCreateWithoutCloudVerdictError(cause);
+    },
+    // A timed-out FIFO waiter may leave while its issued create continues.
+    signalFor: (variables) => variables.deadline?.signal,
+    // The transport checks this lifetime again when a queued frame can go.
+    dispatchSignalFor: (variables) => {
+      const deadline = variables.deadline;
+      checkCreateDeadline(deadline);
+      const issueCurrent = variables.issueCurrent;
+      return deadline === undefined && issueCurrent === undefined
+        ? undefined
+        : guardHostDispatch(
+            AbortSignal.any([]),
+            () => (issueCurrent?.(client) ?? true) &&
+              (deadline === undefined || (!deadline.signal.aborted && !deadline.pastDeadline())),
+          );
+    },
     options: {
       onMutate: (variables) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
@@ -317,11 +399,9 @@ export function useEpicCreateForClient(
           );
           return;
         }
-        // A stamped landing Send with no answer is not failed here: its
-        // draft shows as sending until its deadline, when one look at the
-        // host settles it and says so (`held-landing-sends.ts`).
+        // The landing Send decides an unanswered create at its deadline.
         if (
-          landingSendDeadlineSignal(variables.epic.id) !== undefined &&
+          variables.deadlineOwnsOutcome === true &&
           createLeftNoAnswer(error)
         ) {
           return;

@@ -1,4 +1,12 @@
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
+import {
+  appliedClearCount,
+  boundAccountPreferences,
+  currentDesktopClearRevision,
+  desktopWriteAdmission,
+  installedAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { withoutSampleWorkspace } from "./layout";
 import type {
   DesktopJsonValue,
@@ -16,6 +24,7 @@ import {
   flattenLayoutRefs,
   focusLayoutRef,
   repairLayout,
+  removeLayoutRef,
   tabItemId,
   type PersistedTabStripLayout,
   type SplitSide,
@@ -28,10 +37,22 @@ import {
   setTabsLocalPersistenceEnabled,
   useTabsStore,
 } from "@/stores/tabs/store";
-import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
+import {
+  isRegisteredTabKind,
+  TAB_KIND_SPLIT_ELIGIBILITY,
+} from "@/stores/tabs/tab-kind-policy";
 import { homeRoutePath, isHomePath } from "@/stores/tabs/kinds/home";
 import { SETTINGS_PATHS } from "@/stores/tabs/settings-paths";
-import { setTabSplitCompatibility } from "@/stores/tabs/tab-split-compatibility";
+import {
+  canMutateTabSplits,
+  setTabSplitCompatibility,
+} from "@/stores/tabs/tab-split-compatibility";
+import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
+import {
+  closedHeaderPlacementSchema,
+  restoreHeaderLayout,
+} from "@/lib/tab-recovery/header-layout";
+import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   isSourceBackedTabKind,
@@ -70,8 +91,297 @@ interface DesktopTabsHydration {
   readonly revision: number;
 }
 
+export interface DesktopPendingBind {
+  readonly landingAdmissionId: number | undefined;
+  readonly landingClearRevision: number | undefined;
+  readonly navigationId: number | null;
+  readonly neutralLayout: PersistedTabStripLayout | null;
+}
+
 let activeController: DesktopTabsPersistenceController | null = null;
 let pendingRestoredRoute: string | null = null;
+let pendingNeutralRestoredRoute: string | null = null;
+let pendingRestoredDraftProof: {
+  readonly admission: number;
+  readonly clearRevision: number;
+} | null = null;
+let landingRouteState: "unobserved" | "waiting" | "ready" | "done" =
+  "unobserved";
+let admittedLandingRoute: string | null = null;
+let admittedLandingAdmission: number | null = null;
+let admittedLandingClearRevision = 0;
+let appliedLandingAdmission: number | null = null;
+let appliedPendingLandingDraft: {
+  readonly id: string;
+  readonly admission: number;
+  readonly clearRevision: number;
+} | null = null;
+let restoredRouteRevision = 0;
+let startupNavigation = false;
+let startupNavigationId = 0;
+let startupNeutralNavigation: {
+  readonly accountId: string;
+  readonly clearCount: number;
+  readonly clearRevision: number;
+  readonly navigationId: number;
+  readonly writeAdmissionId: number | null;
+} | null = null;
+const restoredRouteListeners = new Set<() => void>();
+
+export function agreedDesktopLandingAdmission(
+  appliedAdmission: number | null,
+): number | null {
+  const auth = useAuthStore.getState();
+  const accountId = auth.contextMetadata?.userId ?? null;
+  const admission = desktopWriteAdmission();
+  const writeAdmission =
+    admission === null
+      ? null
+      : (admission.writeAdmissionId ?? admission.admissionId);
+  const installed = installedAccountPreferences();
+  return admitsLocalPlane(auth.status) &&
+    accountId !== null &&
+    admission?.accountId === accountId &&
+    boundAccountPreferences()?.accountId === accountId &&
+    (installed === accountId ||
+      (installed === null &&
+        appliedAdmission !== null &&
+        appliedAdmission === writeAdmission))
+    ? writeAdmission
+    : null;
+}
+
+export function observeDesktopLandingRoute(
+  snapshot: DesktopPerWindowSnapshot,
+): void {
+  const applied = snapshot.landingAdmissionId ?? null;
+  let changed = appliedLandingAdmission !== applied;
+  appliedLandingAdmission = applied;
+  appliedPendingLandingDraft =
+    snapshot.landingAdmissionId !== undefined &&
+    snapshot.pendingLandingDraftId !== undefined
+      ? {
+          id: snapshot.pendingLandingDraftId,
+          admission: snapshot.landingAdmissionId,
+          clearRevision: snapshot.landingClearRevision ?? 0,
+        }
+      : null;
+  if (landingRouteState === "ready" && admittedLandingRoute !== null) {
+    const id = readDraftIdFromPath(admittedLandingRoute);
+    const route = routePath(snapshot.activeRoute ?? null);
+    if (
+      id === null ||
+      snapshot.landingRoutePending === true ||
+      snapshot.landingAdmissionId !== admittedLandingAdmission ||
+      snapshot.activeLandingDraftId !== id ||
+      (route !== null && route !== "/" && readDraftIdFromPath(route) !== id) ||
+      !snapshot.landingDrafts.some(
+        (draft) =>
+          draft.id === id &&
+          draft.closed !== true &&
+          draft.closedOnThisDevice !== true,
+      )
+    ) {
+      admittedLandingRoute = null;
+      changed = true;
+    }
+    if (changed) publishRestoredRoute();
+    return;
+  }
+  if (landingRouteState === "unobserved") {
+    landingRouteState =
+      snapshot.landingRoutePending === true ||
+      (snapshot.landingAdmissionId !== undefined &&
+        snapshot.activeLandingDraftId !== null)
+        ? "waiting"
+        : "done";
+    changed = true;
+  }
+  if (
+    landingRouteState !== "waiting" ||
+    snapshot.landingRoutePending === true ||
+    snapshot.landingAdmissionId === undefined
+  ) {
+    if (changed) publishRestoredRoute();
+    return;
+  }
+  const id = snapshot.activeLandingDraftId;
+  const currentRoute = routePath(snapshot.activeRoute ?? null);
+  admittedLandingRoute =
+    id !== null &&
+    (currentRoute === null ||
+      currentRoute === "/" ||
+      readDraftIdFromPath(currentRoute) === id) &&
+    snapshot.landingDrafts.some(
+      (draft) =>
+        draft.id === id &&
+        draft.closed !== true &&
+        draft.closedOnThisDevice !== true,
+    )
+      ? `/draft/${encodeURIComponent(id)}`
+      : null;
+  admittedLandingAdmission = snapshot.landingAdmissionId;
+  admittedLandingClearRevision = snapshot.landingClearRevision ?? 0;
+  landingRouteState = "ready";
+  publishRestoredRoute();
+}
+
+function publishRestoredRoute(): void {
+  restoredRouteRevision += 1;
+  for (const listener of restoredRouteListeners) listener();
+}
+
+export function subscribeDesktopRestoredRoute(
+  listener: () => void,
+): () => void {
+  restoredRouteListeners.add(listener);
+  return () => {
+    restoredRouteListeners.delete(listener);
+  };
+}
+
+export function desktopRestoredRouteRevision(): number {
+  return restoredRouteRevision;
+}
+export function desktopRestoredRouteWaiting(): boolean {
+  return landingRouteState !== "done";
+}
+export function desktopLandingRoutePending(): boolean {
+  return landingRouteState === "waiting";
+}
+export function desktopPendingLandingStartAdmission(): number | null {
+  const admission = desktopWriteAdmission();
+  if (
+    !desktopLandingRoutePending() ||
+    appliedLandingAdmission === null ||
+    admission === null ||
+    appliedLandingAdmission !==
+      agreedDesktopLandingAdmission(appliedLandingAdmission)
+  )
+    return null;
+  const clearRevision = currentDesktopClearRevision();
+  return (
+    clearRevision !== null &&
+    clearRevision >= 0 &&
+    clearRevision === (admission.clearRevision ?? 0)
+  )
+    ? appliedLandingAdmission
+    : null;
+}
+export function noteDesktopStartupNavigation(): void {
+  startupNavigation = true;
+  startupNavigationId += 1;
+  const auth = useAuthStore.getState();
+  const accountId = auth.contextMetadata?.userId ?? null;
+  const clearRevision = currentDesktopClearRevision();
+  const admission = desktopWriteAdmission();
+  startupNeutralNavigation =
+    admitsLocalPlane(auth.status) &&
+    accountId !== null &&
+    boundAccountPreferences()?.accountId === accountId &&
+    clearRevision !== null &&
+    clearRevision >= 0
+      ? {
+          accountId,
+          clearCount: appliedClearCount(),
+          clearRevision,
+          navigationId: startupNavigationId,
+          writeAdmissionId:
+            admission?.accountId === accountId
+              ? (admission.writeAdmissionId ?? admission.admissionId)
+              : null,
+        }
+      : null;
+}
+export function desktopStartupNavigationObserved(): boolean {
+  return startupNavigation;
+}
+
+export function forgetDesktopPendingNeutralNavigation(): void {
+  startupNeutralNavigation = null;
+}
+
+export function forgetDesktopPendingNeutralNavigationOnAccountLoss(): void {
+  const saved = startupNeutralNavigation;
+  if (saved === null) return;
+  const auth = useAuthStore.getState();
+  const admission = desktopWriteAdmission();
+  if (
+    !admitsLocalPlane(auth.status) ||
+    auth.contextMetadata?.userId !== saved.accountId ||
+    boundAccountPreferences()?.accountId !== saved.accountId ||
+    (saved.writeAdmissionId !== null &&
+      (admission === null ||
+        admission.accountId !== saved.accountId ||
+        (admission.writeAdmissionId ?? admission.admissionId) !==
+          saved.writeAdmissionId))
+  )
+    startupNeutralNavigation = null;
+}
+
+function matchesPendingNeutralNavigation(
+  snapshot: {
+    readonly landingAdmissionId: number | undefined;
+    readonly landingClearRevision: number | undefined;
+  },
+): boolean {
+  const saved = startupNeutralNavigation;
+  const auth = useAuthStore.getState();
+  const admission = desktopWriteAdmission();
+  if (saved === null || admission === null) return false;
+  return (
+    desktopRestoredRouteWaiting() &&
+    admitsLocalPlane(auth.status) &&
+    auth.contextMetadata?.userId === saved.accountId &&
+    boundAccountPreferences()?.accountId === saved.accountId &&
+    admission.accountId === saved.accountId &&
+    snapshot.landingAdmissionId ===
+      (admission.writeAdmissionId ?? admission.admissionId) &&
+    (saved.writeAdmissionId === null ||
+      saved.writeAdmissionId ===
+        (admission.writeAdmissionId ?? admission.admissionId)) &&
+    (snapshot.landingClearRevision ?? 0) === saved.clearRevision &&
+    (admission.clearRevision ?? 0) === saved.clearRevision &&
+    currentDesktopClearRevision() === saved.clearRevision &&
+    appliedClearCount() === saved.clearCount
+  );
+}
+
+export function captureDesktopPendingBind(
+  snapshot: DesktopPerWindowSnapshot,
+): DesktopPendingBind {
+  const proof = {
+    landingAdmissionId: snapshot.landingAdmissionId,
+    landingClearRevision: snapshot.landingClearRevision,
+  };
+  const matches = matchesPendingNeutralNavigation(proof);
+  return {
+    ...proof,
+    navigationId: matches ? (startupNeutralNavigation?.navigationId ?? null) : null,
+    neutralLayout: matches ? neutralDesktopLayout(currentLayout()) : null,
+  };
+}
+
+export function desktopPendingBindStillCurrent(
+  pendingBind: DesktopPendingBind,
+  snapshot: DesktopPerWindowSnapshot,
+): boolean {
+  return (
+    pendingBind.neutralLayout !== null &&
+    pendingBind.navigationId === startupNeutralNavigation?.navigationId &&
+    pendingBind.landingAdmissionId === snapshot.landingAdmissionId &&
+    (pendingBind.landingClearRevision ?? 0) ===
+      (snapshot.landingClearRevision ?? 0) &&
+    matchesPendingNeutralNavigation(pendingBind)
+  );
+}
+
+/** Whether the pending bind can still preserve the startup neutral layout. */
+export function desktopPendingBindHasLiveProof(
+  pendingBind: DesktopPendingBind,
+): boolean {
+  return matchesPendingNeutralNavigation(pendingBind);
+}
 
 export function isDesktopTabsCapabilitySupported(
   capabilities: DesktopPerWindowStateCapabilities,
@@ -100,6 +410,69 @@ export function hydrateDesktopTabs(
   compatible: boolean,
   legacyHistoryRoute: string | null,
 ): DesktopTabsHydration {
+  return hydrateDesktopTabsWithSelection(
+    snapshot,
+    compatible,
+    legacyHistoryRoute,
+    null,
+  );
+}
+
+/** A matching bind can arrive before its account preferences are installed. */
+export function hydrateDesktopTabsDuringPendingBind(
+  snapshot: DesktopPerWindowSnapshot,
+  pendingBind: DesktopPendingBind,
+  compatible: boolean,
+  legacyHistoryRoute: string | null,
+): DesktopTabsHydration {
+  return hydrateDesktopTabsWithSelection(
+    snapshot,
+    compatible,
+    legacyHistoryRoute,
+    matchesPendingNeutralNavigation(pendingBind)
+      ? pendingBind.navigationId === startupNeutralNavigation?.navigationId
+        ? (pendingBind.neutralLayout ?? neutralDesktopLayout(currentLayout()))
+        : neutralDesktopLayout(currentLayout())
+      : null,
+  );
+}
+
+function hasStartupNavigationIntent(): boolean {
+  return (
+    startupNavigation ||
+    (typeof window !== "undefined" &&
+      isStartupNavigationIntent(window.history.state))
+  );
+}
+
+function savedDraftSelection(snapshot: DesktopPerWindowSnapshot): TabRef | null {
+  const ref = routeRef(routePath(snapshot.activeRoute ?? null));
+  return ref?.kind === "draft" && ref.id === snapshot.activeLandingDraftId
+    ? ref
+    : null;
+}
+
+/** The one-open rule runs before tab hydration can focus a late startup row. */
+export function desktopStartupDraftToKeepOpen(
+  snapshot: DesktopPerWindowSnapshot,
+): string | null {
+  if (
+    landingRouteState !== "waiting" ||
+    snapshot.landingRoutePending === true ||
+    snapshot.landingAdmissionId === undefined ||
+    snapshot.landingAdmissionId !== appliedLandingAdmission ||
+    hasStartupNavigationIntent()
+  )
+    return null;
+  return savedDraftSelection(snapshot)?.id ?? null;
+}
+
+function hydrateDesktopTabsWithSelection(
+  snapshot: DesktopPerWindowSnapshot,
+  compatible: boolean,
+  legacyHistoryRoute: string | null,
+  pendingNeutralLayout: PersistedTabStripLayout | null,
+): DesktopTabsHydration {
   // Desktop always chooses a per-window snapshot layout or per-window legacy
   // reconstruction. A browser-local v1 marker is never allowed to select
   // focus after either desktop authority path wins.
@@ -110,16 +483,105 @@ export function hydrateDesktopTabs(
           migrateTabsPersistedState(snapshot.tabStripLayout),
         )
       : legacyDesktopLayout(snapshot, legacyHistoryRoute);
-  const savedRef = routeRef(routePath(snapshot.activeRoute ?? null));
+  const preserveNavigation =
+    desktopRestoredRouteWaiting() &&
+    (snapshot.landingAdmissionId !== undefined || pendingNeutralLayout !== null) &&
+    hasStartupNavigationIntent();
+  const preservedLayout = preserveNavigation
+    ? (pendingNeutralLayout ?? currentLayout())
+    : null;
+  if (preservedLayout !== null) layout = preservedLayout;
+  const sourceKeys = new Set(tabSourceRefs().map(refKey));
+  const placements = (snapshot.landingPlacements ?? []).flatMap((entry) => {
+    if (
+      !isRecord(entry) ||
+      !isRecord(entry.ref) ||
+      entry.ref.kind !== "draft" ||
+      typeof entry.ref.id !== "string" ||
+      typeof entry.index !== "number" ||
+      !Number.isSafeInteger(entry.index) ||
+      entry.index < 0 ||
+      !sourceKeys.has(`draft:${entry.ref.id}`)
+    )
+      return [];
+    const parsed = closedHeaderPlacementSchema.safeParse(entry.placement ?? {});
+    return [
+      {
+        ref: { kind: "draft" as const, id: entry.ref.id },
+        index: entry.index,
+        ...(typeof entry.historyIndex === "number" &&
+        Number.isSafeInteger(entry.historyIndex) &&
+        entry.historyIndex >= 0
+          ? { historyIndex: entry.historyIndex }
+          : {}),
+        ...(parsed.success ? { placement: parsed.data } : {}),
+      },
+    ];
+  });
+  if (placements.length > 0) {
+    const selectionBeforePlacements = layout;
+    layout = restoreHeaderLayout(
+      layout,
+      placements,
+      (ref) =>
+        canMutateTabSplits() &&
+        !isTabStructurallyLocked(ref) &&
+        TAB_KIND_SPLIT_ELIGIBILITY[ref.kind] === "eligible",
+    );
+    layout = sanitizeDesktopLayout(layout);
+    if (preservedLayout === null) {
+      const history = [...(layout.activationHistory ?? [])];
+      for (const entry of [...placements].sort(
+        (a, b) => (a.historyIndex ?? Infinity) - (b.historyIndex ?? Infinity),
+      )) {
+        if (entry.historyIndex === undefined) continue;
+        const existing = history.findIndex(
+          (ref) => refKey(ref) === refKey(entry.ref),
+        );
+        if (existing >= 0) history.splice(existing, 1);
+        history.splice(entry.historyIndex, 0, entry.ref);
+      }
+      layout = { ...layout, activationHistory: history };
+    }
+    if (
+      selectionBeforePlacements.activeItemId !== null ||
+      preservedLayout !== null ||
+      layoutHomeIsActive(selectionBeforePlacements)
+    ) {
+      if (
+        selectionBeforePlacements.activeItemId === null ||
+        layout.items.some(
+          (item) => item.id === selectionBeforePlacements.activeItemId,
+        )
+      ) {
+        layout = {
+          ...layout,
+          activeItemId: selectionBeforePlacements.activeItemId,
+        };
+      } else {
+        const previous = selectionBeforePlacements.items.find(
+          (item) => item.id === selectionBeforePlacements.activeItemId,
+        );
+        const ref = previous === undefined ? null : routeBackingRef(previous);
+        if (ref !== null && refIsInLayout(layout, ref))
+          layout = focusLayoutRef(layout, ref);
+      }
+    }
+  }
+  const savedRef = savedDraftSelection(snapshot);
   if (
-    savedRef?.kind === "draft" &&
-    savedRef.id === snapshot.activeLandingDraftId &&
-    (layoutHomeIsActive(layout) || !refIsInLayout(layout, savedRef)) &&
+    !preserveNavigation &&
+    savedRef !== null &&
     tabSourceRefs().some(
       (ref) => ref.kind === "draft" && ref.id === savedRef.id,
     )
   ) {
-    layout = focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
+    const item = findStripItemForRef(layout, savedRef);
+    const backing = item === null ? null : routeBackingRef(item);
+    layout =
+      item !== null && backing !== null && refKey(backing) === refKey(savedRef)
+        ? { ...layout, activeItemId: item.id }
+        : focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
   }
   tabCommandCoordinator.restoreHydratedLayout(layout);
   const heldDraftId = heldDesktopDraftId(snapshot, savedRef);
@@ -128,6 +590,25 @@ export function hydrateDesktopTabs(
       ? restoreRoute(layout, snapshot.activeRoute ?? null)
       : `/draft/${encodeURIComponent(heldDraftId)}`;
   pendingRestoredRoute = restoredRoute;
+  pendingRestoredDraftProof =
+    snapshot.landingAdmissionId !== undefined &&
+    routeRef(routePath(restoredRoute))?.kind === "draft"
+      ? {
+          admission: snapshot.landingAdmissionId,
+          clearRevision: snapshot.landingClearRevision ?? 0,
+        }
+      : null;
+  if (routeRef(routePath(restoredRoute))?.kind !== "draft")
+    pendingNeutralRestoredRoute = restoredRoute;
+  else if (!isValidNeutralRoute(pendingNeutralRestoredRoute, layout)) {
+    const neutralLayout = flattenLayoutRefs(layout)
+      .filter((ref) => ref.kind === "draft")
+      .reduce(
+        (current, ref) => removeLayoutRef(current, ref, isHomeTabEnabled()),
+        layout,
+      );
+    pendingNeutralRestoredRoute = restoreRoute(neutralLayout, null);
+  }
   return { route: restoredRoute, revision: snapshot.revision ?? 0 };
 }
 
@@ -138,8 +619,7 @@ function heldDesktopDraftId(
   if (snapshot.pendingLandingDraftId !== undefined)
     return snapshot.pendingLandingDraftId;
   if (
-    savedRef?.kind === "draft" &&
-    savedRef.id === snapshot.activeLandingDraftId &&
+    savedRef !== null &&
     desktopLandingSends() &&
     desktopLandingDraftPresentation(savedRef.id, undefined) === "unavailable"
   )
@@ -148,9 +628,84 @@ function heldDesktopDraftId(
 }
 
 export function consumeDesktopRestoredRoute(): string | null {
-  const route = pendingRestoredRoute;
+  if (landingRouteState === "waiting") return null;
+  if (startupNavigation) {
+    landingRouteState = "done";
+    pendingRestoredRoute = null;
+    pendingNeutralRestoredRoute = null;
+    pendingRestoredDraftProof = null;
+    return null;
+  }
+  if (landingRouteState === "ready") {
+    landingRouteState = "done";
+    const route = landingRouteProofCurrent(
+      admittedLandingRoute,
+      admittedLandingAdmission,
+      admittedLandingClearRevision,
+      false,
+    )
+      ? admittedLandingRoute
+      : safeNeutralRestoredRoute();
+    pendingRestoredRoute = null;
+    pendingNeutralRestoredRoute = null;
+    pendingRestoredDraftProof = null;
+    return route;
+  }
+  const proof = pendingRestoredDraftProof;
+  const route =
+    proof === null ||
+    landingRouteProofCurrent(
+      pendingRestoredRoute,
+      proof.admission,
+      proof.clearRevision,
+      true,
+    )
+      ? pendingRestoredRoute
+      : safeNeutralRestoredRoute();
   pendingRestoredRoute = null;
+  pendingNeutralRestoredRoute = null;
+  pendingRestoredDraftProof = null;
   return route;
+}
+
+function landingRouteProofCurrent(
+  route: string | null,
+  admission: number | null,
+  clearRevision: number,
+  allowPending: boolean,
+): boolean {
+  const ref = routeRef(routePath(route));
+  return (
+    ref?.kind === "draft" &&
+    admission !== null &&
+    agreedDesktopLandingAdmission(appliedLandingAdmission) === admission &&
+    currentDesktopClearRevision() === clearRevision &&
+    (tabSourceRefs().some(
+      (source) => source.kind === "draft" && source.id === ref.id,
+    ) ||
+      (allowPending &&
+        appliedPendingLandingDraft?.id === ref.id &&
+        appliedPendingLandingDraft.admission === admission &&
+        appliedPendingLandingDraft.clearRevision === clearRevision))
+  );
+}
+
+function safeNeutralRestoredRoute(): string | null {
+  const fallback = pendingNeutralRestoredRoute;
+  return isValidNeutralRoute(fallback, currentLayout()) ? fallback : null;
+}
+
+function isValidNeutralRoute(
+  route: string | null,
+  layout: PersistedTabStripLayout,
+): boolean {
+  if (route === null) return false;
+  const ref = routeRef(routePath(route));
+  return (
+    ref?.kind !== "draft" &&
+    (ref === null ||
+      (refIsInLayout(layout, ref) && routeMatchesHydratedRef(route, ref)))
+  );
 }
 
 export function applyDesktopOrganizationLayout(
@@ -174,6 +729,17 @@ export function clearDesktopTabsPersistence(): void {
   activeController?.dispose();
   activeController = null;
   pendingRestoredRoute = null;
+  pendingNeutralRestoredRoute = null;
+  pendingRestoredDraftProof = null;
+  landingRouteState = "unobserved";
+  admittedLandingRoute = null;
+  admittedLandingAdmission = null;
+  admittedLandingClearRevision = 0;
+  appliedLandingAdmission = null;
+  appliedPendingLandingDraft = null;
+  startupNavigation = false;
+  startupNavigationId = 0;
+  startupNeutralNavigation = null;
 }
 
 export function updateDesktopTabsActiveRoute(route: string): void {
@@ -240,7 +806,13 @@ function createDesktopTabsPersistenceController(
   // and main snapshots actually applied to the local layout. The public move
   // barrier only accepts an acknowledgement strictly above this floor.
   let revisionFloor = initialRevision;
-  let pending = false;
+  let pending: {
+    readonly sequence: number;
+    readonly projection: DesktopJsonValue;
+    readonly route: string | null;
+    readonly organizationRevision: number;
+    readonly landingAdmission: number | null;
+  } | null = null;
   let timer: Parameters<typeof clearTimeout>[0] | null = null;
   let disposed = false;
   let failed = false;
@@ -258,11 +830,28 @@ function createDesktopTabsPersistenceController(
       disposed ||
       failed ||
       !isProjectionCoherent(activeRoute, currentLayout())
-    ) {
+    )
       return;
+    const layout = withoutSampleWorkspace(currentLayout(), isHomeTabEnabled());
+    const activeItem = layout.items.find(
+      (item) => item.id === layout.activeItemId,
+    );
+    const backing =
+      activeItem === undefined ? null : routeBackingRef(activeItem);
+    let route = activeRoute;
+    if (routePath(activeRoute) === "/sample-workspace") {
+      route = backing === null ? "/" : routeForRef(layout, backing);
+      if (layoutHomeIsActive(layout)) route = "/home";
     }
-    pending = true;
+    if (!isProjectionCoherent(route, layout)) return;
     latestSequence += 1;
+    pending = {
+      sequence: latestSequence,
+      projection: desktopLayoutJson(layout),
+      route,
+      organizationRevision: organizationLayoutRevision,
+      landingAdmission: agreedDesktopLandingAdmission(appliedLandingAdmission),
+    };
     clearTimer();
     timer = setTimeout(() => {
       void flush().catch(() => undefined);
@@ -281,7 +870,8 @@ function createDesktopTabsPersistenceController(
         new Error("Desktop tab persistence is disabled after a failed write"),
       );
     }
-    if (!pending) {
+    const offer = pending;
+    if (offer === null) {
       return writeChain.then((acknowledgement) => {
         if (acknowledgement === null) {
           throw new Error("No durable desktop tab projection is available");
@@ -289,32 +879,23 @@ function createDesktopTabsPersistenceController(
         return acknowledgement;
       });
     }
-    pending = false;
-    const sequence = latestSequence;
-    const layout = withoutSampleWorkspace(currentLayout(), isHomeTabEnabled());
-    const activeItem = layout.items.find(
-      (item) => item.id === layout.activeItemId,
-    );
-    const backing =
-      activeItem === undefined ? null : routeBackingRef(activeItem);
-    let route = activeRoute;
-    if (routePath(activeRoute) === "/sample-workspace") {
-      route = backing === null ? "/" : routeForRef(layout, backing);
-      if (layoutHomeIsActive(layout)) route = "/home";
-    }
-    if (!isProjectionCoherent(route, layout)) {
-      return Promise.reject(
-        new Error("Desktop tab projection lost route/layout coherence"),
-      );
-    }
-    const projection = desktopLayoutJson(layout);
-    const organizationRevision = organizationLayoutRevision;
+    pending = null;
+    const {
+      sequence,
+      projection,
+      route,
+      organizationRevision,
+      landingAdmission,
+    } = offer;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
         const acknowledgement = await bridge.perWindowState.update({
           tabStripLayout: projection,
           activeRoute: route,
+          ...(landingAdmission === null
+            ? {}
+            : { landingAdmissionId: landingAdmission }),
           ...(organizationRevision === 0
             ? {}
             : { organizationLayoutRevision: organizationRevision }),
@@ -336,9 +917,14 @@ function createDesktopTabsPersistenceController(
       });
     writeChain = write;
     return write.catch((error: unknown) => {
-      failed = true;
-      clearTimer();
-      configureDesktopTabsAuthority(false);
+      if (
+        landingAdmission ===
+        agreedDesktopLandingAdmission(appliedLandingAdmission)
+      ) {
+        failed = true;
+        clearTimer();
+        configureDesktopTabsAuthority(false);
+      }
       throw error;
     });
   };
@@ -394,7 +980,7 @@ function createDesktopTabsPersistenceController(
         snapshot.organizationLayoutRevision ?? 0,
       );
     },
-    hasPending: () => pending,
+    hasPending: () => pending !== null,
     dispose: () => {
       disposed = true;
       clearTimer();
@@ -424,9 +1010,8 @@ function hasPersistedV2Layout(
 ): boolean {
   return (
     isRecord(value) &&
-    value.version === 2 &&
-    Array.isArray(value.items) &&
-    isRecord(value.systemTabs)
+    ((Array.isArray(value.items) && isRecord(value.systemTabs)) ||
+      Array.isArray(value.stripOrder))
   );
 }
 
@@ -458,6 +1043,7 @@ function isAcknowledgement(
 ): value is DesktopPerWindowStateUpdateAcknowledgement {
   return (
     value !== undefined &&
+    value.landingRejected !== true &&
     Number.isSafeInteger(value.revision) &&
     value.revision >= 0 &&
     isDesktopTabsCapabilitySupported(value.capabilities)
@@ -475,6 +1061,65 @@ function currentLayout(): PersistedTabStripLayout {
     customizations: state.customizations,
     groups: state.groups,
   };
+}
+
+function neutralDesktopLayout(
+  layout: PersistedTabStripLayout,
+): PersistedTabStripLayout {
+  const neutralSide = (side: SplitSide): SplitSide =>
+    (side.kind === "tab" && side.ref.kind === "draft") ||
+    (side.kind === "unavailable" && side.previousRef.kind === "draft")
+      ? { kind: "empty" }
+      : side;
+  const items: StripItem[] = layout.items.flatMap((item): StripItem[] => {
+    if (item.kind === "tab") {
+      if (item.ref.kind === "draft") return [];
+      if (item.sampleReturnItemId?.startsWith("tab:draft:") === true) {
+        const { sampleReturnItemId: _returnId, ...neutral } = item;
+        return [neutral];
+      }
+      return [item];
+    }
+    const left = neutralSide(item.left);
+    const right = neutralSide(item.right);
+    if (left.kind === "empty" && right.kind === "empty") return [];
+    const backing = item.routeBackingSide === "left" ? left : right;
+    return [
+      {
+        ...item,
+        left,
+        right,
+        routeBackingSide:
+          backing.kind === "tab"
+            ? item.routeBackingSide
+            : left.kind === "tab"
+              ? "left"
+              : right.kind === "tab"
+                ? "right"
+                : item.routeBackingSide,
+      },
+    ];
+  });
+  return sanitizeDesktopLayout({
+    ...layout,
+    items,
+    ...(layout.activationHistory === undefined
+      ? {}
+      : {
+          activationHistory: layout.activationHistory.filter(
+            (ref) => ref.kind !== "draft",
+          ),
+        }),
+    ...(layout.customizations === undefined
+      ? {}
+      : {
+          customizations: Object.fromEntries(
+            Object.entries(layout.customizations).filter(
+              ([key]) => !key.startsWith("draft:"),
+            ),
+          ),
+        }),
+  });
 }
 
 function sanitizeDesktopLayout(

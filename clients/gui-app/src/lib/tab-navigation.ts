@@ -23,6 +23,7 @@ import {
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
   homeTabIntent,
+  newMarkedDraftTabIntent,
   openEpicTabIntent,
   settingsTabIntent,
   type EpicPostResolvePreparation,
@@ -635,13 +636,25 @@ export class TabNavigationController {
       );
       return true;
     }
-    const accepted = this.executeActivation(navigate, intent, options);
+    const accepted = this.executeActivation(navigate, intent, options, false);
     if (!accepted) {
       options?.onRejected?.(
         new Error("The task could not be opened. Try again."),
       );
     }
     return accepted;
+  }
+
+  /** Start a new task from a held landing route without queuing an activation. */
+  activatePendingLandingNewTask(navigate: NavigateFn): boolean {
+    if (!this.hydrationReady) return false;
+    this.navigator = navigate;
+    return this.executeActivation(
+      navigate,
+      newMarkedDraftTabIntent(),
+      { replace: true },
+      true,
+    );
   }
 
   /**
@@ -834,14 +847,18 @@ export class TabNavigationController {
     this.classifySynchronizedLocation(location, preserveStartupFocus, navigate);
   }
 
-  setHydrationReady(ready: boolean, navigate: NavigateFn): void {
+  setHydrationReady(
+    ready: boolean,
+    navigate: NavigateFn,
+    deferCurrentLocation: boolean,
+  ): void {
     this.navigator = navigate;
     if (!ready || this.hydrationReady) return;
     this.hydrationReady = true;
     const current = this.readCurrentLocation();
     const queuedExternal = this.queuedExternal;
     this.queuedExternal = null;
-    if (current !== null && queuedExternal !== null) {
+    if (current !== null && queuedExternal !== null && !deferCurrentLocation) {
       if (sameQueuedLocation(queuedExternal, current)) {
         this.resolveExternalLocation(
           current,
@@ -861,6 +878,7 @@ export class TabNavigationController {
         queuedActivation.navigate,
         queuedActivation.intent,
         queuedActivation.options,
+        false,
       );
       if (!accepted) {
         queuedActivation.options?.onRejected?.(
@@ -939,6 +957,7 @@ export class TabNavigationController {
     navigate: NavigateFn,
     requestedIntent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
+    noteNewTask: boolean,
   ): boolean {
     const layoutBefore = currentLayout();
     if (requestedIntent.kind === "open-epic") {
@@ -999,6 +1018,8 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
+    if (noteNewTask && activation.ref.kind === "draft")
+      noteNewDraftOpened(activation.ref.id);
     this.issueUserNavigation(navigate, pending);
     return true;
   }

@@ -111,6 +111,11 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     }
     const current = bridge.perWindowState.get(windowId);
     const { revision: _revision, ...empty } = createEmptyPerWindowSnapshot();
+    const {
+      landingDrafts: _drafts,
+      activeLandingDraftId: _activeDraft,
+      ...neutral
+    } = empty;
     const canvasByTabId = Object.fromEntries(
       Object.keys(current.canvasByTabId).map((key) => [key, null]),
     );
@@ -119,7 +124,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     try {
       const answer = await answerUnwritten(
         bridge.perWindowState.update(windowId, {
-          ...empty,
+          ...(bridge.perWindowState.requiresLandingAdmission() ? neutral : empty),
           canvasByTabId,
           organizationLayoutRevision: current.organizationLayoutRevision,
         }),

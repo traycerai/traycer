@@ -16,6 +16,7 @@ import {
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 
 interface HistoryObserverInput {
@@ -54,6 +55,8 @@ function parseCanonicalSearch(rawSearch: string): Record<string, unknown> {
 // module are the real ones.
 const testState = vi.hoisted(() => ({
   hydrated: true,
+  routerStatus: "idle" as "pending" | "idle",
+  routerSubscribers: [] as Array<() => void>,
   subscriber: null as ((input: HistoryObserverInput) => void) | null,
   replaceCalls: [] as Array<ReplaceCall>,
   blockerRegistered: false,
@@ -85,7 +88,18 @@ vi.mock("@tanstack/react-router", () => ({
     // that hid whether the marker below was really being read off the current
     // location.
     get state() {
-      return { location: testState.routerLocation };
+      return {
+        location: testState.routerLocation,
+        status: testState.routerStatus,
+      };
+    },
+    subscribe: (_eventType: "onResolved", listener: () => void) => {
+      testState.routerSubscribers.push(listener);
+      return () => {
+        testState.routerSubscribers = testState.routerSubscribers.filter(
+          (candidate) => candidate !== listener,
+        );
+      };
     },
     history: {
       get location() {
@@ -125,6 +139,8 @@ vi.mock("@/providers/windows-bridge-context", () => ({
 
 beforeEach(() => {
   testState.hydrated = true;
+  testState.routerStatus = "idle";
+  testState.routerSubscribers = [];
   testState.subscriber = null;
   testState.replaceCalls = [];
   testState.blockerRegistered = false;
@@ -148,10 +164,50 @@ beforeEach(() => {
   __resetTabNavigationControllerForTesting();
 });
 
+function settleRouter(): void {
+  testState.routerStatus = "idle";
+  for (const listener of [...testState.routerSubscribers]) listener();
+}
+
+function pendingSettingsSnapshot() {
+  return {
+    epicTabs: [],
+    activeTabId: null,
+    canvasByTabId: {},
+    landingDrafts: [],
+    activeLandingDraftId: null,
+    tabStripLayout: {
+      version: 2,
+      items: [
+        {
+          kind: "tab",
+          id: "settings-item",
+          ref: { kind: "settings", id: "settings" },
+        },
+      ],
+      activeItemId: "settings-item",
+      stripOrder: ["settings-item"],
+      systemTabs: {
+        history: null,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+        },
+      },
+    },
+    activeRoute: "/settings/general",
+    landingRoutePending: true,
+  };
+}
+
 afterEach(() => {
   cleanup();
+  DesktopTabsPersistence.clearDesktopTabsPersistence();
   vi.restoreAllMocks();
   __resetTabNavigationControllerForTesting();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
 });
 
 /**
@@ -376,6 +432,273 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     ).toEqual([
       { path: "/epics/epic-1/tab-1?focusPaneId=p1", ignoreBlocker: true },
     ]);
+  });
+
+  it.each(["Clear", "row close or move", "lost main agreement"] as const)(
+    "drops a revoked draft restore while router settlement is pending after %s, keeping the non-draft fallback",
+    async (cause) => {
+      DesktopTabsPersistence.clearDesktopTabsPersistence();
+      testState.routerStatus = "pending";
+      const draftId = "pending-draft-restore";
+      const draft = {
+        id: draftId,
+        content: { type: "doc" as const },
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        closed: null,
+      };
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      useTabsStore.setState({
+        version: 2,
+        items: [],
+        activeItemId: null,
+        stripOrder: [],
+        systemTabs: { history: null, settings: null },
+      });
+      const fallbackRoute = "/settings/general";
+      const initial = pendingSettingsSnapshot();
+      DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+
+      const { rerender } = render(<TabNavigationRouteBridge />);
+      const admitted = {
+        ...initial,
+        landingRoutePending: false,
+        landingAdmissionId: 41,
+        landingDrafts: [draft],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      };
+      act(() => {
+        DesktopTabsPersistence.hydrateDesktopTabs(admitted, true, null);
+        DesktopTabsPersistence.observeDesktopLandingRoute(admitted);
+      });
+      rerender(<TabNavigationRouteBridge />);
+
+      const revoked = {
+        ...admitted,
+        landingAdmissionId:
+          cause === "lost main agreement"
+            ? undefined
+            : admitted.landingAdmissionId,
+        landingRoutePending: cause === "lost main agreement",
+        landingDrafts:
+          cause === "row close or move" ? [{ ...draft, closed: true }] : [],
+        activeLandingDraftId: null,
+        activeRoute: fallbackRoute,
+      };
+      act(() => {
+        DesktopTabsPersistence.hydrateDesktopTabs(revoked, true, null);
+        DesktopTabsPersistence.observeDesktopLandingRoute(revoked);
+      });
+      rerender(<TabNavigationRouteBridge />);
+
+      expect(testState.replaceCalls).toEqual([]);
+      await act(async () => {
+        settleRouter();
+      });
+      await vi.waitFor(() => {
+        expect(testState.replaceCalls).toEqual([
+          { path: fallbackRoute, ignoreBlocker: true },
+        ]);
+      });
+      expect(testState.replaceCalls.map(({ path }) => path)).not.toContain(
+        `/draft/${draftId}`,
+      );
+      DesktopTabsPersistence.clearDesktopTabsPersistence();
+    },
+  );
+
+  it.each([
+    { action: "PUSH" as const, path: "/epics", expected: [] },
+    {
+      action: "REPLACE" as const,
+      path: "/",
+      expected: [{ path: "/settings/general", ignoreBlocker: true }],
+    },
+  ])(
+    "preserves navigation intent across a pending-router remount for $action",
+    async ({ action, path, expected }) => {
+      testState.routerStatus = "pending";
+      const initial = pendingSettingsSnapshot();
+      DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+      const mounted = render(<TabNavigationRouteBridge />);
+      act(() => {
+        testState.routerLocation = {
+          pathname: path,
+          search: {},
+          searchStr: "",
+          state: {},
+        };
+        testState.subscriber?.({
+          location: { pathname: path, state: {}, search: "" },
+          action: { type: action },
+        });
+      });
+      mounted.unmount();
+      render(<TabNavigationRouteBridge />);
+      const settled = {
+        ...initial,
+        landingRoutePending: false,
+        landingAdmissionId: 41,
+      };
+      act(() => {
+        DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
+        DesktopTabsPersistence.observeDesktopLandingRoute(settled);
+      });
+      await act(async () => settleRouter());
+      await vi.waitFor(() => expect(testState.replaceCalls).toEqual(expected));
+    },
+  );
+
+  it.each(["/draft/new", "/home"])(
+    "waits for the saved landing before resolving the automatic %s route",
+    (bootstrapPath) => {
+      const initial = pendingSettingsSnapshot();
+      DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+      testState.routerLocation = {
+        pathname: bootstrapPath,
+        search: {},
+        searchStr: "",
+        state: {},
+      };
+      const synchronize = vi.spyOn(
+        tabNavigationController,
+        "synchronizeInitialLocation",
+      );
+      const writeRoute = vi.spyOn(
+        DesktopTabsPersistence,
+        "updateDesktopTabsActiveRoute",
+      );
+      const { rerender } = render(<TabNavigationRouteBridge />);
+      act(() => {
+        testState.subscriber?.({
+          location: { pathname: bootstrapPath, state: {}, search: "" },
+          action: { type: "REPLACE" },
+        });
+      });
+      expect(synchronize).not.toHaveBeenCalled();
+      expect(writeRoute).not.toHaveBeenCalled();
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+      const settled = {
+        ...initial,
+        landingRoutePending: false,
+        landingAdmissionId: 41,
+      };
+      act(() => {
+        DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
+        DesktopTabsPersistence.observeDesktopLandingRoute(settled);
+        rerender(<TabNavigationRouteBridge />);
+      });
+      expect(synchronize).toHaveBeenCalled();
+      expect(testState.replaceCalls).toContainEqual({
+        path: "/settings/general",
+        ignoreBlocker: true,
+      });
+    },
+  );
+
+  it("accepts a user navigation while the automatic new-draft route is deferred", () => {
+    const initial = pendingSettingsSnapshot();
+    DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+    DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+    testState.routerLocation = {
+      pathname: "/draft/new",
+      search: {},
+      searchStr: "",
+      state: {},
+    };
+    render(<TabNavigationRouteBridge />);
+    act(() => {
+      testState.routerLocation = {
+        pathname: "/epics",
+        search: {},
+        searchStr: "",
+        state: {},
+      };
+      testState.subscriber?.({
+        location: { pathname: "/epics", state: {}, search: "" },
+        action: { type: "PUSH" },
+      });
+    });
+    expect(useTabsStore.getState().systemTabs.history).not.toBeNull();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("does not drain an earlier bootstrap location into a new draft", () => {
+    const initial = {
+      ...pendingSettingsSnapshot(),
+      tabStripLayout: null,
+      activeRoute: "/",
+    };
+    DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+    DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+    testState.hydrated = false;
+    const { rerender } = render(<TabNavigationRouteBridge />);
+    act(() => {
+      testState.subscriber?.({
+        location: { pathname: "/", state: {}, search: "" },
+        action: { type: "REPLACE" },
+      });
+      testState.routerLocation = {
+        pathname: "/draft/new",
+        search: {},
+        searchStr: "",
+        state: {},
+      };
+      testState.subscriber?.({
+        location: { pathname: "/draft/new", state: {}, search: "" },
+        action: { type: "REPLACE" },
+      });
+      testState.hydrated = true;
+      rerender(<TabNavigationRouteBridge />);
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    act(() => {
+      testState.routerLocation = {
+        pathname: "/epics",
+        search: {},
+        searchStr: "",
+        state: {},
+      };
+      testState.subscriber?.({
+        location: { pathname: "/epics", state: {}, search: "" },
+        action: { type: "PUSH" },
+      });
+    });
+    expect(useTabsStore.getState().systemTabs.history).not.toBeNull();
+  });
+
+  it("resolves a user-pushed new-draft entry queued before hydration", () => {
+    const initial = {
+      ...pendingSettingsSnapshot(),
+      tabStripLayout: null,
+      activeRoute: "/",
+    };
+    DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+    DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+    testState.hydrated = false;
+    const { rerender } = render(<TabNavigationRouteBridge />);
+    act(() => {
+      testState.routerLocation = {
+        pathname: "/draft/new",
+        search: {},
+        searchStr: "",
+        state: {},
+      };
+      testState.subscriber?.({
+        location: { pathname: "/draft/new", state: {}, search: "" },
+        action: { type: "PUSH" },
+      });
+      testState.hydrated = true;
+      rerender(<TabNavigationRouteBridge />);
+    });
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 
   it("honours the escape-hatch marker on the current location even if the commit was never observed", () => {

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -19,11 +19,22 @@ import {
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
+  setLandingDraftDesktopProjectionBridge,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import * as landingSendsPort from "@/lib/persist/landing-sends-port";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import * as landingImageStore from "@/lib/composer/landing-image-store";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import {
   LANDING_SURFACE,
   TYPED,
   WORK_PROFILE,
   clickComposerSend,
+  editComposerContent,
   mountComposer,
+  prepareComposerContent,
   payloadAt,
   payloadProfileId,
   recordedProfiles,
@@ -40,6 +51,140 @@ import {
 const { host, createEpic } = sharedComposerMocks();
 
 describe("a signed-out Terminal login submitted from the landing composer", () => {
+  it("shows a not-sent notice when a real press expires waiting for the desktop draft projection", async () => {
+    const flushStarted = Promise.withResolvers<void>();
+    const flushGate = Promise.withResolvers<void>();
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(true);
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => {
+        flushStarted.resolve();
+        return flushGate.promise;
+      },
+      dispose: () => undefined,
+    });
+
+    try {
+      mountComposer(null, null);
+      await prepareComposerContent();
+      vi.useFakeTimers();
+      vi.setSystemTime(10_000);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Submit landing" }),
+      );
+      await flushStarted.promise;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
+      });
+      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
+        "Message not sent. Try again.",
+      );
+      expect(createEpic).not.toHaveBeenCalled();
+
+      await act(async () => {
+        flushGate.resolve();
+        await flushGate.promise;
+      });
+      expect(createEpic).not.toHaveBeenCalled();
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    } finally {
+      flushGate.resolve();
+      setLandingDraftDesktopProjectionBridge(null);
+      desktopSends.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses an unstamped direct press whose wall clock passes its deadline before the timer fires", async () => {
+    const imageReadGate = Promise.withResolvers<void>();
+    let imageReadStarted = false;
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(false);
+    installFreshIndexedDb();
+    const bytes = new Uint8Array([3, 5, 8, 13]);
+    const imageWrite = landingImageStore.startImageWrite();
+    const hash = await imageWrite.put(bytes);
+    imageWrite.end();
+    landingImageStore.releaseSession(hash);
+    const imageContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "deadline-image",
+                fileName: "deadline-image.png",
+                hash,
+                mimeType: "image/png",
+                size: bytes.byteLength,
+                byHashEligible: true,
+              },
+            },
+            { type: "text", text: "send this image" },
+          ],
+        },
+      ],
+    };
+    const readImageBytes = landingImageStore.getImageBytes;
+    const imageReadCompleted = Promise.withResolvers<void>();
+    const readSpy = vi
+      .spyOn(landingImageStore, "getImageBytes")
+      .mockImplementation(async (requestedHash) => {
+        imageReadStarted = true;
+        await imageReadGate.promise;
+        const storedBytes = await readImageBytes(requestedHash);
+        imageReadCompleted.resolve();
+        return storedBytes;
+      });
+
+    try {
+      mountComposer(null, null);
+      await prepareComposerContent();
+      editComposerContent(imageContent);
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
+          imageContent,
+        ),
+      );
+      const sendButton = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      await waitFor(() => expect(sendButton.disabled).toBe(false));
+      vi.useFakeTimers({ toFake: ["Date"] });
+
+      fireEvent.click(sendButton);
+      await waitFor(() => expect(imageReadStarted).toBe(true));
+      vi.setSystemTime(Date.now() + HELD_LANDING_SEND_DEADLINE_MS + 1);
+
+      await act(async () => {
+        imageReadGate.resolve();
+        await imageReadCompleted.promise;
+      });
+      await screen.findByTestId("composer-host-notice");
+      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
+        "Message not sent. Try again.",
+      );
+      expect(createEpic).not.toHaveBeenCalled();
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+      expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
+        imageContent,
+      );
+    } finally {
+      imageReadGate.resolve();
+      readSpy.mockRestore();
+      desktopSends.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("runs the first message on the signed-in profile and stores Terminal as last-run", async () => {
     mountComposer(null, null);
     const request = await submitShownProfile(WORK_PROFILE);

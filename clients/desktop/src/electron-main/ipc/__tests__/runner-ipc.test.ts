@@ -8008,8 +8008,6 @@ exit 1
     const perWindowState = new PerWindowState(null);
     perWindowState.bindDeliveredLandingDrafts({
       retiredState: () => "unknown",
-      sentFingerprints: () => new Set(),
-      latestSendSequence: () => null,
       retirementReady: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,

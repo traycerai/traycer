@@ -27,6 +27,7 @@ import {
   resolveTabIdForEpic,
   resolveTabIdForPhaseMigration,
   useEpicCanvasStore,
+  prepareGuardedEpicTab,
 } from "@/stores/epics/canvas/store";
 import {
   isOpenLandingDraft,
@@ -89,6 +90,11 @@ import {
   isTabCloseLocked,
   isTabStructurallyLocked,
 } from "@/stores/tabs/tab-structural-lock";
+
+interface GuardedNormalization {
+  readonly owns: (layout: PersistedTabStripLayout) => boolean;
+  readonly captured: (layout: PersistedTabStripLayout | null) => void;
+}
 
 /**
  * The observable transaction ledger. A source-owned ref may be absent from
@@ -154,6 +160,17 @@ export interface ReplaceDraftWithEpicCommand {
   readonly epicTabId: string;
   readonly epicName: string | undefined;
 }
+
+export type GuardedDraftEpicResult =
+  | { readonly kind: "missing" }
+  | { readonly kind: "veto" }
+  | { readonly kind: "uncertain" }
+  | {
+      readonly kind: "replaced";
+      readonly ref: TabRef;
+      readonly activate: boolean;
+      readonly discardUnissued: (current: () => boolean) => boolean;
+    };
 
 export interface ReplaceDraftWithDraftCommand {
   readonly previousDraftId: string;
@@ -1440,17 +1457,206 @@ export class TabCommandCoordinator {
       },
       applyRemovals: () => {
         this.applyExpectedSourceMutation(() => {
-          useLandingDraftStore
-            .getState()
-            .deleteDraft(
-              command.pendingLaunch === true
-                ? { pendingLaunchId: command.draftId }
-                : command.draftId,
-            );
+          useLandingDraftStore.getState().deleteDraft(
+            command.pendingLaunch === true ? { pendingLaunchId: command.draftId } : command.draftId,
+          );
         });
       },
     });
     return nextRef;
+  }
+
+  /** Transfer the source before publishing its replacement in the strip. */
+  replaceDraftWithEpicGuarded(
+    command: ReplaceDraftWithEpicCommand,
+    current: () => boolean,
+    postConsumeCurrent: () => boolean,
+    consume: () => "consumed" | "veto" | "uncertain",
+    consumptionState: () => "pre" | "consumed" | "uncertain",
+    publishTaskMetadata: () => void,
+  ): GuardedDraftEpicResult {
+    const previous: TabRef = { kind: "draft", id: command.draftId };
+    const nextRef: TabRef = { kind: "epic", id: command.epicTabId };
+    const original = currentLayout();
+    const originalSlot = findStripItemForRef(original, previous);
+    if (originalSlot === null) return { kind: "missing" };
+    const originalIndex = original.items.indexOf(originalSlot);
+    const originalSelected = focusedRef(original);
+    const activateOriginal = originalSelected !== null &&
+      tabRefKey(originalSelected) === tabRefKey(previous);
+    if (findStripItemForRef(original, nextRef) !== null ||
+        useEpicCanvasStore.getState().tabsById[command.epicTabId] !== undefined)
+      return { kind: "veto" };
+    const claim = prepareGuardedEpicTab(command.epicTabId, command.epicId, command.epicName);
+    const result: {
+      veto: boolean;
+      uncertain: boolean;
+      placed: StripItem | null;
+      normalized: StripItem | null;
+      selectedItemId: string | null;
+      selectedSide: SplitSideName | null;
+    } = { veto: false, uncertain: false, placed: null, normalized: null, selectedItemId: null, selectedSide: null };
+    const exactSource = (): boolean => {
+      const canvas = useEpicCanvasStore.getState();
+      return canvas.tabsById[command.epicTabId] === claim.tab &&
+        canvas.canvasByTabId[command.epicTabId] === claim.canvas &&
+        canvas.openTabOrder.includes(command.epicTabId);
+    };
+    const noReplacementRow = (): boolean =>
+      !useLandingDraftStore.getState().drafts.some((draft) => draft.id === command.draftId);
+    const originalPlacement = (): boolean => {
+      const live = currentLayout();
+      return findStripItemForRef(live, previous) === originalSlot &&
+        live.items.indexOf(originalSlot) === originalIndex &&
+        findStripItemForRef(live, nextRef) === null;
+    };
+    const releaseRemovalReservation = (): void => {
+      const pending = new Map(this.ledger.pendingRemovals);
+      pending.delete(tabRefKey(previous));
+      this.ledger = { ...this.ledger, pendingRemovals: pending, reconciliationDirty: true };
+    };
+    const discardUnplaced = (): void => {
+      if (findStripItemForRef(currentLayout(), nextRef) === null && exactSource() &&
+          useEpicCanvasStore.getState().activeTabId !== command.epicTabId)
+        useEpicCanvasStore.getState().discardGuardedEpicTab(claim);
+      this.ledger = { ...this.ledger, reconciliationDirty: true };
+    };
+    const transferred = (): boolean => postConsumeCurrent() && noReplacementRow();
+    this.execute({
+      consumeBeforeLayout: true,
+      layout: () => {
+        if (result.veto || result.uncertain) return currentLayout();
+        if (!transferred() || !originalPlacement()) {
+          result.uncertain = true;
+          discardUnplaced();
+          return currentLayout();
+        }
+        publishTaskMetadata();
+        if (!transferred() || !originalPlacement()) {
+          result.uncertain = true;
+          discardUnplaced();
+          return currentLayout();
+        }
+        if (!useEpicCanvasStore.getState().openGuardedEpicTab(claim) ||
+            !transferred() || !exactSource() || !originalPlacement()) {
+          result.uncertain = true;
+          discardUnplaced();
+          return currentLayout();
+        }
+        const live = currentLayout();
+        const next = replaceLayoutRef(live, { previous, next: nextRef });
+        const slot = findStripItemForRef(next, nextRef);
+        if (next === live || slot === null) {
+          result.uncertain = true;
+          discardUnplaced();
+          return currentLayout();
+        }
+        result.placed = slot;
+        result.selectedItemId = next.activeItemId;
+        const selected = next.items.find((item) => item.id === next.activeItemId);
+        result.selectedSide = selected?.kind === "split" ? selected.focusedSide : null;
+        return next;
+      },
+      applyLayout: (layout) => {
+        if (result.veto || result.uncertain) return null;
+        try {
+          useTabsStore.getState().replaceLayoutForTransaction(layout);
+          return null;
+        } catch (error) {
+          return transactionError(error);
+        }
+      },
+      reservedAdditions: [nextRef],
+      pendingRemovals: [previous],
+      projectSourceCompatibility: true,
+      applySources: () => undefined,
+      applyRemovals: () => {
+        if (!current() || !originalPlacement() ||
+            useEpicCanvasStore.getState().tabsById[command.epicTabId] !== undefined) {
+          result.veto = true;
+          discardUnplaced();
+          return;
+        }
+        const outcome = consume();
+        if (outcome === "consumed") {
+          releaseRemovalReservation();
+          return;
+        }
+        result.veto = true;
+        result.uncertain = outcome === "uncertain";
+        if (result.uncertain) releaseRemovalReservation();
+        discardUnplaced();
+      },
+      onFailure: () => {
+        const state = consumptionState();
+        result.veto = true;
+        result.uncertain = state !== "pre";
+        if (state !== "pre") releaseRemovalReservation();
+        discardUnplaced();
+      },
+      captureNormalized: {
+        owns: (layout) => !result.veto && !result.uncertain && transferred() && exactSource() &&
+          findStripItemForRef(layout, nextRef) === (result.normalized ?? result.placed),
+        captured: (layout) => {
+          result.normalized = layout === null ? null : findStripItemForRef(layout, nextRef);
+          if (!result.veto && (layout === null || result.normalized === null)) result.uncertain = true;
+        },
+      },
+      onFinalized: () => {
+        const live = currentLayout();
+        if (result.veto || result.uncertain) return;
+        if (consumptionState() !== "consumed" || !transferred() || !exactSource() ||
+            result.normalized === null || findStripItemForRef(live, nextRef) !== result.normalized)
+          result.uncertain = true;
+      },
+    });
+    if (!result.veto && !result.uncertain) {
+      const live = currentLayout();
+      if (!transferred() || !exactSource() || result.normalized === null ||
+          findStripItemForRef(live, nextRef) !== result.normalized)
+        result.uncertain = true;
+    }
+    if (result.uncertain) return { kind: "uncertain" };
+    if (result.veto) return { kind: "veto" };
+    const live = currentLayout();
+    const selected = live.items.find((item) => item.id === live.activeItemId);
+    const selectedSide = selected?.kind === "split" ? selected.focusedSide : null;
+    const activeRef = focusedRef(live);
+    return {
+      kind: "replaced", ref: nextRef,
+      // Never replay an old layout. Remove only the untouched, empty source,
+      // then let the current strip reconcile around any intervening edits.
+      discardUnissued: (authorized) => {
+        const unchanged = (): boolean => result.normalized !== null &&
+          findStripItemForRef(currentLayout(), nextRef) === result.normalized &&
+          exactSource() && authorized();
+        if (!this.ready || this.ledger.suppressionDepth !== 0 || !unchanged()) return false;
+        const removed = { exact: false };
+        this.execute({
+          layout: currentLayout,
+          applyLayout: () => null,
+          reservedAdditions: [],
+          pendingRemovals: [nextRef],
+          projectSourceCompatibility: true,
+          applySources: () => undefined,
+          applyRemovals: () => {
+            if (isTabCloseLocked(nextRef) || !unchanged()) return;
+            removed.exact = useEpicCanvasStore.getState().discardGuardedEpicTab(claim);
+            if (removed.exact) this.ledger = { ...this.ledger, reconciliationDirty: true };
+          },
+        });
+        const canvas = useEpicCanvasStore.getState();
+        return removed.exact && authorized() &&
+          findStripItemForRef(currentLayout(), nextRef) === null &&
+          canvas.tabsById[command.epicTabId] === undefined &&
+          canvas.canvasByTabId[command.epicTabId] === undefined &&
+          !canvas.openTabOrder.some((id) => id === command.epicTabId ||
+            canvas.tabsById[id]?.epicId === command.epicId);
+      },
+      activate: activateOriginal && live.activeItemId === result.selectedItemId &&
+        selectedSide === result.selectedSide && activeRef !== null &&
+        tabRefKey(activeRef) === tabRefKey(nextRef),
+    };
   }
 
   /**
@@ -2051,6 +2257,11 @@ export class TabCommandCoordinator {
     readonly projectSourceCompatibility: boolean;
     readonly applySources: () => void;
     readonly applyRemovals: () => void;
+    readonly applyLayout?: (layout: PersistedTabStripLayout) => Error | null;
+    readonly consumeBeforeLayout?: boolean;
+    readonly onFailure?: () => void;
+    readonly onFinalized?: () => void;
+    readonly captureNormalized?: GuardedNormalization;
   }): void {
     if (this.ledger.suppressionDepth > 0) {
       throw new Error("Tab commands cannot be re-entered during a transaction");
@@ -2066,20 +2277,32 @@ export class TabCommandCoordinator {
       };
       this.notify();
       input.applySources();
+      if (input.consumeBeforeLayout === true) input.applyRemovals();
       const layout =
         typeof input.layout === "function" ? input.layout() : input.layout;
-      const layoutFailure = this.replaceLayoutForTransaction(layout);
+      const layoutFailure = input.applyLayout === undefined
+        ? this.replaceLayoutForTransaction(layout)
+        : input.applyLayout(layout);
       if (layoutFailure !== null) throw layoutFailure;
       this.consumePlacedReservations(layout);
       this.notify();
-      input.applyRemovals();
+      if (input.consumeBeforeLayout !== true) input.applyRemovals();
     } catch (error) {
       recordFailure(failures, transactionError(error));
       this.ledger = { ...this.ledger, reconciliationDirty: true };
+      try {
+        input.onFailure?.();
+      } catch (cleanupError) {
+        recordFailure(failures, transactionError(cleanupError));
+      }
     } finally {
       let converged = false;
       try {
-        const finalization = this.finalize(input.projectSourceCompatibility);
+        const finalization = this.finalize(
+          input.projectSourceCompatibility,
+          input.applyLayout !== undefined,
+          input.captureNormalized ?? null,
+        );
         failures.push(...finalization.failures);
         converged = finalization.converged;
       } catch (error) {
@@ -2087,7 +2310,27 @@ export class TabCommandCoordinator {
       } finally {
         transactionDepth -= 1;
         if (converged) {
+          try {
+            input.onFinalized?.();
+          } catch (error) {
+            recordFailure(failures, transactionError(error));
+          }
           this.ledger = EMPTY_LEDGER;
+          try {
+            this.notify();
+          } catch (error) {
+            recordFailure(failures, transactionError(error));
+          }
+        } else if (input.applyLayout !== undefined) {
+          failures.push(new Error("Guarded tab command did not converge"));
+          this.ledger = EMPTY_LEDGER;
+          try {
+            useTabsStore.getState().recoverGuardedTransactionLayout(
+              (live) => this.sourceReconciliationPlan(live).next,
+            );
+          } catch (error) {
+            recordFailure(failures, transactionError(error));
+          }
           try {
             this.notify();
           } catch (error) {
@@ -2132,7 +2375,11 @@ export class TabCommandCoordinator {
     }
   }
 
-  private finalize(projectSourceCompatibility: boolean): {
+  private finalize(
+    projectSourceCompatibility: boolean,
+    guardedLayoutWrites: boolean,
+    captureNormalized: GuardedNormalization | null,
+  ): {
     readonly failures: ReadonlyArray<Error>;
     readonly converged: boolean;
   } {
@@ -2144,13 +2391,15 @@ export class TabCommandCoordinator {
       iteration += 1
     ) {
       this.runFinalizationStep(
-        () => this.reconcileSuppressedLayoutIfDirty(),
+        () => this.reconcileSuppressedLayoutIfDirty(guardedLayoutWrites),
         failures,
       );
+      if (guardedLayoutWrites && failures.length > 0) return { failures, converged: false };
       this.runFinalizationStep(
-        () => this.normalizeTransactionLayout(),
+        () => this.normalizeTransactionLayout(guardedLayoutWrites, captureNormalized),
         failures,
       );
+      if (guardedLayoutWrites && failures.length > 0) return { failures, converged: false };
       if (this.ledger.reconciliationDirty) continue;
       if (requiresCompatibilityProjection) {
         try {
@@ -2164,6 +2413,7 @@ export class TabCommandCoordinator {
           recordFailure(failures, transactionError(error));
           this.ledger = { ...this.ledger, reconciliationDirty: true };
         }
+        if (guardedLayoutWrites && failures.length > 0) return { failures, converged: false };
         requiresCompatibilityProjection = this.ledger.reconciliationDirty;
       }
       if (!this.ledger.reconciliationDirty) {
@@ -2185,7 +2435,7 @@ export class TabCommandCoordinator {
     }
   }
 
-  private reconcileSuppressedLayoutIfDirty(): Error | null {
+  private reconcileSuppressedLayoutIfDirty(guardedLayoutWrites: boolean): Error | null {
     if (!this.ledger.reconciliationDirty) return null;
     this.ledger = { ...this.ledger, reconciliationDirty: false };
     this.diagnostics = {
@@ -2196,9 +2446,20 @@ export class TabCommandCoordinator {
     const layout = currentLayout();
     const { next } = this.sourceReconciliationPlan(layout);
     if (next === layout) return null;
-    const layoutFailure = this.replaceLayoutForTransaction(next);
+    const layoutFailure = guardedLayoutWrites
+      ? this.replaceLayoutOnce(next)
+      : this.replaceLayoutForTransaction(next);
     this.consumePlacedReservations(next);
     return layoutFailure;
+  }
+
+  private replaceLayoutOnce(layout: PersistedTabStripLayout): Error | null {
+    try {
+      useTabsStore.getState().replaceLayoutForTransaction(layout);
+      return null;
+    } catch (error) {
+      return transactionError(error);
+    }
   }
 
   private replaceLayoutForTransaction(
@@ -2214,9 +2475,18 @@ export class TabCommandCoordinator {
     }
   }
 
-  private normalizeTransactionLayout(): Error | null {
+  private normalizeTransactionLayout(
+    guardedLayoutWrites: boolean,
+    captureNormalized: GuardedNormalization | null,
+  ): Error | null {
     try {
-      useTabsStore.getState().finalizeTransactionLayout();
+      if (captureNormalized === null) {
+        useTabsStore.getState().finalizeTransactionLayout();
+      } else {
+        const witness: { layout: PersistedTabStripLayout | null } = { layout: null };
+        useTabsStore.getState().finalizeGuardedTransactionLayout(captureNormalized.owns, witness);
+        captureNormalized.captured(witness.layout);
+      }
       this.diagnostics = {
         ...this.diagnostics,
         normalizationCount: this.diagnostics.normalizationCount + 1,
@@ -2224,6 +2494,7 @@ export class TabCommandCoordinator {
       return null;
     } catch (error) {
       const primary = transactionError(error);
+      if (guardedLayoutWrites) return primary;
       const repaired = repairedLayoutPreservingHome(currentLayout());
       const fallbackFailure = this.replaceLayoutWithoutPersistence(repaired);
       this.diagnostics = {

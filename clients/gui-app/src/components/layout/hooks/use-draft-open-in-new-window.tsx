@@ -31,6 +31,15 @@ import {
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
 import type { TabRef } from "@/stores/tabs/types";
+import {
+  accountPreferencesServedByMainProcess,
+  accountWriteLifetimeCurrent,
+  boundAccountPreferences,
+  captureAccountWriteLifetime,
+  desktopWriteAdmission,
+  installedAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 
 export interface DraftNewWindowRequest {
   readonly draftId: string;
@@ -122,6 +131,29 @@ export function useDraftOpenInNewWindowFlow(
       const requestMove = bridge?.requestOpenDraftInNewWindow?.bind(bridge);
       if (bridge === null || requestMove === undefined) return;
       const draftId = request.draftId;
+      const lifetime = captureAccountWriteLifetime();
+      const owner = useAuthStore.getState().contextMetadata?.userId ?? null;
+      const admission = desktopWriteAdmission();
+      const admissionId = admission?.writeAdmissionId ?? admission?.admissionId;
+      const scoped = accountPreferencesServedByMainProcess();
+      const accountCurrent = (): boolean => {
+        const auth = useAuthStore.getState();
+        const currentAdmission = desktopWriteAdmission();
+        return (
+          accountWriteLifetimeCurrent(lifetime) &&
+          (auth.contextMetadata?.userId ?? null) === owner &&
+          (!scoped ||
+            (owner !== null &&
+              admitsLocalPlane(auth.status) &&
+              admissionId !== undefined &&
+              currentAdmission?.accountId === owner &&
+              (currentAdmission.writeAdmissionId ??
+                currentAdmission.admissionId) === admissionId &&
+              boundAccountPreferences()?.accountId === owner &&
+              installedAccountPreferences() === owner))
+        );
+      };
+      if (!accountCurrent()) return;
       const ref: TabRef = { kind: "draft", id: draftId };
       // Set the instant the move is confirmed, so the failure handler can tell
       // "the bytes are still ours to clean up" from "the destination owns them
@@ -135,7 +167,8 @@ export function useDraftOpenInNewWindowFlow(
         draftRuntimeRegistry.flush(draftId);
         // Step 2: wait out any attachment still ingesting. Before the tab is
         // separated, so a barrier that times out leaves the strip untouched.
-        if (!(await whenDraftImagesSettled(draftId))) return;
+        if (!(await whenDraftImagesSettled(draftId)) || !accountCurrent())
+          return;
         // Step 3: a grouped draft cannot be handed over still paired -
         // separate first, and let step 5's revalidation catch a refused
         // separation, exactly as the epic move does.
@@ -150,6 +183,7 @@ export function useDraftOpenInNewWindowFlow(
           );
           if (!flushed) return;
         }
+        if (!accountCurrent()) return;
         const draft = useLandingDraftStore
           .getState()
           .drafts.find((candidate) => candidate.id === draftId);
@@ -159,11 +193,13 @@ export function useDraftOpenInNewWindowFlow(
         const preparation = prepareLandingDraftSandboxMove(
           bridge.windowId,
           draftId,
+          accountCurrent,
         );
         if (preparation === "already-moving") return;
         sandboxMove = preparation;
         const hashes = draftImageHashes(draft.content);
         await stageDraftImageHandoff(draftId, hashes);
+        if (!accountCurrent()) return;
         // What the new window gets: the row as the flush below projects it,
         // which the main process hands over when the move IPC arrives.
         const moved = useLandingDraftStore
@@ -174,7 +210,7 @@ export function useDraftOpenInNewWindowFlow(
           () => false,
         );
         if (!projected) {
-          await discardDraftImageHandoff(draftId);
+          if (accountCurrent()) await discardDraftImageHandoff(draftId);
           return;
         }
         // Step 5: revalidate after the awaits - still open, unlocked,
@@ -183,22 +219,24 @@ export function useDraftOpenInNewWindowFlow(
           .getState()
           .drafts.some((candidate) => candidate.id === draftId);
         if (
+          !accountCurrent() ||
           !live ||
           (sandboxMove !== null && !sandboxMove.current()) ||
           isTabStructurallyLocked(ref) ||
           isRefGroupedInLayout(ref)
         ) {
-          await discardDraftImageHandoff(draftId);
+          if (accountCurrent()) await discardDraftImageHandoff(draftId);
           return;
         }
         // Step 6: the move IPC.
-        const result = await requestMove(draftId);
+        const result = await requestMove(draftId, admissionId);
         if (result.result !== "moved") {
-          await discardDraftImageHandoff(draftId);
+          if (accountCurrent()) await discardDraftImageHandoff(draftId);
           return;
         }
         moveConfirmed = true;
         sandboxMove?.finish(true);
+        if (!accountCurrent()) return;
         // Step 7: remove the local copy. The coordinator routes the removal
         // through the same source mutation an ordinary close uses (layout
         // entry + draft record + runtime teardown + image GC), with its echo
@@ -239,7 +277,7 @@ export function useDraftOpenInNewWindowFlow(
           // The refusal returns above each clean up their own staging; a THROW
           // is the one path that would otherwise strand the staged bytes in a
           // handoff DB no window will ever adopt or delete.
-          if (moveConfirmed) return;
+          if (moveConfirmed || !accountCurrent()) return;
           void discardDraftImageHandoff(draftId).catch(
             (cleanupError: unknown) => {
               appLogger.warn("[windows] draft-move handoff cleanup failed", {

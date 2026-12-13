@@ -467,7 +467,7 @@ function expectPrimaryAndCleanupError(
 
 function releaseHydration(navigate: UseNavigateResult<string>): void {
   // Reachable app trigger: Windows snapshot hydration → setHydrationReady.
-  tabNavigationController.setHydrationReady(true, navigate);
+  tabNavigationController.setHydrationReady(true, navigate, false);
 }
 
 function requireSerial(envelope: ObservedEnvelope): number {

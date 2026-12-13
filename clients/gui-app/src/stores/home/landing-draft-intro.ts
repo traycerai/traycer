@@ -1,6 +1,5 @@
-import { z } from "zod";
+import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
 import {
-  TASK_LIST_BADGE_COLORS,
   type TaskListBadgeColor,
   type TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
@@ -40,21 +39,6 @@ export interface LandingDraftIntro {
    */
   readonly provisional?: true;
 }
-
-const landingDraftIntroSchema = z.object({
-  kind: z.enum(["task", "factory"]),
-  environment: z.object({
-    id: z.string(),
-    bucket: z.enum(["personal", "team", "local"]),
-    ownerId: z.string().nullable(),
-    hostId: z.string().nullable(),
-  }),
-  badgeColor: z.enum(TASK_LIST_BADGE_COLORS).nullable(),
-  openedAt: z.number(),
-  accountId: z.string().nullable(),
-  hostId: z.string().nullable(),
-  provisional: z.literal(true).optional(),
-});
 
 /** A stored marker, or `null` for one that does not read as one. */
 export function parseLandingDraftIntro(

@@ -1,5 +1,4 @@
 import type { DesktopStateAdmissionSession } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
-import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,12 +26,11 @@ import {
 } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import type {
   LandingDraftRetirementSnapshot,
-  LandingSendStamps,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
-import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import { ManualSendsClock, TestSendDocument } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import { RunnerHostEvent } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
@@ -85,14 +83,8 @@ export class FaultyLandingSendsFs implements UndeliveredSendsFs {
   }
 }
 
-class TestContents extends EventEmitter {
-  constructor(readonly id: number) {
-    super();
-  }
-}
-
 interface TestWindow {
-  readonly contents: TestContents;
+  readonly contents: TestSendDocument;
   readonly retirementHandlers: Set<
     (snapshot: LandingDraftRetirementSnapshot) => void
   >;
@@ -230,6 +222,23 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     clock: ManualSendsClock,
     session: DesktopStateAdmissionSession | null,
   ): Promise<LandingSendsTestMain> {
+    return LandingSendsTestMain.attachWithDraftAccountAndWindows(
+      service,
+      folder,
+      clock,
+      session,
+      () => () => undefined,
+    );
+  }
+
+  /** Install account projection before recovery delivery binds to the window store. */
+  static async attachWithDraftAccountAndWindows(
+    service: DesktopStateService,
+    folder: string,
+    clock: ManualSendsClock,
+    session: DesktopStateAdmissionSession | null,
+    bindWindows: (windows: PerWindowState) => () => void,
+  ): Promise<LandingSendsTestMain> {
     const disk = new DesktopStateStore({
       filePath: join(folder, "desktop-windows.json"),
       logger: { warn: () => undefined, error: () => undefined },
@@ -246,15 +255,25 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     });
     if (session !== null) store.bindDraftAccountSession(session);
     store.load();
-    return new LandingSendsTestMain({
-      directory: folder,
-      service,
-      disk,
-      windows: new PerWindowState(disk),
-      store,
-      fs,
-      clock,
-    });
+    const windows = new PerWindowState(disk);
+    const disposeBinding = bindWindows(windows);
+    let attached: LandingSendsTestMain;
+    try {
+      attached = new LandingSendsTestMain({
+        directory: folder,
+        service,
+        disk,
+        windows,
+        store,
+        fs,
+        clock,
+      });
+    } catch (error) {
+      disposeBinding();
+      throw error;
+    }
+    attached.disposeFns.push(disposeBinding);
+    return attached;
   }
 
   handleSync(
@@ -291,6 +310,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
 
   /** `windowId`'s preload: its landing sends channel and its window state. */
   openWindow(windowId: string): {
+    readonly document: TestSendDocument;
     readonly landingSends: LandingSendsBridge;
     readonly updateWindowState: (
       patch: Parameters<PerWindowState["update"]>[1],
@@ -301,9 +321,9 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     readonly firstSnapshot: () => DesktopPerWindowSnapshot;
   } {
     const previous = this.windowsById.get(windowId);
-    previous?.contents.emit("did-navigate");
+    previous?.contents.navigate();
     const window: TestWindow = {
-      contents: previous?.contents ?? new TestContents(this.nextContentsId++),
+      contents: previous?.contents ?? new TestSendDocument(this.nextContentsId++),
       stampHandlers: new Set(),
       retirementHandlers: new Set(),
       snapshotHandlers: new Set(),
@@ -314,6 +334,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     this.windowsById.set(windowId, window);
     for (const listener of [...this.registryListeners]) listener();
     return {
+      document: window.contents,
       landingSends: {
         call: (request) => {
           if (this.compute === null)
@@ -371,7 +392,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
 
   /** The window closes: it leaves the registry, as main's registry says. */
   closeWindow(windowId: string): void {
-    this.windowsById.get(windowId)?.contents.emit("destroyed");
+    this.windowsById.get(windowId)?.contents.destroy();
     this.windowsById.delete(windowId);
     for (const listener of [...this.registryListeners]) listener();
   }
@@ -391,11 +412,6 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     const view = this.store.view();
     if (view === null) throw new Error("main does not serve the landing sends");
     return view;
-  }
-
-  /** Main's stamps right now. */
-  stamps(): LandingSendStamps {
-    return this.view().stamps;
   }
 
   /** The landing draft ids main holds for `windowId`. */

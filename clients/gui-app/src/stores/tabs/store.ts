@@ -79,6 +79,13 @@ export interface TabsStoreState extends PersistedTabsStoreState {
   replaceLayoutForTransaction: (layout: PersistedTabStripLayout) => void;
   /** Complete a coordinator transaction with one repair and flat projection. */
   finalizeTransactionLayout: () => void;
+  finalizeGuardedTransactionLayout: (
+    owns: (layout: PersistedTabStripLayout) => boolean,
+    witness: { layout: PersistedTabStripLayout | null },
+  ) => void;
+  recoverGuardedTransactionLayout: (
+    reconcile: (layout: PersistedTabStripLayout) => PersistedTabStripLayout,
+  ) => void;
   ensurePresent: (ref: TabRef) => void;
   dropRef: (ref: TabRef) => void;
   setStripOrder: (refs: ReadonlyArray<TabRef>) => void;
@@ -214,8 +221,8 @@ function withHomeActivePreserved(
   return { ...repaired, activeItemId: null };
 }
 
-function layoutFromState(state: TabsStoreState): PersistedTabStripLayout {
-  const layout: PersistedTabStripLayout = {
+function canonicalLayoutFromState(state: TabsStoreState): PersistedTabStripLayout {
+  return {
     version: 2,
     items: state.items,
     activeItemId: state.activeItemId,
@@ -224,6 +231,10 @@ function layoutFromState(state: TabsStoreState): PersistedTabStripLayout {
     customizations: state.customizations,
     groups: state.groups,
   };
+}
+
+function layoutFromState(state: TabsStoreState): PersistedTabStripLayout {
+  const layout = canonicalLayoutFromState(state);
   // Older consumers and existing tests may still seed Zustand directly with
   // `stripOrder`. Treat such a mismatch as an external v1 compatibility write
   // and immediately rebuild a flat v2 layout at the next reducer boundary.
@@ -501,17 +512,21 @@ export const useTabsStore = create<TabsStoreState>()(
       },
 
       finalizeTransactionLayout: () => {
-        set((state) =>
-          committedLayout({
-            version: 2,
-            items: state.items,
-            activeItemId: state.activeItemId,
-            systemTabs: state.systemTabs,
-            activationHistory: state.activationHistory,
-            customizations: state.customizations,
-            groups: state.groups,
-          }),
-        );
+        set((state) => committedLayout(canonicalLayoutFromState(state)));
+      },
+
+      finalizeGuardedTransactionLayout: (owns, witness) => {
+        set((state) => {
+          const layout = canonicalLayoutFromState(state);
+          const owned = owns(layout);
+          const next = committedLayout(layout);
+          witness.layout = owned ? next : null;
+          return next;
+        });
+      },
+
+      recoverGuardedTransactionLayout: (reconcile) => {
+        set((state) => committedLayout(reconcile(canonicalLayoutFromState(state))));
       },
 
       ensurePresent: (ref) => {

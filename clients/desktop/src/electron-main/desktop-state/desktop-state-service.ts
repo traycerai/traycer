@@ -600,6 +600,10 @@ export class DesktopStateService {
   private readonly admittedDraftEdits = new Map<string, number>();
   private landingStagingPlacement: LandingStagingPlacement | null = null;
   private readonly records = new Map<string, RecordUnit>();
+  private readonly pendingLandingPrunes = new Map<
+    RecordUnit,
+    () => ReadonlySet<string>
+  >();
   private readonly ledger: ImportLedger = {
     retired: new Set(),
     retiredOnDisk: new Set(),
@@ -904,12 +908,27 @@ export class DesktopStateService {
     return this.accountSnapshot(request.accountId, request.emailImport);
   }
 
-  pruneRetiredLandingPicks(readKeys: () => ReadonlySet<string>): void {
+  pruneRetiredLandingPicks(
+    readKeys: (owner: string, accountId: string | null) => ReadonlySet<string>,
+  ): void {
     this.runTurn(async () => {
-      if (!this.loadDone || readKeys().size === 0) return;
+      if (!this.loadDone) return;
       for (const unit of this.records.values()) {
-        if (unit.route.file === "composer-run-settings")
-          await this.pruneLandingRecord(unit, readKeys, () => undefined);
+        if (
+          unit.route.file !== "composer-run-settings" ||
+          unit.route.scope !== "account"
+        )
+          continue;
+        const owner = unit.stem.slice(unit.route.file.length + 1);
+        if (!ACCOUNT_HASH_PATTERN.test(owner)) continue;
+        const accountId = unit.accountId;
+        const keys = (): ReadonlySet<string> => readKeys(owner, accountId);
+        if (this.holdsEdits(unit)) {
+          this.pendingLandingPrunes.set(unit, keys);
+          continue;
+        }
+        this.pendingLandingPrunes.delete(unit);
+        await this.pruneLandingRecord(unit, keys, () => undefined);
       }
     });
   }
@@ -918,12 +937,16 @@ export class DesktopStateService {
     request: DesktopStateAccountLoad,
   ): Promise<void> {
     const keys = request.landingDraftKeysToPrune;
-    if (keys === undefined || keys().size === 0 || !request.stillAdmitted())
-      return;
+    if (keys === undefined || !request.stillAdmitted()) return;
     const unit = this.writableRecord({
       key: "traycer-gui-app:composer-run-settings",
       accountId: request.accountId,
     });
+    if (this.holdsEdits(unit)) {
+      this.pendingLandingPrunes.set(unit, keys);
+      return;
+    }
+    if (keys().size === 0) return;
     await this.pruneLandingRecord(unit, keys, () => {
       if (!request.stillAdmitted())
         throw new Error("landing prune admission ended");
@@ -934,15 +957,15 @@ export class DesktopStateService {
     unit: RecordUnit,
     keys: () => ReadonlySet<string>,
     admit: () => void,
-  ): Promise<void> {
-    if (unit.blocked || this.holdsEdits(unit)) return;
+  ): Promise<boolean> {
+    if (unit.blocked || this.holdsEdits(unit)) return false;
     const fields = [...keys()]
       .filter((key) => landingDraftPickExists(unit.current.value, key))
       .map((key) => ({
         kind: "delete" as const,
         path: ["landingRunSettingsByDraftId", key],
       }));
-    if (fields.length === 0) return;
+    if (fields.length === 0) return false;
     this.editRecord(
       unit,
       (record) =>
@@ -953,6 +976,7 @@ export class DesktopStateService {
       admit,
     );
     await this.writeRecord(unit);
+    return true;
   }
 
   /**
@@ -1156,6 +1180,118 @@ export class DesktopStateService {
       if (typeof hostId === "string") pins.set(surfaceKey, hostId);
     }
     return pins;
+  }
+
+  /** Initialize only an absent pick for the still-admitted accepted return. */
+  async ensurePendingLandingRunPick(
+    accountId: string,
+    draftKey: string,
+    clearRevision: number,
+    admitted: () => boolean,
+    selection: unknown,
+    matches: (selection: unknown) => boolean,
+  ): Promise<void> {
+    const parsed = parseJsonValue(selection);
+    if (!isFieldRecord(parsed) || !matches(parsed)) return;
+    await this.turn(async () => {
+      if (!admitted() || !this.sharedAccountRecordsReady() ||
+          this.clearFence()?.revision !== clearRevision) return;
+      const unit = this.writableRecord({
+        key: "traycer-gui-app:composer-run-settings",
+        accountId,
+      });
+      if (this.pendingLandingRunUnit(accountId, clearRevision, false) !== unit) return;
+      if (this.pendingLandingRunLegacyMix(unit.current.value) ||
+          this.pendingLandingRunLegacyMix(unit.durable.value)) return;
+      const live = this.pendingLandingRunPick(unit.current.value, draftKey);
+      const durable = this.pendingLandingRunPick(unit.durable.value, draftKey);
+      // A matching pick settles on its existing writer's schedule.
+      if (live.kind === "present") return;
+      if (live.kind !== "absent" || durable.kind !== "absent" || !admitted() ||
+          this.pendingLandingRunUnit(accountId, clearRevision, true) !== unit ||
+          unit.failing || unit.retry !== null || unit.batch !== null) return;
+      const previousSeq = unit.editSeq;
+      const result = this.editRecord(
+        unit,
+        (record) => {
+          if (!admitted() || this.pendingLandingRunUnit(accountId, clearRevision, true) !== unit ||
+              unit.failing || unit.retry !== null || unit.batch !== null ||
+              this.pendingLandingRunPick(record, draftKey).kind !== "absent" ||
+              this.pendingLandingRunPick(unit.durable.value, draftKey).kind !== "absent") {
+            return { kind: "refused", refusal: LIFETIME_REFUSAL };
+          }
+          return recordEditResult(this.editOutcome(unit, record, {
+            version: 2,
+            fields: [{ kind: "set-if-missing", path: ["landingRunSettingsByDraftId", draftKey], value: parsed }],
+          }));
+        },
+        crypto.randomUUID(),
+        () => { if (!admitted()) throw new Error("landing return admission ended"); },
+      );
+      if (result.outcome !== "applied" || !admitted()) return;
+      const edited = this.pendingLandingRunUnit(accountId, clearRevision, false);
+      if (edited === null || edited !== unit || edited.editSeq !== previousSeq + 1 ||
+          edited.failing || edited.retry !== null || edited.batch === null) return;
+      const saved = this.pendingLandingRunPick(edited.current.value, draftKey);
+      if (saved.kind !== "present" || !matches(saved.value) ||
+          this.pendingLandingRunPick(edited.durable.value, draftKey).kind !== "absent") return;
+      const ownBatch = edited.batch;
+      ownBatch.cancel();
+      if (edited.batch === ownBatch) edited.batch = null;
+      await this.writeRecord(edited);
+    });
+  }
+
+  /** A proof reads both the live and durable selection without creating a record. */
+  checkPendingLandingRunPick(
+    accountId: string,
+    draftKey: string,
+    clearRevision: number,
+    matches: (selection: unknown) => boolean,
+  ): "match" | "absent" | "held" {
+    const unit = this.pendingLandingRunUnit(accountId, clearRevision, true);
+    if (unit === null || this.pendingLandingRunLegacyMix(unit.current.value) ||
+        this.pendingLandingRunLegacyMix(unit.durable.value)) return "held";
+    const live = this.pendingLandingRunPick(unit.current.value, draftKey);
+    const durable = this.pendingLandingRunPick(unit.durable.value, draftKey);
+    if (live.kind === "absent" && durable.kind === "absent") return "absent";
+    return live.kind === "present" && durable.kind === "present"
+      && matches(live.value) && matches(durable.value) ? "match" : "held";
+  }
+
+  private pendingLandingRunLegacyMix(value: DesktopStateRecordValue | null): boolean {
+    if (value === null) return false;
+    if (value.version !== 1 && value.version !== 2) return true;
+    return value.version === 1 && isFieldRecord(value.state) &&
+      Object.hasOwn(value.state, "landingRunSettingsByDraftId");
+  }
+
+  private pendingLandingRunPick(
+    value: DesktopStateRecordValue | null,
+    draftKey: string,
+  ): { kind: "held" } | { kind: "absent" } | { kind: "present"; value: unknown } {
+    if (value === null) return { kind: "absent" };
+    const state = value.state;
+    if (!isFieldRecord(state)) return { kind: "held" };
+    if (!Object.hasOwn(state, "landingRunSettingsByDraftId")) return { kind: "absent" };
+    const picks = state.landingRunSettingsByDraftId;
+    if (!isFieldRecord(picks)) return { kind: "held" };
+    return Object.hasOwn(picks, draftKey)
+      ? { kind: "present", value: picks[draftKey] } : { kind: "absent" };
+  }
+
+  private pendingLandingRunUnit(
+    accountId: string,
+    clearRevision: number,
+    requireDurable: boolean,
+  ): RecordUnit | null {
+    if (!this.sharedAccountRecordsReady() || this.clearFence()?.revision !== clearRevision) return null;
+    const unit = this.records.get(`composer-run-settings.${accountHash(accountId)}`);
+    if (unit === undefined || unit.accountId !== accountId || unit.blocked ||
+        this.holdsEdits(unit) || unit.unlinkOwed || unit.heldEdits.length > 0 ||
+        this.pendingLandingPrunes.has(unit)) return null;
+    if (requireDurable && (unit.dirty || unit.durableSeq < unit.editSeq || unit.failing)) return null;
+    return unit;
   }
 
   /** A write made before the latest clear: refused, and nothing changes. */
@@ -2692,7 +2828,12 @@ export class DesktopStateService {
     this.heldDeviceScan = null;
     if (scan !== null) await this.applyScan(scan.values, scan.requestId);
     for (const unit of this.records.values()) {
-      if (unit.unlinkOwed || unit.heldEdits.length > 0 || unit.rereadOwed) {
+      if (
+        unit.unlinkOwed ||
+        unit.heldEdits.length > 0 ||
+        unit.rereadOwed ||
+        this.pendingLandingPrunes.has(unit)
+      ) {
         const hadEdits = unit.heldEdits.length > 0;
         const revision = unit.current.revision;
         await this.writeRecord(unit);
@@ -3237,6 +3378,15 @@ export class DesktopStateService {
     if (reconcilingFolders) {
       unit.current = { ...unit.current, revision: this.nextRevision() };
       this.emitRecord(null, unit);
+    }
+    const pendingPrune = this.pendingLandingPrunes.get(unit);
+    if (pendingPrune !== undefined && !this.holdsEdits(unit)) {
+      this.pendingLandingPrunes.delete(unit);
+      if (
+        !unit.blocked &&
+        (await this.pruneLandingRecord(unit, pendingPrune, () => undefined))
+      )
+        return;
     }
     const current = unit.current.value;
     if (!unit.blocked && current !== null) {
@@ -3963,6 +4113,7 @@ export class DesktopStateService {
    * A request still owed on the record is refused: the delete ended it.
    */
   private acceptDelete(unit: RecordUnit, revision: number): void {
+    this.pendingLandingPrunes.delete(unit);
     unit.current = { value: null, revision };
     unit.durable = unit.current;
     unit.dirty = false;

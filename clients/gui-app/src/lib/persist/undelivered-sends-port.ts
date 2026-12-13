@@ -6,6 +6,27 @@ import {
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 
+import {
+  pendingLandingReturnPreparedSchema,
+  pendingLandingReturnFinishSchema,
+  pendingLandingSourceRemoveResultSchema,
+  pendingLandingSourceRetireResultSchema,
+  type PendingLandingSourceRetireRequest,
+  pendingLandingConfirmSourceResultSchema,
+  pendingLandingDriverProofResultSchema,
+  pendingLandingDriverClaimResultSchema,
+  type PendingLandingDriverClaimResult,
+  type PendingLandingDriverProofResult,
+  type PendingLandingConfirmSourceResult,
+  type PendingLandingReturnRequest,
+  type PendingLandingPrepareCommand,
+  type PendingLandingSourceRemoveRequest,
+  type PendingLandingSourceRemoveResult,
+  type PendingLandingReturnPrepared,
+  type PendingLandingReturnSync,
+  type PendingLandingReturnFinish,
+} from "@traycer-clients/shared/pending-landing-return-operations";
+
 /**
  * The desktop main process's store of messages sent before they were
  * delivered (`window.runnerHost.undeliveredSends`). Every call is
@@ -16,6 +37,131 @@ export interface UndeliveredSendsBridge {
   call(request: UndeliveredSendsRequest): UndeliveredSendsResponse;
   onChange(handler: (keys: readonly string[]) => void): {
     dispose(): void;
+  };
+  prepareLandingReturn?(request: PendingLandingPrepareCommand): Promise<unknown>;
+  finishLandingReturn?(request: PendingLandingReturnSync): unknown;
+}
+
+export interface PendingLandingReturnPort {
+  readonly prepare: (request: PendingLandingReturnRequest) => Promise<PendingLandingReturnPrepared>;
+  readonly finish: (request: PendingLandingReturnSync) => PendingLandingReturnFinish | "cancelled";
+  readonly removeSource: (request: PendingLandingSourceRemoveRequest) => Promise<PendingLandingSourceRemoveResult>;
+  readonly retireSource: (request: PendingLandingSourceRetireRequest) => Promise<boolean>;
+  readonly sourceCurrent: (pendingId: string, token: string) => boolean;
+  readonly sourceRetired: (request: Extract<PendingLandingReturnSync, { kind: "source-retired" }>) => boolean;
+  readonly unclaimedSourceAbsent: (request: Extract<PendingLandingReturnSync, { kind: "unclaimed-source-absence" }>) => boolean;
+  readonly confirmSource: (request: Extract<PendingLandingReturnSync, { kind: "confirm-source" }>) => PendingLandingConfirmSourceResult;
+  readonly prepareDriver: (request: Extract<PendingLandingReturnSync, { kind: "prepare-driver" }>) => PendingLandingDriverProofResult;
+  readonly checkDriver: (pendingId: string, token: string) => boolean;
+  readonly claimDriver: (pendingId: string, token: string, claimedRaw: string) => PendingLandingDriverClaimResult;
+}
+
+/** Capture the exact main bridge that proved it can remove a staged source. */
+export function captureDesktopStagedLandingRemovalCapability(): (() => boolean) | null {
+  const current = bridge;
+  if (current?.prepareLandingReturn === undefined || current.finishLandingReturn === undefined) return null;
+  try {
+    if (current.finishLandingReturn({ kind: "source-removal-capability" }) !== "source-removal-v1" || bridge !== current)
+      return null;
+    return () => bridge === current;
+  } catch { return null; }
+}
+
+/** Older desktop bridges hold this recovery until the main proof is available. */
+export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
+  const current = bridge;
+  if (current?.prepareLandingReturn === undefined || current.finishLandingReturn === undefined) return null;
+  const prepare = current.prepareLandingReturn.bind(current);
+  const finish = current.finishLandingReturn.bind(current);
+  return {
+    async prepare(request) {
+      try {
+        const result = pendingLandingReturnPreparedSchema.safeParse(await prepare(request));
+        return result.success ? result.data : { kind: "held" };
+      } catch {
+        return { kind: "held" };
+      }
+    },
+    async retireSource(request) {
+      try {
+        if (bridge !== current) return false;
+        const result = pendingLandingSourceRetireResultSchema.safeParse(await prepare(request));
+        return bridge === current && result.success && result.data.kind === "source-retired";
+      } catch { return false; }
+    },
+    sourceCurrent(pendingId, token) {
+      try { return bridge === current && finish({ kind: "source-current", pendingId, token }) === "source-current" && bridge === current; }
+      catch { return false; }
+    },
+    sourceRetired(request) {
+      try { return bridge === current && finish(request) === "source-retired" && bridge === current; }
+      catch { return false; }
+    },
+    unclaimedSourceAbsent(request) {
+      try { return bridge === current && finish(request) === "source-absent" && bridge === current; }
+      catch { return false; }
+    },
+    prepareDriver(request) {
+      try {
+        if (bridge !== current) return { kind: "held" };
+        const result = pendingLandingDriverProofResultSchema.safeParse(finish(request));
+        if (!result.success) return { kind: "held" };
+        if (bridge !== current) {
+          if (result.data.kind === "driver-ready") {
+            try { finish({ kind: "cancel", pendingId: request.pendingId, token: result.data.token }); } catch { /* The old document owns the slot. */ }
+          }
+          return { kind: "held" };
+        }
+        return result.data;
+      } catch { return { kind: "held" }; }
+    },
+    checkDriver(pendingId, token) {
+      try { return bridge === current && finish({ kind: "check-driver", pendingId, token }) === "driver-current" && bridge === current; }
+      catch { return false; }
+    },
+    claimDriver(pendingId, token, claimedRaw) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverClaimResultSchema.safeParse(finish({ kind: "claim-driver", pendingId, token, claimedRaw }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    confirmSource(request) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingConfirmSourceResultSchema.safeParse(finish(request));
+        if (!result.success) return "uncertain";
+        if (bridge !== current) {
+          if (typeof result.data !== "string") {
+            try { finish({ kind: "cancel", pendingId: request.pendingId, token: result.data.token }); } catch { /* The old document owns the slot. */ }
+          }
+          return "uncertain";
+        }
+        return result.data;
+      } catch { return "uncertain"; }
+    },
+    async removeSource(request) {
+      try {
+        if (bridge !== current) return { kind: "held" };
+        const result = pendingLandingSourceRemoveResultSchema.safeParse(await prepare(request));
+        if (!result.success) return { kind: "held" };
+        if (bridge !== current) {
+          if (result.data.kind === "source-removed") {
+            try { finish({ kind: "cancel", pendingId: request.pendingId, token: result.data.token }); } catch { /* The old document owns the slot. */ }
+          }
+          return { kind: "held" };
+        }
+        return result.data;
+      } catch { return { kind: "held" }; }
+    },
+    finish(request) {
+      try {
+        const result = pendingLandingReturnFinishSchema.safeParse(finish(request));
+        return result.success ? result.data : "uncertain";
+      } catch {
+        return "uncertain";
+      }
+    },
   };
 }
 

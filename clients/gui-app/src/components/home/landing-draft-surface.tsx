@@ -18,7 +18,10 @@ import { useHostReadinessController } from "@/components/layout/host-readiness-c
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
-import { useDraftSurfaceId } from "@/providers/draft-surface-hooks";
+import {
+  useDraftSurfaceId,
+  useDraftSurfaceIncarnation,
+} from "@/providers/draft-surface-hooks";
 import { useLandingDraftShell } from "@/stores/home/landing-draft-store";
 import { LandingTerminalPaneAnchor } from "@/components/home/terminal-panel/landing-terminal-host";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -52,6 +55,7 @@ import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-
  */
 export function LandingDraftSurface() {
   const boundDraftId = useDraftSurfaceId();
+  const incarnation = useDraftSurfaceIncarnation();
   const draftId = useLandingDraftRetirements(() =>
     boundDraftId !== null &&
     landingDraftPresentation(boundDraftId, undefined) === "allowed"
@@ -74,6 +78,7 @@ export function LandingDraftSurface() {
 
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
+  const composerKey = `${composerMountId}:${draftId === null ? 0 : incarnation}`;
   const systemModalOpen = useRouterState({
     select: (state) => {
       const overlay = parseSystemTabOverlayView(state.location.search);
@@ -105,7 +110,7 @@ export function LandingDraftSurface() {
 
   useComposerFocusPoint(
     appearanceSurfaceRef,
-    `${composerMountId}:${layout.placement}`,
+    `${composerKey}:${layout.placement}`,
   );
 
   useEffect(() => {
@@ -246,7 +251,7 @@ export function LandingDraftSurface() {
           <div className="shrink-0">
             <SurfaceActivityProvider active={surfaceEffectivelyFocused}>
               <LandingComposer
-                key={composerMountId}
+                key={composerKey}
                 draftId={draftId}
                 pendingCreateId={draftId === null ? pendingDraftId : null}
                 initialSettings={settings}

@@ -1,3 +1,5 @@
+import { pendingDispatchInFlight, runPendingDispatch } from "@/lib/sandboxes/pending-sandbox-dispatch";
+import { appLogger } from "@/lib/logger";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
@@ -35,12 +37,18 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { v5 as uuidv5 } from "uuid";
+import {
+  pendingSandboxSendActionId,
+  pendingSandboxSendChatId,
+  pendingSandboxSendMessageId,
+} from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
+import { installedAccountPreferences, subscribeAccountPreferences } from "@/lib/persist/preference-storage";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
@@ -86,6 +94,7 @@ import { resolveBase64ByHash } from "@/components/home/hooks/use-landing-compose
 import {
   useEpicCreateChatForPendingSandbox,
   type CreateChatMutationInput,
+  type PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
@@ -177,12 +186,15 @@ import {
   canWithdrawPendingSandboxSend,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
+  resumePendingSandboxMessageReturnAfterCurrent,
+  resumePendingSandboxMessageReturnOnMount,
+  capturePendingLandingReturnWake,
+  type PendingLandingReturnWake,
   returnPendingSandboxMessage,
   returnPendingSandboxSendToDraft,
   returnPendingSandboxSendToSandbox,
   returnPendingSandboxSendOnItsSandbox,
   pendingSandboxRecoveryDraftId,
-  pendingSandboxSendChatId,
   requestedAgentReadiness,
   stagedChatAgentReadiness,
   type ReturnedPendingSandboxSend,
@@ -221,6 +233,7 @@ import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-co
 import {
   holdPendingSandboxSendOwnership,
   ownsPendingSandboxSend,
+  ownsPendingSandboxSendExclusively,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
   settleVerdict,
@@ -448,7 +461,17 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
   );
   if (send?.returnRequested !== undefined)
     return <PendingMessageReturnDriver send={send} />;
+  // The source must be proved absent before this record can drive a create.
+  if (send !== null && Object.hasOwn(send, "landingSource")) return null;
   return <ActivePendingSendDriver {...props} />;
+}
+
+function awaitsLandingReturnAdmission(send: PendingSandboxSend | undefined): boolean {
+  return send !== undefined && send.request.kind === "chat" &&
+    send.request.parentId === null && send.request.placement === null &&
+    (send.request.browserAnnotations?.length ?? 0) === 0 && send.epicConfirmed === false &&
+    send.delivery === null && send.dispatch === null && send.ended !== true && send.stopRequested !== true &&
+    send.returnRequested?.saveInDrafts === true && send.returnRequested.destination != null;
 }
 
 function PendingMessageReturnDriver(props: {
@@ -461,11 +484,49 @@ function PendingMessageReturnDriver(props: {
   const mainDraftRevision = useLandingSendStamps(
     (state) => state.view?.displacedDraftRevision,
   );
+  const needsLandingAdmission = awaitsLandingReturnAdmission(props.send);
   useEffect(() => {
-    if (returnRequested === undefined) return;
+    if (!needsLandingAdmission || !desktopUndeliveredSends()) return;
+    let disposed = false;
+    let running = false;
+    let owed: PendingLandingReturnWake | null = null;
+    const accountId = props.send.userId;
+    const eligible = (): boolean => {
+      const current = usePendingSandboxSendStore.getState().sends[id];
+      return !disposed && accountId !== null && installedAccountPreferences() === accountId &&
+        ownsPendingSandboxSendExclusively(id) && current?.userId === accountId && awaitsLandingReturnAdmission(current);
+    };
+    const runWake = (witness: PendingLandingReturnWake): void => {
+      if (!eligible() || !witness.sourceCurrent()) return;
+      if (running) { owed = witness; return; }
+      running = true;
+      void resumePendingSandboxMessageReturnAfterCurrent(id, witness, eligible)
+        .catch(() => undefined).finally(() => {
+          running = false;
+          const next = owed;
+          owed = null;
+          if (next !== null) runWake(next);
+        });
+    };
+    const wake = (): void => {
+      if (!eligible() || accountId === null) return;
+      const witness = capturePendingLandingReturnWake(id, accountId);
+      if (witness !== null) runWake(witness);
+    };
+    const stop = subscribeAccountPreferences(wake);
+    // Mount can observe an intent while its original owner is still settling.
+    void resumePendingSandboxMessageReturnOnMount(id, eligible).catch(() => undefined);
+    return () => { disposed = true; stop(); };
+  }, [id, needsLandingAdmission, props.send.userId]);
+  let observedIntent: unknown = returnRequested;
+  if (needsLandingAdmission && desktopUndeliveredSends()) {
+    try { observedIntent = JSON.stringify(returnRequested); } catch { observedIntent = null; }
+  }
+  useEffect(() => {
+    if (observedIntent == null) return;
     // As it was decided when it began, sandbox and all.
     void resumePendingSandboxMessageReturn(id).catch(() => undefined);
-  }, [id, returnRequested, mainCoverage, mainDraftRevision]);
+  }, [id, observedIntent, mainCoverage, mainDraftRevision]);
   return null;
 }
 
@@ -748,6 +809,7 @@ function pendingStageObservation(
     pendingSandboxSendFacts(id, {
       ...environment,
       stageStatus: stage.phase,
+      stageGone: stagedSandboxProvedGone(stage.failure),
       stageCurrent:
         stage.clientRequestId === captured.clientRequestId &&
         stage.createdHostId === captured.createdHostId &&
@@ -1719,7 +1781,7 @@ async function contentForHost(
 }
 
 type CreateChatAsync = (
-  input: CreateChatMutationInput,
+  input: PendingChatMutationInput,
 ) => Promise<CreateChatResponseV12>;
 
 /** Records the exact chat payload durably before any host request can begin. */
@@ -1756,14 +1818,8 @@ function deliverPendingSend(input: {
       send.userId === null
         ? null
         : {
-            messageId: uuidv5(
-              `pending-sandbox-send:${send.id}:message`,
-              uuidv5.URL,
-            ),
-            clientActionId: uuidv5(
-              `pending-sandbox-send:${send.id}:action`,
-              uuidv5.URL,
-            ),
+            messageId: pendingSandboxSendMessageId(send.id),
+            clientActionId: pendingSandboxSendActionId(send.id),
             content: input.content,
             sender: { type: "user", userId: send.userId },
             settings,
@@ -1861,8 +1917,6 @@ function claimPendingDispatch(
   }
 }
 
-/** Per-window requests still in flight; another window replays the same durable IDs. */
-const dispatchesInFlight = new Set<string>();
 
 function PendingDispatchDriver(props: {
   readonly send: PendingSandboxSend;
@@ -1905,11 +1959,16 @@ function PendingCreateDispatchDriver(props: {
     void ownership.ready.then((granted) => {
       if (!disposed && granted) {
         return runPendingDispatch(send, dispatch, {
-          createChat: createChatAsync,
-          navigateNestedFocus,
           environment: policy.environment,
+          create: () => createSandboxChat(send, dispatch.input, createChatAsync),
+          register: () => registerDispatchHandoff(send, dispatch),
+          refuse: () => refusePendingDispatch(send, dispatch),
+          finish: (response) => finishDispatchUi(send, dispatch, response, navigateNestedFocus),
+          fail: (error) => handlePendingDispatchFailure(send, dispatch, error),
         });
       }
+    }).catch(() => {
+      appLogger.errorWithFields("[pending-send] dispatch did not finish", { pendingId: send.id });
     });
     return () => {
       disposed = true;
@@ -2269,7 +2328,7 @@ function usePendingDispatchLifecycle(
     agentReady: true,
     modelReady: true,
     wakeInFlight: false,
-    inFlight: dispatchesInFlight.has(send.id),
+    inFlight: pendingDispatchInFlight(send.id),
   });
   const event = sandboxObservation(dispatch.blocker ?? "none", environment);
   const plan = transitionPendingSend(
@@ -2385,7 +2444,7 @@ async function createSandboxChat(
     initialMessage === undefined ||
     initialMessage === null
   )
-    return createChat(input);
+    return createChat({ request: input, issueCurrent: null });
   const scope =
     accountId === null ? null : { hostId, epicId, chatId, accountId };
   const { messageId } = initialMessage;
@@ -2405,11 +2464,19 @@ async function createSandboxChat(
   )
     throw new Error("Draft send association was not saved");
 
-  const response = await createChat(input);
-  if (response.refusal !== undefined)
-    settleDesktopChatDraftSend(scope, messageId, false);
-  else if (response.initialTurnStarted === true)
-    settleDesktopChatDraftSend(scope, messageId, true);
+  const response = await createChat({ request: input, issueCurrent: null });
+  // The host has answered. A draft receipt that fails now stays owed to main;
+  // it must not read as a failed create, which would offer Retry.
+  try {
+    if (response.refusal !== undefined)
+      settleDesktopChatDraftSend(scope, messageId, false);
+    else if (response.initialTurnStarted === true)
+      settleDesktopChatDraftSend(scope, messageId, true);
+  } catch {
+    appLogger.errorWithFields("[pending-send] draft receipt failed", {
+      pendingId: send.id,
+    });
+  }
   return response;
 }
 
@@ -2425,95 +2492,38 @@ const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** A refusal is definite; every other failed response may have accepted the create. */
-async function runPendingDispatch(
+function handlePendingDispatchFailure(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  execution: {
-    readonly createChat: CreateChatAsync;
-    readonly navigateNestedFocus: NavigateNestedFocus;
-    readonly environment: PendingSendFacts;
-  },
-): Promise<void> {
-  const { createChat, navigateNestedFocus, environment } = execution;
-  const plan = transitionPendingSend(
-    pendingSendState(send, "none"),
-    "observe",
-    pendingSandboxSendFacts(send.id, {
-      ...environment,
-      inFlight: dispatchesInFlight.has(send.id),
-    }),
-  );
-  if (!plan.effects.includes("dispatch")) return;
-  if (
-    usePendingSandboxSendStore.getState().holdObservation(send.id, plan) ===
-    null
-  )
-    return;
-  dispatchesInFlight.add(send.id);
-  try {
-    const response = await createSandboxChat(send, dispatch.input, createChat);
-    if (response.refusal !== undefined) {
-      refusePendingDispatch(send, dispatch);
-      return;
-    }
-    // The agent's tile opens once its chat exists on the sandbox; until then
-    // the pending send shows the setup line and the message.
-    registerDispatchHandoff(send, dispatch);
-    const receiptOwnership = ownsPendingSandboxSend(send.id);
-    const recorded = usePendingSandboxSendStore
+  error: unknown,
+): void {
+  if (error instanceof OlderComputerError) {
+    // Nothing was sent: the computer it was aimed at runs an older Traycer
+    // and takes no chat from here until it updates.
+    refusePendingDispatch(send, dispatch);
+    toast.error(error.message);
+  } else if (
+    error instanceof HostRpcError &&
+    CHAT_CLOSED_CODES.has(error.code)
+  ) {
+    refusePendingDispatch(send, dispatch);
+    sayChatClosed(error.code, pendingSendChatKind(send));
+  } else if (
+    error instanceof HostRpcError &&
+    error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
+  ) {
+    refusePendingDispatch(send, dispatch);
+  } else if (
+    error instanceof HostRpcError &&
+    error.code === "removed-by-person"
+  ) {
+    // A retry cannot succeed, so it is refused and says why.
+    refusePendingDispatch(send, dispatch);
+    toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
+  } else {
+    usePendingSandboxSendStore
       .getState()
-      .markDelivered(send.id, dispatch.delivery);
-    if (!recorded) return;
-    const receipt = transitionPendingSend(
-      { ...plan.state, phase: "accepted" },
-      "receipt-saved",
-      {
-        ...pendingSandboxSendFacts(send.id, {
-          ...environment,
-          host: "awake",
-          observation: {
-            kind: "dispatch-result",
-            chatId: dispatch.input.chatId,
-            hostId: dispatch.input.hostId,
-          },
-        }),
-        owns: receiptOwnership,
-      },
-    );
-    if (!receipt.effects.includes("finish-ui")) return;
-    useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
-    finishDispatchUi(send, dispatch, response, navigateNestedFocus);
-  } catch (error: unknown) {
-    if (error instanceof OlderComputerError) {
-      // Nothing was sent: the computer it was aimed at runs an older Traycer
-      // and takes no chat from here until it updates.
-      refusePendingDispatch(send, dispatch);
-      toast.error(error.message);
-    } else if (
-      error instanceof HostRpcError &&
-      CHAT_CLOSED_CODES.has(error.code)
-    ) {
-      refusePendingDispatch(send, dispatch);
-      sayChatClosed(error.code, pendingSendChatKind(send));
-    } else if (
-      error instanceof HostRpcError &&
-      error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
-    ) {
-      refusePendingDispatch(send, dispatch);
-    } else if (
-      error instanceof HostRpcError &&
-      error.code === "removed-by-person"
-    ) {
-      // A retry cannot succeed, so it is refused and says why.
-      refusePendingDispatch(send, dispatch);
-      toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
-    } else {
-      usePendingSandboxSendStore
-        .getState()
-        .markDispatchUncertain(send.id, dispatch);
-    }
-  } finally {
-    dispatchesInFlight.delete(send.id);
+      .markDispatchUncertain(send.id, dispatch);
   }
 }
 
@@ -2663,7 +2673,7 @@ function PendingDispatchItem(props: {
     ...UNKNOWN_PENDING_SEND_FACTS,
     clientReady: client !== null,
     settingsReady: settings.ready,
-    inFlight: dispatchesInFlight.has(props.id),
+    inFlight: pendingDispatchInFlight(props.id),
     agentReady: true,
     modelReady: true,
   });
@@ -3158,6 +3168,7 @@ function usePendingStagedSendRetry(
           retryAction: action,
           settingsReady: true,
           stageStatus: current.phase,
+          stageGone: stagedSandboxProvedGone(current.failure),
           wakeInFlight: stagedRunActive(surfaceKey),
         }),
       );
