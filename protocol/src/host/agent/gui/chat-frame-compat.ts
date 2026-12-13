@@ -1750,10 +1750,28 @@ export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 export const CHAT_SUBSCRIBE_PERSON_REACTION_MINOR = 53;
 
 /**
- * Whether the negotiated line carries reactions: a client offers a person's
- * reaction only then. A host below it would run a reaction's content as a
- * typed message (its text is the emoji), and never stamps the bot's own.
+ * The host handles reactions: it checks a person's reaction against the
+ * chat, delivers it to the bot as a reaction line, and gives the bot
+ * `traycer_react`. 1.53 to 1.55 carry reactions' fields, but hosts were
+ * released serving them without that handling: such a host runs a reaction's
+ * content as a typed message (its text is the emoji). A client offers a
+ * person's reaction only from this minor
+ * ({@link chatSubscribeHostHandlesPersonReaction}). The schema is 1.55's.
+ *
+ * Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
  */
+export const CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR = 56;
+
+export function chatSubscribeHostHandlesPersonReaction(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR
+  );
+}
+
 /**
  * Skeleton entries as the negotiated line carries them: below 1.53 without
  * the `personReaction` flag, which those lines' frozen entry does not have.
@@ -1773,6 +1791,11 @@ export function rowSkeletonEntriesForLine<
   return entries.map(({ personReaction: _personReaction, ...entry }) => entry);
 }
 
+/**
+ * Whether the negotiated line's schema carries reactions' fields (the bot's
+ * stamp and the skeleton flag). Not the gate for offering a person's
+ * reaction: that is {@link chatSubscribeHostHandlesPersonReaction}.
+ */
 export function chatSubscribeSupportsPersonReaction(
   negotiated: SchemaVersion | null,
 ): boolean {
