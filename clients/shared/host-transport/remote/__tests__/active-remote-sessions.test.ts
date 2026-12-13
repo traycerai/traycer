@@ -8,7 +8,11 @@ import {
   wasRequestNotSent,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostTransportFailureError } from "../../host-messenger";
-import type { StreamCloseReason } from "../../i-stream-session";
+import type {
+  StatusChangeHandler,
+  StreamCloseReason,
+  StreamConnectionStatus,
+} from "../../i-stream-session";
 import { createInertStreamSession } from "../../ws-stream-client";
 import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import {
@@ -23,6 +27,8 @@ import type {
 } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { REMOTE_SESSION_LINGER_MS } from "../config";
 import type { IRemoteSession } from "../remote-session";
+import type { IStreamSession } from "../../i-stream-session";
+import { FakeStreamClient } from "../../__testing__/fake-stream-client";
 import type { WakeProbeTuning } from "../../host-stream-client";
 import type { StreamMethodSupport } from "../../ws-stream-client";
 import { RemoteStreamClient } from "../remote-stream-client";
@@ -45,15 +51,23 @@ import {
 import { createWhatwgStreamWebSocketFactory } from "../../whatwg-stream-ws-factory";
 import { hostDialGate } from "../../ws-dial-gate";
 import { createPoolHostTransport } from "../create-remote-transport";
+import { acquireLocalStreamClient } from "../local-fallback-stream-client";
+import { TEAM_MEMBERSHIP_REQUIRED } from "../../local-open-auth";
 import {
   acquireRemoteSession,
+  hasBorrowableRemoteSession,
   hasReadyRemoteSession,
+  liveRemoteSessionHostIds,
+  redialRemoteSessionsFor,
+  readyRemoteSessionServes,
+  retireRemoteSessionsOnVerdictLoss,
   remoteSessionCacheKey,
   remoteSessionRefCountForTest,
   resetRemoteSessionReadinessListenersForTest,
   retireAllRemoteSessions,
   retireRemoteSessionsExcept,
   subscribeRemoteSessionReadiness,
+  tryAcquireReadyRemoteSession,
   wakeHeldRemoteSessions,
   type RemoteSessionAcquirePolicy,
   type RemoteSessionIdentity,
@@ -78,6 +92,11 @@ const ELIGIBLE_POLICY: RemoteSessionAcquirePolicy = {
 // unique identity - shared keys would let one test's state leak into
 // another's regardless of cleanup order.
 
+interface FakeStreamSessionState {
+  readonly closed: boolean;
+  readonly emitStatusChange: StatusChangeHandler;
+}
+
 interface FakeSession extends IRemoteSession<
   VersionedRpcRegistry,
   VersionedStreamRpcRegistry
@@ -97,6 +116,7 @@ interface FakeSession extends IRemoteSession<
    * sweep that drops `wakeProbe` on the floor green.
    */
   readonly wakeProbes: ReadonlyArray<WakeProbeTuning | null>;
+  readonly streamSessions: ReadonlyArray<FakeStreamSessionState>;
   ready: boolean;
   /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
   suite: NoiseSuite | null;
@@ -121,6 +141,36 @@ function fakeSession(): FakeSession {
   const wakeProbes: Array<WakeProbeTuning | null> = [];
   const closedListeners = new Set<() => void>();
   const recoveredListeners = new Set<() => void>();
+  const streamSessions: FakeStreamSessionState[] = [];
+  const createStreamSession = (): IStreamSession => {
+    let closed = false;
+    let statusHandler: StatusChangeHandler = () => undefined;
+    const state = {
+      get closed() {
+        return closed;
+      },
+      emitStatusChange: (
+        status: StreamConnectionStatus,
+        reason: StreamCloseReason | null,
+        retryCause: Parameters<StatusChangeHandler>[2],
+        continuity: Parameters<StatusChangeHandler>[3],
+      ) => statusHandler(status, reason, retryCause, continuity),
+    };
+    streamSessions.push(state);
+    return {
+      sendClientFrame: () => undefined,
+      onServerFrame: () => undefined,
+      onStatusChange: (handler) => {
+        statusHandler = handler;
+      },
+      requestReconnect: () => undefined,
+      hasSentOpenRequest: () => false,
+      getNegotiatedSchemaVersion: () => null,
+      close: () => {
+        closed = true;
+      },
+    };
+  };
   const session: FakeSession = {
     get closeCalls() {
       return closeCalls;
@@ -130,6 +180,9 @@ function fakeSession(): FakeSession {
     },
     get wakeProbes() {
       return wakeProbes;
+    },
+    get streamSessions() {
+      return streamSessions;
     },
     // Mirrors the real `RemoteSession`: not ready until it has actually
     // connected, so a fresh fake never masquerades as evidence of liveness.
@@ -149,15 +202,11 @@ function fakeSession(): FakeSession {
     isReady: () => session.ready,
     isSilentFor: () => session.silentFor,
     sendUnary: vi.fn(async () => ({}) as never),
-    subscribe: vi.fn(() => {
-      throw new Error("not exercised by these tests");
-    }),
+    subscribe: vi.fn(() => createStreamSession()),
     subscribeAtVersion: vi.fn(() => {
       throw new Error("not exercised by these tests");
     }),
-    subscribeWithParamsProvider: vi.fn(() => {
-      throw new Error("not exercised by these tests");
-    }),
+    subscribeWithParamsProvider: vi.fn(() => createStreamSession()),
     subscribeWithParamsProviderAtVersion: vi.fn(() => {
       throw new Error("not exercised by these tests");
     }),
@@ -229,6 +278,7 @@ function freshIdentity(): RemoteSessionIdentity {
     authRecovery: "revalidate",
     authEpoch: "lease-1",
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 
@@ -917,6 +967,242 @@ describe("acquireRemoteSession", () => {
 });
 
 describe("hasReadyRemoteSession", () => {
+  it("keeps a recoverable membership denial attached for same-session recovery", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "local-host",
+    };
+    const session = fakeSession();
+    const client = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      new FakeStreamClient(true),
+      false,
+      () => session,
+    );
+    const stream = client.subscribe("agent.activity.subscribe", {});
+    const statuses: StreamConnectionStatus[] = [];
+    stream.onStatusChange((status) => statuses.push(status));
+
+    const underlying = session.streamSessions[0];
+    if (underlying === undefined)
+      throw new Error(
+        "local subscription did not create its underlying stream",
+      );
+    const membershipDenial: StreamCloseReason = {
+      kind: "fatalError",
+      details: {
+        code: TEAM_MEMBERSHIP_REQUIRED,
+        reason: "membership is required",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: false,
+      },
+      signInVerdict: null,
+    };
+
+    underlying.emitStatusChange("closed", membershipDenial, null, null);
+    underlying.emitStatusChange("connecting", null, null, null);
+    underlying.emitStatusChange("open", null, null, null);
+
+    expect(statuses).toEqual(["closed", "connecting", "open"]);
+    expect(session.streamSessions).toHaveLength(1);
+    expect(underlying.closed).toBe(false);
+
+    client.close("test-finished");
+    expect(underlying.closed).toBe(true);
+  });
+
+  it("closes one local client's streams before releasing its shared carrier view", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "local-host",
+    };
+    const session = fakeSession();
+    let createCalls = 0;
+    const legacyA = new FakeStreamClient(true);
+    const legacyB = new FakeStreamClient(true);
+    const create = () => {
+      createCalls += 1;
+      return session;
+    };
+    const first = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      legacyA,
+      false,
+      create,
+    );
+    const second = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      legacyB,
+      false,
+      create,
+    );
+    first.subscribe("agent.activity.subscribe", {});
+    const siblingStream = second.subscribe("agent.activity.subscribe", {});
+
+    try {
+      expect(createCalls).toBe(1);
+      expect(remoteSessionRefCountForTest(identity)).toBe(2);
+      expect(session.streamSessions).toHaveLength(2);
+
+      first.close("first-window-closed");
+
+      expect(session.streamSessions[0]?.closed).toBe(true);
+      expect(session.streamSessions[1]?.closed).toBe(false);
+      expect(session.closeCalls).toBe(0);
+      expect(remoteSessionRefCountForTest(identity)).toBe(1);
+      siblingStream.sendClientFrame(
+        { kind: "ping", hasBinaryPayload: false },
+        null,
+      );
+      expect(session.streamSessions[1]?.closed).toBe(false);
+    } finally {
+      first.close("first-window-closed");
+      second.close("last-window-closed");
+    }
+
+    expect(session.streamSessions[1]?.closed).toBe(true);
+    expect(session.closeCalls).toBe(1);
+  });
+
+  it("fans one bad local switch out to every client sharing its recovery identity", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "local-host",
+    };
+    const session = fakeSession();
+    const legacyA = new FakeStreamClient(true);
+    const legacyB = new FakeStreamClient(true);
+    let onLegacyRequired = (): void => undefined;
+    const create = (onFallback: () => void) => {
+      onLegacyRequired = onFallback;
+      return session;
+    };
+    const first = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      legacyA,
+      false,
+      create,
+    );
+    const second = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      legacyB,
+      false,
+      create,
+    );
+    const firstStream = first.subscribe("agent.activity.subscribe", {});
+    const siblingStream = second.subscribe("agent.activity.subscribe", {});
+    let firstClosed = false;
+    let siblingClosed = false;
+    firstStream.onStatusChange((status) => {
+      if (status === "closed") firstClosed = true;
+    });
+    siblingStream.onStatusChange((status) => {
+      if (status === "closed") siblingClosed = true;
+    });
+
+    try {
+      expect(remoteSessionRefCountForTest(identity)).toBe(2);
+      onLegacyRequired();
+
+      expect(first.isReady()).toBe(true);
+      expect(second.isReady()).toBe(true);
+      expect(legacyA.isClosed()).toBe(false);
+      expect(legacyB.isClosed()).toBe(false);
+      expect(remoteSessionRefCountForTest(identity)).toBe(0);
+      expect(session.closeCalls).toBe(1);
+
+      legacyA.sessions[0]?.emitFatalWithCode("UNAUTHORIZED", "owner refusal");
+      expect(firstClosed).toBe(true);
+      expect(siblingClosed).toBe(false);
+      expect(legacyB.sessions[0]?.closed).toBe(false);
+      siblingStream.sendClientFrame(
+        { kind: "ping", hasBinaryPayload: false },
+        null,
+      );
+      expect(legacyB.sessions[0]?.framesOfKind("ping")).toHaveLength(1);
+    } finally {
+      first.close("first-fallback-owner-closed");
+      second.close("second-fallback-owner-closed");
+    }
+  });
+
+  it("keeps stream-only local sessions out of remote unary, routing and sweep consumers", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "local-host",
+    };
+    const session = fakeSession();
+    const terminalIdentity: RemoteSessionIdentity = {
+      ...identity,
+      authRecovery: "terminal",
+    };
+    const terminalSession = fakeSession();
+    session.ready = true;
+    terminalSession.ready = true;
+    const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, () => session);
+    const terminalView = acquireRemoteSession(
+      terminalIdentity,
+      ELIGIBLE_POLICY,
+      () => terminalSession,
+    );
+
+    try {
+      expect(remoteSessionCacheKey(identity)).not.toBe(
+        remoteSessionCacheKey(terminalIdentity),
+      );
+      expect(remoteSessionRefCountForTest(identity)).toBe(1);
+      expect(remoteSessionRefCountForTest(terminalIdentity)).toBe(1);
+      expect(hasReadyRemoteSession(identity.hostId)).toBe(false);
+      expect(hasBorrowableRemoteSession(identity.hostId)).toBe(false);
+      expect(tryAcquireReadyRemoteSession(identity.hostId)).toBeNull();
+      expect(
+        readyRemoteSessionServes(identity.hostId, identity.userId, []),
+      ).toBe(false);
+      expect(liveRemoteSessionHostIds(identity.userId)).toEqual([]);
+
+      wakeHeldRemoteSessions("process-wake", {
+        probeFirst: true,
+        wakeProbe: null,
+      });
+      expect(session.wakeReasons).toEqual([]);
+      redialRemoteSessionsFor(identity.hostId, "process-retry");
+      expect(session.wakeReasons).toEqual([]);
+
+      view.wake("window-wake", null);
+      expect(session.wakeReasons).toEqual(["window-wake"]);
+      view.redialIfWaiting("window-retry");
+      expect(session.wakeReasons).toEqual([
+        "window-wake",
+        "if-waiting:window-retry",
+      ]);
+      expect(terminalSession.wakeReasons).toEqual([]);
+
+      view.close();
+      expect(session.closeCalls).toBe(1);
+      expect(remoteSessionRefCountForTest(identity)).toBe(0);
+
+      const freshSession = fakeSession();
+      const freshView = acquireRemoteSession(
+        identity,
+        ELIGIBLE_POLICY,
+        () => freshSession,
+      );
+      expect(freshSession).not.toBe(session);
+      expect(remoteSessionRefCountForTest(identity)).toBe(1);
+      freshView.close();
+      expect(freshSession.closeCalls).toBe(1);
+    } finally {
+      view.close();
+      terminalView.close();
+    }
+  });
+
   it("stays true through the keep-warm linger (the session IS still live) and goes false once the window expires", () => {
     const identity = freshIdentity();
     const session = fakeSession();
@@ -1354,6 +1640,53 @@ describe("auth-recovery policy is part of the session identity", () => {
     // does not throw and does not resurrect the entry.
     expect(() => heldView.close()).not.toThrow();
     expect(heldSession.closeCalls).toBe(2);
+  });
+
+  it("retains local-host sessions when cloud-verdict loss retires remote entries", () => {
+    const localIdentity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      userId: "shared-user",
+      openAuth: "local-host",
+      localGeneration: "process-one|ws://localhost/stream",
+    };
+    const remoteIdentity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      userId: "shared-user",
+    };
+    const localSession = fakeSession();
+    const remoteSession = fakeSession();
+    localSession.ready = true;
+    remoteSession.ready = true;
+    const localView = acquireRemoteSession(
+      localIdentity,
+      ELIGIBLE_POLICY,
+      () => localSession,
+    );
+    const remoteView = acquireRemoteSession(
+      remoteIdentity,
+      ELIGIBLE_POLICY,
+      () => remoteSession,
+    );
+
+    retireRemoteSessionsOnVerdictLoss();
+
+    expect(remoteSession.closeCalls).toBe(1);
+    expect(remoteView.isClosed()).toBe(true);
+    expect(localSession.closeCalls).toBe(0);
+    expect(localView.isClosed()).toBe(false);
+
+    const retainedLocalView = acquireRemoteSession(
+      localIdentity,
+      ELIGIBLE_POLICY,
+      () => {
+        throw new Error("verdict loss rebuilt the local-host carrier");
+      },
+    );
+    expect(retainedLocalView.isClosed()).toBe(false);
+    expect(localSession.closeCalls).toBe(0);
+    retainedLocalView.close();
+    localView.close();
+    remoteView.close();
   });
 
   it("retireAllRemoteSessions leaves a clean cache MISS behind - a re-acquire for the same identity rebuilds via the factory instead of adopting the corpse", () => {

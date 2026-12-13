@@ -27,10 +27,12 @@ interface BurstStep {
   readonly atMs: number;
   readonly op:
     | "agent"
+    | "answer"
     | "tool"
     | "bot-send"
     | "person"
     | "steer"
+    | "steer-after-send"
     | "drop"
     | "reindex"
     | "turn-start"
@@ -82,6 +84,8 @@ interface Frame {
   readonly t: number;
   readonly watchedTop: number | null;
   readonly watchedText: string | null;
+  readonly watchedVisible: boolean;
+  readonly invalidated: boolean;
   readonly toolState: "absent" | "pending" | "loaded";
   /** Placeholder rows overlapping the viewport. */
   readonly placeholdersInView: number;
@@ -123,11 +127,14 @@ declare global {
 async function startSampling(
   page: Page,
   watchedId: string | null,
+  reindexOnSibling: false | "shrink" | "same",
 ): Promise<void> {
   await page.evaluate(
-    ({ personText, steerText, messageId }) => {
+    ({ personText, steerText, messageId, reindexOnSibling }) => {
       const frames: Frame[] = [];
       let running = true;
+      let reindexed = false;
+      let rememberedSteerOrdinal: number | null = null;
       const start = performance.now();
       const toolState = (
         ordinals: Set<number>,
@@ -136,20 +143,53 @@ async function startSampling(
         if (ordinals.size === 0) return "absent";
         return Array.from(ordinals).every(loaded) ? "loaded" : "pending";
       };
+      const readWatched = (node: HTMLElement | null, view: DOMRect) => {
+        const watched =
+          messageId === null || node === null
+            ? null
+            : node.querySelector<HTMLElement>(
+                `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
+              );
+        if (watched === null)
+          return { watchedVisible: false, watchedTop: null, watchedText: null };
+        const box = watched.getBoundingClientRect();
+        return {
+          watchedVisible:
+            box.bottom > view.top &&
+            box.top < view.bottom &&
+            watched.checkVisibility({ visibilityProperty: true }),
+          watchedTop: box.top - view.top,
+          watchedText: watched.textContent,
+        };
+      };
+      const reindex = (siblingOnly: boolean): void => {
+        if (!reindexOnSibling || !siblingOnly || reindexed) return;
+        reindexed = true;
+        const probe = window.__chatScrollProbe;
+        probe.holdRanges();
+        probe.holdResnapshots();
+        if (reindexOnSibling === "shrink") probe.dropTurn(0);
+        else probe.reindex();
+      };
+      const readViewport = (node: HTMLElement | null) => {
+        const view = node?.getBoundingClientRect() ?? new DOMRect();
+        const placeholders = Array.from(
+          node?.querySelectorAll<HTMLElement>(
+            '[data-testid="chat-transcript-placeholder-row"]',
+          ) ?? [],
+        ).filter((element) => {
+          const box = element.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        });
+        return { view, placeholders, text: node?.textContent ?? "" };
+      };
       const sample = (): void => {
         const node = document.querySelector<HTMLElement>(
           '[data-testid="chat-messages-scroll"]',
         );
-        if (node !== null) {
-          const view = node.getBoundingClientRect();
-          const placeholders = Array.from(
-            node.querySelectorAll<HTMLElement>(
-              '[data-testid="chat-transcript-placeholder-row"]',
-            ),
-          ).filter((element) => {
-            const box = element.getBoundingClientRect();
-            return box.bottom > view.top && box.top < view.bottom;
-          });
+        // A missing scroll subtree is itself a lost frame for a watched row.
+        if (node !== null || messageId !== null) {
+          const { view, placeholders, text } = readViewport(node);
           const probe = window.__chatScrollProbe;
           const hidden = window.__burstProbe.hiddenRows();
           const ordinalsOf = (ids: readonly string[]): Set<number> =>
@@ -176,45 +216,39 @@ async function startSampling(
           const steerOrdinal = window.__chatScrollProbe.ordinalOf(
             "steered-person-message",
           );
+          rememberedSteerOrdinal = steerOrdinal ?? rememberedSteerOrdinal;
           const coverage = probe.hydratedRange();
           const spanOver = (ordinal: number): boolean =>
             (coverage?.spans ?? []).some(
               (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
             );
           const steerSpanned = steerOrdinal !== null && spanOver(steerOrdinal);
-          const text = node.textContent;
-          const watched =
-            messageId === null
-              ? null
-              : node.querySelector<HTMLElement>(
-                  `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
-                );
+          const siblingOnly =
+            steerOrdinal !== null &&
+            !steerSpanned &&
+            spanOver(steerOrdinal + 1) &&
+            !(coverage?.liveMessageIds ?? []).includes(
+              "steered-person-message",
+            );
           frames.push({
-            watchedTop:
-              watched === null
-                ? null
-                : watched.getBoundingClientRect().top - view.top,
-            watchedText: watched?.textContent ?? null,
+            ...readWatched(node, view),
+            invalidated: probe.windowState()?.invalidated === true,
             toolState: toolState(toolOrdinals, spanOver),
             personSeen: text.includes(personText),
             steerSeen: text.includes(steerText),
             steerSpanned,
-            steerSiblingOnly:
-              steerOrdinal !== null &&
-              !steerSpanned &&
-              spanOver(steerOrdinal + 1) &&
-              !(coverage?.liveMessageIds ?? []).includes(
-                "steered-person-message",
-              ),
+            steerSiblingOnly: siblingOnly,
             steerPlaceholder:
-              steerOrdinal !== null &&
+              rememberedSteerOrdinal !== null &&
+              node !== null &&
               node.querySelector(
-                `[data-testid="chat-transcript-placeholder-row"][data-ordinal="${String(steerOrdinal)}"]`,
+                `[data-testid="chat-transcript-placeholder-row"][data-ordinal="${String(rememberedSteerOrdinal)}"]`,
               ) !== null,
             t: performance.now() - start,
             placeholdersInView: placeholders.length,
             knownHiddenPlaceholders: knownHidden,
           });
+          reindex(siblingOnly);
         }
         if (running) requestAnimationFrame(sample);
       };
@@ -226,7 +260,12 @@ async function startSampling(
         },
       };
     },
-    { personText: PERSON_TEXT, steerText: STEER_TEXT, messageId: watchedId },
+    {
+      personText: PERSON_TEXT,
+      steerText: STEER_TEXT,
+      messageId: watchedId,
+      reindexOnSibling,
+    },
   );
 }
 
@@ -305,7 +344,7 @@ test("following the end of a bot's chat, a row the bots view is known not to dra
   page,
 }) => {
   await openBots(page, "bots", QUERY);
-  await startSampling(page, null);
+  await startSampling(page, null, false);
   await runBurst(page, BURST);
   await expectSuffixDrawn(page, SHOWN_TEXTS);
   await nextFrames(page, 10);
@@ -342,7 +381,7 @@ for (const view of ["bots", "detailed"] as const) {
     page,
   }) => {
     await openBots(page, view, QUERY);
-    await startSampling(page, null);
+    await startSampling(page, null, false);
     await runBurst(page, STEER_ALONE);
     // The sibling slice's range has landed with the person's record, and no
     // span draws the person's row yet ...
@@ -382,6 +421,137 @@ for (const view of ["bots", "detailed"] as const) {
   });
 }
 
+test("a running bot keeps its earlier send visible while only the later slice is loaded", async ({
+  page,
+}) => {
+  await openBots(page, "bots", QUERY + "&skeletonChunkMs=100");
+  const id = "assistant:turn-burst-1:part:0";
+  await startSampling(page, id, false);
+  // Hold every request after the first so the gap stays observable across paints.
+  await runBurst(page, [
+    { atMs: 100, op: "steer-after-send", text: STEER_TEXT },
+  ]);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__tailFrames?.frames.some((frame) => frame.steerSiblingOnly),
+      ),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  const isServed = () =>
+    page.evaluate((key) => {
+      const probe = window.__chatScrollProbe;
+      const at = probe.ordinalOf(key);
+      if (at === null) return null;
+      return probe
+        .hydratedRange()
+        ?.spans.some((span) => span.fromOrdinal <= at && span.toOrdinal > at);
+    }, id);
+  expect(await isServed()).toBe(false);
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdResnapshots();
+    window.__chatScrollProbe.reindex();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__tailFrames?.frames.some((frame) => frame.invalidated),
+      ),
+    )
+    .toBe(true);
+  await nextFrames(page, 10);
+  await page.evaluate(() => {
+    window.__chatScrollProbe.releaseResnapshots();
+    window.__chatScrollProbe.releaseRanges();
+  });
+  await expect.poll(isServed).toBe(true);
+  const held = await stopSampling(page);
+  const start = held.findIndex((frame) => frame.steerSiblingOnly);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(
+    held.slice(start).filter((frame) => frame.invalidated).length,
+  ).toBeGreaterThan(1);
+  expect(
+    held
+      .slice(start)
+      .filter(
+        (frame) =>
+          !frame.watchedVisible ||
+          !frame.watchedText?.includes("Earlier bot reply"),
+      ),
+  ).toEqual([]);
+  await expectSuffixDrawn(page, ["Earlier bot reply", STEER_TEXT]);
+});
+
+for (const mode of ["same", "shrink"] as const) {
+  test(`a steered person's row stays visible while a sibling-only index is reissued (${mode})`, async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    // The first range serves only the sibling; a later request for the person's
+    // row stays pending long enough for the sampler to reindex on that state.
+    await page.evaluate(() =>
+      window.__chatScrollProbe.setHydrationLatency(2_000),
+    );
+    await startSampling(page, "steered-person-message", mode);
+    await runBurst(page, STEER_ALONE);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            window.__tailFrames?.frames.some((frame) => frame.invalidated) ??
+            false,
+        ),
+      )
+      .toBe(true);
+    await nextFrames(page, 10);
+    expect(
+      await page.evaluate(
+        () => window.__chatScrollProbe.windowState()?.invalidated,
+      ),
+      "the resnapshot is held through the void",
+    ).toBe(true);
+    await page.evaluate(() => {
+      window.__chatScrollProbe.releaseResnapshots();
+      window.__chatScrollProbe.releaseRanges();
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const probe = window.__chatScrollProbe;
+          const state = probe.windowState();
+          const ordinal = probe.ordinalOf("steered-person-message");
+          return (
+            state?.invalidated === false &&
+            state.skeletonComplete &&
+            ordinal !== null &&
+            state.spans.some(
+              (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+            )
+          );
+        }),
+      )
+      .toBe(true);
+    await nextFrames(page, 10);
+    const frames = await stopSampling(page);
+    const start = frames.findIndex((frame) => frame.steerSiblingOnly);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(
+      frames
+        .slice(start)
+        .filter(
+          (frame) =>
+            !frame.watchedVisible ||
+            !frame.watchedText?.includes(STEER_TEXT) ||
+            frame.steerPlaceholder,
+        ),
+      "the steered row stays visible through recovery",
+    ).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+}
+
 test("the person's send and the bot's sends to the person all appear", async ({
   page,
 }) => {
@@ -406,7 +576,7 @@ for (const view of ["bots", "detailed"] as const) {
     page,
   }) => {
     await openBots(page, view, QUERY);
-    await startSampling(page, null);
+    await startSampling(page, null, false);
     await runBurst(page, BURST);
     await expectSuffixDrawn(page, endTexts(view));
     await nextFrames(page, 10);
@@ -502,7 +672,7 @@ test("following a loaded bot chat, an index-only tool turn keeps the visible tai
   if (top === null) throw new Error("no visible tail row");
 
   await page.evaluate(() => window.__chatScrollProbe.holdRanges());
-  await startSampling(page, messageId);
+  await startSampling(page, messageId, false);
   await runBurst(page, [{ atMs: 100, op: "tool", text: "" }]);
   const lastToolState = () =>
     page.evaluate(() => window.__tailFrames?.frames.at(-1)?.toolState);
@@ -584,3 +754,65 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
   );
   expect(pageErrors).toEqual([]);
 });
+
+for (const shrink of [false, true]) {
+  test(`an accepted interview answer stays visible through a held reindex ${shrink ? "after an earlier turn is removed" : "at the same length"}`, async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    const answerId = "request-answer:interview-1";
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.holdResnapshots();
+    });
+    await runBurst(page, [
+      { atMs: 0, op: "answer", text: "An answer to an earlier request" },
+    ]);
+    const answer = page.locator(
+      `[data-row-key][data-message-id="${answerId}"]`,
+    );
+    await expect(answer).toBeInViewport();
+    await startSampling(page, answerId, false);
+    await page.evaluate((dropEarlier) => {
+      const probe = window.__chatScrollProbe;
+      if (dropEarlier) probe.dropTurn(0);
+      else probe.reindex();
+    }, shrink);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__tailFrames?.frames.some((frame) => frame.invalidated),
+        ),
+      )
+      .toBe(true);
+    await nextFrames(page, 10);
+    await page.evaluate(() => {
+      window.__chatScrollProbe.releaseResnapshots();
+      window.__chatScrollProbe.releaseRanges();
+    });
+    await expect
+      .poll(() =>
+        page.evaluate((id) => {
+          const probe = window.__chatScrollProbe;
+          const ordinal = probe.ordinalOf(id);
+          return (
+            ordinal !== null &&
+            probe.windowState()?.skeletonComplete &&
+            probe
+              .hydratedRange()
+              ?.spans.some(
+                (span) =>
+                  ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+              )
+          );
+        }, answerId),
+      )
+      .toBe(true);
+    await expect(answer).toBeInViewport();
+    const frames = await stopSampling(page);
+    expect(
+      frames.filter((frame) => !frame.watchedVisible).map((frame) => frame.t),
+    ).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+}

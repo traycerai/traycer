@@ -101,6 +101,7 @@ function windowOf(
     spans,
     staleSpans: [],
     carriedSkeleton: [],
+    interruptedSendOrdinals: null,
     liveMessages: [],
     liveEvents: [],
     snapshotProvisionalMessageIds: [],

@@ -2209,11 +2209,27 @@ describe("local stream while authn cannot mint", () => {
       kind: "user",
       id: USER_A,
     });
+    const first = await socketOnThisTurn(1);
+    const firstSubscribe = Promise.withResolvers<void>();
+    first.onTextSend = (data) => {
+      const frame = JSON.parse(data) as { readonly kind?: unknown };
+      if (frame.kind === "subscribe") firstSubscribe.resolve();
+    };
+    expect((await readOpen(first)).token).toBe(held.token);
+    first.fireMessage(openAckFrame([], null));
+    await firstSubscribe.promise;
+
     const other = client.subscribe("epic.subscribe", { epicId: "epic-b" });
     const second = await socketCounted(2);
-    const first = FakeNativeWebSocket.instances[0];
-    expect((await readOpen(first)).token).toBe(held.token);
+    const secondSubscribe = Promise.withResolvers<void>();
+    second.onTextSend = (data) => {
+      const frame = JSON.parse(data) as { readonly kind?: unknown };
+      if (frame.kind === "subscribe") secondSubscribe.resolve();
+    };
     expect((await readOpen(second)).token).toBe(held.token);
+    second.fireMessage(openAckFrame([], null));
+    await secondSubscribe.promise;
+
     first.fireMessage(namedRefusal("not_admitted"));
     second.fireMessage(namedRefusal("not_admitted"));
     await vi.waitFor(() => expect(refreshRequests).toHaveLength(1));

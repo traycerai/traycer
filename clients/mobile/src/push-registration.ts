@@ -58,7 +58,7 @@ import type {
 import type {
   CredentialCommit,
   PushBindingPluginSlice,
-  StampedRegister,
+  NativeRegisterResult,
 } from "./push-binding";
 import { approvedBuildAndPhoneDetails } from "./sentry";
 
@@ -219,6 +219,16 @@ export interface MobilePushRegistrationOptions {
   readonly binding?: PushBindingPluginSlice | null;
 }
 
+interface ProviderHandoff {
+  readonly token: string;
+  readonly generation: Promise<number | null>;
+  /** Terminal for this handoff while its credential and set stay unchanged. */
+  terminalGeneration: number | null;
+}
+
+/** What can answer a scheduled send before it reaches the wire. */
+type RegistrationReason = "strict" | "coalescible" | "native-ask" | "retry";
+
 export class MobilePushRegistration {
   private started = false;
   private state: PushRegistrationState = "pending";
@@ -260,8 +270,29 @@ export class MobilePushRegistration {
   private registrationInFlight = false;
   /** A registration asked for while one was in flight; sent once it settles. */
   private registrationDeferred = false;
-  /** The pending scheduled re-registration, if one is waiting. */
-  private scheduledRegistrationTimer: number | null = null;
+  /** Provider or credential notifications that a confirmed native write can satisfy. */
+  private coalescibleRegistrationDeferred = false;
+  /**
+   * Sends between their start and their request (the permission and
+   * credential checks of a scheduled send, a resume, a Retry or a credential
+   * change). Native's own request made meanwhile waits for them, as for a
+   * request in flight.
+   */
+  private registrationsStarting = 0;
+  /** Strict sends still owed after the timer fires, including permission waits. */
+  private strictSendsStarting = 0;
+  /**
+   * Native's own request for a registration, made while one was starting or
+   * in flight: decided once that one's answer is recorded, or once it ends
+   * without a request (`askNativeRegistration`).
+   */
+  private nativeAskDeferred = false;
+  private scheduledRegistration: {
+    readonly timer: number;
+    readonly reason: RegistrationReason;
+  } | null = null;
+  /** Lets a send awaiting permission recognize a confirmation during that wait. */
+  private nativeConfirmations = 0;
   private userId: string | null = null;
   private clickHandler: ((payload: unknown) => void) | null = null;
   private readonly pendingClicks: unknown[] = [];
@@ -274,6 +305,7 @@ export class MobilePushRegistration {
   private tokenSource: PushTokenSource | null = null;
   /** The native store's process boot, or `null` when it is unavailable. */
   private bindingBoot: Promise<string | null> | null = null;
+  private bindingMode: "native" | "legacy-dev" | null = null;
   /**
    * Every committed credential state is applied to the native store on this
    * chain, in commit order; work that depends on the incarnation awaits it.
@@ -310,6 +342,20 @@ export class MobilePushRegistration {
   private failedCommit: CredentialCommit | null = null;
   private commitRetryTimer: number | null = null;
   private commitRetryAttempt = 0;
+  /**
+   * The episode of retries of a register native could not take or confirm
+   * (see `retryNativeRegister`), named by native's own incarnation and
+   * provider generation (`null` while the handoff fails): it holds no
+   * credential or address. `terminal` while its last answer was final,
+   * `reported` once its failure has been reported.
+   */
+  private nativeRetry: {
+    readonly incarnation: number;
+    readonly generation: number | null;
+    readonly attempts: number;
+    readonly terminal: boolean;
+    readonly reported: boolean;
+  } | null = null;
   /** The unstamped sign-out removes not yet answered; null with none. */
   private signOutRemoves: Promise<unknown> | null = null;
   /**
@@ -317,10 +363,9 @@ export class MobilePushRegistration {
    * gave it (`null` when the handoff failed). One record, so a generation is
    * never read for another address.
    */
-  private providerHandoff: {
-    readonly token: string;
-    readonly generation: Promise<number | null>;
-  } | null = null;
+  private providerHandoff: ProviderHandoff | null = null;
+  /** Only one register can be comparing its answer to a pending handoff. */
+  private interruptGenerationCheck: (() => void) | null = null;
 
   constructor(private readonly options: MobilePushRegistrationOptions) {}
 
@@ -336,6 +381,16 @@ export class MobilePushRegistration {
     this.tokenSource = tokenStore;
     const binding = this.options.binding ?? null;
     if (binding !== null) {
+      void binding
+        .addListener("registrationRequired", () => {
+          this.lastRegisteredKey = null;
+          if (this.registrationInFlight || this.registrationsStarting > 0) {
+            this.nativeAskDeferred = true;
+            return;
+          }
+          this.askNativeRegistration();
+        })
+        .catch(logPushFailure("attach binding listener"));
       this.startBinding(binding, tokenStore);
     }
 
@@ -344,18 +399,25 @@ export class MobilePushRegistration {
         // First: the platform's callback is the authority on the provider
         // address, and its generation fences any stamp built from an older one.
         if (binding !== null) {
+          this.interruptGenerationCheck?.();
           this.providerHandoff = {
             token: token.value,
-            generation: binding.providerToken({ token: token.value }).then(
-              (result) => result.generation,
-              () => null,
-            ),
+            terminalGeneration: null,
+            generation:
+              this.bindingBoot
+                ?.then(async () =>
+                  this.bindingMode === "native"
+                    ? (await binding.providerToken({ token: token.value }))
+                        .generation
+                    : null,
+                )
+                .catch(() => null) ?? Promise.resolve(null),
           };
         }
         this.clearProviderRegistrationTimer();
         this.deviceToken = token.value;
         this.cleanupToken = token.value;
-        void this.registerCurrentToken();
+        void this.registerCurrentToken("coalescible");
       })
       .catch(() => this.failProviderRegistration("listener-error"));
     void this.options.plugin
@@ -403,13 +465,26 @@ export class MobilePushRegistration {
         environment: this.options.environment,
       })
       .then(
-        (result) => result.bootId,
+        (result) => {
+          if (
+            !isRecord(result) ||
+            (result.mode !== "native" && result.mode !== "legacy-dev") ||
+            typeof result.bootId !== "string" ||
+            result.bootId.length === 0
+          ) {
+            return null;
+          }
+          this.bindingMode = result.mode;
+          return result.bootId;
+        },
         (error: unknown) => {
           logPushFailure("start the push binding")(error);
           return null;
         },
       );
     tokenStore.setBeforeDestructiveChange?.(async (current) => {
+      await this.bindingBoot;
+      if (this.bindingMode !== "native") return;
       const familyId = readAccessTokenFamilyId(current.token);
       if (familyId === null) return;
       await binding.stageCleanup({
@@ -441,7 +516,7 @@ export class MobilePushRegistration {
     commit: CredentialCommit,
   ): Promise<void> {
     const bootId = await this.bindingBoot;
-    if (bootId === null) return;
+    if (bootId === null || this.bindingMode !== "native") return;
     const credentials = commit.credentials;
     const familyId =
       credentials === null ? null : readAccessTokenFamilyId(credentials.token);
@@ -493,41 +568,56 @@ export class MobilePushRegistration {
     // A new incarnation (another login, or the same user in a new session
     // family) is not registered, whatever key the last login had accepted;
     // nor is a bearer that takes the released path after a bound login. A
+    // confirmed native write under the new incarnation registers it. A
     // recovered failure cleared the incarnation and held registrations back,
-    // so it registers even when there is none before or after.
+    // so it registers even when there is none before or after. Either way the
+    // register is another one, with its own retry budget.
     if (result.incarnation !== previous || recovered) {
       this.lastRegisteredKey = null;
-      if (credentials !== null) this.scheduleRegistration(0);
+      this.clearNativeRetry();
+      if (credentials !== null)
+        this.scheduleRegistration(0, recovered ? "strict" : "coalescible");
     }
   }
 
   /**
-   * The generation native gave provider address `token`. A handoff that
-   * failed (or never ran) is made again now. `null` while native cannot take
-   * it, or once another address is current (its own callback registers it):
-   * a newer address is never handed back an older one.
+   * Return the handoff that produced the generation, even if native could
+   * not take it (null generation). A superseded callback owes no retry.
    */
   private async providerGeneration(
     binding: PushBindingPluginSlice,
     token: string,
-  ): Promise<number | null> {
+  ): Promise<{
+    readonly handoff: ProviderHandoff;
+    readonly generation: number | null;
+  } | null> {
+    const bearer = this.bearerToken;
+    const revision = this.registrationRevision;
     const current = this.providerHandoff;
     if (current !== null) {
       if (current.token !== token) return null;
       const generation = await current.generation;
       if (this.providerHandoff !== current) return null;
-      if (generation !== null) return generation;
+      if (generation !== null) return { handoff: current, generation };
     }
-    const retried = {
+    if (
+      bearer === null ||
+      this.bearerToken !== bearer ||
+      this.registrationRevision !== revision ||
+      this.deviceToken !== token ||
+      this.signOutRemoves !== null
+    )
+      return null;
+    const retried: ProviderHandoff = {
       token,
+      terminalGeneration: null,
       generation: binding.providerToken({ token }).then(
         (result) => result.generation,
         () => null,
       ),
     };
     this.providerHandoff = retried;
-    const generation = await retried.generation;
-    return this.providerHandoff === retried ? generation : null;
+    return { handoff: retried, generation: await retried.generation };
   }
 
   /**
@@ -565,6 +655,139 @@ export class MobilePushRegistration {
         return failed === null ? undefined : this.applyCommit(binding, failed);
       });
     }, delayMs);
+  }
+
+  private clearNativeRetry(): void {
+    this.nativeRetry = null;
+    if (this.scheduledRegistration?.reason === "retry")
+      this.cancelScheduledRegistration();
+  }
+
+  /**
+   * Tries again a register native could not take or confirm: its provider
+   * handoff or invocation failed, it stamped nothing, or authn's answer
+   * did not confirm the item. These tries keep their own count, with the
+   * failed-commit retry's limits: after 30 s, doubling, at most eight in an
+   * episode. An episode is one incarnation and provider generation; a failed
+   * handoff, which has no generation, stays in the current one. Every answer
+   * that is not final charges the next try, whatever sends it. A final answer
+   * is not tried again, and native's own request waits for the next answer
+   * (`askNativeRegistration`). The episode's failure is
+   * reported once: at a final answer, or when an answer finds its tries
+   * spent. Sign-out, a new incarnation, a provider registration (a resume
+   * repair, Retry, a granted permission) or a confirmed write ends the
+   * episode; a credential change, a switch edit and every other edge still
+   * send.
+   */
+  private retryNativeRegister(failed: {
+    readonly incarnation: number;
+    readonly generation: number | null;
+    readonly answer: UnconfirmedAnswer | null;
+  }): void {
+    const current = this.nativeRetry;
+    let episode =
+      current !== null &&
+      current.incarnation === failed.incarnation &&
+      (current.generation === null ||
+        failed.generation === null ||
+        current.generation === failed.generation)
+        ? { ...current, generation: current.generation ?? failed.generation }
+        : {
+            incarnation: failed.incarnation,
+            generation: failed.generation,
+            attempts: 0,
+            terminal: false,
+            reported: false,
+          };
+    const answer = failed.answer;
+    const terminal = answer !== null && answer.terminal;
+    const spent = episode.attempts >= COMMIT_RETRY_ATTEMPTS;
+    if (answer !== null && (terminal || spent) && !episode.reported) {
+      reportPushRegistrationFailure(answer.failure);
+      episode = { ...episode, reported: true };
+    }
+    if (terminal || spent) {
+      this.nativeRetry = { ...episode, terminal };
+      // A direct send can finish while an earlier backoff is still armed.
+      if (
+        this.scheduledRegistration?.reason === "native-ask" ||
+        this.scheduledRegistration?.reason === "retry"
+      )
+        this.cancelScheduledRegistration();
+      // A rejected handoff stays pending while it can still recover on
+      // its own. Once spent, Settings must offer Retry.
+      if (spent && answer?.failure === "registration-error")
+        this.setRegistrationState("failed");
+      return;
+    }
+    this.nativeRetry = {
+      ...episode,
+      attempts: episode.attempts + 1,
+      terminal: false,
+    };
+    // A pending edit, recovery or earlier backoff is the try this charges.
+    // A current-state request or native ask would repeat the send that
+    // just settled, so the backoff replaces it.
+    if (
+      this.scheduledRegistration?.reason === "strict" ||
+      this.scheduledRegistration?.reason === "retry"
+    )
+      return;
+    this.scheduleRegistration(
+      COMMIT_RETRY_FIRST_DELAY_MS * 2 ** episode.attempts,
+      "retry",
+    );
+  }
+
+  /**
+   * Native's own request for a registration (`registrationRequired`). Native
+   * asks at its own edges (each job run, each send it holds back) for as long
+   * as its item is unconfirmed, and also while a register is out. So the
+   * request is decided against the retry episode as recorded when it would
+   * send: now, again when its scheduled send reaches the wire, and, for one
+   * made while a register is out, once that register is answered.
+   *
+   *   - A send already scheduled answers it, whatever that send's reason and
+   *     delay, the backoff included.
+   *   - After a final answer or the episode's last try nothing automatic
+   *     does: a credential change, a switch edit, a provider registration or
+   *     a new incarnation sends for itself.
+   *   - Otherwise it sends at once, and is charged as a try if it too goes
+   *     unconfirmed.
+   *
+   * One made while a register was out sends again once that one settles, as
+   * any other ask does, when no episode remains; inside one, the answer
+   * decides it, and an answer that is not final leaves the backoff as its
+   * next try.
+   */
+  private askNativeRegistration(): void {
+    if (!this.nativeAskSends()) return;
+    this.scheduleRegistration(0, "native-ask");
+  }
+
+  /**
+   * Decides native's own request held for a send that ended without leaving
+   * a request on the wire to answer it.
+   */
+  private settleHeldNativeAsk(): void {
+    if (
+      !this.nativeAskDeferred ||
+      this.registrationInFlight ||
+      this.registrationsStarting > 0
+    )
+      return;
+    this.nativeAskDeferred = false;
+    this.askNativeRegistration();
+  }
+
+  /** Whether native's own request for a registration sends now. */
+  private nativeAskSends(): boolean {
+    if (this.scheduledRegistration !== null) return false;
+    const episode = this.nativeRetry;
+    return (
+      episode === null ||
+      (!episode.terminal && episode.attempts < COMMIT_RETRY_ATTEMPTS)
+    );
   }
 
   /**
@@ -619,7 +842,7 @@ export class MobilePushRegistration {
   }
 
   async retryRegistration(): Promise<void> {
-    await this.registerIfGranted(false, true);
+    await this.registerIfGranted(false, "refresh");
   }
 
   private async revalidateOnResume(): Promise<void> {
@@ -641,7 +864,7 @@ export class MobilePushRegistration {
     )
       return;
     this.lastResumeRevalidationAt = now;
-    await this.registerIfGranted(true, true);
+    await this.registerIfGranted(true, "refresh");
   }
 
   private setRegistrationState(state: PushRegistrationState): void {
@@ -671,6 +894,8 @@ export class MobilePushRegistration {
     this.registrationRevision += 1;
     this.lastRegisteredKey = null;
     this.deviceToken = null;
+    // A repair or a person's retry: native's register tries start over.
+    this.clearNativeRetry();
     this.setRegistrationState("pending");
     this.providerRegistrationTimer = window.setTimeout(() => {
       this.failProviderRegistration("provider-timeout");
@@ -696,7 +921,7 @@ export class MobilePushRegistration {
     const permission = await this.options.plugin.requestPermissions();
     const state = toPushPermissionState(permission.receive);
     if (state === "granted") {
-      await this.registerIfGranted(true, true);
+      await this.registerIfGranted(true, "refresh");
     }
     return state;
   }
@@ -797,7 +1022,7 @@ export class MobilePushRegistration {
       // Native holds the edit durably; the cache only feeds sync reads.
       this.rememberMuted(userId, normalized);
     }
-    this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
+    this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, "strict");
   }
 
   /**
@@ -828,12 +1053,28 @@ export class MobilePushRegistration {
     this.pendingClicks.push(payload);
   }
 
+  private useCredentials(credentials: StoredCredentials): void {
+    // Neither a confirmation nor a terminal answer applies to another login
+    // or a refreshed bearer, which the registration key omits.
+    if (
+      this.bindingMode === "native" &&
+      (this.bearerToken !== credentials.token ||
+        this.userId !== credentials.user.id)
+    ) {
+      this.lastRegisteredKey = null;
+      if (this.providerHandoff !== null)
+        this.providerHandoff.terminalGeneration = null;
+    }
+    this.bearerToken = credentials.token;
+    this.userId = credentials.user.id;
+  }
+
   private async ensureRegistered(tokenStore: PushTokenSource): Promise<void> {
+    this.registrationsStarting += 1;
     try {
       const credentials = await tokenStore.get();
       if (credentials === null) return;
-      this.bearerToken = credentials.token;
-      this.userId = credentials.user.id;
+      this.useCredentials(credentials);
 
       let permission = await this.options.plugin.checkPermissions();
       if (
@@ -850,6 +1091,9 @@ export class MobilePushRegistration {
         // branch is never reached there at all).
         return;
       }
+      // A sign-in, refreshed bearer or sign-out during the permission check
+      // registers (or cleans up) for itself; this change would only repeat it.
+      if (this.bearerToken !== credentials.token) return;
       // Idempotent with the OS; the provider token arrives (again) on the
       // `registration` event, which registers it below. This is also where an
       // Android build with no `google-services.json` gives up: Firebase never
@@ -858,11 +1102,14 @@ export class MobilePushRegistration {
       if (this.deviceToken === null) {
         await this.registerWithProvider();
       } else {
-        await this.registerCurrentToken();
+        await this.registerCurrentToken("coalescible");
       }
     } catch {
       this.setRegistrationState("failed");
       reportPushRegistrationFailure("registration-error");
+    } finally {
+      this.registrationsStarting -= 1;
+      this.settleHeldNativeAsk();
     }
   }
 
@@ -875,13 +1122,22 @@ export class MobilePushRegistration {
    */
   private async registerIfGranted(
     permissionKnownGranted: boolean,
-    refresh: boolean,
+    reason: RegistrationReason | "refresh",
   ): Promise<void> {
     const wantedKey = this.wantedRegistrationKey();
-    if (!refresh && wantedKey !== null && wantedKey === this.lastRegisteredKey)
+    if (
+      reason !== "refresh" &&
+      this.bindingMode !== "native" &&
+      wantedKey !== null &&
+      wantedKey === this.lastRegisteredKey
+    )
       return;
     const tokenStore = this.tokenSource;
     if (tokenStore === null) return;
+    const confirmations = this.nativeConfirmations;
+    const retry = this.nativeRetry;
+    this.registrationsStarting += 1;
+    if (reason === "strict") this.strictSendsStarting += 1;
     try {
       if ((await tokenStore.get()) === null) return;
       if (!permissionKnownGranted) {
@@ -892,18 +1148,45 @@ export class MobilePushRegistration {
       // its login put back here.
       const credentials = await tokenStore.get();
       if (credentials === null) return;
-      this.bearerToken = credentials.token;
-      this.userId = credentials.user.id;
+      // The timer has already fired. A direct send may have answered it or
+      // replaced its retry while we waited for permission and credentials.
+      if (reason === "retry" && (retry === null || retry !== this.nativeRetry))
+        return;
+      this.useCredentials(credentials);
+      // A waiter for B will send C if the address changed during permission.
+      // Only a decision for the handoff it would use now can satisfy it.
+      if (
+        reason === "coalescible" &&
+        retry !== this.nativeRetry &&
+        this.nativeRetry?.terminal &&
+        this.nativeRetry.incarnation === this.incarnation &&
+        this.nativeRetry.generation !== null &&
+        this.providerHandoff !== null &&
+        this.providerHandoff.token === this.deviceToken &&
+        this.providerHandoff.terminalGeneration === this.nativeRetry.generation
+      )
+        return;
+      if (
+        reason === "coalescible" &&
+        confirmations !== this.nativeConfirmations &&
+        this.lastRegisteredKey !== null &&
+        this.lastRegisteredKey === this.wantedRegistrationKey()
+      )
+        return;
       // A repair asks the provider again too: an address pruned after
       // BadDeviceToken may need replacing, not just uploading again.
-      if (refresh || this.deviceToken === null) {
+      if (reason === "refresh" || this.deviceToken === null) {
         await this.registerWithProvider();
       } else {
-        await this.registerCurrentToken();
+        await this.registerCurrentToken(reason);
       }
     } catch {
       this.setRegistrationState("failed");
       reportPushRegistrationFailure("registration-error");
+    } finally {
+      if (reason === "strict") this.strictSendsStarting -= 1;
+      this.registrationsStarting -= 1;
+      this.settleHeldNativeAsk();
     }
   }
 
@@ -923,8 +1206,25 @@ export class MobilePushRegistration {
    *   - failed, rejected or lost: the key stays cleared, so the next resume
    *     sends whatever is wanted then. That holds even when the wanted set is
    *     one the server accepted earlier: a lost response may have changed it.
+   *     A register native could not take or confirm is also tried again on
+   *     its bounded budget (`retryNativeRegister`).
+   *
+   * `coalescible` marks a send that only asks for the current state
+   * (a provider or credential notification, a new incarnation, a state that
+   * moved under a request). A confirmation or terminal answer for exactly
+   * the state wanted when it settles answers such a send, whether it arrived
+   * during the request or still waits on the scheduled timer. A `strict`
+   * send (an edit or recovery) always follows. A `retry` is decided by the
+   * request already out.
+   *
+   * `native-ask` marks a send that carries only native's own request for
+   * a registration, decided against the retry episode as recorded now, or,
+   * when it arrives during a request, once that request's answer is recorded
+   * (`askNativeRegistration`).
    */
-  private async registerCurrentToken(): Promise<void> {
+  private async registerCurrentToken(
+    reason: RegistrationReason,
+  ): Promise<void> {
     // An unstamped sign-out remove still out would delete the row this writes,
     // or close its binding, if it landed later. Its request has its own
     // timeout, and a failed one holds nothing back. Waited for before anything
@@ -932,9 +1232,16 @@ export class MobilePushRegistration {
     // a later one drops this request.
     while (this.signOutRemoves !== null) await this.signOutRemoves;
     if (this.registrationInFlight) {
-      this.registrationDeferred = true;
+      if (reason === "native-ask") {
+        this.nativeAskDeferred = true;
+      } else if (reason === "coalescible" && this.bindingMode === "native") {
+        this.coalescibleRegistrationDeferred = true;
+      } else if (reason !== "retry") {
+        this.registrationDeferred = true;
+      }
       return;
     }
+    if (reason === "native-ask" && !this.nativeAskSends()) return;
     const token = this.deviceToken;
     const bearer = this.bearerToken;
     const userId = this.userId;
@@ -956,23 +1263,31 @@ export class MobilePushRegistration {
         };
       }
       // Whatever re-armed the timer (a muted-set change, a failed send), the
-      // grace runs to its own end before this bearer goes out.
+      // grace runs to its own end before this bearer goes out. A send that
+      // carries only native's own request stays one.
       const remainingMs = this.expiredBearerHold.graceEndsAt - now;
       if (remainingMs > 0) {
-        this.scheduleRegistration(remainingMs);
+        this.scheduleRegistration(remainingMs, reason);
         return;
       }
     }
     let mutedSeverities = this.mutedFor(userId);
     let key = registrationKey(userId, token, mutedSeverities);
-    if (this.lastRegisteredKey === key) return;
+    if (this.bindingMode !== "native" && this.lastRegisteredKey === key) return;
     const revision = this.registrationRevision;
     this.lastRegisteredKey = null;
     this.setRegistrationState("pending");
     this.registrationInFlight = true;
     const binding = this.options.binding ?? null;
-    let stamped: StampedRegister | null = null;
-    let stampedIncarnation: number | null = null;
+    let nativeRegister: NativeRegisterResult | null = null;
+    let nativeConfirmedApplied = false;
+    // A register native could not take or confirm, tried again once this
+    // request settles (`retryNativeRegister`).
+    let nativeRetryFor: {
+      readonly incarnation: number;
+      readonly generation: number | null;
+      readonly answer: UnconfirmedAnswer | null;
+    } | null = null;
     let result: PushTokenFetchResult;
     try {
       if (binding !== null && this.bindingBoot !== null) {
@@ -990,7 +1305,10 @@ export class MobilePushRegistration {
         // Only a login that cannot be bound (native unavailable at boot, or a
         // bearer without a family claim) takes the released, unstamped path.
         // A bindable one is stamped or sends nothing.
-        if ((await this.bindingBoot) !== null && familyId !== null) {
+        const bootId = await this.bindingBoot;
+        if (bootId === null || this.bindingMode === null) return;
+        if (this.bindingMode === "native" && familyId === null) return;
+        if (this.bindingMode === "native" && familyId !== null) {
           const login = this.bindingLogin;
           const incarnation = this.incarnation;
           // The committed login must be this request's own; another login's
@@ -1003,53 +1321,117 @@ export class MobilePushRegistration {
           ) {
             return;
           }
-          const generation = await this.providerGeneration(binding, token);
-          if (generation === null) {
-            // Native does not hold this address yet: no stamp can carry it.
-            this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+          const provider = await this.providerGeneration(binding, token);
+          const stillCurrent = () =>
+            this.failedCommit === null &&
+            this.bearerToken === bearer &&
+            this.registrationRevision === revision &&
+            this.signOutRemoves === null &&
+            this.deviceToken === token &&
+            this.bindingLogin?.userId === login.userId &&
+            this.bindingLogin.familyId === login.familyId &&
+            this.incarnation === incarnation;
+          if (
+            provider === null ||
+            this.providerHandoff !== provider.handoff ||
+            !stillCurrent()
+          )
             return;
-          }
-          if (this.bearerToken !== bearer || this.signOutRemoves !== null) {
+          const { generation, handoff } = provider;
+          if (generation === null) {
+            // An edit or recovery can still owe a send for this address.
+            // Charge the try, but let that send decide the visible result.
+            // A strict send is counted through its own await as well.
+            const superseded =
+              this.strictSendsStarting > (reason === "strict" ? 1 : 0) ||
+              this.registrationDeferred ||
+              this.scheduledRegistration?.reason === "strict" ||
+              this.wantedRegistrationKey() !== key;
+            nativeRetryFor = {
+              incarnation,
+              generation,
+              answer: superseded
+                ? null
+                : { failure: "registration-error", terminal: false },
+            };
             return;
           }
           const mutedBefore = this.nativeMuted.get(userId);
-          stamped = (await binding.stampRegister({ incarnation, generation }))
-            .request;
-          stampedIncarnation = incarnation;
-          // Refused, or for another address: the login or the provider
-          // address moved since this request began; the change that moved it
-          // registers again.
-          if (stamped === null || stamped.token !== token) return;
-          // A commit that failed, or a login or address that moved, while
-          // native stamped: this request is no longer theirs.
-          if (this.failedCommit !== null) {
-            this.retryFailedCommit(binding, true);
+          try {
+            nativeRegister = await binding.register({
+              incarnation,
+              generation,
+              bearer,
+            });
+          } catch {
+            // Native can fail preparing the request or recording its answer.
+            // Only this invocation belongs to the retry budget.
+            if (stillCurrent() && this.providerHandoff === handoff) {
+              nativeRetryFor = {
+                incarnation,
+                generation,
+                answer: { failure: "upload-error", terminal: false },
+              };
+              this.setRegistrationState("failed");
+            }
             return;
           }
-          const committed = this.bindingLogin;
+          if (nativeRegister.reopen && this.incarnation === incarnation) {
+            this.incarnation = nativeRegister.incarnation;
+            this.lastRegisteredKey = null;
+            this.clearNativeRetry();
+            this.scheduleRegistration(0, "strict");
+            return;
+          }
+          if (!stillCurrent()) return;
+          const sent = nativeRegister.request;
           if (
-            this.bearerToken !== bearer ||
-            this.signOutRemoves !== null ||
-            this.deviceToken !== token ||
-            committed === null ||
-            committed.userId !== login.userId ||
-            committed.familyId !== login.familyId ||
-            this.incarnation !== incarnation
+            sent === null ||
+            sent.token !== token ||
+            nativeRegister.result === null
           ) {
+            // Even the same address can have a newer handoff. Only the
+            // refused one needs replacing.
+            if (this.providerHandoff === handoff) {
+              this.providerHandoff = null;
+              nativeRetryFor = { incarnation, generation, answer: null };
+            }
             return;
           }
-          // The native record is what authn is told, and the key a later edge
-          // compares against is the one sent. An edit made while native
-          // stamped is newer than this set: it stays the wanted set, so the
-          // follow-up sends it.
-          mutedSeverities = normalizeMutedSeverities(stamped.mutedSeverities);
+          // A repeated callback can keep the same generation, but rotating
+          // away and back gives the same address a new generation.
+          while (this.providerHandoff !== handoff) {
+            const latest: ProviderHandoff | null = this.providerHandoff;
+            if (latest === null || latest.token !== token) return;
+            // A newer callback must be able to supersede even a handoff
+            // whose native promise hasn't settled.
+            const currentGeneration = await new Promise<number | null>(
+              (resolve) => {
+                this.interruptGenerationCheck = () => resolve(null);
+                void latest.generation.then(resolve);
+              },
+            );
+            this.interruptGenerationCheck = null;
+            if (!stillCurrent()) return;
+            if (this.providerHandoff !== latest) continue;
+            if (currentGeneration !== generation) return;
+            break;
+          }
+          mutedSeverities = normalizeMutedSeverities(sent.mutedSeverities);
           if (this.nativeMuted.get(userId) === mutedBefore) {
             this.rememberMuted(userId, mutedSeverities);
           }
-          key = registrationKey(userId, stamped.token, mutedSeverities);
+          key = registrationKey(userId, sent.token, mutedSeverities);
+          if (!nativeRegister.confirmed) {
+            nativeRetryFor = {
+              incarnation,
+              generation,
+              answer: unconfirmedAnswer(nativeRegister.result),
+            };
+          }
         }
       }
-      if (stamped === null) {
+      if (nativeRegister === null) {
         // The released path, decided once the login settled: the bearer or
         // address it began with may have moved meanwhile, and what moved it
         // registers again. Its set and key are read now, not from a bound
@@ -1064,17 +1446,23 @@ export class MobilePushRegistration {
         mutedSeverities = this.mutedFor(userId);
         key = registrationKey(userId, token, mutedSeverities);
       }
-      result = await this.options.registerToken(
-        this.options.authnBaseUrl,
-        bearer,
-        {
-          token: stamped === null ? token : stamped.token,
+      result =
+        nativeRegister?.result ??
+        (await this.options.registerToken(this.options.authnBaseUrl, bearer, {
+          token,
           platform: this.options.platform,
           environment: this.options.environment,
           mutedSeverities,
-          ...(stamped === null ? {} : { binding: stamped.binding }),
-        },
-      );
+        }));
+      if (
+        nativeRegister !== null &&
+        nativeRegister.confirmed &&
+        result.kind === "ok"
+      ) {
+        const outcome = result.answer?.outcome ?? "applied";
+        nativeConfirmedApplied = outcome === "applied" || outcome === "replay";
+        if (nativeConfirmedApplied) this.clearNativeRetry();
+      }
     } catch {
       if (
         this.bearerToken === bearer &&
@@ -1086,28 +1474,60 @@ export class MobilePushRegistration {
       return;
     } finally {
       this.registrationInFlight = false;
-      const deferred = this.registrationDeferred;
+      const nativeAsk = this.nativeAskDeferred;
+      this.nativeAskDeferred = false;
+      // Native's own request made during this one follows as any other ask
+      // when no retry episode remains; inside one, this answer decides it.
+      const nativeAskFollows =
+        nativeAsk && nativeRetryFor === null && this.nativeRetry === null;
+      const strictDeferred = this.registrationDeferred;
+      const deferred = strictDeferred || nativeAskFollows;
       this.registrationDeferred = false;
+      const answered =
+        nativeConfirmedApplied || nativeRetryFor?.answer?.terminal === true;
+      const retryCoalescible =
+        this.coalescibleRegistrationDeferred && !answered;
+      this.coalescibleRegistrationDeferred = false;
       const wantedKey = this.wantedRegistrationKey();
+      const unmoved =
+        wantedKey === key &&
+        this.bearerToken === bearer &&
+        revision === this.registrationRevision;
       if (
-        wantedKey !== null &&
-        (deferred ||
-          wantedKey !== key ||
-          this.bearerToken !== bearer ||
-          revision !== this.registrationRevision)
+        unmoved &&
+        nativeRetryFor?.answer?.terminal &&
+        this.providerHandoff !== null
       ) {
-        this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
+        this.providerHandoff.terminalGeneration = nativeRetryFor.generation;
       }
+      if (wantedKey !== null && (deferred || retryCoalescible || !unmoved)) {
+        // A follow-up for native's own request alone stays one, so a later
+        // answer still decides it.
+        const nativeAskOnly =
+          nativeAskFollows && !strictDeferred && !retryCoalescible && unmoved;
+        this.scheduleRegistration(
+          SCHEDULED_REGISTRATION_DELAY_MS,
+          nativeAskOnly ? "native-ask" : deferred ? "strict" : "coalescible",
+        );
+      } else if (
+        answered &&
+        unmoved &&
+        this.scheduledRegistration?.reason === "coalescible"
+      ) {
+        this.cancelScheduledRegistration();
+      }
+      if (nativeRetryFor !== null) this.retryNativeRegister(nativeRetryFor);
+      if (nativeAsk && !nativeAskFollows) this.askNativeRegistration();
     }
-    // Not waited for: the key below is what authn answered, and a call that
-    // came while native was still recording it would send the same set again.
-    if (binding !== null && stamped !== null && stampedIncarnation !== null) {
-      void this.acknowledge(
-        binding,
-        stamped.requestId,
-        stampedIncarnation,
-        result,
-      );
+    // Only native can verify the echoed hash and durably confirm the item.
+    if (nativeRegister !== null && !nativeRegister.confirmed) {
+      if (
+        this.bearerToken === bearer &&
+        revision === this.registrationRevision
+      ) {
+        this.setRegistrationState("failed");
+      }
+      return;
     }
     if (result.kind !== "ok") {
       if (
@@ -1120,7 +1540,10 @@ export class MobilePushRegistration {
       return;
     }
     const outcome = result.answer?.outcome ?? "applied";
-    if (outcome !== "applied") {
+    if (
+      outcome !== "applied" &&
+      !(nativeRegister !== null && outcome === "replay")
+    ) {
       // Only an applied write is what the server now holds. A replay or a
       // superseded stamp sends again from the current native state at the
       // next edge; anything else is a failure to show.
@@ -1141,40 +1564,13 @@ export class MobilePushRegistration {
     // registering a row the sign-out just removed.
     if (this.bearerToken === bearer && revision === this.registrationRevision) {
       this.lastRegisteredKey = key;
+      if (nativeConfirmedApplied) this.nativeConfirmations += 1;
       if (this.wantedRegistrationKey() === key)
         this.setRegistrationState("registered");
     }
     const wantedKey = this.wantedRegistrationKey();
     if (wantedKey !== null && wantedKey !== this.lastRegisteredKey) {
-      this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
-    }
-  }
-
-  /**
-   * Hands authn's answer to the native store, which clears what it settled.
-   * A `closed: legacy` answer (a downgraded build closed this binding) makes
-   * native open a fresh incarnation for the same login, registered next.
-   */
-  private async acknowledge(
-    binding: PushBindingPluginSlice,
-    requestId: string,
-    stampedIncarnation: number,
-    result: PushTokenFetchResult,
-  ): Promise<void> {
-    try {
-      const acked = await binding.ack({
-        requestId,
-        status: fetchResultStatus(result),
-        answer: result.kind === "ok" ? (result.answer ?? null) : null,
-      });
-      // A commit applied meanwhile owns the incarnation (and registers it).
-      if (acked.reopen && this.incarnation === stampedIncarnation) {
-        this.incarnation = acked.incarnation;
-        this.lastRegisteredKey = null;
-        this.scheduleRegistration(0);
-      }
-    } catch (error) {
-      logPushFailure("acknowledge the push binding answer")(error);
+      this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, "coalescible");
     }
   }
 
@@ -1202,6 +1598,12 @@ export class MobilePushRegistration {
 
   /** Records native's set for `userId`, and rewrites the cache from it. */
   private rememberMuted(userId: string, set: readonly PushSeverity[]): void {
+    if (
+      userId === this.userId &&
+      this.providerHandoff !== null &&
+      this.nativeMuted.get(userId)?.join(",") !== set.join(",")
+    )
+      this.providerHandoff.terminalGeneration = null;
     this.nativeMuted.set(userId, set);
     writeMutedSeveritiesCache(userId, set);
   }
@@ -1216,20 +1618,33 @@ export class MobilePushRegistration {
 
   /**
    * (Re)arms one trailing send through the late-grant path, which sends only
-   * while signed in with permission granted.
+   * while signed in with permission granted. An edit or recovery always
+   * survives merging. A native ask combined with an independent request
+   * for the current state cannot be cancelled as either one alone.
    */
-  private scheduleRegistration(delayMs: number): void {
+  private scheduleRegistration(
+    delayMs: number,
+    reason: RegistrationReason,
+  ): void {
+    const pending = this.scheduledRegistration?.reason;
+    const merged =
+      pending === "strict" ||
+      (pending === "native-ask" && reason === "coalescible") ||
+      (pending === "coalescible" && reason === "native-ask")
+        ? "strict"
+        : reason;
     this.cancelScheduledRegistration();
-    this.scheduledRegistrationTimer = window.setTimeout(() => {
-      this.scheduledRegistrationTimer = null;
-      void this.registerIfGranted(false, false);
+    const timer = window.setTimeout(() => {
+      this.scheduledRegistration = null;
+      void this.registerIfGranted(false, merged);
     }, delayMs);
+    this.scheduledRegistration = { timer, reason: merged };
   }
 
   private cancelScheduledRegistration(): void {
-    if (this.scheduledRegistrationTimer === null) return;
-    window.clearTimeout(this.scheduledRegistrationTimer);
-    this.scheduledRegistrationTimer = null;
+    if (this.scheduledRegistration === null) return;
+    window.clearTimeout(this.scheduledRegistration.timer);
+    this.scheduledRegistration = null;
   }
 
   private unregisterAfterSignOut(): void {
@@ -1243,6 +1658,7 @@ export class MobilePushRegistration {
     this.expiredBearerHold = null;
     this.userId = null;
     this.lastRegisteredKey = null;
+    this.nativeRetry = null;
     // The stored set stays for this account's next sign-in, which sends it.
     this.cancelScheduledRegistration();
     // Set before anything is awaited: every later register waits for it.
@@ -1266,6 +1682,7 @@ export class MobilePushRegistration {
       // native sends with the staged bearer and bearerless. An unstamped
       // remove here could close a newer binding of the same user and address.
       await this.bindingSettled();
+      if ((await this.bindingBoot) === null) return;
       const familyId = readAccessTokenFamilyId(bearer);
       if (familyId !== null && this.boundFamilies.has(familyId)) return;
     }
@@ -1296,29 +1713,13 @@ export class MobilePushRegistration {
   }
 }
 
-/** How long a register waits before handing the provider address to native again. */
-const PROVIDER_HANDOFF_RETRY_MS = 30_000;
-
-/** Retries of a credential commit native could not record. */
+/**
+ * The limits on retrying a credential commit native could not record, and a
+ * register native could not take or confirm. Each keeps its own count; these
+ * are the limits native puts on its own sends.
+ */
 const COMMIT_RETRY_ATTEMPTS = 8;
 const COMMIT_RETRY_FIRST_DELAY_MS = 30_000;
-
-/**
- * The status a fetch result stands for, for the native store's ack (it acts on
- * the parsed answer; the status only tells an answer from a lost request).
- */
-function fetchResultStatus(result: PushTokenFetchResult): number {
-  switch (result.kind) {
-    case "ok":
-      return 200;
-    case "unauthorized":
-      return 401;
-    case "rejected":
-      return 400;
-    case "network-error":
-      return 0;
-  }
-}
 
 export type PushRegistrationFailure =
   | "provider-error"
@@ -1329,6 +1730,29 @@ export type PushRegistrationFailure =
   | "unauthorized"
   | "rejected"
   | "network-error";
+
+/** What an answer native did not confirm reports, and whether it is final. */
+interface UnconfirmedAnswer {
+  readonly failure: PushRegistrationFailure;
+  /**
+   * A 400 rejects the request shape. A 401 or 403 refuses the bearer,
+   * key or signature. These and outcomes other than applied, replay or
+   * superseded stop automatic retries. A new credential sends for itself.
+   */
+  readonly terminal: boolean;
+}
+
+function unconfirmedAnswer(result: PushTokenFetchResult): UnconfirmedAnswer {
+  if (result.kind !== "ok") {
+    return { failure: result.kind, terminal: result.kind !== "network-error" };
+  }
+  const outcome = result.answer?.outcome ?? "applied";
+  return {
+    failure: "rejected",
+    terminal:
+      outcome !== "applied" && outcome !== "replay" && outcome !== "superseded",
+  };
+}
 
 function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // Native/HTTP errors can contain credentials or addresses. Only this closed

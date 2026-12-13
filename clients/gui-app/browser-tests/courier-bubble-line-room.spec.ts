@@ -49,7 +49,7 @@ interface BubbleCase {
   readonly hang: number;
   /** A "Ran on" footer stands under the bubble, which the pill must clear. */
   readonly footer: boolean;
-  /** A follow-up waiting for the bot. */
+  /** Sent and not yet taken by the bot: its bubble draws the thin bar. */
   readonly onItsWay: boolean;
 }
 
@@ -768,9 +768,14 @@ async function expectPillClear(
     expect(reading.pillHeight).toBeCloseTo(28, 0);
   }
   if (bubbleCase.onItsWay) {
+    // The corner reads the time, as any bubble's does, and no waiting label;
+    // the bar is drawn over the bubble.
+    const stamp = subject.group.locator("[data-courier-bubble-stamp]");
+    await expect(stamp.locator("time")).toHaveCount(1);
+    await expect(stamp).not.toContainText("waiting for");
     await expect(
-      subject.group.locator("[data-courier-bubble-stamp]"),
-    ).toHaveText("Waiting");
+      subject.group.locator('[data-testid="courier-sending-bar"]'),
+    ).toHaveCount(1);
   }
   if (bubbleCase.footer) {
     // The footer's text is there to be cleared, not absent: the float on the

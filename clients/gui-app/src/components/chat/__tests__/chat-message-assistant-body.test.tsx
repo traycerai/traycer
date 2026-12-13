@@ -1356,7 +1356,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     ).toBeTruthy();
   });
 
-  it("is drawn muted, in small tabular type", () => {
+  it("is drawn muted, in small tabular type, with no bar over the bubble", () => {
     render(<Bubble skin hidden={false} />);
 
     const stamp = screen.getByTestId("courier-bubble-stamp");
@@ -1364,6 +1364,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(stamp.className).toContain("tabular-nums");
     expect(stamp.className).toContain("text-muted-foreground");
     expect(stamp.className).not.toContain("text-foreground");
+    expect(screen.queryByTestId("courier-sending-bar")).toBeNull();
   });
 
   it("keeps no least room for its time: the bot's frame has a zero minimum, as it always did", () => {

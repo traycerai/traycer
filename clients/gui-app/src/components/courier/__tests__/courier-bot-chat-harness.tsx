@@ -42,6 +42,7 @@ export function BotChat(props: {
           hostId: HOST_ID,
           botChatId: BOT_CHAT_ID,
           botName: props.botName,
+          botTitle: props.botName,
           canCreateThread: false,
         }}
       >

@@ -246,6 +246,25 @@ describe("a person's reaction that ends a new bot's greeting turn", () => {
     },
   );
 
+  it("loads the carried greeting boundary through a hole before a later reaction", () => {
+    const rows = transcriptListRows({
+      splitLongTurns: true,
+      window: windowOf({
+        rowCount: SKELETON.length,
+        spans: [],
+        skeleton: SKELETON.map((entry, index) =>
+          index === 2 ? undefined : entry,
+        ),
+        carriedSkeleton: SKELETON,
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+      rendered: [],
+      oldHistory: null,
+    });
+    expect(shape(rows)).toEqual(["P:0", "P:1", "P:2", "P:3"]);
+  });
+
   it("stays in the bots view's list until it loads", () => {
     const shown = transcriptRowsForView(listOf(false), {
       withheldRowIds: new Set(),

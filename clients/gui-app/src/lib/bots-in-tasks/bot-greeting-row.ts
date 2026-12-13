@@ -4,7 +4,6 @@ import {
 } from "@traycer/protocol/host/courier/constants";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
-import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
 /** Whether `row` is a new bot's greeting: the reserved id, sent by Traycer. */
 export function isBotGreetingRow(
@@ -51,14 +50,24 @@ export function transcriptOpening(
  * turn.
  */
 export function courierGreetingEndRowId(
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
+  window: Pick<
+    TranscriptWindow,
+    "skeleton" | "carriedSkeleton" | "rowCount"
+  > | null,
 ): string | null {
-  const opening = skeleton[0];
+  if (window === null || window.rowCount === 0) return null;
+  // Match the list's entry at each position during a partial rebuild.
+  const { skeleton, carriedSkeleton, rowCount } = window;
+  const opening = skeleton[0] ?? carriedSkeleton[0];
   if (opening === undefined || !isBotGreetingMessageId(opening.rowId)) {
     return null;
   }
-  for (let ordinal = 1; ordinal < skeleton.length; ordinal += 1) {
-    const entry = skeleton[ordinal];
+  const end = Math.min(
+    rowCount,
+    Math.max(skeleton.length, carriedSkeleton.length),
+  );
+  for (let ordinal = 1; ordinal < end; ordinal += 1) {
+    const entry = skeleton[ordinal] ?? carriedSkeleton[ordinal];
     if (entry?.role === "user") return entry.rowId;
   }
   return null;

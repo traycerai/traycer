@@ -993,6 +993,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "organization.history": "account-wide",
   "organization.read": "account-wide-stream",
   "organization.refresh": "account-wide-stream",
+  "permissionAllows.list": "target-host",
+  "permissionAllows.remove": "target-host",
   "phase.migrateToEpic": "target-host",
   "portForward.cutLease": "target-host",
   "portForward.listForHost": "target-host",

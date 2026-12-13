@@ -1000,7 +1000,11 @@ useSettingsStore.setState({ uiFontSize: 16 });
  */
 const COURIER = new URLSearchParams(window.location.search).has("courier");
 
-/** Give the bot a title to exercise the named conversation. */
+/**
+ * `?bot=<name>`: the task holds this chat as a bot with that name, so the
+ * conversation's scope names it for the person's waiting messages ("Sent ·
+ * waiting for <name>"). Without it the task holds no such chat, as before.
+ */
 const BOT_NAME = new URLSearchParams(window.location.search).get("bot");
 
 /** `?timestamps=hidden`: the Layout setting that hides message times. */

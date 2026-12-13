@@ -120,6 +120,7 @@ describe("feed demand on shared remote sessions", () => {
         authRecovery: "revalidate",
         authEpoch: epoch,
         openAuth: "session-grant-or-sign-in",
+        localGeneration: "",
       },
       interest === undefined
         ? { proactiveWakeEligible: true }

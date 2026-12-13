@@ -133,6 +133,8 @@ function renderSurface(target: HostDirectoryEntry) {
 
 beforeEach(() => {
   runnerHost.hostTokens = inertHostTokenSource();
+  // This suite preserves the legacy local-client control path explicitly.
+  localStorage.setItem("traycer:disable-local-stream-mux", "");
 });
 
 afterEach(() => {

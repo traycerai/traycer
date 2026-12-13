@@ -334,7 +334,7 @@ function activeTabTestId(): string | null {
 }
 
 describe("PermissionsSettingsPanel", () => {
-  it("renders five tab triggers, each carrying its settings anchor", () => {
+  it("renders six tab triggers, each carrying its settings anchor", () => {
     render(<PermissionsSettingsPanel />);
 
     for (const [tab, label] of [
@@ -342,6 +342,7 @@ describe("PermissionsSettingsPanel", () => {
       ["judge", "Judge"],
       ["rules", "Rules"],
       ["activity", "Activity"],
+      ["allowed", "Allowed"],
       ["browser", "Browser"],
     ] as const) {
       const trigger = screen.getByTestId(`permissions-tab-${tab}`);
@@ -350,7 +351,7 @@ describe("PermissionsSettingsPanel", () => {
         `permissions-tab-${tab}`,
       );
     }
-    expect(screen.getAllByRole("tab")).toHaveLength(5);
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
   });
 
   it("shows the Browser agent access switch on its tab and keeps the visited tab hidden", async () => {
@@ -718,6 +719,32 @@ describe("PermissionsSettingsPanel", () => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         TEAM_PICK,
       );
+    });
+
+    it("shows the Allowed tab, as Judge, only when the Team's matching computer is this window's", () => {
+      physicalHostFixture.current = "host-a";
+      placementFixtures.byHostId.set(
+        "host-a",
+        bindingPlacement("host-a", "env-a", "organization"),
+      );
+      renderPicked();
+
+      expect(screen.getByTestId("permissions-tab-allowed")).not.toBeNull();
+      expect(screen.getByTestId("permissions-tab-judge")).not.toBeNull();
+      expect(screen.queryByTestId("permissions-tab-activity")).toBeNull();
+    });
+
+    it("hides the Allowed tab while following a remote computer with a matching Team binding", () => {
+      scopeOverrides.current = { hostId: "host-b" };
+      requesterFixture.current = "host-b";
+      placementFixtures.byHostId.set(
+        "host-b",
+        bindingPlacement("host-b", "env-a", "organization"),
+      );
+      renderPicked();
+
+      expect(screen.queryByTestId("permissions-tab-allowed")).toBeNull();
+      expect(screen.getByTestId("permissions-tab-rules")).not.toBeNull();
     });
 
     it("shows the selected policy in Rules and Browser in its tab", async () => {

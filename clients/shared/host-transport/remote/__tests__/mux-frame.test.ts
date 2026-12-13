@@ -7,7 +7,13 @@ import {
   MuxFrameSizeError,
   MuxFrameType,
   QosClass,
+  hostCredentialProvisionPayloadSchema,
+  hostCredentialStatePayloadSchema,
 } from "@traycer/protocol/host-transport/mux";
+import {
+  ChunkReassembler,
+  encodeMuxMessageBody,
+} from "@traycer/protocol/host-transport/chunking";
 
 describe("mux-frame codec", () => {
   it("round-trips a control frame with a json payload and no binary", () => {
@@ -108,5 +114,90 @@ describe("mux-frame codec", () => {
         binary: null,
       }),
     ).toThrow(MuxFrameSizeError);
+  });
+
+  it("round-trips local host credential controls on stream zero", () => {
+    const controls = [
+      {
+        type: MuxFrameType.HOST_CREDENTIAL_STATE,
+        json: { state: "needs-reauth" },
+        parse: hostCredentialStatePayloadSchema,
+      },
+      {
+        type: MuxFrameType.HOST_CREDENTIAL_PROVISION,
+        json: {
+          token: "access-token",
+          refreshToken: "opaque-refresh-token",
+          familyId: "family-1",
+          provisionedAt: "2026-12-12T10:00:00.000Z",
+        },
+        parse: hostCredentialProvisionPayloadSchema,
+      },
+    ] as const;
+
+    for (const control of controls) {
+      const bytes = encodeMuxFrame({
+        type: control.type,
+        streamId: 0,
+        seq: 0,
+        qos: QosClass.INTERACTIVE,
+        chunked: false,
+        chunkFirst: false,
+        chunkLast: false,
+        compressed: false,
+        json: null,
+        binary: encodeMuxMessageBody(control.json, null),
+      });
+      const message = new ChunkReassembler(undefined).accept(
+        decodeMuxFrame(bytes),
+      );
+
+      expect(message).toMatchObject({
+        type: control.type,
+        streamId: 0,
+        json: control.json,
+        binary: null,
+      });
+      expect(control.parse.safeParse(message?.json).success).toBe(true);
+    }
+
+    expect(
+      hostCredentialProvisionPayloadSchema.safeParse({
+        token: "access-token",
+        familyId: "family-1",
+        provisionedAt: "2026-12-12T10:00:00.000Z",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("encodes local carrier keepalive controls without a payload", () => {
+    for (const type of [MuxFrameType.LOCAL_PING, MuxFrameType.LOCAL_PONG]) {
+      const frame = decodeMuxFrame(
+        encodeMuxFrame({
+          type,
+          streamId: 0,
+          seq: 0,
+          qos: QosClass.INTERACTIVE,
+          chunked: false,
+          chunkFirst: false,
+          chunkLast: false,
+          compressed: false,
+          json: null,
+          binary: encodeMuxMessageBody(null, null),
+        }),
+      );
+      const message = new ChunkReassembler(undefined).accept(frame);
+
+      expect(frame.type).toBe(type);
+      expect(frame.streamId).toBe(0);
+      expect(frame.json).toBeNull();
+      expect(frame.binary).not.toBeNull();
+      expect(message).toMatchObject({
+        type,
+        streamId: 0,
+        json: null,
+        binary: null,
+      });
+    }
   });
 });
