@@ -113,8 +113,8 @@ const UNREAD_SYNTAX = new Set(["|", "<", ">", "(", ")", "{", "}", "\r"]);
 
 /**
  * The simple commands of a script joined by unquoted `&&` or `;`, each as
- * its words with quotes removed (an empty quoted word kept), a comment
- * ending the script; `null` for any other syntax, which this does not read:
+ * its words with quotes and line continuations removed (an empty quoted word
+ * kept), a comment ending the script; `null` for any other syntax, which this does not read:
  * a pipe, `||`, a lone `&`, a redirection or here-document, a substitution
  * or expansion, a subshell, a line break before more text, an unclosed
  * quote or a trailing backslash.
@@ -144,7 +144,8 @@ function simpleCommands(script: string): string[][] | null {
       else if (char === "\\") {
         if (index + 1 >= script.length) return null;
         index += 1;
-        word += script[index];
+        // A line continuation is removed, not kept.
+        if (script[index] !== "\n") word += script[index];
       } else word += char;
       continue;
     }
@@ -156,6 +157,8 @@ function simpleCommands(script: string): string[][] | null {
     if (char === "\\") {
       if (index + 1 >= script.length) return null;
       index += 1;
+      // A line continuation is removed: it neither starts nor ends a word.
+      if (script[index] === "\n") continue;
       word += script[index];
       inWord = true;
       continue;
