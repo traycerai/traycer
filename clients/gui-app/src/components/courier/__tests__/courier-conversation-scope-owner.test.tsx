@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPublishedThreadStart } from "@/components/courier/courier-published-thread-start";
 import {
   TileChatOwnerContext,
@@ -38,6 +40,7 @@ let threadCount = 0;
 const VIEWER = "viewer-1";
 const TEAMMATE = "teammate-1";
 const VIEWER_TITLE = "Viewer's own thread title";
+const ANCHOR_ID = "anchor-1";
 const REMOVED_AT = 1_700_000_000_000;
 const PUBLISHED_LINE = "Started from a deleted message";
 
@@ -56,6 +59,26 @@ function SummaryCount(): ReactNode {
   });
   return (
     <span data-testid="summary">{summary === null ? "none" : "some"}</span>
+  );
+}
+
+/** What a bubble's body reads from the scope: the bot's name, and a thread chip for its own anchor. */
+function BodyConsumer(): ReactNode {
+  const scope = use(CourierChatScopeContext);
+  return (
+    <div data-testid="body">
+      <span data-testid="bot-name">
+        {scope === null ? "no scope" : scope.botName}
+      </span>
+      {scope === null ? null : (
+        <CourierThreadChip
+          scope={scope}
+          anchorId={ANCHOR_ID}
+          anchorText="the bubble's text"
+          align="start"
+        />
+      )}
+    </div>
   );
 }
 
@@ -82,7 +105,7 @@ function renderScope(input: {
             hostId: HOST_ID,
             chatKind: "thread",
             threadOf: BOT_ID,
-            anchorMessageId: "anchor-1",
+            anchorMessageId: ANCHOR_ID,
             anchorAt: 1_000,
             anchorRemovedAt:
               input.viewerThread === "stamped" ? REMOVED_AT : undefined,
@@ -105,6 +128,7 @@ function renderScope(input: {
       >
         <ListHeader />
         <SummaryCount />
+        <BodyConsumer />
       </CourierConversationScope>
     </ChatTimelineHeaderContext>
   );
@@ -178,7 +202,7 @@ describe("the viewer's own thread", () => {
   it("draws its own start when the tile names no owner", () => {
     renderScope({ viewerThread: "unstamped", tileOwner: null, outer: null });
 
-    expect(screen.getByText(VIEWER_TITLE)).not.toBeNull();
+    expect(screen.getAllByText(VIEWER_TITLE).length).toBeGreaterThan(0);
     expect(screen.getByText(/Started by/).textContent).toMatch(
       /^Started by you from a message/,
     );
@@ -196,5 +220,70 @@ describe("the viewer's own cloud-only copy, which the task holds no thread for",
     expect(screen.getByText(PUBLISHED_LINE)).not.toBeNull();
     expect(screen.queryByText(/Started by/)).toBeNull();
     expect(screen.getByTestId("summary").textContent).toBe("none");
+  });
+});
+
+describe("the body of another owner's copy under a viewer thread's id", () => {
+  it.each(["unstamped", "stamped"] as const)(
+    "reads neither the viewer's bot name nor the viewer's thread chip (viewer's thread %s)",
+    (viewerThread) => {
+      renderScope({
+        viewerThread,
+        tileOwner: TEAMMATES_COPY,
+        outer: null,
+      });
+
+      expect(screen.getByTestId("bot-name").textContent).toBe("no scope");
+      expect(screen.queryByTestId("courier-thread-chip")).toBeNull();
+      expect(screen.queryByText(VIEWER_TITLE)).toBeNull();
+      expect(screen.queryByText("Deploy bot")).toBeNull();
+    },
+  );
+
+  it("still gives the viewer's own copy its bot and thread chip", () => {
+    renderScope({
+      viewerThread: "unstamped",
+      tileOwner: OWN_COPY,
+      outer: null,
+    });
+
+    expect(screen.getByTestId("bot-name").textContent).toBe("Deploy bot");
+    expect(screen.getByTestId("courier-thread-chip")).not.toBeNull();
+  });
+});
+
+describe("a local bot's own conversation under a tile that names its owner", () => {
+  it("keeps its scope, though the bot is no thread", () => {
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Deploy bot",
+        userId: VIEWER,
+        hostId: HOST_ID,
+        chatKind: "bot",
+      }),
+    ]);
+    const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (session === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(session, HOST_ID);
+
+    render(
+      <EpicSessionContext value={session}>
+        <TileChatOwnerContext value={OWN_COPY}>
+          <CourierConversationScope
+            taskId={EPIC_ID}
+            chatId={BOT_ID}
+            sessionHostId={HOST_ID}
+            messageInput
+            loaded
+            messages={MESSAGES}
+            transcriptWindow={null}
+          >
+            <BodyConsumer />
+          </CourierConversationScope>
+        </TileChatOwnerContext>
+      </EpicSessionContext>,
+    );
+
+    expect(screen.getByTestId("bot-name").textContent).toBe("Deploy bot");
   });
 });
