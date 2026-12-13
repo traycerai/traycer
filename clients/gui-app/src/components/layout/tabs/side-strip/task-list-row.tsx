@@ -227,6 +227,8 @@ function RowTitle(props: {
   readonly title: ReactNode;
   readonly className: string;
 }): ReactNode {
+  // The name's own text, whose full width the floor is read from: the outer
+  // span is only ever as wide as the row lets it be.
   const ref = useRef<HTMLSpanElement | null>(null);
   // The name keeps a readable floor beside the marks, which fold to their
   // glyphs before it gives any of it up; a rename input keeps none.
@@ -241,7 +243,6 @@ function RowTitle(props: {
         <FactoryBadge color={props.row.badgeColor} className={undefined} />
       ) : null}
       <span
-        ref={ref}
         data-testid="task-list-row-name"
         style={kept ? nameFloorStyle(floor) : undefined}
         className={cn(
@@ -251,7 +252,7 @@ function RowTitle(props: {
         )}
       >
         {typeof props.title === "string" ? (
-          <span className="header-tab-title-text min-w-0 flex-1">
+          <span ref={ref} className="header-tab-title-text min-w-0 flex-1">
             {props.title}
           </span>
         ) : (
@@ -763,7 +764,9 @@ function LabelsMeasure(props: {
       ref={props.measureRef}
       aria-hidden
       inert
-      className="pointer-events-none invisible absolute top-0 left-0 -z-10 flex flex-col"
+      // No width of its own and clipped, so its lines (each its own full
+      // width) add nothing to the marks' scrollable width.
+      className="pointer-events-none invisible absolute top-0 left-0 -z-10 flex w-0 flex-col overflow-hidden"
     >
       {line(false)}
       {line(false)}
