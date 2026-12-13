@@ -89,6 +89,7 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   },
 ];
 

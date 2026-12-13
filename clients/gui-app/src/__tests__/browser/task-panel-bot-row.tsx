@@ -152,6 +152,7 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
@@ -159,6 +160,7 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
@@ -166,6 +168,7 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
@@ -180,6 +183,7 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     ],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
@@ -198,6 +202,7 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     ],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   },
 ];
 
@@ -246,6 +251,7 @@ function stateBot(
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
+    archivedThreads: [],
   };
 }
 

@@ -148,6 +148,7 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
         : [{ chat: THREAD, botId: BOT_ID, working: false, needsYou: false }],
       archivedThreadIds: threadArchived ? [THREAD_ID] : [],
       failedHostIds: [],
+      archivedThreads: threadArchived ? [THREAD] : [],
     },
     {
       chat: WORKING_BOT,
@@ -155,6 +156,7 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
       threads: [],
       archivedThreadIds: [],
       failedHostIds: [],
+      archivedThreads: [],
     },
   ];
 }
