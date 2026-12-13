@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/host/managed-cli-auth";
 import {
   isManagedCliAuth,
+  isManagedSignIn,
   managedSignInRefusal,
   managedHostStopped,
   managedWaiting,
@@ -203,6 +204,8 @@ export interface HostRpcDispatch {
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   readonly requiredLocalHostCapability?: string;
+  /** A write authorized by a personal read must stay personal through the handshake. */
+  readonly requirePersonalSignIn?: true;
   readonly [releasedUpdateManifest]?: true;
   readonly [checkManagedIdentity]?: (identity: ManagedCliIdentity) => void;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
@@ -852,6 +855,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
             session.tokens.admitted(
               processReleasedHosts.currentInstance(endpoint.hostId),
             ),
+          requirePersonalSignIn: dispatch.requirePersonalSignIn === true,
           noteFrameSent,
         },
         retryPolicy,
@@ -923,6 +927,7 @@ interface LocalHostDoor {
   readonly runningMint: () => Promise<OpenFrameBearerSource | null> | null;
   /** The host admitted a call; the release is called when that connection leaves. */
   readonly admitted: () => DoorAdmissionRelease;
+  readonly requirePersonalSignIn: boolean;
   /** Called with every frame this call's sockets send, before it goes out. */
   readonly noteFrameSent: (data: unknown) => void;
 }
@@ -938,6 +943,9 @@ function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
       const socket = inner.create(url, priority);
       const send = socket.send.bind(socket);
       socket.send = (data: string): void => {
+        // The run slot can change while the host answers the open.
+        if (localDoor.requirePersonalSignIn && isManagedSignIn())
+          throw managedSignInRefusal();
         try {
           localDoor.noteFrameSent(data);
         } catch {
@@ -977,6 +985,7 @@ async function requestWithManagedHostAuth<
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
   )
     throw managedHostStopped();
+  if (dispatch.requirePersonalSignIn === true) throw managedSignInRefusal();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   dispatch[checkManagedIdentity]?.(stored.identity);
   const url = new URL(endpoint.websocketUrl);

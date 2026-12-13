@@ -340,7 +340,7 @@ export function buildProfileRemoveCommand(opts: {
             ).catch(() => null);
       const question =
         record === null
-          ? `Remove ${describeProvider(providerId)} profile ${printable(typed)} and its stored sign-in?`
+          ? `Remove ${describeProvider(providerId)} profile ${printable(binding === null ? typed : profileId)} and its stored sign-in?`
           : profilePersonActionCopy(
               "remove",
               printable(record.label),

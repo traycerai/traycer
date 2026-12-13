@@ -114,8 +114,10 @@ function row(profileId: string, alias: string): Record<string, unknown> {
 
 const ROWS = [
   row("local-work", "local-alias"),
+  row("prompt\nwork", "prompt-alias"),
   row("synced-work", "synced-alias"),
   row("item-work", "item-alias"),
+  { ...row("folded-work", "folded-alias"), otherNames: [] },
   {
     ...row("unknown-work", "unknown-alias"),
     presence: { kind: "admitted", bindingVersion: "unknown" },
@@ -142,7 +144,9 @@ function listOf(overrides: {
     overrides.onHostOnly === undefined
       ? [
           "local-work",
+          "prompt\nwork",
           "item-work",
+          "folded-work",
           "unknown-work",
           "bare-work",
           "dup-a",
@@ -370,14 +374,24 @@ describe("managed local profile writes carry the listed binding", () => {
     const removeAtPrompt = () =>
       buildProfileRemoveCommand({
         provider: "claude",
-        profile: "local-work",
+        profile: "prompt-alias",
         yes: false,
       })(makeCtx());
 
-    it("removes after a confirmed prompt", async () => {
+    it("confirms the printable canonical id and removes that same binding by alias", async () => {
       await removeAtPrompt();
 
-      expect(promptMock.question).toHaveBeenCalledTimes(1);
+      expect(promptMock.question).toHaveBeenCalledExactlyOnceWith(
+        "Remove claude (Claude Code) profile prompt\\x0awork and its stored sign-in? [y/N] ",
+      );
+      expect(dispatchMock).toHaveBeenLastCalledWith(
+        "providers.setEnabled",
+        expect.objectContaining({
+          profileAction: { type: "remove", profileId: "prompt\nwork" },
+          expectedLocalBindingVersion: BINDING,
+        }),
+        expect.anything(),
+      );
       expect(host.deleted).toBe(true);
     });
 
@@ -387,6 +401,19 @@ describe("managed local profile writes carry the listed binding", () => {
       await expect(removeAtPrompt()).rejects.toMatchObject({
         message: "traycer: profile not removed.",
       });
+      expect(writeCalls()).toEqual([]);
+    });
+
+    it("asks nothing and sends nothing for a folded record carrying otherNames []", async () => {
+      await expect(
+        buildProfileRemoveCommand({
+          provider: "claude",
+          profile: "folded-alias",
+          yes: false,
+        })(makeCtx()),
+      ).rejects.toMatchObject({ exitCode: 1 });
+
+      expect(promptMock.question).not.toHaveBeenCalled();
       expect(writeCalls()).toEqual([]);
     });
 
@@ -401,7 +428,10 @@ describe("managed local profile writes carry the listed binding", () => {
       expect(writeCalls()).toEqual(["providers.setEnabled"]);
       expect(dispatchMock).toHaveBeenLastCalledWith(
         "providers.setEnabled",
-        expect.objectContaining({ expectedLocalBindingVersion: BINDING }),
+        expect.objectContaining({
+          profileAction: { type: "remove", profileId: "prompt\nwork" },
+          expectedLocalBindingVersion: BINDING,
+        }),
         expect.anything(),
       );
       expect(host.deleted).toBe(false);
@@ -476,6 +506,7 @@ describe("managed writes refuse targets the host does not list as local", () => 
     ["a placeholder-only row", "pending-alias", {}],
     ["the ambient row", "ambient-alias", {}],
     ["a row whose binding is unknown", "unknown-alias", {}],
+    ["a folded record carrying otherNames []", "folded-alias", {}],
     ["a row with no presence", "bare-alias", {}],
     ["no local list", "local-alias", { onHostOnly: null }],
     ["no item evidence", "local-alias", { placement: null }],

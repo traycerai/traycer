@@ -107,7 +107,9 @@ function listedLocalBinding(
     (response.profileRecordsEnvironmentId !== undefined &&
       response.profileRecordsEnvironmentId !== items.placement.environmentId) ||
     items.profiles.some(matches) ||
-    (row.otherNames?.length ?? 0) > 0 ||
+    // A folded record always carries this field, even after its name is settled.
+    // Its displayed id can also belong to a detached local folder.
+    row.otherNames !== undefined ||
     row.presence?.kind !== "admitted" ||
     row.presence.bindingVersion === "unknown"
   )
@@ -115,7 +117,22 @@ function listedLocalBinding(
   return { expectedLocalBindingVersion: row.presence.bindingVersion };
 }
 
-/** Keep local mutations on the host that listed the target and record writes on its sign-in. */
+// A confirmation can outlive the sign-in mode that authorized the list.
+// Never let a personal write select a managed endpoint on its second call.
+const personalProfileRequest: typeof callHostRpcWithDispatch = async (
+  method,
+  params,
+  dispatch,
+) => {
+  if (isManagedSignIn()) throw managedSignInRefusal();
+  const { response } = await callHostRpcWithDispatchAndAuth(method, params, {
+    ...dispatch,
+    requirePersonalSignIn: true,
+  });
+  return response;
+};
+
+/** Keep local mutations on the list's sign-in mode and record writes on its personal sign-in. */
 export async function readListedProfile(
   providerId: ProviderId,
   id: string,
@@ -145,11 +162,12 @@ export async function readListedProfile(
           ),
           auth: null,
         };
+  if (isManagedSignIn() !== (managed !== null)) throw managedSignInRefusal();
   const profiles =
     response.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? [];
   const row = findProfileByIdOrAlias(profiles, id);
-  const request = managed ?? callHostRpcWithDispatch;
+  const request = managed ?? personalProfileRequest;
   if (auth === null) {
     // A missing or ambiguous row cannot establish that this id is local.
     if (
