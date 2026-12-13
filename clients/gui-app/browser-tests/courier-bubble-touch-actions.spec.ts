@@ -413,6 +413,29 @@ for (const phone of PHONES) {
       await expect(subject.group).toHaveAttribute("data-courier-selected", "");
     });
 
+    test("Escape in the open details card closes the card alone, and the next Escape takes the strip away", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      const strip = await showStrip(page, subject);
+      await strip.getByRole("button", { name: "Message details" }).tap();
+      const card = page.getByTestId("courier-message-details");
+      await expect(card).toBeVisible();
+
+      await page.keyboard.press("Escape");
+
+      await expect(card).toHaveCount(0);
+      await expect(strips(page)).toHaveCount(1);
+      await expect(
+        strip.getByRole("button", { name: "Message details" }),
+      ).toBeFocused();
+
+      await page.keyboard.press("Escape");
+
+      await expectNoStrip(page);
+    });
+
     test("Copy text takes one tap and says Copied", async ({
       page,
       context,
