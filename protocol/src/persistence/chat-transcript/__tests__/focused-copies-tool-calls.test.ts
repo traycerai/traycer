@@ -20,21 +20,45 @@ import {
   toolCall,
 } from "./support/focused-records";
 
-function singleSliceModel(block: OpenContentBlock): FocusedSliceModel {
+const EMPTY_PERSON_SEND = {
+  receiverAgentId: "person",
+  message: "",
+  responseId: null,
+  expectReply: false,
+};
+
+const EMPTY_ARTIFACT_MARKER = {
+  artifactId: "-",
+  title: "",
+  manifest: { files: {}, capturedAt: 0 },
+  originChatId: "-",
+};
+
+function sliceModelFor(blocks: readonly OpenContentBlock[]): FocusedSliceModel {
   const result = focusedTurnSlices({
-    slices: [{ chunkIndex: 0, split: false, blockIds: [block.blockId] }],
-    blocksById: new Map([[block.blockId, block]]),
+    slices: [
+      {
+        chunkIndex: 0,
+        split: false,
+        blockIds: blocks.map((block) => block.blockId),
+      },
+    ],
+    blocksById: new Map(blocks.map((block) => [block.blockId, block])),
     harnessId: "claude",
     events: [],
   });
   if (result === "unknown") {
-    throw new Error(`expected classified slice for ${block.blockId}`);
+    throw new Error("expected classified slice");
   }
   const slice = result.get(0);
   if (slice === undefined) {
-    throw new Error(`missing chunk 0 for ${block.blockId}`);
+    throw new Error("missing chunk 0");
   }
   return slice;
+}
+
+function singleSliceModel(block: OpenContentBlock): FocusedSliceModel {
+  return sliceModelFor([block]);
 }
 
 function sortedJsonKeys(value: unknown): readonly string[] {
@@ -214,7 +238,7 @@ describe("focused-copies tool calls", () => {
       }),
     );
     expect(requestAndSend.request).toEqual(INPUT_REQUEST_STAMP);
-    expect(requestAndSend.agentMessageSend).toBeNull();
+    expect(requestAndSend.agentMessageSend).toEqual(EMPTY_PERSON_SEND);
     expect(JSON.stringify(requestAndSend)).not.toContain(
       "MARKER-PRECEDENCE-SEND",
     );
@@ -233,7 +257,7 @@ describe("focused-copies tool calls", () => {
       }),
     );
     expect(sendAndArtifact.agentMessageSend?.message).toBe("attached");
-    expect(sendAndArtifact.artifact).toBeNull();
+    expect(sendAndArtifact.artifact).toEqual(EMPTY_ARTIFACT_MARKER);
 
     const requestAndArtifact = toolCallCopy(
       parseTool({
@@ -244,7 +268,7 @@ describe("focused-copies tool calls", () => {
       }),
     );
     expect(requestAndArtifact.request).toEqual(INPUT_REQUEST_STAMP);
-    expect(requestAndArtifact.artifact).toBeNull();
+    expect(requestAndArtifact.artifact).toEqual(EMPTY_ARTIFACT_MARKER);
   });
 
   it("rebuilds request field pick and settlement answer value by value with fresh optionIds arrays", () => {
@@ -430,7 +454,7 @@ describe("focused-copies tool calls", () => {
     });
     const requestAndSendCopy = toolCallCopy(requestAndSend);
     expect(requestAndSendCopy.request).toEqual(INPUT_REQUEST_STAMP);
-    expect(requestAndSendCopy.agentMessageSend).toBeNull();
+    expect(requestAndSendCopy.agentMessageSend).toEqual(EMPTY_PERSON_SEND);
     expect(JSON.stringify(requestAndSendCopy)).not.toContain(
       "MARKER-DISPLACED-SEND-TEXT",
     );
@@ -464,7 +488,7 @@ describe("focused-copies tool calls", () => {
     expect(cleanSendAndArtifactCopy.agentMessageSend?.message).toBe(
       "visible send",
     );
-    expect(cleanSendAndArtifactCopy.artifact).toBeNull();
+    expect(cleanSendAndArtifactCopy.artifact).toEqual(EMPTY_ARTIFACT_MARKER);
     const cleanSendArtJson = JSON.stringify(cleanSendAndArtifactCopy);
     expect(cleanSendArtJson).not.toContain("MARKER-ART-TITLE-1");
     expect(cleanSendArtJson).not.toContain("MARKER-ART-PATH-1.md");
@@ -492,7 +516,7 @@ describe("focused-copies tool calls", () => {
     });
     const requestAndArtifactCopy = toolCallCopy(requestAndArtifact);
     expect(requestAndArtifactCopy.request).toEqual(INPUT_REQUEST_STAMP);
-    expect(requestAndArtifactCopy.artifact).toBeNull();
+    expect(requestAndArtifactCopy.artifact).toEqual(EMPTY_ARTIFACT_MARKER);
     const reqArtJson = JSON.stringify(requestAndArtifactCopy);
     expect(reqArtJson).not.toContain("MARKER-ART-TITLE-2");
     expect(reqArtJson).not.toContain("MARKER-ART-PATH-2.md");
@@ -525,7 +549,7 @@ describe("focused-copies tool calls", () => {
       },
     });
     const erroredSendAndArtifactCopy = toolCallCopy(erroredSendAndArtifact);
-    expect(erroredSendAndArtifactCopy.artifact).toBeNull();
+    expect(erroredSendAndArtifactCopy.artifact).toEqual(EMPTY_ARTIFACT_MARKER);
     expect(erroredSendAndArtifactCopy.agentMessageSend?.message).toBe("");
     expect(erroredSendAndArtifactCopy.error).toBe("The message was not sent.");
     const errArtJson = JSON.stringify(erroredSendAndArtifactCopy);
@@ -560,6 +584,115 @@ describe("focused-copies tool calls", () => {
       expect(copySlice.drawnIds).toEqual(originalSlice.drawnIds);
       expect(copySlice.decorationIds).toEqual(originalSlice.decorationIds);
     }
+  });
+
+  it("drops the form and settlement answers when a request carries both a secret and a form", () => {
+    const secretAndForm = parseTool({
+      blockId: "t-secret-form",
+      toolName: "Ask",
+      request: {
+        requestId: "req-sec-1",
+        input: {
+          title: "MARKER-SECRET-FORM-TITLE",
+          fields: [
+            {
+              fieldId: "f-sec",
+              label: "Hidden field",
+              details: null,
+              type: "choice",
+              options: [
+                {
+                  id: "opt-1",
+                  label: "One",
+                  description: null,
+                  preview: null,
+                },
+              ],
+              allowsCustomAnswer: false,
+              pick: {
+                optionIds: ["opt-1"],
+                text: "MARKER-SECRET-FORM-PICK",
+              },
+            },
+          ],
+        },
+        secret: {
+          name: "API_TOKEN",
+          reason: "Authenticate requests",
+        },
+        settlement: {
+          outcome: "provided",
+          at: 3,
+          by: "owner",
+          answers: [
+            {
+              fieldId: "f-sec",
+              value: {
+                optionIds: ["opt-1"],
+                text: "MARKER-SECRET-FORM-ANSWER",
+              },
+            },
+          ],
+          note: null,
+        },
+      },
+    });
+
+    const copy = toolCallCopy(secretAndForm);
+    expect(copy.request?.secret).toEqual({
+      name: "API_TOKEN",
+      reason: "Authenticate requests",
+    });
+    expect(copy.request?.input).toBeNull();
+    expect(copy.request?.settlement?.answers).toEqual([]);
+    const json = JSON.stringify(copy);
+    expect(json).not.toContain("MARKER-SECRET-FORM-TITLE");
+    expect(json).not.toContain("MARKER-SECRET-FORM-PICK");
+    expect(json).not.toContain("MARKER-SECRET-FORM-ANSWER");
+  });
+
+  it("keeps lift markers on a copy because a copy is a payload while nesting is assembled by the turn body", () => {
+    const card = parseTool({
+      blockId: "card-subagent",
+      toolName: "Agent",
+    });
+    const childReqSend = parseTool({
+      blockId: "child-req-send",
+      parentBlockId: card.blockId,
+      toolName: "Ask",
+      request: INPUT_REQUEST_STAMP,
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "MARKER-NESTED-HIDDEN-SEND",
+        responseId: null,
+        expectReply: false,
+      },
+    });
+    const childReqArt = parseTool({
+      blockId: "child-req-art",
+      parentBlockId: card.blockId,
+      toolName: "Ask",
+      request: INPUT_REQUEST_STAMP,
+      artifact: {
+        ...ARTIFACT_STAMP,
+        title: "MARKER-NESTED-HIDDEN-ARTIFACT",
+      },
+    });
+
+    const copyReqSend = toolCallCopy(childReqSend);
+    const copyReqArt = toolCallCopy(childReqArt);
+
+    const originalSlice = sliceModelFor([card, childReqSend, childReqArt]);
+    const copySlice = sliceModelFor([card, copyReqSend, copyReqArt]);
+
+    expect(originalSlice.drawnIds).toEqual(["child-req-send", "child-req-art"]);
+    expect(copySlice.drawnIds).toEqual(originalSlice.drawnIds);
+    expect(JSON.stringify(copyReqSend)).not.toContain(
+      "MARKER-NESTED-HIDDEN-SEND",
+    );
+    expect(JSON.stringify(copyReqArt)).not.toContain(
+      "MARKER-NESTED-HIDDEN-ARTIFACT",
+    );
   });
 
   it("produces repository-only stand-ins for PR tool calls and command blocks, and null for non-PR commands", () => {
