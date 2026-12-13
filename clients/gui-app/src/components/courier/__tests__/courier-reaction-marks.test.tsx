@@ -348,7 +348,6 @@ describe("CourierPersonMessageReaction", () => {
     hostId: null,
     botChatId: "chat-1",
     botName: "Release helper",
-    botTitle: null,
     canCreateThread: false,
   };
   const rows: ReadonlyArray<ChatMessage> = [

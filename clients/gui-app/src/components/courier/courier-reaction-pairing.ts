@@ -98,39 +98,19 @@ export function pairCourierReactions(
 ): CourierReactions {
   // One cheap pass first: a chat with no reaction stops here, building no send
   // index and reading no authors.
-  let anyBotStamp = false;
-  let anyPersonReaction = false;
-  for (const message of messages) {
-    const facts = rowReactionFactsOf(message);
-    if (facts.botStamps.length > 0) anyBotStamp = true;
-    if (facts.personReaction !== null) anyPersonReaction = true;
-  }
-  if (!anyBotStamp && !anyPersonReaction) return NO_COURIER_REACTIONS;
+  const kinds = reactionKindsIn(messages);
+  if (!kinds.botStamps && !kinds.personReactions) return NO_COURIER_REACTIONS;
   const bot = botReactionsOf(messages);
-  const people = anyPersonReaction
+  const people = kinds.personReactions
     ? personReactionsOf(messages)
     : NO_PERSON_REACTIONS;
   const botReactionByMessageId = standing(bot.latest);
   const personNames = new Map(people.names);
-  // Whose message each bot reaction or clear names, for the line that says so;
-  // none for an emoji this app draws nothing for.
-  const reactedMessageSenders = new Map<string, string>();
-  for (const message of messages) {
-    const emoji = bot.latest.get(message.id);
-    if (
-      emoji === undefined ||
-      (emoji !== null && !isPersonReactionEmoji(emoji))
-    ) {
-      continue;
-    }
-    if (message.role !== "user" || message.agentSenderInfo !== null) continue;
-    const sender = message.senderUserId ?? VIEWER_REACTION_KEY;
-    reactedMessageSenders.set(message.id, sender);
-    const name = nameOfRow(message);
-    if (sender !== VIEWER_REACTION_KEY && name !== null) {
-      personNames.set(sender, name);
-    }
-  }
+  const reactedMessageSenders = reactedMessageSendersOf(
+    messages,
+    bot.latest,
+    personNames,
+  );
   if (
     botReactionByMessageId.size === 0 &&
     people.bySend.size === 0 &&
@@ -145,6 +125,51 @@ export function pairCourierReactions(
     reactedMessageSenders,
     personNames,
   };
+}
+
+/** Whether any row holds a bot's stamp, and any a person's reaction. */
+function reactionKindsIn(messages: ReadonlyArray<ChatMessageModel>): {
+  readonly botStamps: boolean;
+  readonly personReactions: boolean;
+} {
+  let botStamps = false;
+  let personReactions = false;
+  for (const message of messages) {
+    const facts = rowReactionFactsOf(message);
+    if (facts.botStamps.length > 0) botStamps = true;
+    if (facts.personReaction !== null) personReactions = true;
+  }
+  return { botStamps, personReactions };
+}
+
+/**
+ * Whose message each bot reaction or clear names, for the line that says so;
+ * none for an emoji this app draws nothing for. A named author's name is added
+ * to `personNames`.
+ */
+function reactedMessageSendersOf(
+  messages: ReadonlyArray<ChatMessageModel>,
+  latest: ReadonlyMap<string, string | null>,
+  personNames: Map<string, string>,
+): ReadonlyMap<string, string> {
+  const senders = new Map<string, string>();
+  for (const message of messages) {
+    const emoji = latest.get(message.id);
+    if (
+      emoji === undefined ||
+      (emoji !== null && !isPersonReactionEmoji(emoji))
+    ) {
+      continue;
+    }
+    if (message.role !== "user" || message.agentSenderInfo !== null) continue;
+    const sender = message.senderUserId ?? VIEWER_REACTION_KEY;
+    senders.set(message.id, sender);
+    const name = nameOfRow(message);
+    if (sender !== VIEWER_REACTION_KEY && name !== null) {
+      personNames.set(sender, name);
+    }
+  }
+  return senders;
 }
 
 /** The name a person's row goes by, or `null` where it names none. */
