@@ -8,6 +8,7 @@ import { DesktopStateTestAuthSession, DesktopStateTestMain } from "@/lib/persist
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { UndeliveredSendsTestMain, ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { nodeUndeliveredSendsFs } from "../../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import type { HostDirectoryFixture } from "./landing-composer-real-actions-harness-core";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
@@ -22,8 +23,8 @@ const NEW_STAGE: StagedSandboxTarget = {
   wakeString: null,
 };
 
-describe("held desktop staged placement", () => {
-  it("retains the admitted source when main holds source removal", async ({ signal }) => {
+describe("desktop staged placement", () => {
+  it("hands a Start-page Send to a new sandbox to one pending row and one create", async ({ signal }) => {
     const originalFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
     const unfinished: Array<Promise<unknown>> = [];
     let lastAwaited = "setup:start";
@@ -172,7 +173,7 @@ describe("held desktop staged placement", () => {
           else Object.defineProperty(globalThis, "fetch", originalFetch);
         } catch (error: unknown) { complete = false; errors.push(error); }
         if (cleanupError !== null) complete = false;
-        if (duplicateActivity || requesters.some((requester) => requester.requestCompletions().filter((request) => request.method === "epic.create").length > 0)) {
+        if (duplicateActivity || requesters.some((requester) => requester.requestCompletions().filter((request) => request.method === "epic.create").length > 1)) {
           complete = false;
           errors.push(new Error("unexpected or late requester activity"));
         }
@@ -184,8 +185,8 @@ describe("held desktop staged placement", () => {
         // Recheck the raw request and frame records before permitting deletion.
         cleanupPhase = "final-evidence";
         if (duplicateActivity || requesters.some((requester) =>
-          requester.requestCompletions().some((request) => request.method === "epic.create") ||
-          requester.sockets().some((socket) => socket.sentFrames.some((frame) => frame.kind === "request" && frame.method === "epic.create"))))
+          requester.requestCompletions().filter((request) => request.method === "epic.create").length > 1 ||
+          requester.sockets().flatMap((socket) => socket.sentFrames).filter((frame) => frame.kind === "request" && frame.method === "epic.create").length > 1))
           complete = false;
         if (main !== null && ledger !== null) {
           try {
@@ -247,22 +248,11 @@ describe("held desktop staged placement", () => {
       const finishPendingReturn = pendingBridge.finishLandingReturn;
       if (finishPendingReturn === undefined) throw new Error("missing pending return IPC");
       expect(finishPendingReturn({ kind: "source-removal-capability" })).toBe("source-removal-v1");
-      const heldReplies: unknown[] = [];
-      // A main that does not advertise source removal, as an older desktop: this window must hold the Send.
-      const observedPendingBridge: typeof pendingBridge = {
-        ...pendingBridge,
-        finishLandingReturn: (request) => {
-          if (request.kind !== "source-removal-capability") return finishPendingReturn(request);
-          heldReplies.push("held");
-          return "held";
-        },
-      };
       mark("load-sendsPort");
       const sendsPort = await load(import("@/lib/persist/undelivered-sends-port"));
       preMainCloseDisposers.push(() => sendsPort.resetUndeliveredSendsForTests());
       signal.throwIfAborted();
-      sendsPort.installDesktopUndeliveredSends(observedPendingBridge);
-      expect(sendsPort.captureDesktopStagedLandingRemovalCapability()).toBeNull();
+      sendsPort.installDesktopUndeliveredSends(pendingBridge);
 
       // The test alone loads the hook-free harness after the actual bridge.
       // Its mocks register before it imports the real composer and stores.
@@ -399,6 +389,17 @@ describe("held desktop staged placement", () => {
       if (previousRunnerHost !== undefined) throw new Error("desktop window global already installed");
       Reflect.set(globalThis, "runnerHost", { windows: { windowId: "window-1" } });
       preMainCloseDisposers.push(() => { Reflect.deleteProperty(globalThis, "runnerHost"); });
+      // The desktop renderer has Web Locks and jsdom does not. The send's
+      // reservation is granted as the API grants it: after the request returns.
+      const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: { request: (_name: string, _options: LockOptions, callback: () => Promise<void>) => Promise.resolve().then(callback) },
+      });
+      testSpies.push(() => {
+        if (originalLocks === undefined) Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", originalLocks);
+      });
       const imagePartition = await load(import("@/lib/composer/landing-image-store"));
       expect(imagePartition.landingImagePartition()).toBe("window-1");
       const tabs = await load(import("@/stores/tabs/store"));
@@ -433,6 +434,8 @@ describe("held desktop staged placement", () => {
         }
       };
       testSpies.push(() => { host.observeSubmit = null; });
+      // The staged launch: main removes the source, then the task is created.
+      const launch = Promise.withResolvers<void>();
       const actionSpy = vi.spyOn(actionsModule, "useLandingComposerActions").mockImplementation((target) => {
         const actions = actualActions(target);
         return { ...actions, startTaskOnStagedSandbox: (args) => {
@@ -441,16 +444,14 @@ describe("held desktop staged placement", () => {
           actionCalls += 1;
           if (actionCalls > 1 || cleanupStarted) duplicateActivity = true;
           actionObservation = { desktop: args.stagedDesktop === true, handCalled };
+          if (result instanceof Promise) {
+            unfinished.push(result);
+            launch.resolve(result);
+          }
           return result;
         } };
       });
       testSpies.push(() => actionSpy.mockRestore());
-      const capabilityReads: boolean[] = [];
-      const readCapability = sendsPort.captureDesktopStagedLandingRemovalCapability;
-      const capabilitySpy = vi.spyOn(sendsPort, "captureDesktopStagedLandingRemovalCapability").mockImplementation(() => {
-        const result = readCapability(); capabilityReads.push(result !== null); return result;
-      });
-      testSpies.push(() => capabilitySpy.mockRestore());
       queue = createQueuedEpicRequesterForIdentity({ hostId, userId: "user-a", retryPolicy: null });
       const requester = queue;
       requesters.push(requester);
@@ -494,28 +495,53 @@ describe("held desktop staged placement", () => {
       await wait(ready);
       const stage = readStagedSandbox(SURFACE);
       if (stage === null || stage.sendTaken) throw new Error("the source stage is not ready");
-      heldReplies.length = 0;
       fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       mark("observe-submit-terminal");
       const terminal = await observe(submitTerminal.promise);
       expect(submitCalls).toBe(1);
       if (terminal.kind !== "resolved")
         throw new Error(`staged gesture ${terminal.kind}`, { cause: terminal.error });
-      expect(terminal.value).toBe(false);
+      expect(terminal.value).toBe(true);
       expect(submittedPromise).not.toBeNull();
       expect(actionCalls).toBe(1);
       expect(actionObservation).toEqual({ desktop: true, handCalled: true });
-      expect(capabilityReads).toContain(false);
-      expect(heldReplies).toContain("held");
-      expect(sendsPort.listUndeliveredSends(pendingName)).toEqual(mainPendingBefore);
-      expect(sendsPort.listUndeliveredSends(stageName)).toEqual(mainStagesBefore);
-      expect(readStagedSandbox(SURFACE)).toBe(stage);
-      expect(pendingStore.usePendingSandboxSendStore.getState().sends).toEqual(pendingBefore);
-      expect(activeLedger.windows.get("window-1").landingDrafts.find((draft) => draft.id === draftId)).toEqual(saved);
-      expect(useLandingDraftStore.getState().drafts.find((draft) => draft.id === draftId)?.content).toEqual(TYPED);
-      expect(tabs.useTabsStore.getState().stripOrder).toContainEqual({ kind: "draft", id: draftId });
-      expect(requester.requestCompletions().filter(({ method }) => method === "epic.create")).toEqual([]);
-      expect(requester.sockets().flatMap(({ sentFrames }) => sentFrames.filter((frame) => frame.kind === "request" && frame.method === "epic.create"))).toEqual([]);
+
+      // One pending row, in memory and in main, holding the staged sandbox.
+      const pendingIds = Object.keys(pendingStore.usePendingSandboxSendStore.getState().sends)
+        .filter((id) => !Object.hasOwn(pendingBefore, id));
+      expect(pendingIds).toHaveLength(1);
+      const [pendingId] = pendingIds;
+      const pendingKey = recordMapStorageKey(pendingName, pendingId);
+      expect(Object.hasOwn(mainPendingBefore.entries, pendingKey)).toBe(false);
+      expect(sendsPort.listUndeliveredSends(pendingName).entries[pendingKey]).toBeDefined();
+      expect(sendsPort.listUndeliveredSends(stageName)).not.toEqual(mainStagesBefore);
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+
+      // Main removes the source, then exactly one create goes to the host.
+      mark("observe-create");
+      const create = await wait(requester.nextRequest("epic.create"));
+      const socket = await wait(requester.nextSocket());
+      const completion = create.completion.then(
+        (value) => ({ kind: "resolved" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      );
+      mark("open-create-socket");
+      await wait(queueFixture.writeOpen(socket));
+      const nextFrame = socket.nextSend();
+      socket.fireMessage(queueFixture.acceptedCreateOpenAck());
+      mark("observe-create-frame");
+      const frame = await wait(nextFrame);
+      if (frame.kind !== "request" || frame.method !== "epic.create")
+        throw new Error("the staged create did not reach the host");
+      socket.fireMessage({ kind: "response", requestId: frame.requestId, method: frame.method, schemaVersion: frame.schemaVersion, result: { roomInfo: null, task: null, initialTurnStarted: true }, error: null });
+      mark("observe-create-completion");
+      expect((await wait(completion)).kind).toBe("resolved");
+      mark("observe-launch");
+      await wait(launch.promise);
+      expect(activeLedger.windows.get("window-1").landingDrafts.find((draft) => draft.id === draftId)).toBeUndefined();
+      expect(sendsPort.listUndeliveredSends(pendingName).entries[pendingKey]).toBeDefined();
+      expect(requester.requestCompletions().filter(({ method }) => method === "epic.create")).toHaveLength(1);
+      expect(requester.sockets().flatMap(({ sentFrames }) => sentFrames.filter((sent) => sent.kind === "request" && sent.method === "epic.create"))).toHaveLength(1);
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
