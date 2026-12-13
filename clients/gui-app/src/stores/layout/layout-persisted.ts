@@ -80,7 +80,7 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  *   preserving genuine custom provider orders.
  * - 11: current shape, whose rail has Bots, Threads and Skills. A record from
  *   any earlier version whose rail is still one an earlier build shipped
- *   (`FORMER_SHIPPED_RAILS`) moves to today's shipped rail; a rail the person
+ *   (`FORMER_SHIPPED_STORED_RAILS`) moves to today's shipped rail; a rail the person
  *   arranged keeps every position, stack and divider, and gains the new panels
  *   where `normalizeRail` puts them.
  *
@@ -178,11 +178,44 @@ const VERSION_9_RAIL: ReadonlyArray<StoredRailEntry> = [
  * from Artifacts on the earlier rail, so treating it as unarranged would move
  * that person's choice to the new default.
  */
-const FORMER_SHIPPED_RAILS: ReadonlyArray<ReadonlyArray<RailEntry>> = [
-  EARLIER_INSTALL_RAIL,
-  VERSION_9_FIRST_RAIL,
-  VERSION_9_RAIL,
-].map((rail) => normalizeRail(readRailEntries(rail)));
+const FORMER_SHIPPED_STORED_RAILS: ReadonlyArray<
+  ReadonlyArray<StoredRailEntry>
+> = [EARLIER_INSTALL_RAIL, VERSION_9_FIRST_RAIL, VERSION_9_RAIL];
+
+/**
+ * A rail from a record at version 10 or before, as it compares with the rails
+ * those builds shipped: with the retired Workers panel still in its place.
+ * Reading it first would drop Workers and every stack naming it, and a rail
+ * the person arranged around Workers (Workers unstacked from Artifacts) would
+ * then match an untouched one. No such record names Bots, which joined the
+ * rail at version 11, so Workers stands in as Bots for the comparison alone.
+ */
+function comparableStoredRail(
+  rail: ReadonlyArray<unknown>,
+): ReadonlyArray<RailEntry> {
+  return normalizeRail(
+    readRailEntries(
+      rail.map((entry) =>
+        isRecord(entry) && typeof entry.id === "string"
+          ? { ...entry, id: entry.id.replaceAll("railAgents", "railBots") }
+          : entry,
+      ),
+    ),
+  );
+}
+
+const FORMER_SHIPPED_COMPARABLE_RAILS: ReadonlyArray<ReadonlyArray<RailEntry>> =
+  FORMER_SHIPPED_STORED_RAILS.map(comparableStoredRail);
+
+/** Whether a record's stored rail is one an earlier build shipped, untouched. */
+function isFormerShippedStoredRail(stored: Record<string, unknown>): boolean {
+  const rail = recordOrEmpty(stored.arrangement).rail;
+  if (!Array.isArray(rail)) return false;
+  const comparable = comparableStoredRail(rail);
+  return FORMER_SHIPPED_COMPARABLE_RAILS.some((shipped) =>
+    areRailsEqual(comparable, shipped),
+  );
+}
 
 /**
  * The fields whose shipped default changed after a release wrote records, as
@@ -246,22 +279,30 @@ export function migrateLayoutPersistedState(
     version === MISSING_LAYOUT_VERSION ||
     version === SHIPPED_LAYOUT_VERSION
   ) {
-    return withFormerShippedRailMoved(fromShippedRecords(stored, legacy));
+    return withFormerShippedRailMoved(
+      fromShippedRecords(stored, legacy),
+      isFormerShippedCarriedRail(legacy.leftPanel.panelGroups),
+    );
   }
   if (
     version === EARLIER_DEFAULTS_LAYOUT_VERSION ||
     version === FILE_TREE_ON_LAYOUT_VERSION
   ) {
-    return withFormerShippedRailMoved(fromEarlierDefaultsRecord(stored));
+    return withFormerShippedRailMoved(
+      fromEarlierDefaultsRecord(stored),
+      isFormerShippedStoredRail(stored),
+    );
   }
   if (version === SCHEMA_ORDER_USAGE_PROVIDERS_LAYOUT_VERSION) {
     return withFormerShippedRailMoved(
       fromModernDefaultsRecord(stored, "migrate"),
+      isFormerShippedStoredRail(stored),
     );
   }
   if (version === PRE_BOTS_RAIL_LAYOUT_VERSION) {
     return withFormerShippedRailMoved(
       fromModernDefaultsRecord(stored, "as-stored"),
+      isFormerShippedStoredRail(stored),
     );
   }
   return DEFAULT_LAYOUT_SNAPSHOT;
@@ -275,14 +316,52 @@ export function migrateLayoutPersistedState(
  * stack and divider with the new panels added beside it. Only the rail moves:
  * which panels are hidden are values, and stay as they were.
  */
-function withFormerShippedRailMoved(snapshot: LayoutSnapshot): LayoutSnapshot {
-  const { arrangement } = snapshot;
-  const unarranged = FORMER_SHIPPED_RAILS.some((rail) =>
-    areRailsEqual(arrangement.rail, rail),
-  );
+function withFormerShippedRailMoved(
+  snapshot: LayoutSnapshot,
+  unarranged: boolean,
+): LayoutSnapshot {
   return unarranged
-    ? { ...snapshot, arrangement: { ...arrangement, rail: DEFAULT_RAIL } }
+    ? {
+        ...snapshot,
+        arrangement: { ...snapshot.arrangement, rail: DEFAULT_RAIL },
+      }
     : snapshot;
+}
+
+/**
+ * Whether the rail carried from the v1.4.0 sidebar groups is one an earlier
+ * build shipped, compared as {@link comparableStoredRail} compares: with the
+ * Workers panel (`chats`) still in its group, standing in as Bots, which
+ * those records never name.
+ */
+function isFormerShippedCarriedRail(panelGroups: unknown): boolean {
+  // No readable grouping: `carriedRail` falls back to the rail an earlier
+  // install drew, which is a shipped rail by definition.
+  const readable =
+    Array.isArray(panelGroups) &&
+    panelGroups.some(
+      (group: unknown) =>
+        isRecord(group) &&
+        Array.isArray(group.panelIds) &&
+        group.panelIds.some((panelId) => typeof panelId === "string"),
+    );
+  if (!readable) return true;
+  const groups: unknown = Array.isArray(panelGroups)
+    ? panelGroups.map((group: unknown): unknown => {
+        if (!isRecord(group) || !Array.isArray(group.panelIds)) return group;
+        const panelIds: unknown[] = group.panelIds;
+        return {
+          ...group,
+          panelIds: panelIds.map((panelId): unknown =>
+            panelId === "chats" ? "bots" : panelId,
+          ),
+        };
+      })
+    : panelGroups;
+  const comparable = carriedRail(groups);
+  return FORMER_SHIPPED_COMPARABLE_RAILS.some((shipped) =>
+    areRailsEqual(comparable, shipped),
+  );
 }
 
 /**
