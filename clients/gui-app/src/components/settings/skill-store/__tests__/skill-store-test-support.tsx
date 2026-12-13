@@ -68,6 +68,8 @@ export type ListedSkill = {
   readonly frozen: boolean;
   readonly reviewer: boolean;
   readonly shared: string | null;
+  /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
+  readonly builtIn?: { readonly name: string; readonly settled: string } | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
@@ -427,10 +429,7 @@ export function mountSkillsPage(
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
-      <SkillsSettingsPage
-        environmentId={source.environmentId}
-        builtIn={<p>Built-in list</p>}
-      />
+      <SkillsSettingsPage environmentId={source.environmentId} />
       <Toaster />
     </harness.Wrapper>,
   );
@@ -465,6 +464,16 @@ export function diffLines(): {
 export function levelPill(label: string, count: number): HTMLElement {
   return screen.getByRole("button", {
     name: new RegExp(`^${label}\\s*${String(count)}$`),
+  });
+}
+
+/** One of the page's tabs with its number; at zero the tab draws none. */
+export function pageTab(
+  label: "Skills" | "Deleted",
+  count: number,
+): HTMLElement {
+  return screen.getByRole("tab", {
+    name: new RegExp(`^${label}\\s*${count === 0 ? "" : String(count)}$`),
   });
 }
 

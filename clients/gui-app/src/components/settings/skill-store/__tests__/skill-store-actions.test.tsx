@@ -14,6 +14,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  pageTab,
   searchBoxText,
   unmountSkillsPage,
   noticeIsShown,
@@ -281,11 +282,8 @@ describe("removing and restoring", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await waitFor(() => {
-      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-        "Skills1",
-        "Built-in",
-        "Deleted",
-      ]);
+      pageTab("Skills", 1);
+      pageTab("Deleted", 0);
     });
     const dialog = await openSkill(user);
 
@@ -305,11 +303,8 @@ describe("removing and restoring", () => {
     });
     expect(await screen.findByText("No skills yet.")).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-        "Skills",
-        "Built-in",
-        "Deleted1",
-      ]);
+      pageTab("Skills", 0);
+      pageTab("Deleted", 1);
     });
     expect(
       screen.queryByText("This changed while you were looking."),
@@ -392,11 +387,8 @@ describe("removing and restoring", () => {
     ]);
     expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-        "Skills1",
-        "Built-in",
-        "Deleted",
-      ]);
+      pageTab("Skills", 1);
+      pageTab("Deleted", 0);
     });
   });
 });

@@ -7,6 +7,7 @@ import {
   SkillStoreShell,
   answered,
   byBot,
+  byPerson,
   diffLines,
   findNotice,
   listedSkill,
@@ -50,6 +51,9 @@ function skillWith(
     ...fields,
   });
 }
+
+// Traycer's own text, filed by a computer: neither a person nor a bot asked for it.
+const FILED_BY_TRAYCER = { person: null, bot: null, traycer: true };
 
 const CHANGE = waitingChange({
   version: "w1",
@@ -240,24 +244,28 @@ describe("the review of a change", () => {
 describe("the notes before a decision", () => {
   it.each([
     {
-      made: { kind: "team", name: "Acme" } as const,
+      change: CHANGE,
       line: "Already in use on Acme's computers. Declining removes it there.",
     },
     {
-      made: { kind: "user", name: "Dana" } as const,
+      change: {
+        ...CHANGE,
+        environment: { kind: "user", name: "Dana" } as const,
+        by: byPerson("Dana"),
+      },
       line: "Already in use on Dana's own computers. Declining removes it there.",
     },
     {
-      made: { kind: "team", name: null } as const,
+      change: {
+        ...CHANGE,
+        environment: { kind: "team", name: null } as const,
+      },
       line: "Already in use on other computers. Declining removes it there.",
     },
   ])(
     "says where a change not held back is already in use: $line",
-    async ({ made, line }) => {
-      const shell = shellWaiting(
-        [waitingChange({ version: "w1", name: "notes", environment: made })],
-        { frozen: false },
-      );
+    async ({ change, line }) => {
+      const shell = shellWaiting([change], { frozen: false });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
@@ -805,5 +813,26 @@ describe("deciding", () => {
         .getByRole("button", { name: "Decline" })
         .hasAttribute("disabled"),
     ).toBe(false);
+  });
+});
+
+describe("a change filed by Traycer on a built-in", () => {
+  it("reads Traycer as who asked in the strip, the skill's dialog and the review, which does not say the change is in use", async () => {
+    const shell = shellWaiting(
+      [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
+      { frozen: false, builtIn: { name: "notes", settled: "app-1" } },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    within(strip).getByText(/^Traycer · /);
+
+    await user.click(within(strip).getByRole("button", { name: "notes" }));
+    const skill = await screen.findByRole("dialog");
+    within(skill).getByText("Traycer wants to change this.");
+    await user.click(within(skill).getByRole("button", { name: "Review" }));
+
+    await screen.findByText(/^Change from Traycer/);
+    expect(screen.queryByText(/Already in use/)).toBeNull();
   });
 });

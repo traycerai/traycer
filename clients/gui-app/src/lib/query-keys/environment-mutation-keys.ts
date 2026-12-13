@@ -18,16 +18,6 @@ export const environmentMutationKeys = {
     ["environment.configuration.mcpServers.delete"] as const,
   configurationMcpServersSetEnabled: () =>
     ["environment.configuration.mcpServers.setEnabled"] as const,
-  configurationSkillsRemove: () =>
-    ["environment.configuration.skills.remove"] as const,
-  configurationSkillsSetProviders: () =>
-    ["environment.configuration.skills.setProviders"] as const,
-  configurationSkillsSetPolicy: () =>
-    ["environment.configuration.skills.setPolicy"] as const,
-  configurationSkillsUpdate: () =>
-    ["environment.configuration.skills.update"] as const,
-  configurationSkillsRestoreBundled: () =>
-    ["environment.configuration.skills.restoreBundled"] as const,
   configurationPolicyPut: () =>
     ["environment.configuration.policy.put"] as const,
   membersInvite: () => ["environment.members.invite"] as const,

@@ -178,13 +178,6 @@ export function isSharedFolderSkill(skill: ProviderSkill): boolean {
   );
 }
 
-export const HOST_NOT_KNOWN_REASON = "This host is still connecting.";
-
-/** Why a shared folder's skill offers no edit, update or remove. */
-export function sharedFolderReadOnlyReason(): string {
-  return "Traycer reads this folder and doesn't change it. Manage this skill with whatever put it there.";
-}
-
 /**
  * Where a create/import will land, for the audience the user picked.
  *

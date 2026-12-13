@@ -122,10 +122,7 @@ function mountThroughSkillsBoundary(
         section="skills"
         target={{ kind: "team", environmentId: ENVIRONMENT_ID }}
       >
-        <SkillsSettingsPage
-          environmentId={ENVIRONMENT_ID}
-          builtIn={<p>Built-in list</p>}
-        />
+        <SkillsSettingsPage environmentId={ENVIRONMENT_ID} />
       </ConfigurationSourceBoundary>
       <Toaster />
     </harness.Wrapper>,

@@ -13,8 +13,9 @@ export function skillSourceLabel(
   switch (source) {
     case "shared":
       return "Shared";
+    // Not "only": harnesses that read the same folder each list the skill.
     case "provider":
-      return `${providerLabel} only`;
+      return providerLabel;
     case "plugin":
       return "Plugin";
     case "managed":

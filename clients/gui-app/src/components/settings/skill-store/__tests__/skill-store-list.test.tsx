@@ -12,6 +12,7 @@ import {
   type Place,
   minutesAgo,
   mountSkillsPage,
+  pageTab,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -583,7 +584,7 @@ describe("the Needs approval strip", () => {
 });
 
 describe("the page's tabs", () => {
-  it("opens on Skills, counts the skills and the deleted, and gives Built-in no number", async () => {
+  it("opens on Skills, and counts the skills and the deleted", async () => {
     const shell = mixedShell();
     shell.deleted = [
       {
@@ -609,16 +610,11 @@ describe("the page's tabs", () => {
     ];
     mountSkillsPage(shell, "team", "admin");
 
-    const tabs = await screen.findAllByRole("tab");
-
     await waitFor(() => {
-      expect(tabs.map((tab) => tab.textContent)).toEqual([
-        "Skills6",
-        "Built-in",
-        "Deleted2",
-      ]);
+      pageTab("Skills", 6);
+      pageTab("Deleted", 2);
     });
-    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(pageTab("Skills", 6).getAttribute("aria-selected")).toBe("true");
   });
 
   it("shows no number on Skills or Deleted at zero, and one where there is something", async () => {
@@ -630,11 +626,8 @@ describe("the page's tabs", () => {
       expect(empty.callsTo("deleted")).toHaveLength(1);
     });
 
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Skills",
-      "Built-in",
-      "Deleted",
-    ]);
+    pageTab("Skills", 0);
+    pageTab("Deleted", 0);
   });
 
   it("counts a new skill that only waits in no tab, because it has no row", async () => {
