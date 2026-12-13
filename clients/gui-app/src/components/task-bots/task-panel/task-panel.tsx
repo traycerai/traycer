@@ -1,3 +1,4 @@
+import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import {
   useCallback,
   useEffect,
@@ -405,9 +406,9 @@ type TaskPanelDialog = "usage" | "sweep" | "write-commands";
  * column: the task's own upkeep, in the panel menu board's order: how its
  * changes are syncing, first and read rather than pressed, with outstanding
  * changes and the paused export under it while either applies; then, in the
- * phone's drawer, the Detailed view of the chat behind it; then Usage and
- * worktree cleanup; then the music. A status that wants a person to look
- * marks the button too.
+ * phone's drawer, the Detailed view of the chat behind it; then Usage, the
+ * office and worktree cleanup; then the music. A status that wants a person
+ * to look marks the button too.
  */
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
@@ -501,6 +502,7 @@ function TaskPanelMoreMenuBody(props: {
             <>
               <DropdownMenuSeparator />
               <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
+              <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
               <EpicSweepMenuItem
                 epicId={epicId}
                 tabId={tabId}

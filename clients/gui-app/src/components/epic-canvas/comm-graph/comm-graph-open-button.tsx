@@ -1,10 +1,5 @@
 /**
- * Opens the epic's communication graph from the Agents panel header.
- *
- * The graph used to have its own sidebar rail entry, which put a whole panel in
- * the rail for something that is one canvas. It lives here instead because the
- * Agents panel is already the list of the things the graph draws - the button is
- * "see these as a graph", next to the other controls that act on that list.
+ * Opens the task's communication graph (the office) from the task's "…" menu.
  *
  * DEDUPING BY CONSTRUCTION: `makeCommGraphTileRef` derives the tile's content id
  * from the epic, and `openTile` focuses an existing tab with that id rather than
@@ -13,36 +8,23 @@
  * two tabs at once, so panning one would move the other.
  */
 import { Building2 } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useOpenCommunicationGraph } from "./use-open-communication-graph";
 
-export interface CommGraphOpenButtonProps {
+export function CommGraphOpenMenuItem(props: {
   readonly epicId: string;
   readonly disabled: boolean;
-  /** Header-action reveal/compact classes, owned by the sidebar. */
-  readonly className: string;
-}
-
-export function CommGraphOpenButton({
-  className,
-  disabled,
-  epicId,
-}: CommGraphOpenButtonProps) {
-  const openGraph = useOpenCommunicationGraph(epicId);
+}) {
+  const openGraph = useOpenCommunicationGraph(props.epicId);
 
   return (
-    <Button
-      type="button"
-      variant="muted"
-      size="icon-sm"
-      aria-label="Agent office"
-      data-testid="epic-sidebar-open-comm-graph"
-      disabled={disabled}
-      onClick={openGraph}
-      className={cn(className)}
+    <DropdownMenuItem
+      disabled={props.disabled}
+      onSelect={openGraph}
+      data-testid="epic-sidebar-more-open-comm-graph"
     >
       <Building2 className="size-4" />
-    </Button>
+      Agent office
+    </DropdownMenuItem>
   );
 }
