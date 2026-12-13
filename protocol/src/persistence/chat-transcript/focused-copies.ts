@@ -22,6 +22,7 @@ import type {
 import type {
   OpenChatEvent,
   OpenContentBlock,
+  OpenMessage,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approvalCardText,
@@ -43,6 +44,8 @@ import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifac
 import { sandboxRefusalCopyFor } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 
 /**
  * # What of a record may reach the focused view
@@ -71,6 +74,10 @@ import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 /** Every key of `T`, its optional ones included, with its own value type. */
 type Every<T> = { readonly [K in keyof Required<T>]: T[K] };
+
+type UserRecord = Extract<OpenMessage, { readonly role: "user" }>;
+
+type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
 
 type ArtifactOperationBlock = Extract<
   OpenContentBlock,
@@ -1206,4 +1213,412 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
     default:
       return null;
   }
+}
+// ---------------------------------------------------------------------------
+// Records
+// ---------------------------------------------------------------------------
+
+/**
+ * A person's message, as the focused view draws it: what they wrote,
+ * attached and annotated, by whom and when. Not the session anchor (its
+ * session ids and working folders); the one profile fact a deleted-profile
+ * footer reads rides with the row instead.
+ */
+export function personRecordCopy(record: UserRecord): UserRecord {
+  const copy: Every<UserRecord> = {
+    role: "user",
+    messageId: record.messageId,
+    sender: senderCopy(record.sender),
+    message: payloadCopy(record.message),
+    timestamp: record.timestamp,
+    sessionAnchor: null,
+    providerHistory: undefined,
+    conversationRequest: undefined,
+    questionAnswer: undefined,
+    // Not drawn.
+    spoken: undefined,
+    questionAnswers: undefined,
+    repliesTo: undefined,
+  };
+  return copy;
+}
+
+/**
+ * The message that carries a person's answer to a request back to the agent:
+ * its identity and sender only. The answer bubble is drawn from the request's
+ * settlement; the message's own text is the instruction Traycer wrote for the
+ * agent and is not drawn.
+ */
+export function requestAnswerRecordCopy(record: UserRecord): UserRecord {
+  return {
+    ...personRecordCopy(record),
+    message: neutralPayload(record.message),
+  };
+}
+
+type UserMessageSender = UserRecord["sender"];
+type UserSender = Extract<UserMessageSender, { readonly type: "user" }>;
+type AgentSender = AssistantRecord["sender"];
+type AgentReply = AgentSender["reply"];
+type UserPayload = UserRecord["message"];
+type PersonPayload = Extract<UserPayload, { readonly kind: "user" }>;
+type AgentPayload = Extract<UserPayload, { readonly kind: "agent" }>;
+type SlackPayload = Extract<UserPayload, { readonly kind: "slack" }>;
+type SlackAuthor = SlackPayload["author"];
+type SlackOmission = SlackPayload["omitted"][number];
+type JsonMark = NonNullable<JsonContent["marks"]>[number];
+
+/** Who sent a person row: a person by id, or an agent by identity. */
+function senderCopy(sender: UserMessageSender): UserMessageSender {
+  // A person row from an agent is drawn only as a request answer, which
+  // reads the agent's id alone.
+  if (sender.type === "agent") return agentIdentityCopy(sender, null);
+  const copy: Every<UserSender> = { type: "user", userId: sender.userId };
+  return copy;
+}
+
+/**
+ * An agent sender's identity: never its reply routing, which is the agent's
+ * own private plumbing. The message it answers (`inReplyTo`) is an id.
+ */
+function agentSenderCopy(sender: AgentSender): AgentSender {
+  return agentIdentityCopy(sender, sender.displayName);
+}
+
+/**
+ * An agent sender's identity: its harness and id, and its display name where
+ * it is drawn (a turn's "Model"). Never its reply routing or the message it
+ * answers, which no card draws.
+ */
+function agentIdentityCopy(
+  sender: AgentSender,
+  displayName: string | null,
+): AgentSender {
+  const copy: Every<AgentSender> = {
+    type: "agent",
+    harnessId: sender.harnessId,
+    agentId: sender.agentId,
+    displayName,
+    reply: noReply(),
+    inReplyTo: null,
+  };
+  return copy;
+}
+
+function noReply(): AgentReply {
+  const copy: Every<Extract<AgentReply, { readonly expectsReply: false }>> = {
+    expectsReply: false,
+  };
+  return copy;
+}
+
+/**
+ * A person row's message by its kind: a person's own (text, attachments and
+ * annotations as the bubble draws them), a Slack one (with its author and
+ * the files left behind), or an agent's, which the focused view draws
+ * nothing of.
+ */
+function payloadCopy(payload: UserPayload): UserPayload {
+  switch (payload.kind) {
+    case "user": {
+      const copy: Every<PersonPayload> = {
+        kind: "user",
+        content: jsonContentCopy(payload.content),
+        browserAnnotations: payload.browserAnnotations.map(annotationCopy),
+      };
+      return copy;
+    }
+    case "slack": {
+      const author: Every<SlackAuthor> = {
+        displayName: payload.author.displayName,
+        slackUserId: payload.author.slackUserId,
+        traycerUserId: payload.author.traycerUserId,
+      };
+      const copy: Every<SlackPayload> = {
+        kind: "slack",
+        content: jsonContentCopy(payload.content),
+        author,
+        // The bubble draws the author, the text and the files left behind.
+        ts: NEUTRAL_ID,
+        trigger: "mention",
+        followUp: false,
+        omitted: payload.omitted.map((omission) => {
+          const omissionCopy: Every<SlackOmission> = {
+            fileName: omission.fileName,
+            reason: "not_retrieved",
+          };
+          return omissionCopy;
+        }),
+      };
+      return copy;
+    }
+    case "agent":
+      return neutralPayload(payload);
+  }
+}
+
+/** A message of the same kind with nothing in it, for a row drawn as its identity. */
+function neutralPayload(payload: UserPayload): UserPayload {
+  const content: Every<JsonContent> = {
+    type: "doc",
+    attrs: undefined,
+    content: undefined,
+    marks: undefined,
+    text: undefined,
+  };
+  switch (payload.kind) {
+    case "user": {
+      const copy: Every<PersonPayload> = {
+        kind: "user",
+        content,
+        browserAnnotations: [],
+      };
+      return copy;
+    }
+    case "slack": {
+      const author: Every<SlackAuthor> = {
+        displayName: null,
+        slackUserId: NEUTRAL_ID,
+        traycerUserId: null,
+      };
+      const copy: Every<SlackPayload> = {
+        kind: "slack",
+        content,
+        author,
+        ts: NEUTRAL_ID,
+        trigger: "mention",
+        followUp: false,
+        omitted: [],
+      };
+      return copy;
+    }
+    case "agent": {
+      const copy: Every<AgentPayload> = {
+        kind: "agent",
+        content,
+        fromAgentId: payload.fromAgentId,
+        senderTitle: payload.senderTitle,
+        senderHarnessId: payload.senderHarnessId,
+        reply: noReply(),
+      };
+      return copy;
+    }
+  }
+}
+
+/**
+ * A person's document as they wrote it, node by node. A node's and a mark's
+ * attributes (a mention's id and label, an image's hash) are the document's
+ * own, drawn as written; they are copied as JSON values, never by reference.
+ */
+function jsonContentCopy(node: JsonContent): JsonContent {
+  const copy: Every<JsonContent> = {
+    type: node.type,
+    attrs: node.attrs === undefined ? undefined : jsonRecordCopy(node.attrs),
+    content: node.content?.map(jsonContentCopy),
+    marks: node.marks?.map((mark) => {
+      const markCopy: Every<JsonMark> = {
+        type: mark.type,
+        attrs:
+          mark.attrs === undefined ? undefined : jsonRecordCopy(mark.attrs),
+      };
+      return markCopy;
+    }),
+    text: node.text,
+  };
+  return copy;
+}
+
+function jsonRecordCopy(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(JSON.stringify(record));
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? { ...parsed }
+    : {};
+}
+
+type AnnotationRecord = PersonPayload["browserAnnotations"][number];
+type CanvasAnnotation = Extract<
+  AnnotationRecord,
+  { readonly source: { readonly kind: "canvas" } }
+>;
+type BrowserAnnotation = Exclude<AnnotationRecord, CanvasAnnotation>;
+type AnnotationCounts = AnnotationRecord["counts"];
+type CanvasElement = CanvasAnnotation["elements"][number];
+
+/**
+ * An annotation as its card draws it: its id, comment, counts and image,
+ * and where it was taken (a browser tab, a canvas board). Not the page's
+ * address or title, nor the captured elements, which the browser card does
+ * not draw; a canvas card draws only its first element's quote or name.
+ */
+function annotationCopy(annotation: AnnotationRecord): AnnotationRecord {
+  const counts: Every<AnnotationCounts> = {
+    elements: annotation.counts.elements,
+    regions: annotation.counts.regions,
+    strokes: annotation.counts.strokes,
+  };
+  if ("tabId" in annotation) {
+    const source: Every<BrowserAnnotation["source"]> = {
+      kind: "browser",
+      tabId: annotation.source.tabId,
+      sessionId: annotation.source.sessionId,
+      origin: "",
+      pageUrl: "",
+      pageTitle: "",
+    };
+    const copy: Every<BrowserAnnotation> = {
+      kind: "browser-annotation",
+      annotationId: annotation.annotationId,
+      tabId: annotation.tabId,
+      sessionId: annotation.sessionId,
+      origin: "",
+      pageUrl: "",
+      pageTitle: "",
+      capturedAt: annotation.capturedAt,
+      comment: annotation.comment,
+      counts,
+      elements: [],
+      imageFileName: NEUTRAL_ID,
+      imageHash: annotation.imageHash,
+      droppedElementCount: annotation.droppedElementCount,
+      source,
+    };
+    return copy;
+  }
+  const source: Every<CanvasAnnotation["source"]> = {
+    kind: "canvas",
+    artifactId: NEUTRAL_ID,
+    boardPath: annotation.source.boardPath,
+    canvasPage: null,
+    artifactTitle: "",
+  };
+  const first = annotation.elements.at(0);
+  const copy: Every<CanvasAnnotation> = {
+    kind: "browser-annotation",
+    annotationId: annotation.annotationId,
+    source,
+    capturedAt: annotation.capturedAt,
+    comment: annotation.comment,
+    counts,
+    elements: first === undefined ? [] : [canvasElementCopy(first)],
+    imageFileName: annotation.imageFileName === null ? null : NEUTRAL_ID,
+    imageHash: annotation.imageHash,
+    droppedElementCount: annotation.droppedElementCount,
+  };
+  return copy;
+}
+
+type ElementBox = CanvasElement["boundingBox"];
+type ElementTextRange = NonNullable<CanvasElement["textRange"]>;
+
+/** A canvas element as the card draws it: its quote, name or preview only. */
+function canvasElementCopy(element: CanvasElement): CanvasElement {
+  const boundingBox: Every<ElementBox> = {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  };
+  const range = element.textRange;
+  let textRange: ElementTextRange | null = null;
+  if (range !== null) {
+    const rangeCopy: Every<ElementTextRange> = {
+      start: range.start,
+      end: range.end,
+      quote: range.quote,
+    };
+    textRange = rangeCopy;
+  }
+  const copy: Every<CanvasElement> = {
+    selector: "",
+    tagName: "",
+    elementId: null,
+    classNames: [],
+    textPreview: element.textPreview,
+    ariaRole: null,
+    accessibleName: element.accessibleName,
+    boundingBox,
+    computedStyles: [],
+    sourceRange: null,
+    tid: null,
+    textRange,
+  };
+  return copy;
+}
+
+/** A variable name: what `envCredentialVar` is defined to hold, nothing else. */
+const ENV_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/**
+ * An assistant record around the blocks the focused view is sent: who ran the
+ * turn and with what, as the bubble's turn details show it. A credential
+ * variable that is not a bare variable name is dropped.
+ */
+export function assistantEnvelopeCopy(
+  record: AssistantRecord,
+  blocks: readonly OpenContentBlock[],
+): AssistantRecord {
+  const copy: Every<AssistantRecord> = {
+    role: "assistant",
+    messageId: record.messageId,
+    sender: agentSenderCopy(record.sender),
+    blocks: [...blocks],
+    startedAt: record.startedAt,
+    blocksVersion: undefined,
+    timestamp: record.timestamp,
+    turnId: record.turnId,
+    usage: record.usage === null ? null : usageCopy(record.usage),
+    reasoningEffort: record.reasoningEffort,
+    serviceTier: record.serviceTier,
+    envCredentialVar:
+      record.envCredentialVar !== null &&
+      ENV_VARIABLE_NAME.test(record.envCredentialVar)
+        ? record.envCredentialVar
+        : null,
+    imageResolutions: [],
+    turnProfile:
+      record.turnProfile === undefined
+        ? undefined
+        : turnProfileCopy(record.turnProfile),
+    announcement: undefined,
+    options: undefined,
+    repliesTo: undefined,
+    question: undefined,
+    surface: undefined,
+    feedbackDraft: undefined,
+  };
+  return copy;
+}
+
+/** A turn's cost, the one use figure its details show. */
+function usageCopy(usage: TokenUsage): TokenUsage {
+  const copy: Every<TokenUsage> = {
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cacheReadInputTokens: undefined,
+    cacheCreationInputTokens: undefined,
+    contextTokens: undefined,
+    contextWindow: undefined,
+    contextBaselineTokens: undefined,
+    costUsd: usage.costUsd,
+  };
+  return copy;
+}
+
+type TurnProfile = NonNullable<AssistantRecord["turnProfile"]>;
+
+/** The profile a turn ran on, as its footer names it. */
+function turnProfileCopy(profile: TurnProfile): TurnProfile {
+  const copy: Every<TurnProfile> = {
+    profileId: profile.profileId,
+    labelSnapshot: profile.labelSnapshot,
+  };
+  return copy;
 }
