@@ -23,7 +23,7 @@ import {
   dispatchAction,
   type KeybindingRouter,
 } from "@/lib/keybindings/dispatch";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
   RAIL_REGION_IDS,
   railStackId,
@@ -67,7 +67,7 @@ interface TaskColumnProbe {
   readonly showSimulators: () => void;
   readonly showAllPanelsIndividually: () => void;
   readonly showOverflowWithTrailingStack: () => void;
-  readonly setActivePanel: (panelId: LeftPanelId) => void;
+  readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
 }
 
