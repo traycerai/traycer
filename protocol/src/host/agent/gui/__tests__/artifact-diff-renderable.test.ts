@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { artifactDiffRenderable } from "@/lib/chat/artifact-diff-renderable";
+import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
 
 describe("artifactDiffRenderable", () => {
   it("renders a create / update with an after-hash", () => {

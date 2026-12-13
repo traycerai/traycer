@@ -4,7 +4,7 @@ import {
   NO_EGRESS_REFUSAL_SUBJECT,
   sandboxEgressRefusalCopyFor,
   type SandboxEgressRefusalSubject,
-} from "@/lib/sandboxes/sandbox-egress-refusal-copy";
+} from "@traycer/protocol/host/sandbox-egress-refusal-copy";
 
 const FULL_SUBJECT: SandboxEgressRefusalSubject = {
   secret: "PROD_DB",

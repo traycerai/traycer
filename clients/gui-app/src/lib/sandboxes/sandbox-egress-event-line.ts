@@ -1,5 +1,5 @@
 import type { SandboxEgressEvent } from "@traycer/protocol/host/sandbox-egress";
-import { sandboxEgressRefusalCopyFor } from "@/lib/sandboxes/sandbox-egress-refusal-copy";
+import { sandboxEgressRefusalCopyFor } from "@traycer/protocol/host/sandbox-egress-refusal-copy";
 
 /**
  * One typed egress event as the sandbox card shows it. The same table the
