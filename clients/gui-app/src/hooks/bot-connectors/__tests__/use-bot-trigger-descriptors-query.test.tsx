@@ -16,10 +16,7 @@ import {
   botConnectorReadsOf,
   refreshBotConnectorReads,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import {
-  BotTriggerDescriptorsRouteContext,
-  useBotTriggerDescriptorsQuery,
-} from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const DESCRIPTORS: ConnectorTriggerDescriptor[] = [
@@ -68,35 +65,24 @@ afterEach(() => {
 });
 
 /** The hook under the fake server's client, as the section's harness mounts it. */
-function mountHook(server: Server, routeServed: boolean | null) {
-  const wrapper = (props: { readonly children: ReactNode }): ReactNode => {
-    const tree = (
+function mountHook(server: Server, enabled: boolean) {
+  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={server.client}>
         {props.children}
       </BotConnectorSettingsClientContext>
-    );
-    return (
-      <QueryClientProvider client={queryClient}>
-        {routeServed === null ? (
-          tree
-        ) : (
-          <BotTriggerDescriptorsRouteContext value={routeServed}>
-            {tree}
-          </BotTriggerDescriptorsRouteContext>
-        )}
-      </QueryClientProvider>
-    );
-  };
-  return renderHook(() => useBotTriggerDescriptorsQuery(BOT, true), {
+    </QueryClientProvider>
+  );
+  return renderHook(() => useBotTriggerDescriptorsQuery(BOT, enabled), {
     wrapper,
   });
 }
 
 describe("useBotTriggerDescriptorsQuery", () => {
-  it("reads nothing while the route is not served", async () => {
+  it("reads nothing while it is not enabled", async () => {
     const server = createServer({ descriptors: DESCRIPTORS });
 
-    const { result } = mountHook(server, null);
+    const { result } = mountHook(server, false);
 
     await waitFor(() => {
       expect(queryClient.isFetching()).toBe(0);
@@ -106,7 +92,7 @@ describe("useBotTriggerDescriptorsQuery", () => {
     expect(opsOf(server, "descriptors.list")).toEqual([]);
   });
 
-  it("reads the bot's descriptors once the route is served, and again when the bot's reads are refreshed", async () => {
+  it("reads the bot's descriptors, and again when the bot's reads are refreshed", async () => {
     const server = createServer({ descriptors: DESCRIPTORS });
 
     const { result } = mountHook(server, true);

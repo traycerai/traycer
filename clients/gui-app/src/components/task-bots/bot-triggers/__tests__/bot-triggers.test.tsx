@@ -302,6 +302,10 @@ function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult => {
     switch (request.op) {
+      // A server with no descriptors route: the services the harness passes
+      // in are what is offered.
+      case "descriptors.list":
+        return { kind: "not_found" };
       case "bindings.list":
         return (
           state.bindingsFailure ?? {
@@ -1064,6 +1068,22 @@ describe("Triggers create", () => {
     });
     expect(Object.hasOwn(created.binding, "environmentId")).toBe(false);
     expect(only(server, "bindings.list")).toHaveLength(2);
+  });
+
+  it("keeps Save off while a new trigger has a trigger checked and no scope, rather than dropping it", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "main" } });
+
+    expect(screen.getByTestId("triggers-save-blocked").textContent).toBe(
+      "blocked",
+    );
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.create")).toHaveLength(0);
   });
 });
 

@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -34,10 +33,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import {
-  BotTriggerDescriptorsRouteContext,
-  useBotTriggerDescriptorsQuery,
-} from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
   botConnectorQueryKeys,
@@ -178,6 +174,10 @@ const UNKEYED_BOT: ConnectorBotKey = {
 export function useBotTriggers(input: {
   readonly bot: ConnectorBotKey | null;
   readonly environmentKind: "personal" | "team" | null;
+  /**
+   * What is offered while the server's descriptors have not answered, or
+   * when it refuses them. Production passes none: the descriptors drive.
+   */
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly now: () => string;
   readonly newId: () => string;
@@ -188,16 +188,9 @@ export function useBotTriggers(input: {
   const viewer = useBotConnectorViewer();
   const allowed = mayEdit(input.canEdit ?? true, viewer);
   const queryClient = useQueryClient();
-  const descriptorsServed = useContext(BotTriggerDescriptorsRouteContext);
-  const descriptors = useBotTriggerDescriptorsQuery(
-    bot ?? UNKEYED_BOT,
-    bot !== null && isBotKey(bot),
-  );
-  const offered = offeredTriggerServices(
-    services,
-    descriptors,
-    descriptorsServed,
-  );
+  const keyed = bot !== null && isBotKey(bot);
+  const descriptors = useBotTriggerDescriptorsQuery(bot ?? UNKEYED_BOT, keyed);
+  const offered = offeredTriggerServices(services, descriptors);
   useConnectionRefresh(offered.services, bot, viewer, queryClient);
   const bindingsQuery = useBotConnectorBindings(bot);
   const read = triggerRead({
@@ -312,7 +305,7 @@ export function useBotTriggers(input: {
     loadFetching: read.loadFetching,
     retryLoad: () => {
       void bindingsQuery.refetch();
-      if (descriptorsServed) void descriptors.refetch();
+      if (keyed) void descriptors.refetch();
     },
     writes: canSave
       ? [
@@ -540,19 +533,20 @@ function idleRead(): TriggerRead {
   };
 }
 
+/**
+ * The services the server's descriptors offer. Only an outage says so: while
+ * they have not answered, or when the server refuses them or serves no such
+ * route (`not_found`), what was passed in is offered, which in the settings
+ * dialog is nothing.
+ */
 function offeredTriggerServices(
   injected: readonly BotTriggerServiceAdvertisement[],
   descriptors: UseQueryResult<ConnectorTriggerDescriptors>,
-  served: boolean,
 ): {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly outage: boolean;
   readonly fetching: boolean;
 } {
-  // The route flag disables the fetch, and a warm cache for this bot survives that.
-  if (!served) {
-    return { services: injected, outage: false, fetching: false };
-  }
   if (descriptors.isSuccess) {
     return {
       services: advertisementsFromDescriptors(descriptors.data.providers),
@@ -757,8 +751,9 @@ function hasHeldEdit(input: {
     return heldWhileUnread(input.touches, input.newDrafts);
   }
   if (
-    Object.values(input.newDrafts).some((draft) =>
-      openNewDraft(input.services, draft),
+    Object.values(input.newDrafts).some(
+      (draft) =>
+        incompleteNewDraft(draft) || openNewDraft(input.services, draft),
     )
   ) {
     return true;
@@ -957,6 +952,14 @@ function rememberProviderClosed(
   return { ...current, [key]: true };
 }
 
+/**
+ * A new trigger with triggers picked and no scope: it holds an edit Save
+ * cannot send, so it blocks Save rather than being dropped.
+ */
+function incompleteNewDraft(draft: NewTriggerDraft): boolean {
+  return draft.scopeKey === null && draft.triggers.length > 0;
+}
+
 /** The card this new draft was opened on. A missing card is not a block. */
 function openNewDraft(
   services: readonly BotTriggerServiceAdvertisement[],
@@ -992,6 +995,7 @@ function saveIsReady(
     dirty = true;
   }
   for (const draft of Object.values(newDrafts)) {
+    if (incompleteNewDraft(draft)) return false;
     if (!openNewDraft(services, draft)) continue;
     const service = connectedService(services, draft.provider);
     if (

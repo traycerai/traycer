@@ -898,11 +898,24 @@ describe("botConnectorSettingsViaHttp trigger descriptors", () => {
     expect(await call(transport, request)).toEqual(expected);
   });
 
-  it.each([
-    ["an out-of-order answer", json(200, { providers: [GITHUB, SLACK] })],
-    ["an answer that is not JSON", { status: 200, text: "<html>" }],
-  ])("reads %s as unavailable", async (_name, answer) => {
-    const { transport } = transportAnswering(answer);
+  it("reads a newer answer's unknown provider as absent and the rest in provider order", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        providers: [GITHUB, { ...SLACK, provider: "myspace" }, SLACK],
+      }),
+    );
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: [SLACK, GITHUB] },
+      },
+    });
+  });
+
+  it("reads an answer that is not JSON as unavailable", async () => {
+    const { transport } = transportAnswering({ status: 200, text: "<html>" });
 
     expect(await call(transport, request)).toEqual({ kind: "unavailable" });
   });

@@ -107,13 +107,13 @@ describe("connector trigger descriptors refusals", () => {
     ["a provider listed twice", { providers: [slack, slack] }],
     ["an unknown provider", { providers: [{ ...slack, provider: "myspace" }] }],
     ["a repeated installKey", duplicateInstalls],
-  ])(
-    "is refused by the strict schema and the reader for %s",
-    (_name, value) => {
-      expect(strictAccepts(value)).toBe(false);
-      expect(readerAccepts(value)).toBe(false);
-    },
-  );
+  ])("is refused by the strict schema for %s", (_name, value) => {
+    expect(strictAccepts(value)).toBe(false);
+  });
+
+  it("is refused by the reader for a repeated installKey", () => {
+    expect(readerAccepts(duplicateInstalls)).toBe(false);
+  });
 
   it.each([
     [
@@ -187,4 +187,59 @@ describe("connector trigger descriptors refusals", () => {
       ).not.toContain("extra");
     },
   );
+});
+
+describe("connector trigger descriptors from a newer server", () => {
+  function read(value: unknown): unknown {
+    return connectorTriggerDescriptorsResponseReaderSchema.parse(value);
+  }
+
+  it("drops an unknown provider and keeps the known ones in provider order, each once", () => {
+    expect(
+      read({
+        providers: [github, { ...slack, provider: "myspace" }, slack, slack],
+      }),
+    ).toEqual({ providers: [slack, github] });
+  });
+
+  it("drops a trigger naming an unknown sender or parameter type and keeps the rest", () => {
+    const [mention] = bindingSchema.triggers;
+    const unknownSender = { ...mention, kind: "broadcast", sender: "bot" };
+    const unknownType = {
+      ...mention,
+      kind: "labelled",
+      parameters: [{ key: "label", type: "colour", required: true }],
+    };
+    expect(
+      read({
+        providers: [
+          {
+            ...slack,
+            bindingSchema: {
+              ...bindingSchema,
+              triggers: [unknownSender, mention, unknownType],
+            },
+          },
+        ],
+      }),
+    ).toEqual({ providers: [slack] });
+  });
+
+  it("drops keys it does not read inside a binding definition", () => {
+    const [mention] = bindingSchema.triggers;
+    expect(
+      read({
+        providers: [
+          {
+            ...slack,
+            bindingSchema: {
+              ...bindingSchema,
+              futureDefinitionFact: true,
+              triggers: [{ ...mention, futureTriggerFact: true }],
+            },
+          },
+        ],
+      }),
+    ).toEqual({ providers: [slack] });
+  });
 });
