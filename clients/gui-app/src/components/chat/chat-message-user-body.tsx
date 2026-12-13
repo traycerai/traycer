@@ -95,7 +95,10 @@ import {
   useCourierBesideActions,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
+import {
+  COURIER_PERSON_BUBBLE_WIDTH,
+  courierBubbleTabIndex,
+} from "@/components/courier/courier-cards";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -824,6 +827,7 @@ function UserMessageDisplayView({
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const besideActions = useCourierBesideActions();
+  const touch = useCourierTouchLine();
   const otherPerson = useCourierOtherPerson();
 
   // The room a bot's conversation keeps for the corner is part of the text's
@@ -916,7 +920,7 @@ function UserMessageDisplayView({
         // 4.5:1 in every preset.
         ref={setBubble}
         data-courier-bubble-box=""
-        tabIndex={courierSkin ? -1 : undefined}
+        tabIndex={courierSkin ? courierBubbleTabIndex(touch) : undefined}
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>

@@ -5,6 +5,7 @@ import type {
   PrLightItem,
 } from "@traycer/protocol/host/pr-schemas";
 import { Button } from "@/components/ui/button";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { cn } from "@/lib/utils";
 
 /** The frame a card under a bot bubble is drawn in, on the bot's hairline. */
@@ -72,6 +73,16 @@ export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
  * the edge, because a list row paints only inside its own box and a bubble
  * can start at its row's top.
  */
+/**
+ * A bubble with actions takes focus from a click or tap. With a mouse a key
+ * reaches its actions themselves, so it is no tab stop; on a touch screen its
+ * actions are drawn only for the message selected, so the bubble is the tab
+ * stop a key or a switch selects it from.
+ */
+export function courierBubbleTabIndex(touch: boolean): 0 | -1 {
+  return touch ? 0 : -1;
+}
+
 export const COURIER_TAP_RING =
   "group-data-[courier-selected]/courier-bubble:ring-2 group-data-[courier-selected]/courier-bubble:ring-inset group-data-[courier-selected]/courier-bubble:ring-info-foreground/80";
 
@@ -91,9 +102,9 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
- * click or tap, not from Tab, so a key can move on from it. Only a key's
- * focus shows its actions, so a click leaves nothing showing once the pointer
- * goes.
+ * click or tap, so a key can move on from it, and from Tab only on a touch
+ * screen (`courierBubbleTabIndex`). With a mouse only a key's focus shows its
+ * actions, so a click leaves nothing showing once the pointer goes.
  *
  * Its text is set closer than the transcript's prose, and its inline code is
  * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The
@@ -109,12 +120,13 @@ export function CourierBotBubble(props: {
   readonly children: ReactNode;
 }) {
   const { ref, focusable, besideActions, children } = props;
+  const touch = useCourierTouchLine();
   return (
     <div
       ref={ref}
       data-courier-bubble=""
       data-courier-bubble-box={focusable ? "" : undefined}
-      tabIndex={focusable ? -1 : undefined}
+      tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
       className={cn(
         "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
