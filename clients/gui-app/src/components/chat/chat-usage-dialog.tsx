@@ -36,11 +36,11 @@ import {
 import { cn } from "@/lib/utils";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
-  TaskChatMark,
+  ResolvedTaskChatMarkIcon,
   useOpenTaskHandle,
+  useResolvedTaskChatMark,
 } from "@/components/task-bots/task-chat-mark-icon";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
 type UsageSummaryQueryResult = UseQueryResult<
@@ -115,32 +115,11 @@ export function ChatUsageDialog(): ReactNode {
         data-testid="chat-usage-dialog"
       >
         {target === null ? null : (
-          <ChatUsageDialogScope target={target} query={query} />
+          <ChatUsageDialogBody target={target} query={query} />
         )}
       </DialogContent>
     </Dialog>
   );
-}
-
-/**
- * Provides the target task's open session to the dialog body when the dialog
- * sits outside `EpicSessionContext` (its normal mount at the app root), so
- * both the chat's mark and its noun resolve reactively.
- */
-function ChatUsageDialogScope(props: {
-  readonly target: ChatUsageDialogTarget;
-  readonly query: UsageSummaryQueryResult;
-}): ReactNode {
-  const current = use(EpicSessionContext);
-  const epicId = props.target.epicId ?? null;
-  const sameCurrent =
-    epicId !== null && current !== null && current.epicId === epicId;
-  const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
-  const body = (
-    <ChatUsageDialogBody target={props.target} query={props.query} />
-  );
-  if (sameCurrent || registered === null) return body;
-  return <EpicSessionContext value={registered}>{body}</EpicSessionContext>;
 }
 
 function ChatUsageDialogBody(props: {
@@ -149,18 +128,25 @@ function ChatUsageDialogBody(props: {
 }): ReactNode {
   const { target, query } = props;
   const [drilldownOpen, setDrilldownOpen] = useState(false);
-  const noun = chatNoun(useChatTitleKind(target.chatId));
+  const current = use(EpicSessionContext);
+  const epicId = target.epicId ?? null;
+  const sameCurrent =
+    epicId !== null && current !== null && current.epicId === epicId;
+  const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
+  const handle = epicId === null ? current : sameCurrent ? current : registered;
+  const mark = useResolvedTaskChatMark(handle, {
+    chatId: target.chatId,
+    ownerUserId: target.ownerUserId ?? null,
+    hostId: target.hostId,
+  });
+  const noun = chatNoun(mark?.kind ?? "chat");
 
   return (
     <UsageDialogFrame
       title={
         <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 align-middle">
-          <TaskChatMark
-            chat={{
-              chatId: target.chatId,
-              ownerUserId: target.ownerUserId ?? null,
-              hostId: target.hostId,
-            }}
+          <ResolvedTaskChatMarkIcon
+            mark={mark}
             className="size-4"
             fallback={null}
           />

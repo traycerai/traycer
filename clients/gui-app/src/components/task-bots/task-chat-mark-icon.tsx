@@ -1,30 +1,329 @@
 import { use, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   taskChatMarkKind,
-  type TaskChatMarkKind,
+  type TaskChatMarkState,
   type TaskChatTabIdentity,
 } from "@/components/task-bots/task-chat-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 /**
- * What a chat of the open task wears, by {@link taskChatMarkKind}. `null`
- * outside a task.
+ * The resolved mark for a chat of an open task, carrying a bot's saved
+ * appearance so rendering needs no further store read.
  */
-function useTaskChatMarkKind(
+export type ResolvedTaskChatMark =
+  | {
+      readonly kind: "bot";
+      readonly chatId: string;
+      readonly appearance: ChatAppearance | null;
+    }
+  | { readonly kind: "thread" }
+  | { readonly kind: "agent" };
+
+const THREAD_MARK: ResolvedTaskChatMark = { kind: "thread" };
+const AGENT_MARK: ResolvedTaskChatMark = { kind: "agent" };
+
+function resolveTaskChatMark(
+  state: TaskChatMarkState,
   chat: TaskChatTabIdentity,
-): TaskChatMarkKind | null {
-  return useMaybeEpicStore((state) => taskChatMarkKind(state, chat), null);
+): ResolvedTaskChatMark | null {
+  const kind = taskChatMarkKind(state, chat);
+  if (kind === null) return null;
+  if (kind === "thread") return THREAD_MARK;
+  if (kind === "agent") return AGENT_MARK;
+  return {
+    kind: "bot",
+    chatId: chat.chatId,
+    appearance: chatRow(state.chats.byId, chat.chatId)?.appearance ?? null,
+  };
+}
+
+function chatAppearancesEqual(
+  a: ChatAppearance | null,
+  b: ChatAppearance | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  const markEqual =
+    a.mark === b.mark ||
+    (a.mark !== null &&
+      b.mark !== null &&
+      a.mark.kind === b.mark.kind &&
+      a.mark.shape === b.mark.shape);
+  return (
+    markEqual &&
+    a.color === b.color &&
+    (a.eyewear ?? null) === (b.eyewear ?? null) &&
+    (a.accessory ?? null) === (b.accessory ?? null) &&
+    (a.createdColor ?? null) === (b.createdColor ?? null)
+  );
+}
+
+function resolvedTaskChatMarksEqual(
+  a: ResolvedTaskChatMark | null,
+  b: ResolvedTaskChatMark | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "bot" && b.kind === "bot") {
+    return (
+      a.chatId === b.chatId && chatAppearancesEqual(a.appearance, b.appearance)
+    );
+  }
+  return true;
+}
+
+function chatMarkKey(
+  chatId: string,
+  ownerUserId: string | null,
+  hostId: string | null,
+): string {
+  return JSON.stringify([chatId, ownerUserId, hostId]);
+}
+
+type OpenEpicStore = OpenEpicStoreHandle["store"];
+
+interface ObservedChatMarkEntry {
+  readonly chat: TaskChatTabIdentity;
+  mark: ResolvedTaskChatMark | null;
+  readonly listeners: Set<() => void>;
+}
+
+interface SharedStoreMarkObserver {
+  readonly byKey: Map<string, ObservedChatMarkEntry>;
+  readonly previewByKey: Map<string, ResolvedTaskChatMark | null>;
+  lastChats: OpenEpicState["chats"] | undefined;
+  lastArtifacts: OpenEpicState["artifacts"] | undefined;
+  lastDeletedArtifacts: OpenEpicState["deletedArtifacts"] | undefined;
+  lastChatMigration: OpenEpicState["chatMigration"] | undefined;
+  previewChats: OpenEpicState["chats"] | undefined;
+  previewArtifacts: OpenEpicState["artifacts"] | undefined;
+  previewDeletedArtifacts: OpenEpicState["deletedArtifacts"] | undefined;
+  previewChatMigration: OpenEpicState["chatMigration"] | undefined;
+  unsubscribe: (() => void) | null;
+}
+
+/**
+ * One store listener shared across every mark reading an open task store.
+ * Unrelated state updates skip mark resolution in O(1) by comparing the four
+ * slices `taskChatMarkKind` reads; relevant updates recompute each watched
+ * identity once and notify only the marks whose kind or appearance changed.
+ */
+const STORE_MARK_OBSERVERS = new WeakMap<
+  OpenEpicStore,
+  SharedStoreMarkObserver
+>();
+
+function storeObserverFor(store: OpenEpicStore): SharedStoreMarkObserver {
+  let observer = STORE_MARK_OBSERVERS.get(store);
+  if (observer === undefined) {
+    observer = {
+      byKey: new Map(),
+      previewByKey: new Map(),
+      lastChats: undefined,
+      lastArtifacts: undefined,
+      lastDeletedArtifacts: undefined,
+      lastChatMigration: undefined,
+      previewChats: undefined,
+      previewArtifacts: undefined,
+      previewDeletedArtifacts: undefined,
+      previewChatMigration: undefined,
+      unsubscribe: null,
+    };
+    STORE_MARK_OBSERVERS.set(store, observer);
+  }
+  return observer;
+}
+
+function readStoreChatMark(
+  store: OpenEpicStore,
+  key: string,
+  chat: TaskChatTabIdentity,
+): ResolvedTaskChatMark | null {
+  const observer = storeObserverFor(store);
+  const entry = observer.byKey.get(key);
+  if (entry !== undefined) return entry.mark;
+  const state = store.getState();
+  if (
+    observer.previewChats !== state.chats ||
+    observer.previewArtifacts !== state.artifacts ||
+    observer.previewDeletedArtifacts !== state.deletedArtifacts ||
+    observer.previewChatMigration !== state.chatMigration
+  ) {
+    observer.previewByKey.clear();
+    observer.previewChats = state.chats;
+    observer.previewArtifacts = state.artifacts;
+    observer.previewDeletedArtifacts = state.deletedArtifacts;
+    observer.previewChatMigration = state.chatMigration;
+  }
+  if (observer.previewByKey.has(key)) {
+    return observer.previewByKey.get(key) ?? null;
+  }
+  const resolved = resolveTaskChatMark(state, chat);
+  observer.previewByKey.set(key, resolved);
+  return resolved;
+}
+
+function subscribeStoreChatMark(
+  store: OpenEpicStore,
+  key: string,
+  chat: TaskChatTabIdentity,
+  listener: () => void,
+): () => void {
+  const observer = storeObserverFor(store);
+  let entry = observer.byKey.get(key);
+  if (entry === undefined) {
+    const state = store.getState();
+    const previewValid =
+      observer.previewChats === state.chats &&
+      observer.previewArtifacts === state.artifacts &&
+      observer.previewDeletedArtifacts === state.deletedArtifacts &&
+      observer.previewChatMigration === state.chatMigration;
+    const mark =
+      previewValid && observer.previewByKey.has(key)
+        ? (observer.previewByKey.get(key) ?? null)
+        : resolveTaskChatMark(state, chat);
+    observer.previewByKey.delete(key);
+    entry = { chat, mark, listeners: new Set() };
+    observer.byKey.set(key, entry);
+  }
+  entry.listeners.add(listener);
+  if (observer.unsubscribe === null) {
+    const initial = store.getState();
+    observer.lastChats = initial.chats;
+    observer.lastArtifacts = initial.artifacts;
+    observer.lastDeletedArtifacts = initial.deletedArtifacts;
+    observer.lastChatMigration = initial.chatMigration;
+    observer.unsubscribe = store.subscribe(() => {
+      const next = store.getState();
+      if (
+        next.chats === observer.lastChats &&
+        next.artifacts === observer.lastArtifacts &&
+        next.deletedArtifacts === observer.lastDeletedArtifacts &&
+        next.chatMigration === observer.lastChatMigration
+      ) {
+        return;
+      }
+      observer.lastChats = next.chats;
+      observer.lastArtifacts = next.artifacts;
+      observer.lastDeletedArtifacts = next.deletedArtifacts;
+      observer.lastChatMigration = next.chatMigration;
+      for (const watched of Array.from(observer.byKey.values())) {
+        const resolved = resolveTaskChatMark(next, watched.chat);
+        if (resolvedTaskChatMarksEqual(watched.mark, resolved)) continue;
+        watched.mark = resolved;
+        for (const notify of Array.from(watched.listeners)) {
+          notify();
+        }
+      }
+    });
+  }
+  return () => {
+    const current = observer.byKey.get(key);
+    if (current === undefined) return;
+    current.listeners.delete(listener);
+    if (current.listeners.size === 0) {
+      observer.byKey.delete(key);
+    }
+    if (observer.byKey.size === 0 && observer.unsubscribe !== null) {
+      const stop = observer.unsubscribe;
+      observer.unsubscribe = null;
+      observer.lastChats = undefined;
+      observer.lastArtifacts = undefined;
+      observer.lastDeletedArtifacts = undefined;
+      observer.lastChatMigration = undefined;
+      observer.previewByKey.clear();
+      observer.previewChats = undefined;
+      observer.previewArtifacts = undefined;
+      observer.previewDeletedArtifacts = undefined;
+      observer.previewChatMigration = undefined;
+      stop();
+    }
+  };
+}
+
+function readNullMark(): ResolvedTaskChatMark | null {
+  return null;
+}
+
+/**
+ * The resolved mark (kind and bot appearance) for `chat` in `handle`, sharing
+ * one store listener per open task store across all readers.
+ */
+export function useResolvedTaskChatMark(
+  handle: OpenEpicStoreHandle | null,
+  chat: TaskChatTabIdentity,
+): ResolvedTaskChatMark | null {
+  const store = handle === null ? null : handle.store;
+  const { chatId, ownerUserId, hostId } = chat;
+  const key = chatMarkKey(chatId, ownerUserId, hostId);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      store === null
+        ? noopSubscribe()
+        : subscribeStoreChatMark(
+            store,
+            key,
+            { chatId, ownerUserId, hostId },
+            onChange,
+          ),
+    [store, key, chatId, ownerUserId, hostId],
+  );
+  const read = useCallback(
+    () =>
+      store === null
+        ? null
+        : readStoreChatMark(store, key, { chatId, ownerUserId, hostId }),
+    [store, key, chatId, ownerUserId, hostId],
+  );
+  return useSyncExternalStore(
+    store === null ? noopSubscribe : subscribe,
+    store === null ? readNullMark : read,
+    readNullMark,
+  );
+}
+
+/**
+ * Pure mark renderer for surfaces that already resolved the mark from a shared
+ * projection or observer, adding no store subscription of its own.
+ */
+export function ResolvedTaskChatMarkIcon(props: {
+  readonly mark: ResolvedTaskChatMark | null;
+  readonly className: string;
+  readonly fallback: ReactNode;
+  readonly mascotSize?: BotMascotSize;
+}): ReactNode {
+  const { mark } = props;
+  if (mark === null) return props.fallback;
+  switch (mark.kind) {
+    case "thread":
+      return <ThreadMark className={props.className} />;
+    case "bot":
+      return (
+        <BotMascot
+          chatId={mark.chatId}
+          appearance={mark.appearance}
+          size={props.mascotSize ?? "xs"}
+        />
+      );
+    case "agent":
+      return <WorkerMark className={props.className} />;
+  }
 }
 
 /**
@@ -38,15 +337,22 @@ export function TaskChatTabIcon(props: {
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
 }): ReactNode {
-  switch (useTaskChatMarkKind(props.tab)) {
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(handle, props.tab);
+  if (mark === null) return props.fallback;
+  switch (mark.kind) {
     case "thread":
       return <ThreadMark className="size-3.5" />;
     case "bot":
-      return <OwnBotMascot chatId={props.tab.chatId} size="xs" />;
+      return (
+        <BotMascot
+          chatId={mark.chatId}
+          appearance={mark.appearance}
+          size="xs"
+        />
+      );
     case "agent":
       return props.worker;
-    case null:
-      return props.fallback;
   }
 }
 
@@ -67,21 +373,16 @@ export function TaskChatMark(props: {
    */
   readonly mascotSize?: BotMascotSize;
 }): ReactNode {
-  switch (useTaskChatMarkKind(props.chat)) {
-    case "thread":
-      return <ThreadMark className={props.className} />;
-    case "bot":
-      return (
-        <OwnBotMascot
-          chatId={props.chat.chatId}
-          size={props.mascotSize ?? "xs"}
-        />
-      );
-    case "agent":
-      return <WorkerMark className={props.className} />;
-    case null:
-      return props.fallback;
-  }
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(handle, props.chat);
+  return (
+    <ResolvedTaskChatMarkIcon
+      mark={mark}
+      className={props.className}
+      fallback={props.fallback}
+      mascotSize={props.mascotSize}
+    />
+  );
 }
 
 interface ForeignTaskEntry {
@@ -197,6 +498,21 @@ export function useOpenTaskHandle(
 }
 
 /**
+ * The live session of task `epicId`: the surrounding `EpicSessionContext`
+ * without a registry subscription when `epicId` matches it, else the shared
+ * foreign-task handle.
+ */
+export function useOpenTaskSessionHandle(
+  epicId: string | null,
+): OpenEpicStoreHandle | null {
+  const current = use(EpicSessionContext);
+  const sameCurrent =
+    epicId !== null && current !== null && current.epicId === epicId;
+  const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
+  return sameCurrent ? current : registered;
+}
+
+/**
  * A chat's mark in task `epicId`, whether `epicId` is the surrounding task
  * session or another task open in this window. Renders `fallback` when no
  * open session holds `epicId` or the task does not place the chat.
@@ -208,49 +524,14 @@ export function OpenTaskChatMark(props: {
   readonly fallback: ReactNode;
   readonly mascotSize?: BotMascotSize;
 }): ReactNode {
-  const current = use(EpicSessionContext);
-  const sameCurrent =
-    props.epicId !== null &&
-    current !== null &&
-    current.epicId === props.epicId;
-  const registered = useOpenTaskHandle(sameCurrent ? null : props.epicId);
-  const handle = sameCurrent ? current : registered;
-  if (handle === null) return props.fallback;
-  if (sameCurrent) {
-    return (
-      <TaskChatMark
-        chat={props.chat}
-        className={props.className}
-        fallback={props.fallback}
-        mascotSize={props.mascotSize}
-      />
-    );
-  }
+  const handle = useOpenTaskSessionHandle(props.epicId);
+  const mark = useResolvedTaskChatMark(handle, props.chat);
   return (
-    <EpicSessionContext value={handle}>
-      <TaskChatMark
-        chat={props.chat}
-        className={props.className}
-        fallback={props.fallback}
-        mascotSize={props.mascotSize}
-      />
-    </EpicSessionContext>
-  );
-}
-
-/** A bot's own mascot, in its own look. */
-function OwnBotMascot(props: {
-  readonly chatId: string;
-  readonly size: BotMascotSize;
-}): ReactNode {
-  const appearance = useEpicStore(
-    (state) => chatRow(state.chats.byId, props.chatId)?.appearance ?? null,
-  );
-  return (
-    <BotMascot
-      chatId={props.chatId}
-      appearance={appearance}
-      size={props.size}
+    <ResolvedTaskChatMarkIcon
+      mark={mark}
+      className={props.className}
+      fallback={props.fallback}
+      mascotSize={props.mascotSize}
     />
   );
 }
