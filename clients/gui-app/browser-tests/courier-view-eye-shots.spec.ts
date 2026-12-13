@@ -46,7 +46,7 @@ for (const variant of VARIANTS) {
         page,
       }, testInfo) => {
         await page.goto(
-          `${fixture("courier-old-chat-eye")}?history=none&theme=dark`,
+          `${fixture("courier-old-chat-eye")}?history=folded&theme=dark`,
         );
         await expect(page.locator(COMPOSER_AREA)).toBeVisible();
         const eye = page.locator(EYE);
