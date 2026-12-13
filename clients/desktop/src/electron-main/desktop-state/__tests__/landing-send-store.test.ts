@@ -832,6 +832,43 @@ it("keeps existing v2 retirements while a non-landing receipt and a chat take st
   }
 });
 
+it("keeps the owed host delete of a settled epic delivery saved by an older build", async () => {
+  const deleteTarget = { hostId: "host-old", accountId: "account-old" };
+  const store = await loadSavedLandingSends({
+    formatVersion: 2,
+    body: {
+      stamps: {},
+      deliveries: [
+        {
+          draftId: "settled-landing",
+          epicId: "epic-old",
+          revision: 3,
+          sendSequence: 1,
+          fingerprint: "saved-fingerprint",
+          cleared: false,
+          deleteTarget,
+        },
+      ],
+      deliveryRevision: 3,
+      retirements: {
+        sequence: 1,
+        entries: {
+          "settled-landing": { sequence: 1, hostDeleteConfirmedAt: null },
+        },
+      },
+    },
+  });
+  try {
+    expect(store.retirementReady()).toBe(true);
+    expect(store.retiredState("settled-landing")).toBe("retired");
+    expect(store.view()?.deliveries).toEqual([
+      { draftId: "settled-landing", revision: 3, deleteTarget, final: false },
+    ]);
+  } finally {
+    store.dispose();
+  }
+});
+
 it("holds a valid ledger that omits a kept receipt and mints no retirement", async () => {
   const envelope = {
     formatVersion: 2 as const,

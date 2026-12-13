@@ -317,8 +317,7 @@ export class LandingSendStore {
   private retirementRetry: DesktopStateTimer | null = null;
   private retirementRetryAttempt = 0;
   private retryCommitted:
-    | ((id: string, windowId: string | null) => void)
-    | null = null;
+    ((id: string, windowId: string | null) => void) | null = null;
   private readonly writeFailures = new Map<LandingSendWrite, number>();
   /**
    * Each renderer's acknowledged delivery revision, by its window: main
@@ -1765,11 +1764,7 @@ export class LandingSendStore {
     send: TrackedChatSend,
     take: DraftTake,
   ):
-    | "awaiting-account"
-    | "slot"
-    | "displaced"
-    | "chat-slot"
-    | "chat-displaced" {
+    "awaiting-account" | "slot" | "displaced" | "chat-slot" | "chat-displaced" {
     const handBack = boundChatHandBack(send, take);
     if (sameDraftTakeAddress(take.address, handBack.address)) {
       const returned = this.chatDraftReturnDestination(
@@ -3372,18 +3367,27 @@ function parseFile(text: string | null, now: number): ParsedFile {
     Number.isSafeInteger(body.deliveryRevision)
       ? body.deliveryRevision
       : 0;
-  const deliveries = body.deliveries.flatMap((value: unknown) => {
+  const parsedDeliveries = body.deliveries.flatMap((value: unknown) => {
     const delivery = parseDelivery(value);
     return delivery === null ? [] : [delivery];
   });
   const retirements =
     parsed.formatVersion === 1 && body.retirements === undefined
       ? migrateLandingDraftRetirements(
-          deliveries.map(({ draftId }) => draftId),
+          parsedDeliveries.flatMap(({ delivery, epic }) =>
+            epic ? [] : [delivery.draftId],
+          ),
           parseIds(body.retiredDraftIds),
           now,
         )
       : readLandingDraftRetirements(body.retirements, now);
+  // An epic delivery saved before its publish settled left its draft live;
+  // a settled one retired the draft and still owes the host delete.
+  const deliveries = parsedDeliveries.flatMap(({ delivery, epic }) =>
+    epic && retirements?.entries.has(delivery.draftId) !== true
+      ? []
+      : [delivery],
+  );
   if (
     retirements === null ||
     deliveries.some(({ draftId }) => !retirements.entries.has(draftId))
@@ -3487,19 +3491,25 @@ function parseIds(value: unknown): Set<string> {
   );
 }
 
-function parseDelivery(value: unknown): StoredDelivery | null {
+/** `epic` marks a delivery an older build saved for an epic publish. */
+function parseDelivery(
+  value: unknown,
+): { readonly delivery: StoredDelivery; readonly epic: boolean } | null {
   if (
     !isRecord(value) ||
     typeof value.draftId !== "string" ||
-    value.epicId !== null ||
+    (value.epicId !== null && typeof value.epicId !== "string") ||
     typeof value.revision !== "number"
   )
     return null;
   return {
-    draftId: value.draftId,
-    epicId: null,
-    revision: value.revision,
-    deleteTarget: parseDeleteTarget(value.deleteTarget),
+    delivery: {
+      draftId: value.draftId,
+      epicId: null,
+      revision: value.revision,
+      deleteTarget: parseDeleteTarget(value.deleteTarget),
+    },
+    epic: value.epicId !== null,
   };
 }
 
