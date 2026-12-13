@@ -35,6 +35,8 @@ import {
 } from "@/components/settings/host-scope/host-scope-status";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { readHostRows } from "@/lib/host/read-current-hosts";
 
 /** The cadence relative-time labels in the host pickers refresh at. */
@@ -316,6 +318,8 @@ export function useHostOptions(): HostOptions {
   // the fleet on every cold start.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  const fleetMembership = useSelectionAuthorityStore((s) => s.fleetMembership);
+  const accountId = useAuthStore((s) => s.profile?.userId ?? null);
   // A failed refetch keeps the last confirmed sandbox kinds.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
@@ -333,6 +337,8 @@ export function useHostOptions(): HostOptions {
         hasLiveSession,
         leases,
         authorityAttached,
+        fleetMembership,
+        accountId,
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes,
@@ -349,6 +355,8 @@ export function useHostOptions(): HostOptions {
       hasLiveSession,
       leases,
       authorityAttached,
+      fleetMembership,
+      accountId,
       localHostSettingUp,
       localHostTerminalRunNote,
       sandboxes,

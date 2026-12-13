@@ -1,4 +1,7 @@
-import type { SandboxOs } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxOs,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   sandboxCreateTeams,
@@ -218,4 +221,19 @@ export function consequencesShownSubject(
     audience,
     String(wordingVersion),
   ].join("\u0000");
+}
+
+/** The consequences and setup line must agree on the rate the person approved. */
+export function existingStagePrice(
+  source: Pick<SandboxSummary, "priceMcPerHour"> | null | undefined,
+): StagePrice | null {
+  const price = source?.priceMcPerHour;
+  if (!price) return null;
+  return {
+    awakeMcPerHour: price.awakeMc,
+    suspendedMcPerHour: price.suspendedMc,
+    stoppedMcPerHour: price.stoppedMc,
+    exact: true,
+    offer: price.offer ?? null,
+  };
 }

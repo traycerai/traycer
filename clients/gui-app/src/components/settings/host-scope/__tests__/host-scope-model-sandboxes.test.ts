@@ -21,7 +21,10 @@ import {
   sandboxStateWord,
 } from "@/components/settings/host-scope/host-option-model";
 import { restingTargetFor } from "@/hooks/sandboxes/use-task-sandbox-placement";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostLeaseFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 function item(overrides: Partial<HostListItem>): HostListItem {
@@ -646,4 +649,89 @@ describe("sandbox row words", () => {
       ),
     ).toBe("Host");
   });
+});
+
+describe("buildHostScopeOptions against the viewer's fleet membership", () => {
+  // Render and dispatch (`readHostRows`) both build rows through this model.
+  const ASLEEP = item({
+    hostId: "sbx-asleep",
+    kind: "sandbox",
+    sandboxState: "suspended",
+    owner: { kind: "user", id: "viewer" },
+  });
+  const rows = [item({ hostId: "host-a" }), item({ hostId: "host-b" }), ASLEEP];
+
+  function fleet(
+    fleetMembership: { complete: boolean; accountId: string },
+    accountId: string,
+  ): ReadonlyMap<string, HostScopeOption> {
+    return new Map(
+      buildHostScopeOptions({
+        leases: [hostLeaseFixture("host-a", null)],
+        authorityAttached: true,
+        fleetMembership: {
+          ...fleetMembership,
+          hostIds: ["host-a", "sbx-asleep"],
+        },
+        accountId,
+        directory: rows.map((row) =>
+          hostListItemToDirectoryEntry(row, "wss://relay.example.test"),
+        ),
+        registry: rows,
+        localHostId: null,
+        activeHostId: null,
+        localService: undefined,
+        localPlatform: null,
+        hasLiveSession: () => false,
+        localHostSettingUp: false,
+        localHostTerminalRunNote: null,
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_asleep",
+            hostId: "sbx-asleep",
+            state: "suspended",
+          }),
+        ],
+        nowMs: 0,
+      }).map((option) => [option.hostId, option]),
+    );
+  }
+  const newWork = (
+    options: ReadonlyMap<string, HostScopeOption>,
+    hostId: string,
+  ): HostScopeOption | null => hostForNewWork([...options.values()], hostId);
+
+  it("keeps a host outside the complete fleet visible to Settings but never a target for new work", () => {
+    const options = fleet({ complete: true, accountId: "viewer" }, "viewer");
+
+    expect(options.has("host-b")).toBe(true);
+    expect(newWork(options, "host-b")).toBeNull();
+    expect(newWork(options, "host-a")).not.toBeNull();
+  });
+
+  it("keeps a sleeping enrolled personal sandbox a target, though it holds no lease", () => {
+    const options = fleet({ complete: true, accountId: "viewer" }, "viewer");
+
+    expect(newWork(options, "sbx-asleep")).not.toBeNull();
+  });
+
+  it.each([
+    [
+      "incomplete membership",
+      { complete: false, accountId: "viewer" },
+      "viewer",
+    ],
+    [
+      "another account's membership",
+      { complete: true, accountId: "other" },
+      "viewer",
+    ],
+  ] as const)(
+    "keeps every cached host eligible under %s",
+    (_name, membership, account) => {
+      const options = fleet(membership, account);
+
+      expect(newWork(options, "host-b")).not.toBeNull();
+    },
+  );
 });

@@ -1,3 +1,4 @@
+import type { SandboxWakeQuote } from "@/lib/sandboxes/sandbox-wake-quote";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
@@ -114,6 +115,8 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
+  /** A replay may outlive the stage that approved an existing sandbox's wake. */
+  readonly wakeQuote?: SandboxWakeQuote;
   readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */

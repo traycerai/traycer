@@ -934,9 +934,9 @@ vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   startSandboxWake: (
     _queryClient: unknown,
     _binding: unknown,
-    hostId: string,
+    target: string | { hostId: string },
     gesture: SandboxVerbGesture,
-  ) => mocks.wake(hostId, gesture),
+  ) => mocks.wake(typeof target === "string" ? target : target.hostId, gesture),
 }));
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -1076,6 +1076,31 @@ vi.mock(
   }),
 );
 
+// Dispatch sees the same sandbox facts as the latest list read.
+vi.mock("@/lib/host/read-current-hosts", async () => {
+  const { hostScopeOptionFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  return {
+    readCurrentHosts: () =>
+      mocks.sandboxes.map((summary) =>
+        hostScopeOptionFixture({
+          hostId: summary.hostId,
+          name: summary.displayName,
+          isLocalMachine: false,
+          connectable: summary.state === "awake",
+          kind: "sandbox",
+          sandbox: {
+            state: summary.state,
+            frozen: summary.frozen,
+            summary,
+            ownerKind: "user",
+            teamOwned: false,
+          },
+        }),
+      ),
+  };
+});
+
 export const NEW_TARGET: Extract<StagedSandboxTarget, { kind: "new" }> = {
   kind: "new",
   configuration: { kind: "personal" },
@@ -1097,6 +1122,13 @@ export const RESUME_TARGET: Extract<StagedSandboxTarget, { kind: "existing" }> =
     kind: "existing",
     hostId: SANDBOX_HOST,
     sandboxId: SANDBOX_ID,
+    wakeQuote: {
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+      teamId: null,
+      priceMcPerHour: sandboxSummaryFixture({}).priceMcPerHour,
+    },
     name: "build-box",
     configuration: { kind: "personal" },
     verb: "resume",

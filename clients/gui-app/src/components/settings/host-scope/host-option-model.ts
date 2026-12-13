@@ -1,3 +1,8 @@
+import {
+  sameWakeRate,
+  sandboxWakeQuote,
+  type SandboxWakeQuote,
+} from "@/lib/sandboxes/sandbox-wake-quote";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import {
   HOST_KIND_WORDS,
@@ -118,6 +123,7 @@ export function isHostOptionSelectable(
 ): boolean {
   if (surfaceState.kind !== "available") return false;
   if (intent === "view") return true;
+  if (host.health.state === "removed") return false;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   if (isSleepingSandboxPick(host) && sandboxPayerUnknown(host)) return false;
   return host.connectable || isSleepingSandboxPick(host);
@@ -515,13 +521,20 @@ export function hostForNewWork(
   const row = hosts.find((candidate) => candidate.hostId === hostId);
   if (
     row === undefined ||
-    row.health.state === "removed" ||
     row.sandbox?.frozen === true ||
     (isSleepingSandboxPick(row) && sandboxPayerUnknown(row)) ||
     hostOptionPickerGroup(row, false, null) === "hidden"
   )
     return null;
   return row;
+}
+
+/** A staged launch belongs to its sandbox, even when another machine is dialable. */
+export function canLaunchOnStagedSandbox(
+  hosts: readonly HostScopeOption[],
+  hostId: string | null,
+): boolean {
+  return hostForNewWork(hosts, hostId)?.sandbox?.state === "awake";
 }
 
 /** The displayed state can already reflect a wake while the price row is stale. */
@@ -538,19 +551,24 @@ export function burstPickerIdleLine(host: HostScopeOption): string | null {
   return idleLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES);
 }
 
-/** Compare the unrounded quote, including both ends of an elastic offer. */
-export function sameWakeRate(
-  shown: SandboxSummary,
-  current: SandboxSummary,
+export function pickerWakeQuote(
+  host: HostScopeOption,
+): SandboxWakeQuote | null {
+  const summary = host.sandbox?.summary;
+  if (!summary || sandboxPayerUnknown(host)) return null;
+  return sandboxWakeQuote(summary, hostOptionTeamOwner(host)?.teamId ?? null);
+}
+
+export function matchesWakeQuote(
+  hosts: readonly HostScopeOption[],
+  quote: SandboxWakeQuote,
 ): boolean {
-  const a = shown.priceMcPerHour;
-  const b = current.priceMcPerHour;
+  const host = hostForNewWork(hosts, quote.hostId);
+  const current = host === null ? null : pickerWakeQuote(host);
   return (
-    shown.id === current.id &&
-    shown.environmentId === current.environmentId &&
-    a?.awakeMc === b?.awakeMc &&
-    a?.offer?.startAwakeMc === b?.offer?.startAwakeMc &&
-    a?.offer?.ceilingAwakeMc === b?.offer?.ceilingAwakeMc
+    current !== null &&
+    current.teamId === quote.teamId &&
+    sameWakeRate(quote, current)
   );
 }
 
@@ -603,8 +621,10 @@ export type HostPickerGroup =
   | "hidden";
 
 /** An explicit runtime restriction outranks a cached control-plane summary. */
-function reportsAutomationProfile(host: HostScopeOption): boolean {
+function excludedFromPicker(host: HostScopeOption): boolean {
   return (
+    host.health.state === "removed" ||
+    isUnenrolledSandboxOption(host) ||
     host.item?.profile === "automation" ||
     (host.entry !== null &&
       isRemoteHostDirectoryEntry(host.entry) &&
@@ -618,11 +638,7 @@ export function hostOptionPickerGroup(
   composerViewer: ComposerPickerViewer | null,
 ): HostPickerGroup {
   if (host.entry?.kind === "pool") return "hidden";
-  if (
-    !hostList &&
-    (reportsAutomationProfile(host) || isUnenrolledSandboxOption(host))
-  )
-    return "hidden";
+  if (!hostList && excludedFromPicker(host)) return "hidden";
   const { sandbox } = host;
   if (sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";

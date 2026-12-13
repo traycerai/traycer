@@ -35,12 +35,17 @@ const WAKE_BUDGET_MS = 120_000;
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
+  /** The gesture-time rows the wake rechecks eligibility against. */
+  currentHosts: [] as HostScopeOption[],
   toastWarning: vi.fn(),
   toastError: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
   toast: { warning: mocks.toastWarning, error: mocks.toastError },
+}));
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => mocks.currentHosts,
 }));
 vi.mock("@/lib/host/runtime", () => ({
   getHostBindingSnapshot: () => mocks.binding,
@@ -73,7 +78,7 @@ function sandboxOption(
       state,
       frozen,
       summary: sandboxSummaryFixture({ id: "sbx_1", hostId: HOST_ID, state }),
-      ownerKind: "unknown",
+      ownerKind: "user",
       teamOwned: false,
     },
   });
@@ -147,6 +152,8 @@ function wakeMutations(): number {
 beforeEach(() => {
   vi.useFakeTimers();
   mocks.binding = createFakeSandboxBinding();
+  // The row the person is shown is still an eligible, sleeping one.
+  mocks.currentHosts = [sandboxOption("suspended", false)];
   mocks.toastWarning.mockClear();
   mocks.toastError.mockClear();
 });
@@ -594,6 +601,64 @@ describe("wakeSandboxOnPick", () => {
 
     expect(vi.getTimerCount()).toBe(0);
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+});
+
+describe("wakeSandboxOnPick against the fresh quote", () => {
+  it.each([
+    [
+      "price",
+      { priceMcPerHour: { awakeMc: 240, suspendedMc: 4, stoppedMc: 2 } },
+    ],
+    [
+      "offer",
+      {
+        priceMcPerHour: {
+          awakeMc: 120,
+          suspendedMc: 4,
+          stoppedMc: 2,
+          offer: { startAwakeMc: 100, ceilingAwakeMc: 500 },
+        },
+      },
+    ],
+    ["environment", { environmentId: "env-other" }],
+  ] as const)(
+    "sends no verb when the %s differs from the one shown",
+    async (_field, changed) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      binding.auth.listSandboxes.mockImplementation(
+        listOf({ state: "suspended", ...changed }),
+      );
+
+      wakeSandboxOnPick(sandboxOption("suspended", false), null);
+      await settleWake();
+
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends the verb when the fresh list holds the quote that was shown", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    scriptListUntilVerb(binding, "suspended");
+
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await settleWake();
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no verb when the current row is no longer an eligible sleeping sandbox", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    scriptListUntilVerb(binding, "suspended");
+    mocks.currentHosts = [sandboxOption("suspended", true)];
+
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await settleWake();
+
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 });
 

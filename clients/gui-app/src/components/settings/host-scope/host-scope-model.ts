@@ -14,7 +14,12 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  fleetConfirmsHostAbsent,
+  fleetMembershipMatchesAccount,
+  type SelectionFleetMembership,
+  type HostLeaseSnapshot,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import {
   hostNameFromLabel,
@@ -152,6 +157,8 @@ export interface BuildHostScopeOptionsInput {
    * opposite renderings.
    */
   readonly authorityAttached: boolean;
+  readonly fleetMembership?: SelectionFleetMembership;
+  readonly accountId?: string | null;
   /**
    * The local host controller's mutation lane is busy (install, start,
    * restart, update). Actor-agnostic by construction — the lane is the
@@ -183,6 +190,14 @@ export function buildHostScopeOptions(
       : new Map(input.sandboxes.map((s) => [s.hostId, s]));
   const hostIds = [...new Set([...entries.keys(), ...items.keys()])];
 
+  const membership =
+    input.authorityAttached &&
+    fleetMembershipMatchesAccount(
+      input.fleetMembership,
+      input.accountId ?? null,
+    )
+      ? input.fleetMembership
+      : undefined;
   const options = hostIds.map((hostId): HostScopeOption => {
     const entry = entries.get(hostId) ?? null;
     const item = items.get(hostId) ?? null;
@@ -204,6 +219,7 @@ export function buildHostScopeOptions(
         hasLiveSession: input.hasLiveSession(hostId),
         service: isLocalMachine ? input.localService : undefined,
         lease,
+        removedFromFleet: fleetConfirmsHostAbsent(membership, hostId),
         authorityAttached: input.authorityAttached,
         nowMs: input.nowMs,
       }),

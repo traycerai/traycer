@@ -1836,6 +1836,9 @@ function claimPendingDispatch(
   const now = Date.now();
   const claimed = usePendingSandboxSendStore.getState().beginDispatch(send.id, {
     input,
+    ...(stage.target.kind === "existing" && stage.target.wakeQuote
+      ? { wakeQuote: stage.target.wakeQuote }
+      : {}),
     status: "sending",
     delivery: {
       chatId: input.chatId,
@@ -2331,7 +2334,9 @@ function usePendingDispatchLifecycle(
     void startSandboxWake(
       queryClient,
       binding,
-      dispatch.input.hostId,
+      dispatch.wakeQuote
+        ? { hostId: dispatch.input.hostId, quote: dispatch.wakeQuote }
+        : dispatch.input.hostId,
       "send",
     ).then((outcome) => {
       const settled = usePendingSandboxSendStore
@@ -3813,7 +3818,7 @@ function usePendingTerminalSandbox(
 function useOpenTerminalWhenUp(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
-  openTerminal: ((provenance: NestedFocusProvenance) => void) | null,
+  openTerminal: ((provenance: NestedFocusProvenance) => boolean) | null,
 ): void {
   const sendId = send?.request.kind === "terminal" ? send.id : null;
   const userId = send?.userId ?? null;
@@ -3842,8 +3847,7 @@ function useOpenTerminalWhenUp(
     );
     if (!decision.effects.includes("open-terminal")) return;
     // Readiness may resume a persisted ask; it is not a new button click.
-    openTerminal("automatic");
-    completePendingSandboxTerminal(sendId);
+    if (openTerminal("automatic")) completePendingSandboxTerminal(sendId);
   }, [
     hostId,
     openTerminal,

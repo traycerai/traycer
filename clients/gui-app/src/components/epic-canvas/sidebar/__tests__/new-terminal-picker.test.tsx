@@ -74,6 +74,11 @@ const sandboxInputs = vi.hoisted(() => ({
 }));
 const hostOptionsInputs = vi.hoisted(() => ({
   hosts: null as HostScopeOption[] | null,
+  /** The gesture-time rows a launch rereads; the rendered rows when null. */
+  current: null as HostScopeOption[] | null,
+}));
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => hostOptionsInputs.current ?? offeredHostOptions(),
 }));
 const sandboxWake = vi.hoisted(() => ({ pick: vi.fn() }));
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
@@ -263,7 +268,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () =>
     hostOptionsFixture({
       hosts: offeredHostOptions(),
-      readHosts: offeredHostOptions,
+      readHosts: () => hostOptionsInputs.current ?? offeredHostOptions(),
       activeHostId: "host-1",
     }),
 }));
@@ -420,6 +425,47 @@ function renderWithClient(ui: ReactElement): RenderResult {
   return render(ui, { wrapper: TestProviders });
 }
 
+/** An awake sandbox row whose summary or freeze a later read may weaken. */
+function sandboxRowOf(
+  hostId: string,
+  summary: SandboxSummary | null,
+  frozen: boolean,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name: "Task box",
+    isLocalMachine: false,
+    kind: "sandbox",
+    sandbox: {
+      state: "awake",
+      frozen,
+      summary,
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
+}
+
+/** The picker's resolved pin. */
+function pinnedSandbox(
+  summary: SandboxSummary | null,
+  frozen: boolean,
+): HostScopeOption {
+  return sandboxRowOf("host-1", summary, frozen);
+}
+
+/** The staged sandbox's host, rendered and current as an awake agent sandbox. */
+function eligibleStagedHost(): void {
+  hostOptionsInputs.hosts = [
+    hostScopeOptionFixture({ hostId: "host-1", name: "MacBook" }),
+    sandboxRowOf(
+      SANDBOX_HOST,
+      sandboxSummaryFixture({ id: "sbx-1", hostId: SANDBOX_HOST }),
+      false,
+    ),
+  ];
+}
+
 function openPicker(): string {
   if (!hasActiveTestSelectionAuthority())
     mountTestSelectionAuthority({
@@ -471,6 +517,7 @@ describe("<NewTerminalPicker />", () => {
     staged.staging = null;
     sandboxInputs.catalogue = null;
     hostOptionsInputs.hosts = null;
+    hostOptionsInputs.current = null;
     sandboxWake.pick.mockReset();
     sandboxDirectoryReady = true;
     useStagedSandboxStore.setState({ bySurface: {} });
@@ -486,6 +533,7 @@ describe("<NewTerminalPicker />", () => {
   });
 
   it("opens the staged sandbox's terminal in its own directory once it is ready, with the picker closed", () => {
+    eligibleStagedHost();
     // The task binds workspace rows on host-1 and host-2; the picker that
     // staged the sandbox closed while it booted, and the run handed it off.
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
@@ -710,22 +758,11 @@ describe("<NewTerminalPicker />", () => {
   ] as const)(
     "launches nothing on the resolved pinned sandbox once its row turns into %s before the press",
     (_name, summary) => {
-      const pinned = (current: SandboxSummary | null) =>
-        hostScopeOptionFixture({
-          hostId: "host-1",
-          name: "Task box",
-          isLocalMachine: false,
-          kind: "sandbox",
-          sandbox: {
-            state: "awake",
-            frozen: false,
-            summary: current,
-            ownerKind: "user",
-            teamOwned: false,
-          },
-        });
       hostOptionsInputs.hosts = [
-        pinned(sandboxSummaryFixture({ hostId: "host-1", burst: true })),
+        pinnedSandbox(
+          sandboxSummaryFixture({ hostId: "host-1", burst: true }),
+          false,
+        ),
       ];
       const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
       useSurfaceHostSelectionStore
@@ -739,9 +776,44 @@ describe("<NewTerminalPicker />", () => {
       fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
 
       // The body already rendered; the press rereads the host rows.
-      hostOptionsInputs.hosts = [pinned(summary)];
+      hostOptionsInputs.current = [pinnedSandbox(summary, false)];
       fireEvent.click(screen.getByRole("button", { name: "Launch" }));
 
+      expect(
+        tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["no summary", null, false],
+    ["a frozen row", sandboxSummaryFixture({ hostId: "host-1" }), true],
+  ] as const)(
+    "keeps Launch disabled for a resolved pinned sandbox with %s, though its folderless directory is readable",
+    (_name, summary, frozen) => {
+      // A second, eligible computer keeps the trigger itself enabled.
+      hostOptionsInputs.hosts = [
+        pinnedSandbox(summary, frozen),
+        hostScopeOptionFixture({
+          hostId: "host-2",
+          name: "Desk Mac",
+          isLocalMachine: false,
+        }),
+      ];
+      const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(tabSurfaceKey("new-terminal", tabId), "host-1");
+      renderWithClient(
+        <TooltipProvider>
+          <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+        </TooltipProvider>,
+      );
+      fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+
+      const launch = screen.getByRole("button", { name: "Launch" });
+      expect(launch.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(launch);
       expect(
         tabTiles(tabId).filter((tile) => tile.type === "terminal"),
       ).toEqual([]);
@@ -853,7 +925,58 @@ describe("<NewTerminalPicker />", () => {
     expect(trigger.matches(":disabled")).toBe(true);
   });
 
+  it.each([
+    ["its summary", null, false],
+    [
+      "its freeze",
+      sandboxSummaryFixture({ id: "sbx-1", hostId: SANDBOX_HOST }),
+      true,
+    ],
+  ] as const)(
+    "opens no staged terminal when the sandbox loses %s while its directory is still being read, and keeps the stage",
+    (_name, summary, frozen) => {
+      eligibleStagedHost();
+      sandboxDirectoryReady = false;
+      const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+      const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, {
+        kind: "existing",
+        hostId: SANDBOX_HOST,
+        sandboxId: "sbx-1",
+        name: "build-box",
+        configuration: { kind: "personal" },
+        verb: "resume",
+      });
+      store.report(surfaceKey, {
+        phase: "handoff",
+        createdHostId: SANDBOX_HOST,
+        sendTaken: true,
+      });
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(surfaceKey, SANDBOX_HOST);
+      const handoff = (
+        <NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />
+      );
+      const { rerender } = renderWithClient(handoff);
+
+      hostOptionsInputs.hosts = [
+        hostScopeOptionFixture({ hostId: "host-1", name: "MacBook" }),
+        sandboxRowOf(SANDBOX_HOST, summary, frozen),
+      ];
+      sandboxDirectoryReady = true;
+      rerender(handoff);
+
+      expect(
+        tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+      ).toEqual([]);
+      expect(readStagedSandbox(surfaceKey)).not.toBeNull();
+    },
+  );
+
   it("closes the tab's open picker, popover and phone dialog alike, when the staged sandbox's terminal launches", () => {
+    eligibleStagedHost();
     const tabId = openPicker();
     expect(screen.getByTestId("new-terminal-picker-popover")).toBeDefined();
     const dialogClosed = vi.fn();
@@ -1633,6 +1756,7 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
   }
 
   it("keeps a known create on pane focus loss while dismissing the picker", async () => {
+    eligibleStagedHost();
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
     const { rerender } = renderWithClient(paneUi(true, tabId));
     fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));

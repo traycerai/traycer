@@ -1,3 +1,5 @@
+import { canLaunchOnStagedSandbox } from "@/components/settings/host-scope/host-option-model";
+import { readCurrentHosts } from "@/lib/host/read-current-hosts";
 import { useCallback } from "react";
 import { useStagedSandboxHandoff } from "@/components/composer/use-staged-sandbox-send";
 import { notifyStagedTerminalLaunch } from "@/components/epic-canvas/sidebar/new-terminal-staged-launch";
@@ -10,6 +12,7 @@ import {
 } from "@/hooks/host/use-surface-host-pin";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
+  readStagedSandbox,
   ownerGoneOnUnmount,
   useStagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
@@ -38,8 +41,14 @@ export function NewTerminalStagedHandoff(props: {
     stage?.createdHostId ?? null,
   );
   const { openTile } = useEpicTileNavigation();
-  const launch = useCallback((): boolean => {
-    if (target === null) return false;
+  const launch = useCallback((): boolean | "not-sent" => {
+    if (
+      target === null ||
+      pin.readResolvedHostId() !== target.hostId ||
+      readStagedSandbox(surfaceKey)?.createdHostId !== target.hostId ||
+      !canLaunchOnStagedSandbox(readCurrentHosts(), target.hostId)
+    )
+      return "not-sent";
     openTile(
       tileIntent(
         mintNewEpicTerminalTile({ ...target, epicId }),
@@ -54,7 +63,7 @@ export function NewTerminalStagedHandoff(props: {
       .setMenuOpen(tabId, "terminals", "create", false);
     notifyStagedTerminalLaunch(tabId);
     return true;
-  }, [epicId, openTile, tabId, target]);
+  }, [epicId, openTile, pin, surfaceKey, tabId, target]);
   useStagedSandboxHandoff({
     surfaceKey,
     resolvedHostId: pin.resolvedHostId,

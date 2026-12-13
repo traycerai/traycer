@@ -1,4 +1,5 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { existingStagePrice } from "@/lib/sandboxes/sandbox-stage-model";
+import { useCallback, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
@@ -19,6 +20,7 @@ import { localRowCohort } from "@/components/settings/environment/local-row-coho
 import {
   burstPickerIdleLine,
   hostConfigurationLabel,
+  pickerWakeQuote,
   hostOptionPickerGroup,
   sandboxPayerUnknown,
   hostOptionTeamOwner,
@@ -273,6 +275,27 @@ export function useSandboxStaging(input: {
     (s) => s.lastConfigurationByHost,
   );
   const stage = useStagedSandbox(surfaceKey);
+  // A returned, unsent draft has a destination but no approval. Bind the
+  // price shown here only while the draft is still in the composer.
+  useLayoutEffect(() => {
+    if (
+      stage?.phase !== "staged" ||
+      stage.target.kind !== "existing" ||
+      stage.target.wakeQuote ||
+      readStagedSandbox(surfaceKey) !== stage
+    )
+      return;
+    const target = stage.target;
+    const host = input.hosts.find((row) => row.hostId === target.hostId);
+    if (!host) return;
+    const quote = pickerWakeQuote(host);
+    const teamId =
+      target.configuration.kind === "team" ? target.configuration.teamId : null;
+    if (quote?.id === target.sandboxId && quote.teamId === teamId)
+      useStagedSandboxStore
+        .getState()
+        .setTarget(surfaceKey, { ...target, wakeQuote: quote });
+  }, [input.hosts, stage, surfaceKey]);
   const { openSettings } = useSystemTabModalActions();
   const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
   const setSheetKey = useCallback(
@@ -883,7 +906,8 @@ function stagedTargetPrice(
   stagedFacts: NewRowFacts | null,
 ): StagePrice | null {
   if (target.kind === "existing") {
-    return existingTargetPrice(hosts, target.hostId);
+    const host = hosts.find((row) => row.hostId === target.hostId);
+    return existingStagePrice(target.wakeQuote ?? host?.sandbox?.summary);
   }
   return stagedFacts === null ? null : stagedFacts.price;
 }
@@ -938,21 +962,4 @@ function stagedNewTargetOf(
   return stageConfigurationKey(stage.target.configuration) === configurationKey
     ? stage.target
     : null;
-}
-
-function existingTargetPrice(
-  hosts: readonly HostScopeOption[],
-  hostId: string,
-): StagePrice | null {
-  const host = hosts.find((option) => option.hostId === hostId);
-  const summary =
-    host === undefined || host.sandbox === null ? null : host.sandbox.summary;
-  if (summary === null || summary.priceMcPerHour === null) return null;
-  return {
-    awakeMcPerHour: summary.priceMcPerHour.awakeMc,
-    suspendedMcPerHour: summary.priceMcPerHour.suspendedMc,
-    stoppedMcPerHour: summary.priceMcPerHour.stoppedMc,
-    exact: true,
-    offer: summary.priceMcPerHour.offer ?? null,
-  };
 }

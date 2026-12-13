@@ -1,3 +1,7 @@
+import {
+  sandboxWakeQuote,
+  sameWakeRate,
+} from "@/lib/sandboxes/sandbox-wake-quote";
 import { useNavigate } from "@tanstack/react-router";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { restingVerb } from "@/components/composer/use-sandbox-staging";
@@ -54,12 +58,18 @@ export function useOpenSandboxOnLanding(): (
     } else {
       // A stage of this sandbox still on its way (a send waking it) is kept,
       // with the send it hands off; one that stopped short starts over.
+      const quote = sandboxWakeQuote(
+        summary,
+        configuration.kind === "team" ? configuration.teamId : null,
+      );
       const current = readStagedSandbox(surfaceKey);
       const live =
         current !== null &&
         current.target.kind === "existing" &&
         current.target.sandboxId === summary.id &&
-        (current.phase === "staged" ||
+        ((current.phase === "staged" &&
+          current.target.wakeQuote?.teamId === quote.teamId &&
+          sameWakeRate(current.target.wakeQuote, quote)) ||
           (current.phase === "creating" && current.failure === null));
       if (!live) {
         void useStagedSandboxStore.getState().pick(
@@ -68,6 +78,7 @@ export function useOpenSandboxOnLanding(): (
             kind: "existing",
             hostId: summary.hostId,
             sandboxId: summary.id,
+            wakeQuote: quote,
             name: summary.displayName,
             configuration:
               configuration.kind === "team"

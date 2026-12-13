@@ -121,6 +121,8 @@ export interface DeriveHostHealthOptions {
    * evidence below rather than terminate the derivation.
    */
   readonly lease: HostLeaseSnapshot | null;
+  /** A complete fleet can lose the lease along with the host. */
+  readonly removedFromFleet?: boolean;
   /**
    * Whether this window's selection kernel has attached at all.
    *
@@ -156,6 +158,8 @@ export interface DeriveHostHealthOptions {
  * would suppress the surfaces that could clear it.
  */
 export function deriveHostHealth(options: DeriveHostHealthOptions): HostHealth {
+  if (options.removedFromFleet)
+    return DEAD_HEALTH.removed({ item: options.item, nowMs: options.nowMs });
   const local = localServiceHealth(options);
   if (local !== null) return local;
   const lease = leaseHealth(options);

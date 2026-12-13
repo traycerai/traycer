@@ -1,3 +1,6 @@
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { canLaunchOnStagedSandbox } from "@/components/settings/host-scope/host-option-model";
+import { readCurrentHosts } from "@/lib/host/read-current-hosts";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -199,11 +202,34 @@ export function resolveLandingPlacement(
       message: `${target.hostLabel} isn't connected yet. Wait for it to come up and send again.`,
     };
   }
+  if (!canCreateAgent(target.resolvedHostId, activeHost)) {
+    return {
+      kind: "refused",
+      message: `${target.hostLabel} can't start an agent right now. Try again or pick another device.`,
+    };
+  }
   return {
     kind: "ready",
     hostId: target.resolvedHostId,
     client: target.client,
   };
+}
+
+/** A separately pinned sandbox can remain dialable after losing its eligibility. */
+function canCreateAgent(
+  hostId: string,
+  active: HostDirectoryEntry | undefined,
+): boolean {
+  const hosts = readCurrentHosts();
+  const row = hosts.find((host) => host.hostId === hostId);
+  if (
+    row?.kind === "sandbox" ||
+    (active !== undefined &&
+      isRemoteHostDirectoryEntry(active) &&
+      active.sandbox !== null)
+  )
+    return canLaunchOnStagedSandbox(hosts, hostId);
+  return row?.health.state !== "removed";
 }
 
 function unavailableLandingTargetMessage(

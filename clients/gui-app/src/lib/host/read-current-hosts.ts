@@ -42,9 +42,9 @@ export function readHostRows(
     | "nowMs"
   >,
 ): readonly HostScopeOption[] {
-  const { contextMetadata, shareableTeams } = useAuthStore.getState();
+  const { contextMetadata, shareableTeams, profile } = useAuthStore.getState();
   const userId = contextMetadata?.userId ?? null;
-  const { attached, effectiveHostId, leases } =
+  const { attached, effectiveHostId, leases, fleetMembership } =
     useSelectionAuthorityStore.getState();
   const directory = binding.directory.snapshot();
   const registry = client.getQueryData<HostListResponse>(
@@ -71,6 +71,8 @@ export function readHostRows(
     hasLiveSession: hasReadyRemoteSession,
     leases,
     authorityAttached: attached,
+    fleetMembership,
+    accountId: profile?.userId,
     sandboxes: sandboxes?.sandboxes ?? null,
     environments:
       list?.status === "success" ? list.data?.environments : undefined,

@@ -10,10 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
-import type {
-  SandboxSummary,
-  SandboxVerbGesture,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   SandboxSetupLine,
   type SandboxSetupLineFacts,
@@ -43,6 +40,7 @@ import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   priceClause,
+  existingStagePrice,
   stageBalanceMc,
   stagePrice,
   stageProviderForShape,
@@ -56,13 +54,9 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { readCurrentHosts } from "@/lib/host/read-current-hosts";
-import {
-  hostForNewWork,
-  hostOptionTeamOwner,
-  sameWakeRate,
-  sandboxPayerUnknown,
-} from "@/components/settings/host-scope/host-option-model";
-import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
+import { canLaunchOnStagedSandbox } from "@/components/settings/host-scope/host-option-model";
+import { wakeStagedSandbox } from "@/lib/sandboxes/staged-sandbox-wake";
+import type { AuthService } from "@/lib/auth/auth-service";
 import {
   runStagedSandbox,
   stagedWakeRefusalMessage,
@@ -135,49 +129,23 @@ export type StagedSandboxRunner = (
  */
 export function useStagedSandboxRunner(): StagedSandboxRunner {
   const deps = useStagedSandboxRunDeps();
-  const listed = useSandboxList().data;
   return useCallback(
     (surfaceKey, fresh, request) => {
       if (deps === null) return;
       const target = readStagedSandbox(surfaceKey)?.target;
-      if (target?.kind !== "existing") {
-        void runStagedSandbox(surfaceKey, fresh, request, deps);
-        return;
-      }
-      // The stage can outlive both the picker and its quote. Check at the
-      // actual wake, after any asynchronous preparation of the run.
-      const shown = listed?.sandboxes.find(
-        (row) => row.id === target.sandboxId,
-      );
       void runStagedSandbox(surfaceKey, fresh, request, {
         ...deps,
-        wake: (hostId, gesture) => {
-          const host = hostForNewWork(readCurrentHosts(), hostId);
-          const current = host?.sandbox?.summary;
-          const payer =
-            target.configuration.kind === "team"
-              ? target.configuration.teamId
-              : undefined;
-          if (
-            host === null ||
-            hostId !== target.hostId ||
-            !shown ||
-            shown.hostId !== hostId ||
-            !current ||
-            sandboxPayerUnknown(host) ||
-            hostOptionTeamOwner(host)?.teamId !== payer ||
-            !sameWakeRate(shown, current)
-          )
-            return Promise.resolve(false);
-          return deps.wake(hostId, gesture);
-        },
+        wake: (hostId, gesture) =>
+          wakeStagedSandbox(deps, target, hostId, gesture),
       });
     },
-    [deps, listed],
+    [deps],
   );
 }
 
-function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
+function useStagedSandboxRunDeps():
+  | (Omit<StagedSandboxRunDeps, "wake"> & { readonly auth: AuthService })
+  | null {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   // Null outside a runner host's provider, where no shell keeps a fleet.
@@ -234,8 +202,6 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                     : null,
                 );
             },
-            wake: (hostId: string, gesture: SandboxVerbGesture) =>
-              startSandboxWake(queryClient, binding, hostId, gesture),
             windowSurfaceKey: () => windowSurfaceKeyRef.current,
             now: Date.now,
             sleep: (ms: number) =>
@@ -279,6 +245,8 @@ export function startStagedTerminal(
     return { kind: "not-taken" };
   }
   if (current.failure?.kind === "settings" && current.createdHostId !== null) {
+    if (!canLaunchOnStagedSandbox(readCurrentHosts(), current.createdHostId))
+      return { kind: "taken" };
     return { kind: "awake", hostId: current.createdHostId };
   }
   useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });
@@ -597,21 +565,10 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
-  // A resting sandbox of the person's costs what its row says.
   const existingPrice = useMemo<StagePrice | null>(() => {
-    if (stage === null || stage.target.kind !== "existing") return null;
-    const sandboxId = stage.target.sandboxId;
-    const row = sandboxes?.find((candidate) => candidate.id === sandboxId);
-    return row === undefined || row.priceMcPerHour === null
-      ? null
-      : {
-          awakeMcPerHour: row.priceMcPerHour.awakeMc,
-          suspendedMcPerHour: row.priceMcPerHour.suspendedMc,
-          stoppedMcPerHour: row.priceMcPerHour.stoppedMc,
-          exact: true,
-          offer: row.priceMcPerHour.offer ?? null,
-        };
-  }, [sandboxes, stage]);
+    if (stage?.target.kind !== "existing") return null;
+    return existingStagePrice(stage.target.wakeQuote ?? stageRow);
+  }, [stageRow, stage]);
   return useMemo(() => {
     if (stage === null) return null;
     if (stage.target.kind === "existing" || catalogue === null) {
@@ -919,7 +876,9 @@ export function useNewHostActions(
   readonly repairSetupPending: boolean;
   readonly applyingPending: boolean;
   readonly applyingError: boolean;
-  readonly onOpenTerminal: ((provenance: NestedFocusProvenance) => void) | null;
+  readonly onOpenTerminal:
+    | ((provenance: NestedFocusProvenance) => boolean)
+    | null;
 } {
   const repair = useSandboxRepairGuestConfigurationOnHost(createdHostId ?? "");
   const operation = useSandboxSettingsOperation(createdHostId ?? "");
@@ -976,10 +935,17 @@ export function useNewHostActions(
       terminal === null || terminalTarget === null
         ? null
         : (provenance) => {
-            if (surfaceKey !== null && createdHostId !== null) {
-              markStagedSandboxInUse(surfaceKey, createdHostId);
-            }
+            const hostId = terminalTarget.hostId;
+            if (
+              surfaceKey === null ||
+              hostId !== createdHostId ||
+              readStagedSandbox(surfaceKey)?.createdHostId !== hostId ||
+              !canLaunchOnStagedSandbox(readCurrentHosts(), hostId)
+            )
+              return false;
+            markStagedSandboxInUse(surfaceKey, hostId);
             terminal.open(terminalTarget, provenance);
+            return true;
           },
   };
 }

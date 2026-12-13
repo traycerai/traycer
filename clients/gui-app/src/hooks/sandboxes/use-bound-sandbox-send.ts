@@ -1,3 +1,4 @@
+import { sandboxWakeQuote } from "@/lib/sandboxes/sandbox-wake-quote";
 import { useCallback } from "react";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -42,6 +43,12 @@ export function useBoundSandboxSend(input: {
         kind: "existing",
         hostId: sandbox.hostId,
         sandboxId: sandbox.id,
+        wakeQuote: sandboxWakeQuote(
+          sandbox,
+          target.configuration.kind === "team"
+            ? target.configuration.teamId
+            : null,
+        ),
         name: sandbox.displayName,
         configuration: target.configuration,
         verb: sandbox.state === "stopped" ? "start" : "resume",

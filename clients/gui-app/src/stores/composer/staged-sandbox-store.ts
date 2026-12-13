@@ -25,6 +25,7 @@ import {
   type PendingStageRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import type { SandboxWakeQuote } from "@/lib/sandboxes/sandbox-wake-quote";
 import {
   desktopUndeliveredSends,
   readUndeliveredSend,
@@ -52,6 +53,8 @@ export type StagedSandboxTarget =
     }
   | {
       readonly kind: "existing";
+      /** Older saved sends have no consent to a new quote. */
+      readonly wakeQuote?: SandboxWakeQuote;
       readonly hostId: string;
       readonly sandboxId: string;
       readonly name: string;

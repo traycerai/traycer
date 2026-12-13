@@ -1772,6 +1772,14 @@ describe("useSandboxStaging sandbox rows' lines", () => {
 
 describe("a returned sandbox on the open landing draft", () => {
   const DRAFT_ID = "draft-returned";
+  /** The quote the displayed row carries: personal payer, the row's own price. */
+  const SHOWN_QUOTE = {
+    id: "sbx-box-suspended",
+    hostId: "box-suspended",
+    environmentId: SUSPENDED.sandbox?.summary?.environmentId ?? null,
+    priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+    teamId: null,
+  };
   const RETURNED: ReturnedSandbox = {
     target: {
       kind: "existing",
@@ -1876,7 +1884,10 @@ describe("a returned sandbox on the open landing draft", () => {
         <ShownDraft draftId={DRAFT_ID} />
       </>,
     );
-    expect(readStagedSandbox(SURFACE)?.target).toEqual(RETURNED.target);
+    expect(readStagedSandbox(SURFACE)?.target).toEqual({
+      ...RETURNED.target,
+      wakeQuote: SHOWN_QUOTE,
+    });
 
     act(() => staging().composer.onPickHost(STOPPED));
     view.rerender(
@@ -1926,7 +1937,10 @@ describe("a returned sandbox on the open landing draft", () => {
         <ShownDraft draftId={DRAFT_ID} />
       </>,
     );
-    expect(readStagedSandbox(SURFACE)?.target).toEqual(RETURNED.target);
+    expect(readStagedSandbox(SURFACE)?.target).toEqual({
+      ...RETURNED.target,
+      wakeQuote: SHOWN_QUOTE,
+    });
     show("draft-plain");
     expect(readStagedSandbox(SURFACE)).toBeNull();
 

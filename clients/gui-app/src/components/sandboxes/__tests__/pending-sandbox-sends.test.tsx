@@ -4811,6 +4811,51 @@ describe("a fork waiting on its sandbox", () => {
   });
 });
 
+describe("a chat handed to a quoted resume target", () => {
+  it("wakes and creates nothing when the list's hourly price moved before mount, keeping the unsent message and showing the wake failure", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    const sourceSurface = "modal-chat-request";
+    useStagedSandboxStore.getState().stage(sourceSurface, RESUME_TARGET);
+    const sendId = handPendingSandboxSend({
+      fromSurfaceKey: sourceSurface,
+      epicId: "epic-1",
+      request: { kind: "chat", parentId: null, placement: null },
+      content: MESSAGE_CONTENT,
+      text: "fix the login bug",
+      settings: PICKED_SETTINGS,
+      epicConfirmed: true,
+      now: Date.now(),
+    });
+    if (sendId === null) throw new Error("expected a staged chat send");
+    const surfaceKey = pendingSendSurfaceKey(sendId);
+    const repriced = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "suspended",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+      priceMcPerHour: { awakeMc: 240, suspendedMc: 4, stoppedMc: 2 },
+    });
+    mocks.listReadAt = Date.now() + 60_000;
+    mocks.sandboxes = [repriced];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([repriced]));
+
+    mount();
+
+    await waitFor(() => {
+      expect(readStagedSandbox(surfaceKey)?.failure).toMatchObject({
+        kind: "failed",
+        code: "wake",
+      });
+    });
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+    expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual([
+      sendId,
+    ]);
+  });
+});
+
 describe("a terminal request handed to a staged sandbox", () => {
   it("persists its open-terminal intent and uses that gesture on the requested host", async () => {
     const sourceSurface = "modal-terminal-request";
@@ -4832,6 +4877,7 @@ describe("a terminal request handed to a staged sandbox", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
       guestConfigured: true,
     });
     mocks.listReadAt = Date.now() + 60_000;
@@ -4877,6 +4923,7 @@ describe("a terminal request handed to a staged sandbox", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
       guestConfigured: true,
     });
     mocks.listReadAt = Date.now() + 60_000;

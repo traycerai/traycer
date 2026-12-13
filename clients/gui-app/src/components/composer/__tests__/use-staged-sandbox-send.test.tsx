@@ -159,7 +159,7 @@ const mocks = vi.hoisted(() => ({
     (
       client: QueryClient,
       binding: unknown,
-      hostId: string,
+      target: string | { hostId: string; quote: unknown },
       gesture: SandboxVerbGesture | null,
     ) => Promise<SandboxWakeOutcome | null>
   >(() => Promise.resolve({ kind: "failed", detail: "Test wake stopped" })),
@@ -467,9 +467,63 @@ afterEach(() => {
   latestRunner = null;
 });
 
+const stagedHost = (summary: SandboxSummary): HostScopeOption =>
+  hostScopeOptionFixture({
+    hostId: NEW_HOST,
+    isLocalMachine: false,
+    connectable: false,
+    kind: "sandbox",
+    sandbox: {
+      state: summary.state,
+      frozen: false,
+      summary,
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
+
+const UP = sandboxSummaryFixture({
+  id: "sbx-1",
+  hostId: NEW_HOST,
+  state: "awake",
+});
+/** The row at the press: still dialable, but its summary is gone or it froze. */
+const LOST_AT_PRESS = [
+  ["no summary", null, false],
+  ["a frozen row", UP, true],
+] as const;
+function rowAtPress(
+  summary: SandboxSummary | null,
+  frozen: boolean,
+): HostScopeOption {
+  return {
+    ...stagedHost(UP),
+    connectable: true,
+    sandbox: {
+      state: "awake",
+      frozen,
+      summary,
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  };
+}
+
+/** Every field of the quote a staged wake carries, copied from the shown sandbox. */
+function quoteOf(summary: SandboxSummary, teamId: string | null) {
+  return {
+    id: summary.id,
+    hostId: summary.hostId,
+    environmentId: summary.environmentId,
+    priceMcPerHour: summary.priceMcPerHour,
+    teamId,
+  };
+}
+
 describe("useStagedSandboxSend's setup line", () => {
   it("opens a folderless terminal on the new host from the Booting step", () => {
     stageCreated("booting", null);
+    mocks.currentHosts = [stagedHost(UP)];
     const openTerminal =
       vi.fn<
         (
@@ -487,6 +541,30 @@ describe("useStagedSandboxSend's setup line", () => {
       "user",
     );
   });
+
+  it.each(LOST_AT_PRESS)(
+    "opens no terminal from the Booting step once the host row has %s, though it still dials, and keeps the stage",
+    (_name, summary, frozen) => {
+      stageCreated("booting", null);
+      mocks.currentHosts = [rowAtPress(summary, frozen)];
+      const openTerminal =
+        vi.fn<
+          (
+            target: TerminalLaunchTarget,
+            provenance: NestedFocusProvenance,
+          ) => void
+        >();
+      mount(openTerminal);
+
+      fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+      fireEvent.click(
+        screen.getByTestId("sandbox-setup-booting-open-terminal"),
+      );
+
+      expect(openTerminal).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)).not.toBeNull();
+    },
+  );
 
   it("repairs the settings on the new host, then resumes the wait", () => {
     listCreatedAwake();
@@ -1963,6 +2041,7 @@ describe("startStagedTerminal", () => {
 
   it("opens the terminal on a sandbox that is up with settings that did not apply", () => {
     stageCreated("applying", { kind: "settings", code: "settings" });
+    mocks.currentHosts = [stagedHost(UP)];
     const start = vi.fn();
 
     expect(startStagedTerminal(SURFACE, start)).toEqual({
@@ -1973,6 +2052,19 @@ describe("startStagedTerminal", () => {
     expect(readStagedSandbox(SURFACE)?.openTerminal).toBe(false);
   });
 
+  it.each(LOST_AT_PRESS)(
+    "does not open the terminal on a sandbox whose row has %s at the press, and keeps the stage",
+    (_name, summary, frozen) => {
+      stageCreated("applying", { kind: "settings", code: "settings" });
+      mocks.currentHosts = [rowAtPress(summary, frozen)];
+
+      const taken = startStagedTerminal(SURFACE, vi.fn());
+
+      expect(taken.kind).not.toBe("awake");
+      expect(readStagedSandbox(SURFACE)).not.toBeNull();
+    },
+  );
+
   it("leaves the ask to the caller while the stage hands off", () => {
     stageCreated("delivering", null);
     useStagedSandboxStore.getState().report(SURFACE, { phase: "handoff" });
@@ -1980,21 +2072,6 @@ describe("startStagedTerminal", () => {
     expect(startStagedTerminal(SURFACE, vi.fn()).kind).toBe("not-taken");
   });
 });
-
-const stagedHost = (summary: SandboxSummary): HostScopeOption =>
-  hostScopeOptionFixture({
-    hostId: NEW_HOST,
-    isLocalMachine: false,
-    connectable: false,
-    kind: "sandbox",
-    sandbox: {
-      state: summary.state,
-      frozen: false,
-      summary,
-      ownerKind: "user",
-      teamOwned: false,
-    },
-  });
 
 describe("openLandingStagedTerminal", () => {
   beforeEach(() => {
@@ -2034,6 +2111,7 @@ describe("openLandingStagedTerminal", () => {
 
   it("opens the start page's terminal on a sandbox that is up with settings that did not apply, and pins the surface to it", () => {
     stageCreated("applying", { kind: "settings", code: "settings" });
+    mocks.currentHosts = [stagedHost(UP)];
     const runner = vi.fn();
 
     expect(openLandingStagedTerminal(SURFACE, SURFACE, runner)).toEqual({
@@ -2051,6 +2129,20 @@ describe("openLandingStagedTerminal", () => {
       NEW_HOST,
     );
   });
+
+  it.each(LOST_AT_PRESS)(
+    "opens no landing terminal on a sandbox whose row has %s at the press, and keeps the stage and the pin",
+    (_name, summary, frozen) => {
+      stageCreated("applying", { kind: "settings", code: "settings" });
+      mocks.currentHosts = [rowAtPress(summary, frozen)];
+
+      const taken = openLandingStagedTerminal(SURFACE, SURFACE, vi.fn());
+
+      expect(taken.kind).not.toBe("awake");
+      expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+      expect(readStagedSandbox(SURFACE)).not.toBeNull();
+    },
+  );
 
   it("pins the window, not the draft's own surface, for a sandbox staged under a draft's own key", () => {
     const ownKey = landingDraftOwnSurfaceKey("draft-1");
@@ -2078,6 +2170,7 @@ describe("openLandingStagedTerminal", () => {
       stepAt: Date.now(),
       failure: { kind: "settings", code: "settings" },
     });
+    mocks.currentHosts = [stagedHost(UP)];
     const runner = vi.fn();
 
     expect(openLandingStagedTerminal(ownKey, windowKey, runner)).toEqual({
@@ -2127,17 +2220,16 @@ describe("openLandingStagedTerminal", () => {
       >("@/lib/sandboxes/staged-sandbox-run");
       mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
       const clientNow = Date.now();
-      mocks.sandboxes = [
-        sandboxSummaryFixture({
-          id: "sbx-1",
-          hostId: NEW_HOST,
-          state,
-          failureCode: rowFailureCode,
-          lastTransitionAt: clientNow - 5 * 60 * 1000,
-        }),
-      ];
+      const shown = sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state,
+        failureCode: rowFailureCode,
+        lastTransitionAt: clientNow - 5 * 60 * 1000,
+      });
+      mocks.sandboxes = [shown];
       mocks.sandboxesAt = clientNow;
-      mocks.currentHosts = mocks.sandboxes.map(stagedHost);
+      mocks.currentHosts = [stagedHost(shown)];
       mocks.startSandboxWake.mockResolvedValue({
         kind: "failed",
         detail: "Test wake stopped",
@@ -2150,6 +2242,7 @@ describe("openLandingStagedTerminal", () => {
         name: "api-refactor",
         configuration: { kind: "personal" },
         verb,
+        wakeQuote: quoteOf(shown, null),
       });
       mount(vi.fn());
       const runner = latestRunner;
@@ -2164,7 +2257,7 @@ describe("openLandingStagedTerminal", () => {
         expect(mocks.startSandboxWake).toHaveBeenCalledWith(
           expect.any(QueryClient),
           expect.any(Object),
-          NEW_HOST,
+          { hostId: NEW_HOST, quote: quoteOf(shown, null) },
           "open-terminal",
         );
         expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
@@ -2196,19 +2289,70 @@ describe("openLandingStagedTerminal's wake at dispatch", () => {
       state: "suspended",
       priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
     });
+  const teamRow = (summary: SandboxSummary): HostScopeOption =>
+    hostScopeOptionFixture({
+      hostId: NEW_HOST,
+      isLocalMachine: false,
+      connectable: false,
+      kind: "sandbox",
+      item: {
+        hostId: NEW_HOST,
+        displayName: NEW_HOST,
+        platform: "linux",
+        kind: "sandbox",
+        publicKey: "pk",
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatePolicy: "manual",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "unknown",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: "1.5.0",
+          lastSeenAt: null,
+        },
+        owner: { kind: "team", id: "team-b", name: "Bravo" },
+      },
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        summary,
+        ownerKind: "team",
+        teamOwned: true,
+      },
+    });
+
+  /** The quote staged is the shown 120 mc/h one, whatever the rows now say. */
   it.each([
-    ["the price the setup line rendered", 120, true],
-    ["a price that changed since it rendered", 240, false],
+    [
+      "the quote that was staged",
+      () => stagedHost(LISTED(120)),
+      LISTED(120),
+      true,
+    ],
+    [
+      "a price that changed in both the list and the host row",
+      () => stagedHost(LISTED(240)),
+      LISTED(240),
+      false,
+    ],
+    [
+      "another payer on the same price",
+      () => teamRow(LISTED(120)),
+      LISTED(120),
+      false,
+    ],
   ] as const)(
     "starts the wake only for %s",
-    async (_name, currentAwakeMc, wakes) => {
+    async (_name, currentRow, listed, wakes) => {
       const actual = await vi.importActual<
         typeof import("@/lib/sandboxes/staged-sandbox-run")
       >("@/lib/sandboxes/staged-sandbox-run");
       mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
-      mocks.sandboxes = [LISTED(120)];
+      mocks.sandboxes = [listed];
       mocks.sandboxesAt = Date.now();
-      mocks.currentHosts = [stagedHost(LISTED(currentAwakeMc))];
+      mocks.currentHosts = [currentRow()];
+      const quote = quoteOf(LISTED(120), null);
       useStagedSandboxStore.getState().stage(SURFACE, {
         kind: "existing",
         hostId: NEW_HOST,
@@ -2216,6 +2360,7 @@ describe("openLandingStagedTerminal's wake at dispatch", () => {
         name: "api-refactor",
         configuration: { kind: "personal" },
         verb: "resume",
+        wakeQuote: quote,
       });
       mount(vi.fn());
       const runner = latestRunner;
@@ -2229,7 +2374,7 @@ describe("openLandingStagedTerminal's wake at dispatch", () => {
           expect(mocks.startSandboxWake).toHaveBeenCalledWith(
             expect.any(QueryClient),
             expect.any(Object),
-            NEW_HOST,
+            { hostId: NEW_HOST, quote },
             "open-terminal",
           );
         });

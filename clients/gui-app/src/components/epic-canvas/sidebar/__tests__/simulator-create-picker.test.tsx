@@ -54,11 +54,16 @@ const LOCAL_ROW = {
 };
 
 /** A listed remote sandbox; `summary: null` is one the control plane stopped confirming. */
-function remoteRow(summary: SandboxSummary | null, frozen: boolean) {
+function remoteRow(
+  summary: SandboxSummary | null,
+  frozen: boolean,
+  health: "online" | "removed",
+) {
   return {
     ...LOCAL_ROW,
     hostId: REMOTE_HOST,
     name: "Task box",
+    health: { state: health },
     kind: "sandbox",
     sandbox: {
       state: "awake",
@@ -818,23 +823,29 @@ describe("SimulatorCreatePicker", () => {
   });
 
   it.each([
+    ["loses its sandbox summary", remoteRow(null, false, "online")],
     [
-      "loses its sandbox summary",
-      null,
-      false,
-      "No machine to run simulators on.",
+      "is frozen",
+      remoteRow(sandboxSummaryFixture({ hostId: REMOTE_HOST }), true, "online"),
     ],
-    ["is frozen", sandboxSummaryFixture({ hostId: REMOTE_HOST }), true, null],
+    [
+      "reads as removed",
+      remoteRow(
+        sandboxSummaryFixture({ hostId: REMOTE_HOST }),
+        false,
+        "removed",
+      ),
+    ],
   ] as const)(
-    "drops a remote machine that %s: a stale Boot sends nothing, then no reads, Turn on or fall back to this machine",
-    async (_change, changedSummary, frozen, note) => {
+    "drops a remote machine that %s without booting or falling back to this machine",
+    async (_change, nextRow) => {
       world.localRuns = false;
       world.pinHostId = REMOTE_HOST;
       const summary = sandboxSummaryFixture({
         hostId: REMOTE_HOST,
         burst: true,
       });
-      world.readHosts = () => [LOCAL_ROW, remoteRow(summary, false)];
+      world.readHosts = () => [LOCAL_ROW, remoteRow(summary, false, "online")];
       const picker = () => (
         <SimulatorCreatePicker
           epicId={EPIC}
@@ -849,15 +860,12 @@ describe("SimulatorCreatePicker", () => {
       const cold = await screen.findByTestId("simulator-picker-cold-udid-cold");
 
       // The row changes between the render and the press: the stale Boot sends nothing.
-      world.readHosts = () => [LOCAL_ROW, remoteRow(changedSummary, frozen)];
+      world.readHosts = () => [LOCAL_ROW, nextRow];
       await user.click(within(cold).getByRole("button", { name: "Boot" }));
       expect(opens).toEqual([]);
       expect(world.openTile).not.toHaveBeenCalled();
 
       view.rerender(wrap(picker()));
-      if (note !== null) {
-        expect(await screen.findByText(note)).toBeTruthy();
-      }
       const readsBefore = reads.list;
       await tickDeviceRead();
       await tickPackPoll();

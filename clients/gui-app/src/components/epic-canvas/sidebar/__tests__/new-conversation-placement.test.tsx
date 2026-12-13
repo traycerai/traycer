@@ -23,6 +23,7 @@ import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -128,9 +129,13 @@ const toastMocks = vi.hoisted(() => ({
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  const options = hostOptionsFixture({ hosts: [] });
-  return { useHostOptions: () => options };
+  return {
+    useHostOptions: () => hostOptionsFixture({ hosts: testState.hostRows }),
+  };
 });
+vi.mock("@/lib/host/read-current-hosts", () => ({
+  readCurrentHosts: () => testState.currentRows ?? testState.hostRows,
+}));
 vi.mock(
   "@/hooks/sandboxes/use-task-sandbox-placement",
   async (importOriginal) => ({
@@ -249,6 +254,10 @@ const testState = vi.hoisted(() => ({
   taskSessionHostId: "host-session",
   /** The sandbox the task's only agents run on. */
   taskSandboxHost: null as HostScopeOption | null,
+  /** The host rows the modal renders from. */
+  hostRows: [] as HostScopeOption[],
+  /** The gesture-time rows the dispatch rereads; the render rows when null. */
+  currentRows: null as HostScopeOption[] | null,
   /**
    * The workspace-controls element the body was handed. The
    * ComposerBody mock renders only the banner, so the picker's `hostScope`
@@ -1209,6 +1218,8 @@ beforeEach(() => {
   testState.overrideHostId = null;
   testState.taskSessionHostId = "host-session";
   testState.taskSandboxHost = null;
+  testState.hostRows = [];
+  testState.currentRows = null;
   useStagedSandboxStore.getState().clear(newConversationSurfaceKey("epic-1"));
   testState.useRealEpicPlacement = false;
   useSurfaceHostSelectionStore
@@ -1920,7 +1931,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
           state,
           frozen: false,
           teamOwned: false,
-          ownerKind: "unknown",
+          ownerKind: "user",
           summary: sandboxSummaryFixture({ hostId: sandboxHostId, state }),
         },
       });
@@ -2218,6 +2229,51 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     expect(testState.createChat).toHaveBeenCalledTimes(1);
     expect(testState.createChat).toHaveBeenCalledWith(
       expect.objectContaining({ hostId: "host-effective" }),
+    );
+  });
+
+  it("sends nothing to a pinned awake sandbox whose row loses its summary before the press, keeping the pin and the draft", () => {
+    const pinned = (summary: SandboxSummary | null) =>
+      hostScopeOptionFixture({
+        hostId: "host-sandbox",
+        name: "Task box",
+        isLocalMachine: false,
+        kind: "sandbox",
+        sandbox: {
+          state: "awake",
+          frozen: false,
+          summary,
+          ownerKind: "user",
+          teamOwned: false,
+        },
+      });
+    const surface = newConversationSurfaceKey("epic-1");
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(surface, "host-sandbox");
+    testState.hostRows = [
+      pinned(sandboxSummaryFixture({ hostId: "host-sandbox", burst: true })),
+    ];
+    testState.pinIsPinned.current = true;
+    testState.placement.current = {
+      resolvedHostId: "host-sandbox",
+      client: { getActiveHostId: () => "host-sandbox" },
+      hostLabel: "Task box",
+      isPinned: true,
+      namedHostDead: false,
+    };
+    renderModal();
+
+    testState.currentRows = [pinned(null)];
+    act(() => {
+      testState.bodySubmit?.();
+    });
+
+    expect(testState.createChat).not.toHaveBeenCalled();
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(draftSurvived()).toBe(true);
+    expect(useSurfaceHostSelectionStore.getState().selections[surface]).toBe(
+      "host-sandbox",
     );
   });
 

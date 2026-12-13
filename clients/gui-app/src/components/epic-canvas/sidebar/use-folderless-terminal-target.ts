@@ -1,3 +1,5 @@
+import { canLaunchOnStagedSandbox } from "@/components/settings/host-scope/host-option-model";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import type { TerminalLaunchTarget } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -15,7 +17,11 @@ export function useFolderlessTerminalTarget(
   epicId: string,
   hostId: string | null,
 ): TerminalLaunchTarget | null {
-  return useFolderlessTerminalLaunch(epicId, hostId).target;
+  const { hosts } = useHostOptions();
+  return useFolderlessTerminalLaunch(
+    epicId,
+    canLaunchOnStagedSandbox(hosts, hostId) ? hostId : null,
+  ).target;
 }
 
 /** The same launch, with its directory query available to Retry surfaces. */

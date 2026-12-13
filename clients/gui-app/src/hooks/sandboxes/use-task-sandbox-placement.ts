@@ -1,4 +1,9 @@
 import { useLayoutEffect, useRef } from "react";
+import {
+  type SandboxWakeQuote,
+  sandboxWakeQuote,
+  sameWakeRate,
+} from "@/lib/sandboxes/sandbox-wake-quote";
 import { stageConfigurationKey } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -53,10 +58,12 @@ export function restingVerb(
   return null;
 }
 
+type RestingTarget = Extract<StagedSandboxTarget, { kind: "existing" }> & {
+  readonly wakeQuote: SandboxWakeQuote;
+};
+
 /** The target used whether a person picks a resting row or it is the task default. */
-export function restingTargetFor(
-  host: HostScopeOption,
-): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
+export function restingTargetFor(host: HostScopeOption): RestingTarget | null {
   const sandbox = host.sandbox;
   if (
     sandbox === null ||
@@ -73,6 +80,7 @@ export function restingTargetFor(
     kind: "existing",
     hostId: host.hostId,
     sandboxId: sandbox.summary.id,
+    wakeQuote: sandboxWakeQuote(sandbox.summary, owner?.teamId ?? null),
     name: host.name,
     configuration:
       owner === null
@@ -87,10 +95,7 @@ export function useStageTaskSandboxDefault(
   surfaceKey: string,
   host: HostScopeOption | null,
 ): void {
-  const applied = useRef<Extract<
-    StagedSandboxTarget,
-    { kind: "existing" }
-  > | null>(null);
+  const applied = useRef<RestingTarget | null>(null);
   useLayoutEffect(() => {
     const target = host === null ? null : restingTargetFor(host);
     const previous = applied.current;
@@ -101,6 +106,7 @@ export function useStageTaskSandboxDefault(
         previous.hostId === target.hostId &&
         previous.sandboxId === target.sandboxId &&
         previous.verb === target.verb &&
+        sameWakeRate(previous.wakeQuote, target.wakeQuote) &&
         stageConfigurationKey(previous.configuration) ===
           stageConfigurationKey(target.configuration))
     ) {
