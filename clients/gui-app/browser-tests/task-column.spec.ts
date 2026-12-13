@@ -13,6 +13,7 @@ declare global {
     __taskColumnProbe?: {
       readonly setCollapsed: (collapsed: boolean) => void;
       readonly showSimulators: () => void;
+      readonly setWarningStatus: (warning: boolean) => void;
     };
   }
 }
@@ -70,9 +71,12 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
     "Task",
   );
 
-  // The column's menu holds only the factory and archived bots; this task
-  // offers neither, so the header draws no ⋯.
-  await expect(page.getByTestId("task-panel-more")).toHaveCount(0);
+  await page.getByTestId("task-panel-more").click();
+  await expect(page.getByRole("menuitem").first()).toBeVisible();
+  for (const name of ["Files", "Comments", "Sharing"]) {
+    await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
   await shot(page, "expanded");
 
   await page.getByTestId("epic-sidebar-close").click();
@@ -101,6 +105,50 @@ test.describe("collapsed", () => {
     expect(stripBox.width).toBeLessThan(80);
     expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(mainBox.x);
     await shot(page, "collapsed-strip");
+  });
+
+  test("heads the collapsed strip with the task menu above the icons, opens its entries, and returns it to the name row on reopen", async ({
+    page,
+  }) => {
+    const collapsedMenu = page.getByTestId("epic-sidebar-collapsed-menu");
+    const more = collapsedMenu.getByTestId("task-panel-more");
+    const rail = page.getByTestId("epic-sidebar-rail");
+    await expect(more).toBeVisible();
+    await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
+
+    const [moreBox, firstIconBox] = await Promise.all([
+      more.boundingBox(),
+      rail.getByRole("button").first().boundingBox(),
+    ]);
+    if (moreBox === null || firstIconBox === null) {
+      throw new Error("no layout for collapsed strip menu");
+    }
+    expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(firstIconBox.y);
+
+    await more.click();
+    await expect(page.getByTestId("epic-connection-status")).toBeVisible();
+    await expect(page.getByTestId("epic-sweep-menu-item")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await setCollapsed(page, false);
+    await expect(page.getByTestId("epic-sidebar-collapsed-menu")).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
+    const header = page.getByTestId("epic-sidebar-task-header");
+    await expect(header).toBeVisible();
+    const [headerBox, expandedMoreBox] = await Promise.all([
+      header.boundingBox(),
+      page.getByTestId("task-panel-more").boundingBox(),
+    ]);
+    if (headerBox === null || expandedMoreBox === null) {
+      throw new Error("no layout for expanded header menu");
+    }
+    const headerMid = headerBox.y + headerBox.height / 2;
+    expect(expandedMoreBox.y).toBeLessThan(headerMid);
+    expect(expandedMoreBox.y + expandedMoreBox.height).toBeGreaterThan(
+      headerMid,
+    );
   });
 
   for (const [testId, panelId] of [
@@ -141,6 +189,36 @@ test.describe("collapsed", () => {
     await expect(
       strip.getByRole("button", { name: /^Mobile simulators/ }),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("collapsed warning status (dark)", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+
+  test("shows the amber warning dot on the collapsed strip menu button", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(page.getByTestId("task-panel-more-status")).toBeVisible();
+    await nextFrames(page, 2);
+  });
+
+  test("opens the collapsed strip warning menu showing the status line", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(page.getByTestId("task-panel-more-status")).toBeVisible();
+    await page.getByTestId("task-panel-more").click();
+    await expect(page.getByTestId("epic-connection-status")).toBeVisible();
+    await nextFrames(page, 2);
   });
 });
 

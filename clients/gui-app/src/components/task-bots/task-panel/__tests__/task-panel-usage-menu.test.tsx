@@ -35,8 +35,8 @@ import {
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
 /**
- * The phone drawer's More menu opens the task's Usage dialog on its overview;
- * a sandbox picked in that dialog is a request the status row's Usage dialog
+ * The task panel's More menu opens the task's Usage dialog on its overview; a
+ * sandbox picked in that dialog is a request the shell's one request dialog
  * answers, so the menu's dialog gives way to it rather than stack under it.
  * The real task panel and the real shell over one real session; only the canvas
  * under the shell is a stub.
@@ -189,8 +189,6 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/epic-canvas/panels/epic-connection-pill")
     >()),
-    // The pill reads the host runtime, which this suite does not provide.
-    EpicConnectionPill: () => null,
     // The reading of the connection, calm: the menu is drawn from it.
     EpicConnectionStatusReader: (props: {
       readonly children: (status: {

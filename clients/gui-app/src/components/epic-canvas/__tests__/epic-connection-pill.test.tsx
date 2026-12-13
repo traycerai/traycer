@@ -1,14 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
-import { EpicConnectionPill } from "@/components/epic-canvas/panels/epic-connection-pill";
-import { TooltipProvider } from "@/components/ui/tooltip";
+  EpicConnectionStatusDot,
+  EpicConnectionStatusLine,
+  EpicConnectionStatusReader,
+  type EpicConnectionStatus,
+} from "@/components/epic-canvas/panels/epic-connection-pill";
 import type {
   ArtifactSyncReading,
   EpicSyncPillState,
@@ -41,9 +38,6 @@ const mocks = vi.hoisted(() => ({
   commGraphFeedHealth: null as CommGraphFeedHealth | null,
   writeCommandAlert: null as EpicWriteCommandAlert | null,
   artifactSyncReading: null as ArtifactSyncReading | null,
-  // The host's routing truth, fed in as a prop the way the status row does
-  // it; `null` is "nothing to say", which is every case written before the
-  // plane joined the pill.
   durability: null as EpicDurabilityPlane | null,
 }));
 
@@ -56,8 +50,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   // Mirrors the derivation contract instead of a hand-set flag: every state
   // that REQUIRES a genuine cloud frame this cycle implies the evidence bit,
   // and `connected`/`syncing` default to the handshake-only (no-evidence)
-  // reading these tests exercise. Keeps each `mockReturnValue(state)` site
-  // self-consistent without threading a second knob through all of them.
+  // reading these tests exercise.
   useEpicHasFreshCloudSyncStatus: (): boolean => {
     const state = mocks.useEpicSyncPillState() as EpicSyncPillState;
     return (
@@ -97,54 +90,47 @@ const OFFLINE_COPY =
 const OFFLINE_UNSAVED_TOOLTIP =
   "Offline, and some recent changes are still being saved. Keep this window open.";
 
-function pillTree() {
+let latestStatus: EpicConnectionStatus | null = null;
+
+function StatusHarness() {
   return (
-    <TooltipProvider>
-      <EpicConnectionPill epicId="epic-a" durability={mocks.durability} />
-    </TooltipProvider>
+    <EpicConnectionStatusReader epicId="epic-a" durability={mocks.durability}>
+      {(status) => {
+        latestStatus = status;
+        return (
+          <>
+            <EpicConnectionStatusLine status={status} />
+            <EpicConnectionStatusDot
+              severity={status.severity}
+              className=""
+              testId="status-dot"
+            />
+            <span role="status" aria-live="polite">
+              {status.announcement ?? ""}
+            </span>
+          </>
+        );
+      }}
+    </EpicConnectionStatusReader>
   );
 }
 
-function renderPill(state: EpicSyncPillState) {
+function renderStatus(state: EpicSyncPillState) {
   mocks.useEpicSyncPillState.mockReturnValue(state);
-  return render(pillTree());
+  return render(<StatusHarness />);
 }
 
-/**
- * Reads the claim off the pill's accessible name. Uses `getByRole` rather
- * than `queryByTestId` deliberately: a missing pill must FAIL these
- * assertions, not silently satisfy the negative ones - a rendering
- * regression would otherwise read as "does not claim synced".
- */
-function pillClaimsSynced(): boolean {
-  return (
-    screen.getByRole("button").getAttribute("aria-label") ===
-    "All changes synced"
-  );
+function readStatus(): EpicConnectionStatus {
+  if (latestStatus === null) {
+    throw new Error("EpicConnectionStatusReader did not render");
+  }
+  return latestStatus;
 }
 
-async function expectTooltip(text: string) {
-  fireEvent.focus(screen.getByTestId("epic-connection-pill"));
-  expect((await screen.findByRole("tooltip")).textContent).toBe(text);
-}
-
-/**
- * The hover, one entry per degraded plane: the selected plane's sentence
- * first, then every other degraded plane in source order. A single-plane
- * hover is a bare string, which reads here as one line.
- */
-async function tooltipLines(): Promise<ReadonlyArray<string | null>> {
-  fireEvent.focus(screen.getByTestId("epic-connection-pill"));
-  const tooltip = await screen.findByRole("tooltip");
-  const entries = within(tooltip).queryAllByRole("listitem");
-  return entries.length === 0
-    ? [tooltip.textContent]
-    : entries.map((entry) => entry.textContent);
-}
-
-describe("<EpicConnectionPill />", () => {
+describe("<EpicConnectionStatusReader />", () => {
   afterEach(() => {
     cleanup();
+    latestStatus = null;
     vi.clearAllMocks();
     vi.useRealTimers();
     mocks.hostTransportStatus = "open";
@@ -161,375 +147,274 @@ describe("<EpicConnectionPill />", () => {
     mocks.artifactSyncReading = null;
   });
 
-  it("renders the synced state icon-only with the claim on the accessible name", () => {
+  it("reads the settled synced state with steady severity, green dot, and synced sentence", () => {
     vi.useFakeTimers();
-    renderPill("synced");
+    renderStatus("synced");
 
     act(() => {
       vi.advanceTimersByTime(750);
     });
 
-    // Icon-only in the steady state: the claim moved off the visible copy and
-    // onto the accessible name + tooltip, so the status row stays compact.
-    expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
-    // No label, so no element to hold one: the row cuts a label by this class.
+    const status = readStatus();
+    expect(status.text).toBe("All changes synced");
+    expect(status.severity).toBe("steady");
+    expect(status.sentences).toEqual(["All changes synced"]);
+    expect(status.announcement).toBeNull();
+    expect(screen.getByTestId("status-dot").className).toContain("bg-success");
     expect(
-      screen.getByTestId("epic-connection-pill").querySelector(".truncate"),
-    ).toBeNull();
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("aria-label"),
-    ).toBe("All changes synced");
-    expect(screen.getByTestId("epic-connection-pill").className).toContain(
-      "text-muted-foreground",
+      screen.getByTestId("epic-connection-status").getAttribute("data-severity"),
+    ).toBe("steady");
+    expect(screen.getByTestId("epic-connection-status").textContent).toBe(
+      "All changes synced",
     );
-    expect(screen.getByTestId("epic-connection-pill").className).toContain(
-      "italic",
-    );
-    expect(screen.getByTestId("epic-connection-pill").innerHTML).toContain(
-      "bg-emerald-500",
-    );
-    expect(screen.getByTestId("epic-connection-pill").innerHTML).not.toContain(
-      "status-ping",
-    );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("synced");
-    // The tooltip carries the same claim; it is asserted in the real-timer
-    // test below (a fake-timer clock cannot settle `findByRole`).
-    expect(pillClaimsSynced()).toBe(true);
   });
 
-  // Real timers: the icon-only steady state must still expose its claim to a
-  // sighted user, and the tooltip is now the only place that copy lives.
-  it("surfaces the synced claim through the tooltip", async () => {
-    renderPill("synced");
-
-    await expectTooltip("All changes synced");
-  });
-
-  it("renders connecting as the amber bootstrap pill", async () => {
-    // Host-link-down reading: the GUI↔host transport itself is coming up, so
-    // `useCloudLinkGrace`'s `hostTransportStatus === "open"` gate must not
-    // apply and the pill reads amber immediately.
+  it("renders connecting as a warning immediately on a host-link drop", () => {
     mocks.hostTransportStatus = "connecting";
-    renderPill("connecting");
+    renderStatus("connecting");
 
+    const status = readStatus();
+    expect(status.text).toBe("Connecting…");
+    expect(status.severity).toBe("warning");
+    expect(status.sentences).toEqual(["Connecting to server"]);
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     expect(screen.getByText("Connecting…")).not.toBeNull();
+    expect(screen.getByText("Connecting to server")).not.toBeNull();
     expect(screen.queryByText("Reconnecting…")).toBeNull();
-    expect(screen.getByTestId("epic-connection-pill").className).toContain(
-      "bg-amber-500/10",
-    );
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "text-amber-500",
-    );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("connecting");
-    await expectTooltip("Connecting to server");
   });
 
-  it("renders reconnecting as the amber pill", async () => {
-    // Host-link-down reading: gets no grace.
+  it("renders reconnecting as a warning immediately on a host-link drop", () => {
     mocks.hostTransportStatus = "reconnecting";
-    renderPill("reconnecting");
+    renderStatus("reconnecting");
 
-    expect(screen.getByText("Reconnecting…")).not.toBeNull();
-    expect(screen.getByTestId("epic-connection-pill").className).toContain(
-      "bg-amber-500/10",
-    );
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "text-amber-500",
-    );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("reconnecting");
-    await expectTooltip("Reconnecting to server");
+    const status = readStatus();
+    expect(status.text).toBe("Reconnecting…");
+    expect(status.severity).toBe("warning");
+    expect(status.sentences).toEqual(["Reconnecting to server"]);
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
   });
 
-  // A stream failure the host cannot classify now closes RETRYABLE and the
-  // client reconnects forever, so "Reconnecting…" alone no longer implies
-  // "back in a moment". After a minute down the copy escalates to say the
-  // retry is not converging - same amber severity, and the screen-reader
-  // announcement follows the same threshold so a routine reconnect stays
-  // silent.
   describe("stalled-link escalation (60s)", () => {
     it("reads Reconnecting… before the escalation threshold, with a silent status region", () => {
       vi.useFakeTimers();
-      // Host-link-down reading: no cloud grace applies.
       mocks.hostTransportStatus = "reconnecting";
-      renderPill("reconnecting");
+      renderStatus("reconnecting");
 
-      expect(screen.getByText("Reconnecting…")).not.toBeNull();
-      expect(screen.queryByText("Still reconnecting…")).toBeNull();
+      expect(readStatus().text).toBe("Reconnecting…");
+      expect(readStatus().announcement).toBeNull();
       expect(screen.getByRole("status").textContent).toBe("");
 
       act(() => {
         vi.advanceTimersByTime(59_000);
       });
 
-      expect(screen.getByText("Reconnecting…")).not.toBeNull();
-      expect(screen.queryByText("Still reconnecting…")).toBeNull();
+      expect(readStatus().text).toBe("Reconnecting…");
+      expect(readStatus().announcement).toBeNull();
       expect(screen.getByRole("status").textContent).toBe("");
     });
 
     it("escalates to Still reconnecting… at 60s and announces it through role=status", () => {
       vi.useFakeTimers();
       mocks.hostTransportStatus = "reconnecting";
-      renderPill("reconnecting");
+      renderStatus("reconnecting");
 
       act(() => {
         vi.advanceTimersByTime(60_000);
       });
 
-      expect(screen.getByText("Still reconnecting…")).not.toBeNull();
-      expect(screen.queryByText("Reconnecting…")).toBeNull();
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("aria-label"),
-      ).toBe(
-        "Still reconnecting… Still reconnecting. This keeps retrying on its own — unsent changes stay in this window, so keep it open.",
-      );
-      expect(screen.getByRole("status").textContent).toBe(
-        "Still reconnecting. This keeps retrying on its own — unsent changes stay in this window, so keep it open.",
-      );
+      const escalated =
+        "Still reconnecting. This keeps retrying on its own — unsent changes stay in this window, so keep it open.";
+      expect(readStatus().text).toBe("Still reconnecting…");
+      expect(readStatus().sentences).toEqual([escalated]);
+      expect(readStatus().announcement).toBe(escalated);
+      expect(screen.getByRole("status").textContent).toBe(escalated);
     });
 
     it("resets the escalation clock once the link recovers, staying silent on a fresh reconnect", () => {
       vi.useFakeTimers();
       mocks.hostTransportStatus = "reconnecting";
-      const { rerender } = renderPill("reconnecting");
+      const { rerender } = renderStatus("reconnecting");
 
       act(() => {
         vi.advanceTimersByTime(60_000);
       });
-      expect(screen.getByText("Still reconnecting…")).not.toBeNull();
+      expect(readStatus().text).toBe("Still reconnecting…");
 
-      // The link recovers, then drops again - a fresh outage must start its
-      // own clock rather than inheriting the earlier escalation.
       mocks.useEpicSyncPillState.mockReturnValue("synced");
-      rerender(pillTree());
+      rerender(<StatusHarness />);
       mocks.useEpicSyncPillState.mockReturnValue("reconnecting");
-      rerender(pillTree());
+      rerender(<StatusHarness />);
 
-      expect(screen.getByText("Reconnecting…")).not.toBeNull();
-      expect(screen.queryByText("Still reconnecting…")).toBeNull();
+      expect(readStatus().text).toBe("Reconnecting…");
+      expect(readStatus().announcement).toBeNull();
       expect(screen.getByRole("status").textContent).toBe("");
     });
   });
 
   describe("cloud-only grace (15s)", () => {
-    // `reconnecting` with the GUI↔host transport `open` is the cloud-down
-    // reading (see `deriveEpicSyncPillState`): the host is reachable and
-    // edits stay durable there, so `useCloudLinkGrace` holds the pill at the
-    // quiet neutral `syncing` reading for `CLOUD_LINK_GRACE_MS` before it may
-    // say "Reconnecting…".
-    it("renders the quiet syncing indicator for 14_999ms, then amber Reconnecting at 15_000, with a silent aria-live region throughout the grace", () => {
+    it("reads quiet saving for 14_999ms, then warning Reconnecting at 15_000, with a silent announcement throughout the grace", () => {
       vi.useFakeTimers();
       mocks.hostTransportStatus = "open";
-      renderPill("reconnecting");
+      renderStatus("reconnecting");
 
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("syncing");
-      expect(screen.queryByText("Reconnecting…")).toBeNull();
-      expect(
-        screen.getByTestId("epic-connection-pill").className,
-      ).not.toContain("bg-amber-500/10");
+      expect(readStatus().text).toBe("Saving changes");
+      expect(readStatus().severity).toBe("activity");
+      expect(readStatus().announcement).toBeNull();
       expect(screen.getByRole("status").textContent).toBe("");
 
       act(() => {
         vi.advanceTimersByTime(14_999);
       });
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("syncing");
-      expect(screen.queryByText("Reconnecting…")).toBeNull();
-      expect(screen.getByRole("status").textContent).toBe("");
+      expect(readStatus().text).toBe("Saving changes");
+      expect(readStatus().severity).toBe("activity");
+      expect(readStatus().announcement).toBeNull();
 
       act(() => {
         vi.advanceTimersByTime(1);
       });
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("reconnecting");
-      expect(screen.getByText("Reconnecting…")).not.toBeNull();
-      expect(screen.getByTestId("epic-connection-pill").className).toContain(
-        "bg-amber-500/10",
-      );
+      expect(readStatus().text).toBe("Reconnecting…");
+      expect(readStatus().severity).toBe("warning");
+      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     });
   });
 
-  it("renders the offline state as a red pill with disconnect tooltip text", async () => {
-    renderPill("offline");
+  it("reads offline as danger with disconnect copy and no durability promise", () => {
+    renderStatus("offline");
 
-    expect(screen.getByText("Offline")).not.toBeNull();
-    expect(screen.getByTestId("epic-connection-pill").className).toContain(
-      "bg-red-500/10",
+    const status = readStatus();
+    expect(status.text).toBe("Offline");
+    expect(status.severity).toBe("danger");
+    expect(status.sentences).toEqual([OFFLINE_COPY]);
+    expect(status.announcement).toBe(OFFLINE_COPY);
+    expect(status.sentences[0]).not.toContain("will sync");
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-destructive",
     );
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-red-500",
-    );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("offline");
-    await expectTooltip(OFFLINE_COPY);
-  });
-
-  // `offline` is the ONE state where an unsent edit exists only in this
-  // window's memory, so it is the one state that must not promise the edit is
-  // safe. Both surfaces are pinned: the tooltip a sighted user hovers and the
-  // aria-label a screen-reader user hears.
-  it("offline promises nothing about durability in either the tooltip or the aria-label", async () => {
-    renderPill("offline");
-
-    const label = screen
-      .getByTestId("epic-connection-pill")
-      .getAttribute("aria-label");
-    expect(label).toBe(`Offline. ${OFFLINE_COPY}`);
-    expect(label).not.toContain("will sync");
-    await expectTooltip(OFFLINE_COPY);
   });
 
   it("keeps normal renderer-to-host saving quiet and makes no synced claim", () => {
-    renderPill("syncing");
+    renderStatus("syncing");
 
-    expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
-    expect(pillClaimsSynced()).toBe(false);
-    expect(screen.getByTestId("epic-connection-pill").innerHTML).not.toContain(
-      "status-ping",
+    const status = readStatus();
+    expect(status.text).toBe("Saving changes");
+    expect(status.severity).toBe("activity");
+    expect(status.sentences).toEqual(["Saving changes"]);
+    expect(status.announcement).toBeNull();
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-muted-foreground",
     );
-    expect(screen.getByTestId("epic-connection-pill").innerHTML).not.toContain(
-      "bg-emerald-500",
+    expect(screen.getByTestId("status-dot").className).not.toContain(
+      "bg-success",
     );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("syncing");
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("aria-label"),
-    ).toBe("Saving changes");
   });
 
-  it("keeps the green dot still for a task stored only on this host", () => {
-    renderPill("storedLocally");
+  it("keeps steady green severity for a task stored only on this host", () => {
+    renderStatus("storedLocally");
 
-    const pill = screen.getByTestId("epic-connection-pill");
-    expect(pill.getAttribute("aria-label")).toBe("Saved. Not synced yet.");
-    expect(pill.innerHTML).toContain("bg-emerald-500");
-    expect(pill.innerHTML).not.toContain("status-ping");
+    const status = readStatus();
+    expect(status.text).toBe("Saved. Not synced yet.");
+    expect(status.severity).toBe("steady");
+    expect(status.sentences).toEqual(["Saved. Not synced yet."]);
+    expect(screen.getByTestId("status-dot").className).toContain("bg-success");
   });
 
-  it("keeps ordinary host-pending churn quiet indefinitely", () => {
-    renderPill("hostPending");
-    expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("hostPending");
+  it("keeps ordinary host-pending churn at quiet activity", () => {
+    renderStatus("hostPending");
+
+    const status = readStatus();
+    expect(status.text).toBe("Saving changes");
+    expect(status.severity).toBe("activity");
+    expect(status.announcement).toBeNull();
   });
 
-  it("moves active chat backup into the top-right dot tooltip", async () => {
+  it("reports active chat backup when the artifact leg is synced", () => {
     mocks.chatBackupStatus = {
       severity: "activity",
       tooltip: "Backing up agents",
       ariaLabel: "Backing up agents",
     };
-    renderPill("synced");
+    renderStatus("synced");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.textContent).toBe("");
-    expect(pill.getAttribute("aria-label")).toBe("Backing up agents");
-    await expectTooltip("Backing up agents");
+    const status = readStatus();
+    expect(status.sentences).toEqual(["Backing up agents"]);
+    expect(status.severity).toBe("activity");
   });
 
-  it("turns the dot amber when chat backup is failing", async () => {
+  it("turns to warning and announces when chat backup is failing", () => {
     mocks.chatBackupStatus = {
       severity: "warning",
       tooltip: "Agent backup failing · 1 agent not backed up",
       ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
-    renderPill("syncing");
+    renderStatus("syncing");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("chat-backup");
-    expect(pill.textContent).toBe("");
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-amber-500",
+    const status = readStatus();
+    expect(status.severity).toBe("warning");
+    expect(status.text).toBe("Agent backup failing · 1 agent not backed up");
+    expect(status.sentences).toEqual([
+      "Agent backup failing · 1 agent not backed up",
+    ]);
+    expect(status.announcement).toBe(
+      "Agent backup failing · 1 agent not backed up",
     );
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     expect(screen.getByRole("status").textContent).toBe(
       "Agent backup failing · 1 agent not backed up",
     );
-    await expectTooltip("Agent backup failing · 1 agent not backed up");
   });
 
-  it("turns amber for sustained remote-terminal catalog degradation without flashing during the local-first frame", () => {
+  it("turns warning for sustained remote-terminal catalog degradation without flashing during the local-first frame", () => {
     vi.useFakeTimers();
     mocks.terminalCoverage = "partial-serving-host";
-    renderPill("hostPending");
+    renderStatus("hostPending");
 
-    expect(screen.getByRole<HTMLButtonElement>("button").dataset.source).toBe(
-      "artifact",
-    );
+    expect(readStatus().severity).toBe("activity");
 
     act(() => {
       vi.advanceTimersByTime(749);
     });
-    expect(screen.getByRole<HTMLButtonElement>("button").dataset.source).toBe(
-      "artifact",
-    );
+    expect(readStatus().severity).toBe("activity");
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("terminal-catalog");
-    // Dot-only, like the other read-only degradations: the sentence is on
-    // hover and in the accessible name, never a permanent label in the row.
-    expect(pill.textContent).toBe("");
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-amber-500",
-    );
-    expect(pill.className).not.toContain("bg-amber-500/10");
-    expect(pill.getAttribute("aria-label")).toBe(
-      "Remote terminal discovery is unavailable. Showing terminals from this host only. It will recover automatically.",
-    );
-    expect(screen.getByRole("status").textContent).toBe(
-      "Remote terminal discovery is unavailable. Showing terminals from this host only. It will recover automatically.",
-    );
+    const catalogCopy =
+      "Remote terminal discovery is unavailable. Showing terminals from this host only. It will recover automatically.";
+    const status = readStatus();
+    expect(status.severity).toBe("warning");
+    expect(status.text).toBe(catalogCopy);
+    expect(status.sentences).toEqual([catalogCopy]);
+    expect(status.announcement).toBe(catalogCopy);
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
   });
 
-  it("shows one plane's copy and lists every other degraded plane on hover", async () => {
-    // Two warnings at once: the catalog gap (earlier source, so it wins the
-    // tie) and degraded presence, which carries a label of its own. The row
-    // must not concatenate them - one light, the selected plane's copy only -
-    // while the hover and the accessible name carry both, selected first, so
-    // the second outage is not hidden behind the first.
+  it("leads with the highest-priority plane and lists every other degraded plane in sentences and announcement", () => {
     vi.useFakeTimers();
     mocks.terminalCoverage = "partial-serving-host";
     mocks.presenceDegraded = "cloud-down";
-    renderPill("hostPending");
+    renderStatus("hostPending");
     act(() => {
       vi.advanceTimersByTime(750);
     });
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("terminal-catalog");
-    expect(pill.textContent).toBe("");
     const catalogCopy =
       "Remote terminal discovery is unavailable. Showing terminals from this host only. It will recover automatically.";
     const presenceCopy =
       "This device can’t reach the cloud right now, so agents on other devices may show as idle. Agents on this device are live.";
-    expect(pill.getAttribute("aria-label")).toBe(
-      `${catalogCopy} ${presenceCopy}`,
+    const status = readStatus();
+    expect(status.text).toBe(catalogCopy);
+    expect(status.sentences).toEqual([catalogCopy, presenceCopy]);
+    expect(status.announcement).toBe(`${catalogCopy} ${presenceCopy}`);
+    expect(screen.getByTestId("epic-connection-status").textContent).toContain(
+      catalogCopy,
     );
-    expect(screen.getByRole("status").textContent).toBe(
-      `${catalogCopy} ${presenceCopy}`,
+    expect(screen.getByTestId("epic-connection-status").textContent).toContain(
+      presenceCopy,
     );
-    vi.useRealTimers();
-    expect(await tooltipLines()).toEqual([catalogCopy, presenceCopy]);
   });
 
-  it("does not list a merely busy plane beside a degraded one on hover", async () => {
-    // "Backing up chats" is activity, not an outage: when the graph feed is
-    // the one degraded plane, the hover stays a single sentence.
+  it("does not list a merely busy plane beside a degraded one", () => {
     mocks.chatBackupStatus = {
       severity: "activity",
       tooltip: "Backing up agents",
@@ -540,14 +425,13 @@ describe("<EpicConnectionPill />", () => {
       tooltip: "Communication graph feed: reconnecting…",
       ariaLabel: "Communication graph feed: reconnecting…",
     };
-    renderPill("synced");
+    renderStatus("synced");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("comm-graph");
-    expect(pill.getAttribute("aria-label")).toBe(
+    const status = readStatus();
+    expect(status.text).toBe("Communication graph feed: reconnecting…");
+    expect(status.sentences).toEqual([
       "Communication graph feed: reconnecting…",
-    );
-    await expectTooltip("Communication graph feed: reconnecting…");
+    ]);
   });
 
   it("does not report a fleet outage for a local-only RC host", () => {
@@ -557,51 +441,48 @@ describe("<EpicConnectionPill />", () => {
       status: "capable",
       schemaVersion: { major: 1, minor: 0 },
     };
-    renderPill("hostPending");
+    renderStatus("hostPending");
 
     act(() => {
       vi.advanceTimersByTime(750);
     });
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("artifact");
-    expect(pill.textContent).not.toContain("Remote terminals unavailable");
+    expect(readStatus().severity).toBe("activity");
+    expect(readStatus().text).toBe("Saving changes");
   });
 
-  it("shows the highest severity across artifact sync and chat backup", async () => {
+  it("selects the highest severity across artifact sync and chat backup and keeps both sentences", () => {
     mocks.chatBackupStatus = {
       severity: "warning",
       tooltip: "Agent backup failing · 1 agent not backed up",
       ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
-    renderPill("offline");
+    renderStatus("offline");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("artifact");
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-red-500",
+    const status = readStatus();
+    expect(status.severity).toBe("danger");
+    expect(status.text).toBe("Offline");
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-destructive",
     );
-    // The row shows the winner alone; the loser is not dropped, it follows
-    // on hover.
-    expect(await tooltipLines()).toEqual([
+    expect(status.sentences).toEqual([
       OFFLINE_COPY,
       "Agent backup failing · 1 agent not backed up",
     ]);
   });
 
-  it("keeps artifact status when warning severities tie", async () => {
+  it("keeps artifact status first when warning severities tie", () => {
     mocks.chatBackupStatus = {
       severity: "warning",
       tooltip: "Agent backup failing · 1 agent not backed up",
       ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
     mocks.hostTransportStatus = "connecting";
-    renderPill("connecting");
+    renderStatus("connecting");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("artifact");
-    expect(pill.textContent).toContain("Connecting…");
-    expect(await tooltipLines()).toEqual([
+    const status = readStatus();
+    expect(status.text).toBe("Connecting…");
+    expect(status.sentences).toEqual([
       "Connecting to server",
       "Agent backup failing · 1 agent not backed up",
     ]);
@@ -613,321 +494,196 @@ describe("<EpicConnectionPill />", () => {
     ariaLabel: "Communication graph feed: reconnecting…",
   };
 
-  it("shows the comm-graph feed health as a quiet amber dot when nothing else is degraded", async () => {
+  it("reports comm-graph feed health as warning when nothing else is degraded", () => {
     mocks.commGraphFeedHealth = COMM_GRAPH_HEALTH;
-    renderPill("synced");
+    renderStatus("synced");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("comm-graph");
-    expect(pill.getAttribute("aria-label")).toBe(COMM_GRAPH_HEALTH.tooltip);
-    expect(pill.innerHTML).toContain("bg-amber-500");
-    expect(pill.textContent).toBe("");
-    await expectTooltip(COMM_GRAPH_HEALTH.tooltip);
+    const status = readStatus();
+    expect(status.severity).toBe("warning");
+    expect(status.text).toBe(COMM_GRAPH_HEALTH.tooltip);
+    expect(status.sentences).toEqual([COMM_GRAPH_HEALTH.tooltip]);
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
   });
 
   it("keeps the artifact indicator when it is danger and the comm-graph feed is only a warning", () => {
     mocks.commGraphFeedHealth = COMM_GRAPH_HEALTH;
-    renderPill("offline");
+    renderStatus("offline");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("artifact");
+    expect(readStatus().severity).toBe("danger");
+    expect(readStatus().text).toBe("Offline");
   });
 
-  it("keeps chat backup when it ties with the comm-graph feed - the earlier source wins", () => {
+  it("keeps chat backup first when it ties with the comm-graph feed", () => {
     mocks.chatBackupStatus = {
       severity: "warning",
       tooltip: "Agent backup failing · 1 agent not backed up",
       ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
     mocks.commGraphFeedHealth = COMM_GRAPH_HEALTH;
-    renderPill("syncing");
+    renderStatus("syncing");
 
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("chat-backup");
+    expect(readStatus().text).toBe(
+      "Agent backup failing · 1 agent not backed up",
+    );
+    expect(readStatus().sentences).toEqual([
+      "Agent backup failing · 1 agent not backed up",
+      COMM_GRAPH_HEALTH.tooltip,
+    ]);
   });
 
-  it("shows the unsafe overlap warning immediately, with no cloud-only grace", async () => {
-    // `offlineWithUnsavedChanges` derives with the GUI↔host transport open,
-    // but an open transport is not host ACKNOWLEDGEMENT: this is the
-    // deriver's divergence arm, so the work is renderer-only and the copy
-    // below ("Keep this window open") is the only thing telling the user the
-    // edit dies with the window. It is excluded from the cloud-link grace for
-    // exactly that reason, so it must read amber on the first frame.
+  it("shows the unsafe overlap warning immediately, with no cloud-only grace", () => {
     vi.useFakeTimers();
-    renderPill("offlineWithUnsavedChanges");
+    renderStatus("offlineWithUnsavedChanges");
 
-    expect(screen.getByText("Offline — saving changes…")).not.toBeNull();
-    vi.useRealTimers();
-
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("offlineWithUnsavedChanges");
-    expect(screen.getByTestId("epic-connection-pill").className).toContain(
-      "bg-amber-500/10",
+    const status = readStatus();
+    expect(status.text).toBe("Offline — saving changes…");
+    expect(status.severity).toBe("warning");
+    expect(status.sentences).toEqual([OFFLINE_UNSAVED_TOOLTIP]);
+    expect(status.announcement).toBe(
+      "Offline. Some recent changes are still being saved. Keep this window open.",
     );
-    const offlineWithUnsavedChangesLabel = screen
-      .getByTestId("epic-connection-pill")
-      .getAttribute("aria-label");
-    expect(offlineWithUnsavedChangesLabel).toBe(
-      "Offline — saving changes… Offline. Some recent changes are still being saved. Keep this window open.",
-    );
-    expect(offlineWithUnsavedChangesLabel).not.toMatch(
+    expect(status.announcement).not.toMatch(
       /\bcloud\b|\blocally\b|this device/i,
     );
-    await expectTooltip(OFFLINE_UNSAVED_TOOLTIP);
     expect(OFFLINE_UNSAVED_TOOLTIP).not.toMatch(
       /\bcloud\b|\blocally\b|this device/i,
     );
-    expect(screen.getByRole("status").textContent).toContain(
-      "Some recent changes are still being saved",
-    );
-    expect(
-      screen
-        .getByTestId("epic-connection-pill")
-        .contains(screen.getByRole("status")),
-    ).toBe(false);
   });
 
-  it("shows host-pending offline work immediately, without claiming it is durable", async () => {
-    // Cloud-down, but never quieted: the aria-label and tooltip below say
-    // "keep that host running", an instruction about the SERVING HOST. The
-    // host has acked this replica's work, so the window is not its last
-    // holder - but the host's own durable flush is unknown, and a 15s quiet
-    // window is exactly when a shutdown would interrupt it.
+  it("shows host-pending offline work immediately, without claiming it is durable", () => {
     vi.useFakeTimers();
-    renderPill("offlineWithHostPending");
-    vi.useRealTimers();
+    renderStatus("offlineWithHostPending");
 
-    expect(screen.getByText("Offline — changes pending")).not.toBeNull();
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("offlineWithHostPending");
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-amber-500",
-    );
-    expect(screen.getByTestId("epic-connection-pill-dot").textContent).toBe("");
-    const offlineWithHostPendingLabel = screen
-      .getByTestId("epic-connection-pill")
-      .getAttribute("aria-label");
-    expect(offlineWithHostPendingLabel).toBe(
-      "Offline — changes pending. Offline. Pending changes are still being processed on the host serving this task; keep that host running.",
-    );
-    expect(offlineWithHostPendingLabel).not.toMatch(
-      /\bcloud\b|\blocally\b|this device/i,
-    );
     const offlineWithHostPendingTooltip =
       "Offline. Pending changes are still being processed on the host serving this task; keep that host running.";
-    await expectTooltip(offlineWithHostPendingTooltip);
+    const status = readStatus();
+    expect(status.text).toBe("Offline — changes pending");
+    expect(status.severity).toBe("warning");
+    expect(status.sentences).toEqual([offlineWithHostPendingTooltip]);
+    expect(status.announcement).toBe(offlineWithHostPendingTooltip);
     expect(offlineWithHostPendingTooltip).not.toMatch(
       /\bcloud\b|\blocally\b|this device/i,
     );
-    expect(screen.getByRole("status").textContent).toContain(
-      "still being processed",
-    );
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
   });
 
-  it("keeps every unprotected string prospective — the state is reached with nothing typed", async () => {
-    // `unprotected` derives on protection alone - `epic-sync-pill-state.ts`
-    // consults no dirty bit for it - so a freshly opened task with nothing
-    // typed can be in this state. All three strings must stay prospective
-    // ("anything you edit") rather than claim edits already exist ("recent
-    // changes", "changes not saved", "changes are"): that shape is a false
-    // data-loss alarm about work that was never done. The
-    // tooltip drifted prospective while the aria-label still claimed
-    // existing edits; this pins all three so it cannot slip again.
+  it("keeps every unprotected string prospective — the state is reached with nothing typed", () => {
     vi.useFakeTimers();
-    renderPill("unprotected");
-    vi.useRealTimers();
-
-    expect(
-      screen.getByText("Offline — new edits not backed up"),
-    ).not.toBeNull();
-
-    const unprotectedLabel = screen
-      .getByTestId("epic-connection-pill")
-      .getAttribute("aria-label");
-    expect(unprotectedLabel).toBe(
-      "Offline — new edits not backed up. Offline. Anything you edit now is not backed up and exists only in this window; it is lost if the window closes.",
-    );
+    renderStatus("unprotected");
 
     const unprotectedTooltip =
       "Offline. Anything you edit now is not backed up and exists only in this window. Reconnect, or copy anything you cannot lose.";
-    await expectTooltip(unprotectedTooltip);
-
-    expect(unprotectedLabel).not.toContain("Recent changes");
-    expect(unprotectedLabel).not.toContain("changes not saved");
-    expect(unprotectedLabel).not.toContain("changes are");
-    expect(unprotectedTooltip).not.toContain("Recent changes");
-    expect(unprotectedTooltip).not.toContain("changes not saved");
-    expect(unprotectedTooltip).not.toContain("changes are");
-    expect("Offline — new edits not backed up").not.toContain("Recent changes");
-    expect("Offline — new edits not backed up").not.toContain(
-      "changes not saved",
+    const status = readStatus();
+    expect(status.text).toBe("Offline — new edits not backed up");
+    expect(status.severity).toBe("danger");
+    expect(status.sentences).toEqual([unprotectedTooltip]);
+    expect(status.announcement).toBe(
+      "Offline. Anything you edit now is not backed up and exists only in this window; it is lost if the window closes.",
     );
-    expect("Offline — new edits not backed up").not.toContain("changes are");
-  });
-
-  it("preserves keyboard focus when a quiet save becomes an offline warning", () => {
-    const { rerender } = renderPill("syncing");
-    const before = screen.getByTestId("epic-connection-pill");
-    before.focus();
-
-    mocks.useEpicSyncPillState.mockReturnValue("offlineWithUnsavedChanges");
-    rerender(pillTree());
-
-    const after = screen.getByTestId("epic-connection-pill");
-    expect(after).toBe(before);
-    expect(document.activeElement).toBe(after);
+    for (const copy of [
+      status.text,
+      status.sentences[0],
+      status.announcement ?? "",
+    ]) {
+      expect(copy).not.toContain("Recent changes");
+      expect(copy).not.toContain("changes not saved");
+      expect(copy).not.toContain("changes are");
+    }
   });
 
   it("renders neutral Connected without a synced or durability assertion", () => {
-    renderPill("connected");
+    renderStatus("connected");
 
-    expect(screen.getByText("Connected")).not.toBeNull();
-    expect(pillClaimsSynced()).toBe(false);
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("aria-label"),
-    ).not.toBe("Offline — changes saved");
-    expect(screen.getByTestId("epic-connection-pill").innerHTML).not.toContain(
-      "status-ping",
-    );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("connected");
+    const status = readStatus();
+    expect(status.text).toBe("Connected");
+    expect(status.severity).toBe("activity");
+    expect(status.sentences).toEqual(["Connected"]);
+    expect(status.announcement).toBeNull();
   });
 
-  it("renders offlineChangesSavedLocally with its label, tooltip, and no spinner", async () => {
-    // Cloud-only outage: held back for the grace before it may read amber.
+  it("holds offlineChangesSavedLocally for the 15s cloud grace before warning", () => {
     vi.useFakeTimers();
-    renderPill("offlineChangesSavedLocally");
-    expect(screen.queryByText("Offline — changes saved")).toBeNull();
+    renderStatus("offlineChangesSavedLocally");
+    expect(readStatus().text).toBe("Saving changes");
+    expect(readStatus().severity).toBe("activity");
 
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
-    vi.useRealTimers();
 
-    expect(screen.getByText("Offline — changes saved")).not.toBeNull();
-    // The spinner (AgentSpinningDots) writes a braille glyph into the dot's
-    // textContent via layout effect; the plain-dot fallback renders no
-    // children at all. An empty dot is the behavioral signal that no
-    // spinner mounted, matching `showAgentSpinner: false` for this state.
-    expect(screen.getByTestId("epic-connection-pill-dot").textContent).toBe("");
-    // ...and the plain-dot branch is the one that rendered: it is the only
-    // branch that puts the state's own dot colour on a `rounded-full` span.
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "rounded-full",
-    );
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-amber-500",
-    );
-    expect(
-      screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-    ).toBe("offlineChangesSavedLocally");
-    const offlineChangesSavedLocallyLabel = screen
-      .getByTestId("epic-connection-pill")
-      .getAttribute("aria-label");
-    expect(offlineChangesSavedLocallyLabel).toBe(
-      "Offline — changes saved. Offline. Your changes are saved and sync when the connection is back.",
-    );
-    expect(offlineChangesSavedLocallyLabel).not.toMatch(
-      /\bcloud\b|\blocally\b|this device/i,
-    );
-    const offlineChangesSavedLocallyTooltip =
+    const sentence =
       "Offline. Your changes are saved and sync when the connection is back.";
-    await expectTooltip(offlineChangesSavedLocallyTooltip);
-    expect(offlineChangesSavedLocallyTooltip).not.toMatch(
-      /\bcloud\b|\blocally\b|this device/i,
-    );
+    const status = readStatus();
+    expect(status.text).toBe("Offline — changes saved");
+    expect(status.severity).toBe("warning");
+    expect(status.sentences).toEqual([sentence]);
+    expect(status.announcement).toBe(sentence);
+    expect(sentence).not.toMatch(/\bcloud\b|\blocally\b|this device/i);
+    expect(screen.getByTestId("status-dot").className).toContain("rounded-full");
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
   });
 
   describe("settle behavior (750ms hold before claiming synced)", () => {
-    it("settles the synced visuals while exposing the raw accessible verdict", () => {
+    it("settles the displayed severity and text while exposing the raw synced sentence", () => {
       vi.useFakeTimers();
-      renderPill("synced");
+      renderStatus("synced");
 
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
-      expect(pillClaimsSynced()).toBe(true);
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("syncing");
+      expect(readStatus().text).toBe("Saving changes");
+      expect(readStatus().severity).toBe("activity");
+      expect(readStatus().sentences).toEqual(["All changes synced"]);
 
       act(() => {
         vi.advanceTimersByTime(750);
       });
-      expect(pillClaimsSynced()).toBe(true);
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("synced");
+      expect(readStatus().text).toBe("All changes synced");
+      expect(readStatus().severity).toBe("steady");
+      expect(readStatus().sentences).toEqual(["All changes synced"]);
     });
 
-    it("flips syncing -> synced only after holding for 750ms, staying quiet in between", () => {
+    it("flips syncing -> synced only after holding for 750ms", () => {
       vi.useFakeTimers();
-      const { rerender } = renderPill("syncing");
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
+      const { rerender } = renderStatus("syncing");
+      expect(readStatus().text).toBe("Saving changes");
 
       mocks.useEpicSyncPillState.mockReturnValue("synced");
-      rerender(pillTree());
+      rerender(<StatusHarness />);
 
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
-      expect(pillClaimsSynced()).toBe(true);
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("syncing");
+      expect(readStatus().text).toBe("Saving changes");
+      expect(readStatus().severity).toBe("activity");
+      expect(readStatus().sentences).toEqual(["All changes synced"]);
 
       act(() => {
         vi.advanceTimersByTime(750);
       });
 
-      expect(pillClaimsSynced()).toBe(true);
+      expect(readStatus().text).toBe("All changes synced");
+      expect(readStatus().severity).toBe("steady");
     });
 
-    it("never renders synced visuals for a synced window shorter than the settle delay", () => {
+    it("never settles to synced for a synced window shorter than the settle delay", () => {
       vi.useFakeTimers();
-      const { rerender } = renderPill("syncing");
+      const { rerender } = renderStatus("syncing");
 
       mocks.useEpicSyncPillState.mockReturnValue("synced");
-      rerender(pillTree());
+      rerender(<StatusHarness />);
 
       act(() => {
         vi.advanceTimersByTime(300);
       });
-      expect(pillClaimsSynced()).toBe(true);
-      expect(
-        screen.getByTestId("epic-connection-pill").getAttribute("data-status"),
-      ).toBe("syncing");
+      expect(readStatus().text).toBe("Saving changes");
+      expect(readStatus().severity).toBe("activity");
 
       mocks.useEpicSyncPillState.mockReturnValue("syncing");
-      rerender(pillTree());
-      expect(pillClaimsSynced()).toBe(false);
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
+      rerender(<StatusHarness />);
+      expect(readStatus().sentences).toEqual(["Saving changes"]);
 
       // The abandoned settle timer from the earlier synced window must not
       // fire later and flash the stale claim.
       act(() => {
         vi.advanceTimersByTime(1000);
       });
-      expect(pillClaimsSynced()).toBe(false);
-    });
-
-    it("exposes the truthful synced tooltip during the visual settle hold", () => {
-      vi.useFakeTimers();
-      const { rerender } = renderPill("syncing");
-
-      mocks.useEpicSyncPillState.mockReturnValue("synced");
-      rerender(pillTree());
-
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe("");
-      fireEvent.focus(screen.getByTestId("epic-connection-pill"));
-      expect(screen.queryByRole("tooltip")?.textContent).toBe(
-        "All changes synced",
-      );
-
-      // ...and once the hold expires the pill catches up to the verdict.
-      act(() => {
-        vi.advanceTimersByTime(750);
-      });
-      expect(pillClaimsSynced()).toBe(true);
+      expect(readStatus().text).toBe("Saving changes");
+      expect(readStatus().sentences).toEqual(["Saving changes"]);
     });
 
     it.each<EpicSyncPillState>([
@@ -942,27 +698,19 @@ describe("<EpicConnectionPill />", () => {
       "one-directional guard: from a displayed synced, a derived %s shows immediately with no timer advance at all",
       (nextState) => {
         vi.useFakeTimers();
-        // This test pins the SETTLE guard, not the cloud-only grace: a
-        // cloud-down reading of the offline* states would otherwise hold
-        // them back as `syncing` for 15s and contradict "no timer advance at
-        // all". Take the host-link-down reading throughout so
-        // `useCloudLinkGrace` never applies.
         mocks.hostTransportStatus = "reconnecting";
-        const { rerender } = renderPill("synced");
+        const { rerender } = renderStatus("synced");
         act(() => {
           vi.advanceTimersByTime(750);
         });
-        expect(pillClaimsSynced()).toBe(true);
+        expect(readStatus().text).toBe("All changes synced");
+        expect(readStatus().severity).toBe("steady");
 
         mocks.useEpicSyncPillState.mockReturnValue(nextState);
-        rerender(pillTree());
+        rerender(<StatusHarness />);
 
-        expect(pillClaimsSynced()).toBe(false);
-        expect(
-          screen
-            .getByTestId("epic-connection-pill")
-            .getAttribute("data-status"),
-        ).toBe(nextState);
+        expect(readStatus().text).not.toBe("All changes synced");
+        expect(readStatus().severity).not.toBe("steady");
       },
     );
   });
@@ -976,33 +724,30 @@ describe("<EpicConnectionPill />", () => {
     it("shows the amber agent-activity warning over a synced artifact state", () => {
       vi.useFakeTimers();
       mocks.presenceDegraded = "stream-down";
-      renderPill("synced");
+      renderStatus("synced");
 
       act(() => {
         vi.advanceTimersByTime(750);
       });
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.textContent).toContain("Agent status may be stale");
-      expect(pill.dataset.source).toBe("agent-activity");
-      expect(pill.className).toContain("bg-amber-500/10");
-      expect(
-        screen.getByTestId("epic-connection-pill-dot").className,
-      ).toContain("bg-amber-500");
-      expect(screen.getByRole("status").textContent).toContain(
-        PRESENCE_DEGRADED_ARIA,
-      );
+      const status = readStatus();
+      expect(status.text).toBe("Agent status may be stale");
+      expect(status.severity).toBe("warning");
+      expect(status.sentences).toEqual([PRESENCE_DEGRADED_ARIA]);
+      expect(status.announcement).toBe(PRESENCE_DEGRADED_ARIA);
+      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     });
 
     it("loses to an artifact-sync warning like reconnecting", () => {
       mocks.presenceDegraded = "stream-down";
-      // Host-link-down reading, so no cloud grace holds the artifact leg back.
       mocks.hostTransportStatus = "reconnecting";
-      renderPill("reconnecting");
+      renderStatus("reconnecting");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("artifact");
-      expect(screen.getByText("Reconnecting…")).not.toBeNull();
+      expect(readStatus().text).toBe("Reconnecting…");
+      expect(readStatus().sentences).toEqual([
+        "Reconnecting to server",
+        PRESENCE_DEGRADED_ARIA,
+      ]);
     });
 
     it("loses to a chat-backup warning", () => {
@@ -1012,43 +757,28 @@ describe("<EpicConnectionPill />", () => {
         tooltip: "Agent backup failing · 1 agent not backed up",
         ariaLabel: "Agent backup failing · 1 agent not backed up",
       };
-      renderPill("synced");
+      renderStatus("synced");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("chat-backup");
-    });
-
-    it("surfaces the presence-degraded message through the tooltip", async () => {
-      mocks.presenceDegraded = "stream-down";
-      renderPill("synced");
-
-      await expectTooltip(PRESENCE_DEGRADED_ARIA);
+      expect(readStatus().text).toBe(
+        "Agent backup failing · 1 agent not backed up",
+      );
     });
 
     it("shows the cloud-down amber warning over a synced artifact state", () => {
       vi.useFakeTimers();
       mocks.presenceDegraded = "cloud-down";
-      renderPill("synced");
+      renderStatus("synced");
 
       act(() => {
         vi.advanceTimersByTime(750);
       });
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.textContent).toContain("Remote agent status unavailable");
-      expect(pill.dataset.source).toBe("agent-activity");
-      expect(pill.className).toContain("bg-amber-500/10");
-      expect(
-        screen.getByTestId("epic-connection-pill-dot").className,
-      ).toContain("bg-amber-500");
-      expect(screen.getByRole("status").textContent).toContain(CLOUD_DOWN_ARIA);
-    });
-
-    it("surfaces the cloud-down message through the tooltip", async () => {
-      mocks.presenceDegraded = "cloud-down";
-      renderPill("synced");
-
-      await expectTooltip(CLOUD_DOWN_ARIA);
+      const status = readStatus();
+      expect(status.text).toBe("Remote agent status unavailable");
+      expect(status.severity).toBe("warning");
+      expect(status.sentences).toEqual([CLOUD_DOWN_ARIA]);
+      expect(status.announcement).toBe(CLOUD_DOWN_ARIA);
+      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     });
   });
 
@@ -1060,117 +790,79 @@ describe("<EpicConnectionPill />", () => {
     const OUTCOME_UNKNOWN_MESSAGE =
       "A recent change was sent but its result is unknown, so it may not have been applied. It settles on its own once the server confirms.";
 
-    it("a rejected write is visible while the artifact leg reads synced", async () => {
+    it("a rejected write is danger and announced while the artifact leg reads synced", () => {
       mocks.writeCommandAlert = "rejected";
-      renderPill("synced");
+      renderStatus("synced");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pillClaimsSynced()).toBe(false);
-      expect(pill.dataset.source).toBe("write-command");
-      expect(screen.getByText("Change not saved")).not.toBeNull();
-      expect(pill.className).toContain("bg-red-500/10");
-      expect(
-        screen.getByTestId("epic-connection-pill-dot").className,
-      ).toContain("bg-red-500");
-      expect(pill.getAttribute("aria-label")).toBe(
-        `Change not saved. ${REJECTED_MESSAGE}`,
+      const status = readStatus();
+      expect(status.text).toBe("Change not saved");
+      expect(status.severity).toBe("danger");
+      expect(status.sentences).toEqual([REJECTED_MESSAGE]);
+      expect(status.announcement).toBe(REJECTED_MESSAGE);
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-destructive",
       );
-      // Load-bearing: `warningAnnouncement` used to test `severity ===
-      // "warning"` exactly, so a `danger` non-artifact plane beside a healthy
-      // link announced nothing at all.
       expect(screen.getByRole("status").textContent).toBe(REJECTED_MESSAGE);
-      await expectTooltip(REJECTED_MESSAGE);
     });
 
-    it("a superseded write is visible (amber/warning) while the artifact leg reads synced", async () => {
+    it("a superseded write is warning while the artifact leg reads synced", () => {
       mocks.writeCommandAlert = "superseded";
-      renderPill("synced");
+      renderStatus("synced");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pillClaimsSynced()).toBe(false);
-      expect(pill.dataset.source).toBe("write-command");
-      expect(screen.getByText("Change replaced")).not.toBeNull();
-      expect(pill.className).toContain("bg-amber-500/10");
-      expect(
-        screen.getByTestId("epic-connection-pill-dot").className,
-      ).toContain("bg-amber-500");
-      expect(pill.getAttribute("aria-label")).toBe(
-        `Change replaced. ${SUPERSEDED_MESSAGE}`,
-      );
-      expect(screen.getByRole("status").textContent).toBe(SUPERSEDED_MESSAGE);
-      await expectTooltip(SUPERSEDED_MESSAGE);
+      const status = readStatus();
+      expect(status.text).toBe("Change replaced");
+      expect(status.severity).toBe("warning");
+      expect(status.sentences).toEqual([SUPERSEDED_MESSAGE]);
+      expect(status.announcement).toBe(SUPERSEDED_MESSAGE);
+      expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     });
 
-    it("an outcomeUnknown write outranks a busy artifact syncing state and takes the light", async () => {
+    it("an outcomeUnknown write outranks a busy artifact syncing state", () => {
       mocks.writeCommandAlert = "outcomeUnknown";
-      renderPill("syncing");
+      renderStatus("syncing");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("write-command");
-      expect(screen.getByText("Change may not be saved")).not.toBeNull();
-      expect(pill.className).toContain("bg-amber-500/10");
-      expect(pill.getAttribute("aria-label")).toBe(
-        `Change may not be saved. ${OUTCOME_UNKNOWN_MESSAGE}`,
-      );
-      expect(screen.getByRole("status").textContent).toBe(
-        OUTCOME_UNKNOWN_MESSAGE,
-      );
-      await expectTooltip(OUTCOME_UNKNOWN_MESSAGE);
+      const status = readStatus();
+      expect(status.text).toBe("Change may not be saved");
+      expect(status.severity).toBe("warning");
+      expect(status.sentences).toEqual([OUTCOME_UNKNOWN_MESSAGE]);
+      expect(status.announcement).toBe(OUTCOME_UNKNOWN_MESSAGE);
     });
 
-    // "A second outage is never hidden behind the first": the artifact leg's
-    // own danger (a down link) wins the light on source order, but the
-    // rejected write must still ride `alsoDegraded` into the tooltip and the
-    // aria-label rather than disappearing behind the link outage.
-    it("a rejected write is not hidden behind a down link - both ride the tooltip and aria-label", async () => {
+    it("a rejected write is not hidden behind a down link - both ride sentences and announcement", () => {
       mocks.writeCommandAlert = "rejected";
-      renderPill("offline");
+      renderStatus("offline");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("artifact");
-      expect(screen.getByText("Offline")).not.toBeNull();
-      expect(pill.getAttribute("aria-label")).toBe(
-        `Offline. ${OFFLINE_COPY} ${REJECTED_MESSAGE}`,
-      );
-      expect(screen.getByRole("status").textContent).toBe(
-        `${OFFLINE_COPY} ${REJECTED_MESSAGE}`,
-      );
-      expect(await tooltipLines()).toEqual([OFFLINE_COPY, REJECTED_MESSAGE]);
+      const status = readStatus();
+      expect(status.text).toBe("Offline");
+      expect(status.severity).toBe("danger");
+      expect(status.sentences).toEqual([OFFLINE_COPY, REJECTED_MESSAGE]);
+      expect(status.announcement).toBe(`${OFFLINE_COPY} ${REJECTED_MESSAGE}`);
     });
 
-    it("a null alert changes nothing - the existing single-plane synced case still reads exactly as it did", () => {
+    it("a null alert changes nothing for synced and offline states", () => {
       mocks.writeCommandAlert = null;
-      renderPill("synced");
+      const { rerender } = renderStatus("synced");
+      expect(readStatus().sentences).toEqual(["All changes synced"]);
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("artifact");
-      expect(pillClaimsSynced()).toBe(true);
-    });
-
-    it("a null alert changes nothing - the existing single-plane offline case still reads exactly as it did", () => {
-      mocks.writeCommandAlert = null;
-      renderPill("offline");
-
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("artifact");
-      expect(pill.getAttribute("aria-label")).toBe(`Offline. ${OFFLINE_COPY}`);
+      mocks.useEpicSyncPillState.mockReturnValue("offline");
+      rerender(<StatusHarness />);
+      expect(readStatus().text).toBe("Offline");
+      expect(readStatus().sentences).toEqual([OFFLINE_COPY]);
     });
   });
 
   describe("durability plane", () => {
-    it("selects a warning durability plane over a synced artifact leg, dot-only with its sentence as the tooltip and aria-label", async () => {
+    it("selects a warning durability plane over a synced artifact leg", () => {
       const sentence =
         "Offline — sync paused · New edits only in this window until synced";
       mocks.durability = { severity: "warning", sentence };
-      renderPill("synced");
+      renderStatus("synced");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("durability");
-      // Dot-only: the routing truth used to be its own labelled pill, and now
-      // rides the hover and the accessible name instead of the visible copy.
-      expect(pill.textContent).toBe("");
-      expect(pill.getAttribute("aria-label")).toBe(sentence);
-      await expectTooltip(sentence);
+      const status = readStatus();
+      expect(status.severity).toBe("warning");
+      expect(status.text).toBe(sentence);
+      expect(status.sentences).toEqual([sentence]);
+      expect(status.announcement).toBe(sentence);
     });
 
     it("outranks a warning chat-backup plane when durability reads danger", () => {
@@ -1183,165 +875,138 @@ describe("<EpicConnectionPill />", () => {
         tooltip: "Agent backup failing · 1 agent not backed up",
         ariaLabel: "Agent backup failing · 1 agent not backed up",
       };
-      renderPill("synced");
+      renderStatus("synced");
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("durability");
-      expect(
-        screen.getByTestId("epic-connection-pill-dot").className,
-      ).toContain("bg-red-500");
+      expect(readStatus().severity).toBe("danger");
+      expect(readStatus().text).toBe("Sync blocked — access revoked");
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-destructive",
+      );
     });
 
-    it("loses the tie to an offlineChangesSavedLocally artifact leg and rides the tooltip as a second entry", async () => {
-      // `offlineChangesSavedLocally` is itself a warning, so it ties the
-      // durability plane's severity - and the artifact leg keeps the light on
-      // a tie. It is also a cloud-link-down state, so it is held at the quiet
-      // neutral reading until `CLOUD_LINK_GRACE_MS` passes.
+    it("loses the tie to an offlineChangesSavedLocally artifact leg and rides sentences as a second entry", () => {
       vi.useFakeTimers();
       const sentence =
         "Offline — sync paused · New edits only in this window until synced";
       mocks.durability = { severity: "warning", sentence };
-      renderPill("offlineChangesSavedLocally");
+      renderStatus("offlineChangesSavedLocally");
 
       act(() => {
         vi.advanceTimersByTime(15_000);
       });
-      vi.useRealTimers();
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("artifact");
-      expect(await tooltipLines()).toEqual([
+      expect(readStatus().text).toBe("Offline — changes saved");
+      expect(readStatus().sentences).toEqual([
         "Offline. Your changes are saved and sync when the connection is back.",
         sentence,
       ]);
     });
 
-    it("leaves the LIGHT with the artifact leg when the durability plane is merely steady, and still says the plane's sentence", async () => {
-      // A steady plane never takes the light or the label - that part is
-      // unchanged. What it does NOT do any more is disappear: the plane
-      // decides for itself whether it has anything to say, so a sentence that
-      // reached this far rides the hover and the accessible name however calm
-      // it is. Dropping it is what left a mirror-first cloud epic's "Local
-      // copy · never synced" invisible behind `connected`.
+    it("leaves steady severity with the artifact leg and still says the durability plane's sentence", () => {
       vi.useFakeTimers();
       mocks.durability = { severity: "steady", sentence: "Not synced yet" };
-      renderPill("synced");
+      renderStatus("synced");
 
       act(() => {
         vi.advanceTimersByTime(750);
       });
-      vi.useRealTimers();
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("artifact");
-      expect(pill.getAttribute("aria-label")).toBe(
-        "All changes synced Not synced yet",
-      );
-      expect(await tooltipLines()).toEqual([
+      expect(readStatus().severity).toBe("steady");
+      expect(readStatus().text).toBe("All changes synced");
+      expect(readStatus().sentences).toEqual([
         "All changes synced",
         "Not synced yet",
       ]);
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-success",
+      );
     });
 
-    it("selects an activity durability plane over a synced artifact leg, with a still grey dot and no amber/red dot class", () => {
+    it("selects an activity durability plane over a synced artifact leg, with a grey dot", () => {
       vi.useFakeTimers();
       mocks.durability = {
         severity: "activity",
         sentence: "Checking for updates",
       };
-      renderPill("synced");
-
-      // Settle past the 750ms hold so the artifact leg's own severity drops
-      // from the transitional `syncing` reading (itself "activity", which
-      // would tie) down to its true steady `synced` reading.
-      act(() => {
-        vi.advanceTimersByTime(750);
-      });
-
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.dataset.source).toBe("durability");
-      expect(pill.textContent).toBe("");
-      expect(pill.innerHTML).toContain("bg-muted-foreground/50");
-      expect(pill.innerHTML).not.toContain("bg-amber-500");
-      expect(pill.innerHTML).not.toContain("bg-red-500");
-      expect(pill.innerHTML).not.toContain("status-ping");
-    });
-
-    it("keeps the green dot still under a steady durability plane", () => {
-      vi.useFakeTimers();
-      mocks.durability = { severity: "steady", sentence: "Not synced yet" };
-      renderPill("synced");
+      renderStatus("synced");
 
       act(() => {
         vi.advanceTimersByTime(750);
       });
 
-      const pill = screen.getByRole<HTMLButtonElement>("button");
-      expect(pill.innerHTML).toContain("bg-emerald-500");
-      expect(pill.innerHTML).not.toContain("status-ping");
+      expect(readStatus().severity).toBe("activity");
+      expect(readStatus().text).toBe("Checking for updates");
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-muted-foreground",
+      );
+      expect(screen.getByTestId("status-dot").className).not.toContain(
+        "bg-warning",
+      );
+      expect(screen.getByTestId("status-dot").className).not.toContain(
+        "bg-destructive",
+      );
     });
   });
 });
 
-describe("artifact sync in the connection pill", () => {
+describe("artifact sync in EpicConnectionStatusReader", () => {
   afterEach(() => {
     cleanup();
+    latestStatus = null;
     vi.useRealTimers();
     mocks.artifactSyncReading = null;
     mocks.writeCommandAlert = null;
     vi.clearAllMocks();
   });
 
-  it("announces a stopped warning as a dot whose name is the sentence", async () => {
+  it("announces a stopped warning with its sentence and warning dot", () => {
     vi.useFakeTimers();
     mocks.artifactSyncReading = {
       rooms: "stopped",
       waitingNewArtifacts: 0,
       pillState: "hostPending",
     };
-    renderPill("hostPending");
+    renderStatus("hostPending");
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
     const sentence =
       "Artifacts not syncing. Your changes are saved on this computer. Your other devices and teammates won’t see them yet.";
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("artifact-sync");
-    expect(pill.textContent).toBe("");
-    expect(pill.getAttribute("aria-label")).toBe(sentence);
-    expect(screen.getByTestId("epic-connection-pill-dot").className).toContain(
-      "bg-warning",
-    );
+    const status = readStatus();
+    expect(status.severity).toBe("warning");
+    expect(status.text).toBe(sentence);
+    expect(status.sentences).toEqual([sentence]);
+    expect(status.announcement).toBe(sentence);
+    expect(screen.getByTestId("status-dot").className).toContain("bg-warning");
     expect(screen.getByRole("status").textContent).toContain(sentence);
-    vi.useRealTimers();
-    await expectTooltip(sentence);
   });
 
-  it("renders a retrying warning as the quiet saving dot with the sentence as its name", async () => {
+  it("reads a retrying warning as activity with the sentence and muted dot", () => {
     vi.useFakeTimers();
     mocks.artifactSyncReading = {
       rooms: "retrying",
       waitingNewArtifacts: 0,
       pillState: "hostPending",
     };
-    renderPill("hostPending");
+    renderStatus("hostPending");
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
     const sentence =
       "Artifacts not syncing. Your changes are saved on this computer. Your other devices and teammates won’t see them yet. Retrying on its own.";
-    const pill = screen.getByRole<HTMLButtonElement>("button");
-    expect(pill.dataset.source).toBe("artifact-sync");
-    expect(pill.textContent).toBe("");
-    expect(pill.getAttribute("aria-label")).toBe(sentence);
-    expect(pill.className).toContain("h-5");
-    expect(pill.innerHTML).toContain("bg-muted-foreground/50");
-    expect(pill.innerHTML).not.toContain("bg-warning");
-    vi.useRealTimers();
-    await expectTooltip(sentence);
+    const status = readStatus();
+    expect(status.severity).toBe("activity");
+    expect(status.text).toBe(sentence);
+    expect(status.sentences).toEqual([sentence]);
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-muted-foreground",
+    );
+    expect(screen.getByTestId("status-dot").className).not.toContain(
+      "bg-warning",
+    );
   });
 
-  it("keeps a rejected write above the warning", () => {
+  it("keeps a rejected write above a retrying artifact-sync warning", () => {
     vi.useFakeTimers();
     mocks.artifactSyncReading = {
       rooms: "retrying",
@@ -1349,13 +1014,12 @@ describe("artifact sync in the connection pill", () => {
       pillState: "hostPending",
     };
     mocks.writeCommandAlert = "rejected";
-    renderPill("hostPending");
+    renderStatus("hostPending");
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
-    expect(screen.getByRole<HTMLButtonElement>("button").dataset.source).toBe(
-      "write-command",
-    );
+    expect(readStatus().severity).toBe("danger");
+    expect(readStatus().text).toBe("Change not saved");
   });
 
   it("returns to the synced claim with no recovery flash", () => {
@@ -1365,7 +1029,7 @@ describe("artifact sync in the connection pill", () => {
       waitingNewArtifacts: 0,
       pillState: "hostPending",
     };
-    const { rerender } = renderPill("hostPending");
+    const { rerender } = renderStatus("hostPending");
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
@@ -1374,25 +1038,20 @@ describe("artifact sync in the connection pill", () => {
       waitingNewArtifacts: 0,
       pillState: "hostPending",
     };
-    rerender(pillTree());
-    expect(screen.getByRole("button").textContent).not.toContain(
-      "Artifacts synced",
-    );
+    rerender(<StatusHarness />);
+    expect(readStatus().text).not.toContain("Artifacts synced");
     mocks.artifactSyncReading = {
       rooms: "current",
       waitingNewArtifacts: 0,
       pillState: "synced",
     };
     mocks.useEpicSyncPillState.mockReturnValue("synced");
-    rerender(pillTree());
-    expect(screen.getByRole("button").textContent).not.toContain(
-      "Artifacts synced",
-    );
+    rerender(<StatusHarness />);
+    expect(readStatus().text).not.toContain("Artifacts synced");
     act(() => {
       vi.advanceTimersByTime(750);
     });
-    const pill = screen.getByRole("button");
-    expect(pill.textContent).not.toContain("Artifacts synced");
-    expect(pill.getAttribute("aria-label")).toBe("All changes synced");
+    expect(readStatus().text).toBe("All changes synced");
+    expect(readStatus().severity).toBe("steady");
   });
 });

@@ -2,9 +2,11 @@
  * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
  * instance mounted by the `/epics` layout route (`epic-sidebar-column.tsx`),
  * not part of each keep-alive pane. This shell renders the tile canvas for its
- * pane, under the task's status row, so sidebar collapse/resize can never
- * remount canvas content.
+ * pane, so sidebar collapse/resize can never remount canvas content. The
+ * canvas starts at the top of its column: how the task is syncing, and the
+ * task's Usage and cleanup, are in the task panel's More menu.
  */
+import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { use, useEffect, useMemo, useState } from "react";
@@ -15,13 +17,6 @@ import {
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
-import { EpicConnectionPill } from "@/components/epic-canvas/panels/epic-connection-pill";
-import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
-import { EpicDurabilityRemedies } from "@/components/epic-canvas/panels/epic-durability-remedies";
-import { EpicWriteCommandsEntryPoint } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
-import { EpicUsageEntryPoint } from "@/components/epic-canvas/panels/epic-usage-entry-point";
-import { EpicSweepAction } from "@/components/epic-canvas/panels/epic-sweep-action";
-import { EpicStatusRow } from "@/components/epic-canvas/panels/epic-status-row";
 import {
   useEpicSnapshotFetchError,
   useEpicSnapshotLoaded,
@@ -247,24 +242,16 @@ function EpicShellSessionBody(
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
       {props.active ? <ChatMigrationProgressWindow /> : null}
+      {/* The task's one Usage dialog for a sandbox's request; the task's
+          own Usage opens from its menu. */}
+      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
       <CanvasColumn
-        top={
-          <>
-            <EpicShellStatusRow
-              snapshotLoaded={snapshotLoaded}
-              sessionReady
-              active={props.active}
-              epicId={props.epicId}
-              tabId={props.tabId}
-            />
-            <ChatMigrationRow />
-          </>
-        }
+        top={<ChatMigrationRow />}
         canvas={
           <div
             // `h-full min-h-0` is load-bearing, not decoration: `TileCanvas`
@@ -308,15 +295,7 @@ function EpicShellFallback(
   return (
     <>
       <CanvasColumn
-        top={
-          <EpicShellStatusRow
-            snapshotLoaded={false}
-            sessionReady={false}
-            active={false}
-            epicId={epicId}
-            tabId={tabId}
-          />
-        }
+        top={null}
         canvas={
           <div
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
@@ -334,82 +313,6 @@ function EpicShellFallback(
       {successor === null ? null : (
         <EpicStillConnecting presentation={successor} />
       )}
-    </>
-  );
-}
-
-interface EpicShellStatusRowProps {
-  readonly snapshotLoaded: boolean;
-  readonly sessionReady: boolean;
-  /** Whether this pane is the one on screen; see the Usage entry below. */
-  readonly active: boolean;
-  readonly epicId: string;
-  readonly tabId: string;
-}
-
-/**
- * Top-right status row: keep the connection pill present while a live session
- * establishes, but defer host-backed usage/sweep controls until its snapshot
- * makes their data dependencies valid.
- */
-export function EpicShellStatusRow(props: EpicShellStatusRowProps) {
-  return (
-    <EpicStatusRow>
-      {props.sessionReady ? (
-        <EpicShellSessionStatus
-          epicId={props.epicId}
-          snapshotLoaded={props.snapshotLoaded}
-        />
-      ) : null}
-      {/* The row clips from its start, where the pill and pending changes
-          sit, so in a short row the actions after them leave first, at the
-          widths where they would push those out: clean-up, then Usage, then
-          the export. Each stays on the task's hover card. */}
-      {props.snapshotLoaded ? (
-        <>
-          {/* Usage also opens the dialog a sandbox's usage request asks for,
-              so only the pane on screen draws it: a task open in two tabs
-              would otherwise answer one request with two dialogs. */}
-          {props.active ? (
-            <span className="contents @max-[10.5rem]:hidden">
-              <EpicUsageEntryPoint epicId={props.epicId} />
-            </span>
-          ) : null}
-          {/* The durability plane's only in-row presence: its paused-only
-              actions. Its statement is the connection pill's tooltip. */}
-          <span className="contents @max-[8.75rem]:hidden">
-            <EpicDurabilityRemedies />
-          </span>
-          <span className="contents @max-[12.5rem]:hidden">
-            <EpicSweepAction epicId={props.epicId} tabId={props.tabId} />
-          </span>
-        </>
-      ) : null}
-    </EpicStatusRow>
-  );
-}
-
-/**
- * The session-bound half of the status row. Its own component because the
- * durability plane is read off the open-epic store, which exists only once
- * the session has resolved - the loading arm renders the row without it.
- */
-function EpicShellSessionStatus(props: {
-  readonly epicId: string;
-  readonly snapshotLoaded: boolean;
-}) {
-  const durability = useEpicDurabilityPlane();
-  return (
-    <>
-      <EpicConnectionPill
-        epicId={props.epicId}
-        // Gated on the snapshot: before it loads the store's legs are unset,
-        // and "Storage status unknown" for the second a task takes to open is
-        // a warning about nothing.
-        durability={props.snapshotLoaded ? durability : null}
-      />
-      {/* Beside the pill, not inside it: the pill claims, this one acts. */}
-      <EpicWriteCommandsEntryPoint />
     </>
   );
 }

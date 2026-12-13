@@ -2024,10 +2024,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   section open Alerts (`RETIRED_SECTION_REPLACEMENTS`), where its chimes went;
   the id is not retired. **Music** is the soundtrack's only on and off switch
   (the palette's Soundtrack action flips the same setting); **Playback
-  controls**, drawn only while Music is on and off by default, puts previous,
-  pause and next in a task's status row
-  (`epic-canvas/panels/epic-playback-controls.tsx`), the only place the window's
-  chrome carries the soundtrack; then its volume and what it follows, which stay
+  controls**, drawn only while Music is on and off by default, puts play or
+  pause, next and previous in a task's menu and on the home, draft and
+  Settings surfaces (`soundtrack/soundtrack-playback-controls.tsx`); then its volume and what it follows, which stay
   editable while it is off. Pause is a setting (`soundtrackPaused`), so it holds
   across windows and restarts. Music cannot be left silent with no way back:
   turning Music on, or these controls off, clears it. Last, on a dev or staging
@@ -8041,8 +8040,8 @@ level`, `Host log level` and the host's log tails described the selected host.
   - **Ticket 12 removed the ambient epic-canvas cost badge** (this panel's
     former `UsageSummaryPanel` reuse target,
     `epic-canvas/panels/epic-cost-badge.tsx`) per the user ruling that no
-    dollar figure belongs ambient anywhere. The epic canvas status row now
-    carries a numberless `EpicUsageEntryPoint` instead, opening
+    dollar figure belongs ambient anywhere. The task's menu now carries a
+    numberless Usage entry (`EpicUsageMenuItem`) instead, opening
     `EpicUsageDialog` (headline, small trend chart, by-chat/agent breakdown,
     window options including "entire epic") on click - see that panel's own
     doc comments, not this file, since it is not a Settings surface.

@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,7 +23,15 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import { EpicUsageEntryPoint } from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import {
+  EpicUsageMenuDialog,
+  EpicUsageMenuItem,
+  EpicUsageRequestDialog,
+} from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu";
 import {
   clearSandboxUsage,
   openSandboxUsage,
@@ -334,16 +342,26 @@ function installControlledFactory(): {
   return { streams: () => streams };
 }
 
-/** The entry point, beside a mark of whether the task's session is live. */
+/** The menu's Usage item and dialog, beside a mark of whether the task's session is live. */
 function EntryPointInSession(): ReactNode {
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const [usageOpen, setUsageOpen] = useState(false);
   return (
     <>
       <div
         data-testid="session-ready"
         data-ready={sessionReady ? "true" : "false"}
       />
-      <EpicUsageEntryPoint epicId={EPIC_ID} />
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <EpicUsageMenuItem onSelect={() => setUsageOpen(true)} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <EpicUsageMenuDialog
+        epicId={EPIC_ID}
+        open={usageOpen}
+        onOpenChange={setUsageOpen}
+      />
     </>
   );
 }
@@ -364,7 +382,7 @@ function renderEntryPoint(queryClient: QueryClient) {
   return render(renderEntryPointTree(queryClient));
 }
 
-describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
+describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC round trip", () => {
   beforeEach(() => {
     window.localStorage.clear();
     __getOpenEpicRegistryForTests().disposeAll();
@@ -398,12 +416,12 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageEntryPoint epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
     );
-    expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     act(() =>
       openSandboxUsage(EPIC_ID, "sandbox-selected", "Selected sandbox"),
     );
@@ -415,7 +433,6 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       epicId: EPIC_ID,
       sandboxId: "sandbox-selected",
     });
-    expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
     await waitFor(() => {
       for (const method of [
         "host.usage.summary",
@@ -448,7 +465,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageEntryPoint epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -483,7 +500,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageEntryPoint epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -520,7 +537,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageEntryPoint epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>
@@ -537,7 +554,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
     queryClient.clear();
   });
 
-  it("renders a numberless entry point once the session is live and the host has negotiated host.usage.summary - never fetching ambiently", async () => {
+  it("renders the Usage menu item once the session is live and the host has negotiated host.usage.summary - never fetching ambiently", async () => {
     recordNegotiatedHostMethods(HOST_ID, ["host.usage.summary"]);
     const controlled = installControlledFactory();
     const queryClient = new QueryClient({
@@ -558,8 +575,8 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
         buildSnapshot("Live Epic"),
       );
 
-    const entryPoint = await screen.findByTestId("epic-usage-entry-point");
-    expect(entryPoint.textContent).toBe("");
+    const entryPoint = await screen.findByTestId("epic-usage-menu-item");
+    expect(entryPoint.textContent).toBe("Usage");
     // Give any accidental ambient fetch a tick to fire before asserting it
     // never did - the whole point of the on-demand redesign.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -610,7 +627,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
     // Premise: the entry point is up on the session's own host before anything
     // moves. Without this the assertion after the flip proves nothing - an
     // element that was never there cannot survive.
-    await screen.findByTestId("epic-usage-entry-point");
+    await screen.findByTestId("epic-usage-menu-item");
 
     effectiveHostId.current = "host-elsewhere";
     view.rerender(renderEntryPointTree(queryClient));
@@ -621,7 +638,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       expect(controlled.streams().length).toBeGreaterThan(1);
     });
 
-    expect(screen.queryByTestId("epic-usage-entry-point")).not.toBeNull();
+    expect(screen.queryByTestId("epic-usage-menu-item")).not.toBeNull();
 
     queryClient.clear();
   });
@@ -650,7 +667,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
       expect(screen.getByTestId("session-ready").dataset.ready).toBe("true");
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
+    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
 
     queryClient.clear();
   });
@@ -676,7 +693,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
         buildMeta("Live Epic", "editor"),
         buildSnapshot("Live Epic"),
       );
-    const trigger = await screen.findByTestId("epic-usage-entry-point");
+    const trigger = await screen.findByTestId("epic-usage-menu-item");
     act(() => openSandboxUsage("other-epic", "other-sandbox", "Other sandbox"));
     const foreignRequest = useSandboxUsageNavigation.getState().request;
     expect(foreignRequest).toMatchObject({
@@ -711,7 +728,7 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
         buildSnapshot("Live Epic"),
       );
 
-    const entryPoint = await screen.findByTestId("epic-usage-entry-point");
+    const entryPoint = await screen.findByTestId("epic-usage-menu-item");
     expect(usageSummaryCallCount.current).toBe(0);
 
     await user.click(entryPoint);
