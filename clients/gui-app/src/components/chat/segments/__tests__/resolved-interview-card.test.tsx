@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ResolvedInterviewCard } from "@/components/chat/segments/resolved-interview-card";
-import type { InterviewReviewInput } from "@/components/chat/segments/interview-review-model";
+import type { InterviewReviewInput } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";

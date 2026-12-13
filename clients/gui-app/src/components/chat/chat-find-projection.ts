@@ -17,7 +17,7 @@ import {
   deriveSubagentCollapsibleKey,
   type ChatCollapsibleKey,
 } from "@/components/chat/chat-collapsible-key";
-import { deriveInterviewReviewModel } from "@/components/chat/segments/interview-review-model";
+import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import {
   cleanSubagentNotificationText,
   subagentHasChildText,
