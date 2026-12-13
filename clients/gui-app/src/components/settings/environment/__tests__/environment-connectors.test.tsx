@@ -21,7 +21,12 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { notifyManager, queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  notifyManager,
+  queryOptions,
+  useQuery,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -61,6 +66,22 @@ const CREATED_ACTION_SNAPSHOT = {
   },
   install: null,
 } as const;
+
+/** Resolves once the next mutation the page starts has settled, whatever it answered. */
+function nextMutationSettled(queryClient: QueryClient): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getMutationCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        (event.mutation.state.status === "success" ||
+          event.mutation.state.status === "error")
+      ) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+}
 
 /** The snapshot of a disconnected GitHub row: its created server's, or the absence. */
 function disconnectedSnapshot(created: boolean) {
@@ -2443,6 +2464,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     const connect = within(serverRow("Linear")).getByRole("button", {
       name: "Connect",
     });
+    const pressSettled = nextMutationSettled(harness.queryClient);
 
     // The newer answer lands before the click is handled and after the row it
     // presses was rendered, so the press carries the snapshot on screen while
@@ -2470,7 +2492,10 @@ describe("Guarded catalogue writes from the combined list", () => {
       await Promise.resolve();
     });
 
-    await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(1));
+    await act(async () => {
+      await pressSettled;
+    });
+    expect(postsTo(harness, connectPath)).toHaveLength(1);
     expect(postsTo(harness, connectPath).at(0)?.body).toEqual({
       catalogueId: "linear",
       actionSnapshot: FIRST,
