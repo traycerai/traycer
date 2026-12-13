@@ -282,11 +282,14 @@ export function chatSearchRoleLabels(hit: {
   }
 }
 
+/** What the host marks a snippet clipped from a longer text with. */
+const CLIP_ELLIPSIS = "…";
+
 /**
  * Where opening a message hit lands in its chat. A hit on a bot's message to
- * the person names the send it matched by the snippet's line that holds the
- * first match, without the ellipses the host clips a snippet with: verbatim
- * text of one send, since the host joins a record's sends one per line.
+ * the person carries its snippet, without the ellipses the host clips it
+ * with, and its first match's offset in that text, which together name the
+ * send it matched.
  */
 export function chatSearchHitJumpTarget(
   hit: ChatSearchMessageHit,
@@ -295,14 +298,16 @@ export function chatSearchHitJumpTarget(
     return { kind: "message", messageId: hit.messageId };
   }
   const { text, highlights } = hit.snippet;
-  const at = highlights[0]?.start ?? 0;
-  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-  const lineEnd = text.indexOf("\n", at);
-  const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+  const lead = text.startsWith(CLIP_ELLIPSIS) ? CLIP_ELLIPSIS.length : 0;
+  const trail =
+    text.length > lead && text.endsWith(CLIP_ELLIPSIS)
+      ? CLIP_ELLIPSIS.length
+      : 0;
   return {
     kind: "person-reply",
     messageId: hit.messageId,
-    text: line.replace(/^…|…$/gu, ""),
+    snippet: text.slice(lead, text.length - trail),
+    at: Math.max(0, (highlights[0]?.start ?? lead) - lead),
   };
 }
 

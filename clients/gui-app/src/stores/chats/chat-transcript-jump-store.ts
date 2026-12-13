@@ -26,14 +26,17 @@ export type ChatTranscriptJumpTarget =
   | { readonly kind: "message"; readonly messageId: string }
   /**
    * A bot's message to the person, found by search: the send to the person in
-   * record `messageId` whose text holds `text`. Not a `message` target: one
-   * record can hold several sends and be drawn as several rows around a
-   * steer, and the record's last row can be one the bots view does not draw.
+   * record `messageId` that the search matched. `snippet` is the hit's text
+   * without its clip ellipses and `at` its first match's offset in it. Not a
+   * `message` target: one record can hold several sends and be drawn as
+   * several rows around a steer, and the record's last row can be one the
+   * bots view does not draw.
    */
   | {
       readonly kind: "person-reply";
       readonly messageId: string;
-      readonly text: string;
+      readonly snippet: string;
+      readonly at: number;
     }
   /** A durable event projected as an inline transcript row. */
   | { readonly kind: "event"; readonly eventId: string }

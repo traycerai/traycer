@@ -167,31 +167,39 @@ export function sentMessageAnchorId(
 
 /**
  * Resolves a `person-reply` transcript jump: the send to the person, among the
- * rows record `messageId` is drawn as, whose text holds `text` - or, when none
- * does, the record's first send to the person. `null` while none of those rows
- * is rendered.
+ * rows record `messageId` is drawn as, that holds the search's first match.
+ * Only sends the bots view draws count (completed, no error), the same ones
+ * the host indexed. The host joins their trimmed texts one per line, so the
+ * snippet is found in that same joined text and the match's offset names the
+ * send it falls in. When the snippet is not found there, the record's first
+ * such send. `null` while none of those rows is rendered.
  */
 function personReplyAnchor(
   messages: ReadonlyArray<ChatMessageModel>,
-  target: { readonly messageId: string; readonly text: string },
+  target: {
+    readonly messageId: string;
+    readonly snippet: string;
+    readonly at: number;
+  },
 ): { readonly messageId: string; readonly blockId: string } | null {
   const sends: Array<{
     readonly messageId: string;
     readonly blockId: string;
-    readonly message: string;
+    readonly text: string;
   }> = [];
   const visit = (rowId: string, node: SegmentBlockNode): void => {
     if (
       "kind" in node &&
       node.kind === "tool" &&
       node.agentMessageSend !== null &&
-      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT
+      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT &&
+      node.status === "completed" &&
+      node.error === null
     ) {
-      sends.push({
-        messageId: rowId,
-        blockId: node.id,
-        message: node.agentMessageSend.message,
-      });
+      const text = node.agentMessageSend.message.trim();
+      if (text.length > 0) {
+        sends.push({ messageId: rowId, blockId: node.id, text });
+      }
     }
     for (const child of segmentBlockChildren(node)) {
       visit(rowId, child);
@@ -209,12 +217,28 @@ function personReplyAnchor(
       visit(message.id, segment);
     }
   }
-  const send =
-    sends.find((candidate) => candidate.message.includes(target.text)) ??
-    sends[0];
-  return send === undefined
-    ? null
-    : { messageId: send.messageId, blockId: send.blockId };
+  const first = sends[0];
+  if (first === undefined) return null;
+  const found =
+    target.snippet.length === 0
+      ? -1
+      : sends
+          .map((send) => send.text)
+          .join("\n")
+          .indexOf(target.snippet);
+  let send = first;
+  if (found >= 0) {
+    const at = found + target.at;
+    let start = 0;
+    for (const candidate of sends) {
+      if (at < start + candidate.text.length) {
+        send = candidate;
+        break;
+      }
+      start += candidate.text.length + 1;
+    }
+  }
+  return { messageId: send.messageId, blockId: send.blockId };
 }
 
 /**
