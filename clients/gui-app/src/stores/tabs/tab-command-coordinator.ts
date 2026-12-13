@@ -1467,14 +1467,22 @@ export class TabCommandCoordinator {
   }
 
   /** Transfer the source before publishing its replacement in the strip. */
-  replaceDraftWithEpicGuarded(
-    command: ReplaceDraftWithEpicCommand,
-    current: () => boolean,
-    postConsumeCurrent: () => boolean,
-    consume: () => "consumed" | "veto" | "uncertain",
-    consumptionState: () => "pre" | "consumed" | "uncertain",
-    publishTaskMetadata: () => void,
-  ): GuardedDraftEpicResult {
+  replaceDraftWithEpicGuarded(input: {
+    readonly command: ReplaceDraftWithEpicCommand;
+    readonly current: () => boolean;
+    readonly postConsumeCurrent: () => boolean;
+    readonly consume: () => "consumed" | "veto" | "uncertain";
+    readonly consumptionState: () => "pre" | "consumed" | "uncertain";
+    readonly publishTaskMetadata: () => void;
+  }): GuardedDraftEpicResult {
+    const {
+      command,
+      current,
+      postConsumeCurrent,
+      consume,
+      consumptionState,
+      publishTaskMetadata,
+    } = input;
     const previous: TabRef = { kind: "draft", id: command.draftId };
     const nextRef: TabRef = { kind: "epic", id: command.epicTabId };
     const original = currentLayout();
@@ -1522,6 +1530,11 @@ export class TabCommandCoordinator {
       this.ledger = { ...this.ledger, reconciliationDirty: true };
     };
     const transferred = (): boolean => postConsumeCurrent() && noReplacementRow();
+    const placementHolds = (): boolean => {
+      const live = currentLayout();
+      return transferred() && exactSource() && result.normalized !== null &&
+        findStripItemForRef(live, nextRef) === result.normalized;
+    };
     this.execute({
       consumeBeforeLayout: true,
       layout: () => {
@@ -1610,12 +1623,7 @@ export class TabCommandCoordinator {
           result.uncertain = true;
       },
     });
-    if (!result.veto && !result.uncertain) {
-      const live = currentLayout();
-      if (!transferred() || !exactSource() || result.normalized === null ||
-          findStripItemForRef(live, nextRef) !== result.normalized)
-        result.uncertain = true;
-    }
+    if (!result.veto && !result.uncertain && !placementHolds()) result.uncertain = true;
     if (result.uncertain) return { kind: "uncertain" };
     if (result.veto) return { kind: "veto" };
     const live = currentLayout();
