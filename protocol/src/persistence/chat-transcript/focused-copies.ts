@@ -1,5 +1,6 @@
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
+  AgentFailure,
   AgentMessageSend,
   ApprovalDecision,
   ChatRequestFieldValue,
@@ -11,12 +12,18 @@ import type {
   InterviewQuestion,
   InterviewQuestionOption,
   InterviewSelectionEvidence,
+  ProviderNoticeDetail,
+  ProviderNoticeReceipt,
+  ProviderNoticeReceiptStep,
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import type {
+  OpenChatEvent,
+  OpenContentBlock,
+} from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approvalCardText,
   nameIsWholeInput,
@@ -28,7 +35,9 @@ import {
 } from "@traycer/protocol/host/agent/gui/path-display";
 import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { isUncheckedCommandNoticeId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
+import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 /**
@@ -58,6 +67,17 @@ import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 /** Every key of `T`, its optional ones included, with its own value type. */
 type Every<T> = { readonly [K in keyof Required<T>]: T[K] };
+
+type ArtifactOperationBlock = Extract<
+  OpenContentBlock,
+  { readonly type: "artifact_operation" }
+>;
+
+type TextNotice = NonNullable<TextBlock["providerNotice"]>;
+
+type TextBlock = Extract<OpenContentBlock, { readonly type: "text" }>;
+
+type ErrorBlock = Extract<OpenContentBlock, { readonly type: "error" }>;
 
 type InterviewBlock = Extract<OpenContentBlock, { readonly type: "interview" }>;
 
@@ -913,4 +933,185 @@ function selectionOf(
     customText,
   };
   return copy;
+}
+// ---------------------------------------------------------------------------
+// Errors, notices, artifact cards
+// ---------------------------------------------------------------------------
+
+/**
+ * The error a failed turn ended on: what the error card shows and acts on.
+ * Not the provider's own detail or the window it names.
+ */
+export function anchorErrorCopy(block: ErrorBlock): ErrorBlock {
+  const failure = block.failure;
+  const copy: Every<ErrorBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "error",
+    message: block.message,
+    // Read only by the issue report, never drawn.
+    recoverable: false,
+    code: block.code,
+    failure: failure === null ? null : failureCopy(failure),
+  };
+  return copy;
+}
+
+/**
+ * What the error card reads of a failure: its reason, the card's headline.
+ * Not the reset time (the wait reads the live session's), the window's scope
+ * or the provider's own detail.
+ */
+function failureCopy(failure: AgentFailure): AgentFailure {
+  const copy: Every<AgentFailure> = {
+    reason: failure.reason,
+    resetsAt: undefined,
+    resetsAtSource: undefined,
+    scope: undefined,
+    providerDetail: undefined,
+  };
+  return copy;
+}
+
+/**
+ * A notice the focused view draws: the settled routing card's notice (its
+ * receipt, its steps as the card lists them) or the warning that a command
+ * ran unchecked (its message). Not the notice's details, metadata or the
+ * receipt's cause, which only an issue report reads. `null` for a text block
+ * that is no notice.
+ */
+export function noticeCopy(block: TextBlock): TextBlock | null {
+  const notice = block.providerNotice;
+  if (notice === null) return null;
+  const receipt =
+    notice.receipt === null || notice.receipt === undefined
+      ? null
+      : receiptCopy(notice.receipt);
+  // The unchecked-command line draws only the notice's message; the settled
+  // routing card its title, message and receipt.
+  const unchecked = isUncheckedCommandNoticeId(block.blockId);
+  const noticeFields: Every<TextNotice> = {
+    harnessId: notice.harnessId,
+    noticeKind: notice.noticeKind,
+    tone: notice.tone,
+    title: unchecked ? "" : notice.title,
+    message: notice.message,
+    details: [],
+    metadata: null,
+    receipt: unchecked ? null : receipt,
+  };
+  const copy: Every<TextBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "text",
+    text: "",
+    providerNotice: noticeFields,
+    browserSession: undefined,
+  };
+  return copy;
+}
+
+/** A settled routing receipt: its cause and each step, as the card lists them. */
+function receiptCopy(receipt: ProviderNoticeReceipt): ProviderNoticeReceipt {
+  const copy: Every<ProviderNoticeReceipt> = {
+    // The cause is read only by the issue report.
+    causeLabel: "",
+    steps: receipt.steps.map((step) => {
+      const stepCopy: Every<ProviderNoticeReceiptStep> = {
+        kind: step.kind,
+        providerLabel: step.providerLabel,
+        modelLabel: step.modelLabel,
+        profileLabel: step.profileLabel,
+        resumedAt: step.resumedAt,
+        endedLabel: step.endedLabel,
+      };
+      return stepCopy;
+    }),
+  };
+  return copy;
+}
+
+/** An artifact card: what it names; its title and status are read live. */
+export function artifactOperationCopy(
+  block: ArtifactOperationBlock,
+): ArtifactOperationBlock {
+  const copy: Every<ArtifactOperationBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "artifact_operation",
+    operation: block.operation,
+    kind: block.kind,
+    artifactId: block.artifactId,
+    title: block.title,
+    beforeHash: block.beforeHash,
+    afterHash: block.afterHash,
+  };
+  return copy;
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+/**
+ * An event the focused view reads, with only what it reads, or `null` for
+ * any other event:
+ *
+ * - a turn's lifecycle (`turn.started`, `turn.completed`, `turn.interrupted`):
+ *   its turn and time, for whether the turn ended and when it ran;
+ * - `turn.stopped`: also the stop's reason and the message it stopped.
+ *
+ * Not a wait's open and close (`approval.*`, `interview.*`): the waits only
+ * shorten an elapsed time the bots view does not draw.
+ * - `send.failed` drawn as its own row: the message and code it shows.
+ */
+export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
+  const base: Every<OpenChatEvent> = {
+    eventId: event.eventId,
+    type: event.type,
+    timestamp: event.timestamp,
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId: event.turnId,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    // Drawn nowhere in the bots view.
+    severity: "info",
+    metadata: null,
+    providerSelection: undefined,
+  };
+  switch (event.type) {
+    case "turn.started":
+    case "turn.completed":
+    case "turn.interrupted":
+      return base;
+    case "turn.stopped":
+      return { ...base, message: event.message, messageId: event.messageId };
+    case "send.failed": {
+      // Only a failed send drawn as its own row, as the row reads it.
+      const row = notificationAnchorRowSource(event);
+      if (row === null) return null;
+      return {
+        ...base,
+        // The row is the chat's own, not a turn's.
+        turnId: null,
+        message: row.message,
+        metadata: {
+          notificationAnchor: true,
+          ...(row.code === null ? {} : { code: row.code }),
+        },
+      };
+    }
+    default:
+      return null;
+  }
 }
