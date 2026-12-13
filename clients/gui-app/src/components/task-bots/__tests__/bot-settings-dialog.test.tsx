@@ -44,6 +44,7 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   beginBotLeaving,
   useBotLeavingStore,
@@ -588,12 +589,30 @@ describe("a bot's Delete bot", () => {
   it("is blocked while a chat is on a computer that cannot take the delete, when Traycer cloud serves", async () => {
     mountScenario(scenarioOf(ownFamily, {}));
     act(() => {
-      useSelectionAuthorityStore.setState({
-        servingPeer: { kind: "pool" },
-        leases: [{ hostId: HOST_ID, status: "connecting", dead: null }],
-        returnWatchHostIds: [HOST_ID],
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay-refused",
+          },
+        ],
+        savedPick: HOST_ID,
       });
     });
+
+    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+      kind: "pool",
+    });
+    expect(useSelectionAuthorityStore.getState().leases).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ hostId: HOST_ID, status: "connecting" }),
+      ]),
+    );
+    expect(useSelectionAuthorityStore.getState().returnWatchHostIds).toContain(
+      HOST_ID,
+    );
 
     const confirm = await openDeleteConfirm();
 
