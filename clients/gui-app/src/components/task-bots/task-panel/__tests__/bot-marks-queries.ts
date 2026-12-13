@@ -21,7 +21,7 @@ export function drawnByTestId(
 /** The one element with `testId` the marks draw. */
 export function onlyDrawn(root: HTMLElement, testId: string): HTMLElement {
   const found = drawnByTestId(root, testId);
-  const [first] = found;
+  const first = found.at(0);
   if (found.length !== 1 || first === undefined) {
     throw new Error(`expected one ${testId}, found ${String(found.length)}`);
   }
@@ -31,6 +31,6 @@ export function onlyDrawn(root: HTMLElement, testId: string): HTMLElement {
 /** A bot's activity as said: its word, then its time where it has one. */
 export function activityWords(root: HTMLElement): string {
   const word = onlyDrawn(root, "bot-activity-word").textContent;
-  const time = drawnByTestId(root, "bot-activity-time")[0]?.textContent;
+  const time = drawnByTestId(root, "bot-activity-time").at(0)?.textContent;
   return time === undefined ? word : `${word} ${time}`;
 }
