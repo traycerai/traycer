@@ -128,6 +128,22 @@ describe("the view eye", () => {
     expect(isOpen()).toBe(false);
   });
 
+  it.each([" ", "Enter"])(
+    "opens when %j is pressed on an eye the mouse focused, where no new focus event comes",
+    (key) => {
+      mount();
+      focusIsVisible(false);
+      act(() => {
+        eye().focus();
+      });
+      expect(isOpen()).toBe(false);
+
+      fireEvent.keyDown(eye(), { key });
+
+      expect(isOpen()).toBe(true);
+    },
+  );
+
   it("does not open for focus that is not visible, as after a mouse press", () => {
     mount();
     focusIsVisible(false);

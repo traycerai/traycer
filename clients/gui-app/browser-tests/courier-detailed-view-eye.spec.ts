@@ -126,6 +126,31 @@ test.describe("desktop 1280", () => {
     });
   });
 
+  test("a key pressed on an eye the mouse focused shows its words while it keeps the focus", async ({
+    page,
+  }) => {
+    await open(page, "");
+    const eye = page.locator(EYE);
+
+    await eye.click();
+    await page.mouse.move(5, 5);
+    // The two seconds after the press are over: nothing holds the words.
+    await expectSettled(page, false);
+    await expect(eye).toBeFocused();
+    expect(await eye.evaluate((node) => node.matches(":focus-visible"))).toBe(
+      false,
+    );
+
+    await page.keyboard.press("Space");
+
+    await expect(eye).toBeFocused();
+    await expectSettled(page, true);
+    // Past the two seconds of this press too, the focus keeps the words.
+    await page.waitForTimeout(2_500);
+    await expect(eye).toHaveAttribute("data-open", "true");
+    await expect(eye).toBeFocused();
+  });
+
   test("with reduced motion it opens with no transition", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await open(page, "");

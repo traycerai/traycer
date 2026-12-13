@@ -7,14 +7,16 @@
  * conversation.
  */
 import {
+  act,
   cleanup,
+  fireEvent,
   render as testingRender,
   screen,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
-import type { ReactElement, ReactNode } from "react";
+import { useEffect, type ReactElement, type ReactNode } from "react";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 
 vi.mock("@/components/chat/composer/chat-composer", () => ({
@@ -24,12 +26,40 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
     </div>
   ),
 }));
+// The full card takes the focus one frame after it mounts, as the real
+// question page does, unless the pane was told a control holds the person's
+// focus.
 vi.mock(
   "@/components/chat/segments/pending-interview/pending-interview-card",
   () => ({
-    PendingInterviewCard: () => <div data-testid="full-question-card" />,
+    PendingInterviewCard: function FullQuestionCardStub() {
+      const focusIntent = usePaneActivationFocusIntent();
+      useEffect(() => {
+        if (focusIntent.shouldYieldAutoFocus()) return;
+        const frame = window.requestAnimationFrame(() => {
+          if (focusIntent.shouldYieldAutoFocus()) return;
+          document.querySelector<HTMLElement>("#card-field")?.focus();
+        });
+        return () => {
+          window.cancelAnimationFrame(frame);
+        };
+      }, [focusIntent]);
+      return (
+        <div data-testid="full-question-card">
+          <input id="card-field" aria-label="Answer" />
+        </div>
+      );
+    },
   }),
 );
+const keyboard = vi.hoisted(() => ({ short: false, focusLayout: false }));
+vi.mock("@/hooks/ui/use-keyboard-focus-layout", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-keyboard-focus-layout")
+  >()),
+  useShortKeyboardViewport: () => keyboard.short,
+  useKeyboardFocusLayoutWithin: () => keyboard.focusLayout,
+}));
 vi.mock("@/components/chat/chat-lower-dock", () => ({
   ChatLowerDock: () => <div data-testid="dock-stub" />,
 }));
@@ -54,7 +84,16 @@ import {
 import { ChatStateLineContext } from "@/components/epic-canvas/renderers/chat-state-line";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
-import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  CourierViewEyeScope,
+  VIEW_EYE_WORDS_AFTER_SWITCH_MS,
+} from "@/components/courier/courier-detailed-view-toggle";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  PaneActivationFocusIntentContext,
+  usePaneActivationFocusIntent,
+  type PaneActivationFocusIntent,
+} from "@/components/epic-canvas/pane-activation";
 import {
   chatProjection,
   coolAllEpics,
@@ -65,7 +104,10 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  setCourierDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -102,12 +144,26 @@ const QUESTION: InterviewQuestion = {
   allowsCustomAnswer: null,
 };
 
+// What the pane does with a control's mark: the card yields while it is set.
+let focusMarked = false;
+const FOCUS_INTENT: PaneActivationFocusIntent = {
+  mark: () => {
+    focusMarked = true;
+  },
+  shouldYieldAutoFocus: () => focusMarked,
+};
+
 beforeEach(() => {
   setCourierDetailedView(CHAT, false);
+  focusMarked = false;
+  keyboard.short = false;
+  keyboard.focusLayout = false;
 });
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   coolAllEpics();
 });
 
@@ -121,14 +177,24 @@ function render(ui: ReactElement, chatKind: "bot" | "agent" = "bot") {
       <TabHostProvider hostId={HOST}>
         <TooltipProvider delayDuration={0}>
           <LazyMotion features={domAnimation}>
-            <CourierViewEyeScope chatId={CHAT} loaded hasMessages>
-              {ui}
-            </CourierViewEyeScope>
+            <PaneActivationFocusIntentContext value={FOCUS_INTENT}>
+              <CourierViewEyeScope chatId={CHAT} loaded hasMessages>
+                <SkinFollowsView>{ui}</SkinFollowsView>
+              </CourierViewEyeScope>
+            </PaneActivationFocusIntentContext>
           </LazyMotion>
         </TooltipProvider>
       </TabHostProvider>
     </EpicSessionContext>,
     { wrapper: WithTestQueryClient },
+  );
+}
+
+/** A bot's tile draws the conversation's look while its Detailed view is off. */
+function SkinFollowsView(props: { readonly children: ReactNode }): ReactNode {
+  const detailed = useCourierDetailedView(CHAT);
+  return (
+    <CourierSkinContext value={!detailed}>{props.children}</CourierSkinContext>
   );
 }
 
@@ -394,5 +460,165 @@ describe("the view eye in a chat's lower surface", () => {
 
     expect(eyes()).toHaveLength(0);
     expect(bareRow()).toBeNull();
+  });
+
+  describe("with one simple question pending in a writable bot", () => {
+    const SIMPLE = {
+      pending: {
+        blockId: "block-1",
+        questions: [QUESTION],
+        assistantMessageId: null,
+      },
+      isBusy: false,
+      unanswerable: [],
+      unanswerableBusy: false,
+      onAnswer: () => null,
+      onSkip: () => null,
+      onFork: null,
+      highlightedBlockId: null,
+    };
+
+    function mountSimple(
+      overrides: Partial<ChatLowerInteractionSurfacesProps>,
+    ) {
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({}, { interview: SIMPLE, ...overrides })}
+        />,
+      );
+    }
+
+    function frame(): void {
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+    }
+
+    function theEye(): HTMLElement {
+      expect(eyes()).toHaveLength(1);
+      return eyes()[0];
+    }
+
+    function isOpen(eye: HTMLElement): boolean {
+      return eye.getAttribute("data-open") === "true";
+    }
+
+    it("keeps the focus and the words as the eye moves into its own row and back", () => {
+      vi.useFakeTimers();
+      mountSimple({});
+      const inFooter = theEye();
+      expect(
+        within(screen.getByTestId("composer-stub")).getByTestId(
+          "courier-detailed-view-toggle",
+        ),
+      ).toBe(inFooter);
+      expect(screen.queryByTestId("full-question-card")).toBeNull();
+      act(() => {
+        inFooter.focus();
+      });
+      expect(document.activeElement).toBe(inFooter);
+
+      // Detailed view: the full card takes the composer's place.
+      fireEvent.click(inFooter);
+
+      const inRow = theEye();
+      expect(inRow).not.toBe(inFooter);
+      expect(
+        within(bareRow() as HTMLElement).getByTestId(
+          "courier-detailed-view-toggle",
+        ),
+      ).toBe(inRow);
+      expect(screen.getByTestId("full-question-card")).toBeTruthy();
+      expect(document.activeElement).toBe(inRow);
+      expect(isOpen(inRow)).toBe(true);
+
+      // The card's own focus, a frame later, yields to the eye.
+      frame();
+      expect(document.activeElement).toBe(inRow);
+
+      act(() => {
+        vi.advanceTimersByTime(VIEW_EYE_WORDS_AFTER_SWITCH_MS);
+      });
+      expect(isOpen(inRow)).toBe(false);
+      expect(document.activeElement).toBe(inRow);
+
+      // And back to the bots view: the eye returns to the footer row.
+      fireEvent.click(inRow);
+
+      const backInFooter = theEye();
+      expect(
+        within(screen.getByTestId("composer-stub")).getByTestId(
+          "courier-detailed-view-toggle",
+        ),
+      ).toBe(backInFooter);
+      expect(bareRow()).toBeNull();
+      expect(document.activeElement).toBe(backInFooter);
+      expect(isOpen(backInFooter)).toBe(true);
+      frame();
+      expect(document.activeElement).toBe(backInFooter);
+      act(() => {
+        vi.advanceTimersByTime(VIEW_EYE_WORDS_AFTER_SWITCH_MS);
+      });
+      expect(isOpen(backInFooter)).toBe(false);
+    });
+
+    it("hands no focus to the eye that a press without focus moves", () => {
+      vi.useFakeTimers();
+      mountSimple({});
+
+      fireEvent.click(theEye());
+      frame();
+
+      expect(document.activeElement).not.toBe(theEye());
+      expect(isOpen(theEye())).toBe(true);
+    });
+
+    it("shows no eye in any row while a subagent's conversation is open", () => {
+      const subagentView: SubagentDockView = {
+        name: "Worker",
+        runningCount: 0,
+        close: () => undefined,
+      };
+
+      mountSimple({ subagentView });
+
+      expect(screen.getByTestId("composer-stub")).toBeTruthy();
+      expect(eyes()).toHaveLength(0);
+      expect(bareRow()).toBeNull();
+    });
+  });
+
+  describe("on a phone's one-row keyboard layout", () => {
+    it("hides the eye's own row with the composer's footer row", () => {
+      keyboard.short = true;
+      keyboard.focusLayout = true;
+
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ messageInput: false }, {})}
+        />,
+      );
+
+      expect(bareRow()).toBeNull();
+      expect(eyes()).toHaveLength(0);
+    });
+
+    it.each([
+      ["a short keyboard viewport without the focus layout", true, false],
+      ["the focus layout on a keyboard that is not short", false, true],
+      ["neither", false, false],
+    ])("keeps the eye's own row under %s", (_name, short, focusLayout) => {
+      keyboard.short = short;
+      keyboard.focusLayout = focusLayout;
+
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ messageInput: false }, {})}
+        />,
+      );
+
+      expect(bareRow()).not.toBeNull();
+      expect(eyes()).toHaveLength(1);
+    });
   });
 });
