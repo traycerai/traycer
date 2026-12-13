@@ -71,7 +71,7 @@ import {
   autoModeRuleDraftAction,
   autoModeRuleDraftWorkspace,
 } from "@/lib/auto-mode/auto-mode-rule-copy";
-import { shownPath } from "@/lib/path-display";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";

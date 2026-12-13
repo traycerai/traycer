@@ -106,7 +106,7 @@ import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecy
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
 import { CourierQuestionCard } from "@/components/courier/courier-pending-cards";
-import { courierAsksSimply } from "@/components/courier/courier-question-shape";
+import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
 import {
   useCourierSkin,
   useCourierWorking,
