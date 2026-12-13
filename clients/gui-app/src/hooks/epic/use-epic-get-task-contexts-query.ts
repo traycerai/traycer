@@ -1,8 +1,13 @@
 import { useMemo } from "react";
-import { labelsLookup } from "@/hooks/epic/use-open-task-context-reads";
+import {
+  activeLabelsRequest,
+  isTransientTaskAnswer,
+  labelsLookup,
+  TaskContextBatchError,
+} from "@/hooks/epic/use-open-task-context-reads";
 import { singleTaskReadLoss } from "@/lib/cloud-epic-tasks-query/cache";
 import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
   isFoundTaskContext,
@@ -146,6 +151,8 @@ export function useEpicGetTaskContextsForClient(
   // The requester is pinned, and useHostQueries keys this batch by that
   // requester's peer. Reusing its answer cannot reattribute it to a new peer.
   const { hostId } = useReactiveHostReadiness(client);
+  const queryClient = useQueryClient();
+  const retry = queryClient.getDefaultOptions().queries?.retry;
   const requests = useMemo(
     () =>
       chunkTaskIds(taskIds, GET_TASK_CONTEXTS_MAX_IDS).map((chunk) => ({
@@ -174,14 +181,29 @@ export function useEpicGetTaskContextsForClient(
     options: {
       enabled: options.enabled && userId !== null && taskIds.length > 0,
       staleTime: TASK_CONTEXT_TITLE_STALE_TIME_MS,
+      // A joined read already used the batch's retry policy, including
+      // transport exhaustion. A direct Labels request keeps the app policy.
+      ...(options.menu === "labels" && typeof retry === "function"
+        ? {
+            retry: (count: number, error: HostRpcError) =>
+              !(error instanceof TaskContextBatchError) && retry(count, error),
+          }
+        : {}),
       refetchOnMount: (query) => {
         if (options.menu === undefined || taskIds.length !== 1) return true;
         const { data } = query.state;
         const loss = unansweredLoss(data, singleTaskReadLoss(query.queryKey));
         if (loss !== null) return loss.loss === "gone" ? false : "always";
-        if (options.menu !== "labels") {
-          const id = taskIds[0];
-          const row = data?.tasks[id];
+        const id = taskIds[0];
+        const row = data?.tasks[id];
+        if (options.menu === "labels") {
+          if (
+            isTransientTaskAnswer(row) &&
+            activeLabelsRequest(queryClient, { client, hostId, userId }, id) !==
+              undefined
+          )
+            return "always";
+        } else {
           if (!foundForTask(row, id)) return "always";
           // A team computer can report the viewer's pin only for local tasks.
           const canReadPin =

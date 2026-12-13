@@ -1,4 +1,8 @@
-import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
+import {
+  committedPinForRefresh,
+  protectPinForRefresh,
+  unansweredLoss,
+} from "@/lib/epics/open-task-pin-reading";
 import {
   TASK_CONTEXT_TITLE_STALE_TIME_MS,
   foundForTask,
@@ -266,14 +270,21 @@ export function createHostQueryInvalidator(
                   (options.recovery !== "unrelated-stream-reconnect" ||
                     !hasCurrentOpenTaskAnswer(query)))),
           );
-        const affectedQueries = new Set(
-          inScope.filter((query) =>
+        const affectedQueries = new Set<Query>();
+        // Cancellation settles before recovery replaces a read in backoff.
+        // Carry the other computer's acknowledgment only for that read.
+        const pins = new Map<Query, boolean>();
+        for (const query of inScope) {
+          const replay =
             options.ignoreWorktreeReplayCoverage === true &&
-            query.queryKey[2] === "worktree.listAllForHost"
-              ? true
-              : recoverySweepReaches(query, options.recovery),
-          ),
-        );
+            query.queryKey[2] === "worktree.listAllForHost";
+          if (!replay && !recoverySweepReaches(query, options.recovery))
+            continue;
+          affectedQueries.add(query);
+          if (query.queryKey[5] !== OPEN_TASK_READ_TAG) continue;
+          const pin = committedPinForRefresh(query.queryKey);
+          if (pin !== undefined) pins.set(query, pin);
+        }
         // The one line that counts SWEEPS. The per-stream-client recovery
         // wiring logs at debug, once per client, which over-reported the
         // sweep count by the number of live stream clients in the window -
@@ -302,7 +313,9 @@ export function createHostQueryInvalidator(
         // preserving their cache-only refresh doctrine.
         void (async (): Promise<void> => {
           await client.cancelQueries({ queryKey, predicate });
-          await client.invalidateQueries({ queryKey, predicate });
+          const recovery = client.invalidateQueries({ queryKey, predicate });
+          for (const [query, pin] of pins) protectPinForRefresh(query, pin);
+          await recovery;
         })();
         return;
       }

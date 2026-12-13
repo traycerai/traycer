@@ -20,6 +20,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isWaitingForTaskRetry } from "@/lib/epics/open-task-read-backoff";
 import { recordPublications } from "@/lib/test-support/held-query-reads";
 
 /**
@@ -1056,6 +1057,29 @@ function holdTaskContextReads() {
   return { answers, restore: () => requestSpy.mockRestore() };
 }
 
+function holdDeferredTaskContextReads() {
+  const deferreds = [
+    Promise.withResolvers<GetTaskContextsResponse>(),
+    Promise.withResolvers<GetTaskContextsResponse>(),
+    Promise.withResolvers<GetTaskContextsResponse>(),
+  ];
+  const pending = [...deferreds];
+  const requestSpy = vi
+    .spyOn(mockClient, "requestWithSignal")
+    .mockImplementation((_method, params) => {
+      const { taskIds } = params as GetTaskContextsParams;
+      transport.dispatched.push({ taskIds });
+      const next = pending.shift();
+      if (next === undefined)
+        return Promise.reject(new Error("No held task answer was prepared."));
+      return next.promise;
+    });
+  return {
+    deferreds,
+    restore: () => requestSpy.mockRestore(),
+  };
+}
+
 function renderComputerPinReaders(queryClient: QueryClient) {
   return renderHook(
     () => ({
@@ -1068,11 +1092,15 @@ function renderComputerPinReaders(queryClient: QueryClient) {
   );
 }
 
-async function pendingComputerPinCase() {
+async function pendingComputerPinCase(
+  retryPolicy: ((failureCount: number, error: Error) => boolean) | null,
+) {
   signIn(USER_ID);
   configurePoolWithServingAndWritingComputers();
   world["epic-b"] = { pinned: true };
-  const queryClient = newQueryClient();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: retryPolicy ?? false } },
+  });
   const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
   const publications = recordPublications(queryClient);
   const held = holdTaskContextReads();
@@ -1087,11 +1115,14 @@ async function pendingComputerPinCase() {
 
 async function readyComputerPinCase(
   initial: { readonly pinned: true } | "unknown",
+  retryPolicy: ((failureCount: number, error: Error) => boolean) | null,
 ) {
   signIn(USER_ID);
   configurePoolWithServingAndWritingComputers();
   world["epic-b"] = initial;
-  const queryClient = newQueryClient();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: retryPolicy ?? false } },
+  });
   const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
   const publications = recordPublications(queryClient);
   let firstStatus: GetTaskContextsResponse["tasks"][string]["status"];
@@ -1131,7 +1162,7 @@ describe("a computer B pin while computer A serves the window", () => {
     "keeps A's refreshed title with B's acknowledged pin after %s when A replies with its old bit",
     async (_initialLabel, initial, acknowledgedPin, stalePin) => {
       const { queryClient, key, publications, view, held } =
-        await readyComputerPinCase(initial);
+        await readyComputerPinCase(initial, null);
       try {
         if (initial === "unknown") {
           expect(view.result.current.list?.tasks["epic-b"]).toEqual({
@@ -1215,7 +1246,7 @@ describe("a computer B pin while computer A serves the window", () => {
     "restarts A's held replacement after the generated-title cache patch %s",
     async (_label, changeKind) => {
       const { queryClient, key, publications, view, held } =
-        await readyComputerPinCase({ pinned: true });
+        await readyComputerPinCase({ pinned: true }, null);
       try {
         askAgain(queryClient, "epic-b");
         await elapse(0);
@@ -1321,7 +1352,7 @@ describe("a computer B pin while computer A serves the window", () => {
 
   it("keeps the pool writer's acknowledged pin and generated title across A reconciliation", async () => {
     const { queryClient, key, publications, view, held } =
-      await readyComputerPinCase({ pinned: true });
+      await readyComputerPinCase({ pinned: true }, null);
     try {
       const poolWrite = view.result.current.setPinned
         .mutateAsync({
@@ -1406,7 +1437,7 @@ describe("a computer B pin while computer A serves the window", () => {
 
   it("keeps the acknowledged B pin after a refused Undo and A's stale replacement", async () => {
     const { queryClient, key, publications, view, held } =
-      await readyComputerPinCase({ pinned: true });
+      await readyComputerPinCase({ pinned: true }, null);
     try {
       askAgain(queryClient, "epic-b");
       await elapse(0);
@@ -1500,7 +1531,7 @@ describe("a computer B pin while computer A serves the window", () => {
 
   it("restarts A's first held read when B writes and ignores A's stale pin", async () => {
     const { queryClient, key, publications, view, held } =
-      await pendingComputerPinCase();
+      await pendingComputerPinCase(null);
     try {
       await act(async () => {
         await view.result.current.setPinned.mutateAsync({
@@ -1557,9 +1588,155 @@ describe("a computer B pin while computer A serves the window", () => {
     }
   });
 
+  it("keeps B's pin through recovery that cancels A's retry wait, then releases it for a later read", async () => {
+    const retryPolicy = (failureCount: number, error: Error): boolean =>
+      failureCount === 0 &&
+      error instanceof HostRpcError &&
+      error.code === "RPC_ERROR";
+    const {
+      queryClient,
+      key,
+      publications,
+      view,
+      held: firstRead,
+    } = await pendingComputerPinCase(retryPolicy);
+    firstRead.restore();
+    const attempts = holdDeferredTaskContextReads();
+    const retryAfterMs = 1_000;
+    const actualReadKey = queryClient.getQueryCache().find({
+      queryKey: key,
+      exact: true,
+    })?.queryKey;
+    if (actualReadKey === undefined)
+      throw new Error("The open task read was not mounted.");
+    try {
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      expect(transport.writeTargets).toEqual([WRITE_HOST_ID]);
+      await elapse(0);
+      expect(transport.dispatched).toEqual([{ taskIds: ["epic-b"] }]);
+      const acknowledgedAt =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+
+      attempts.deferreds[0]?.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The host did not answer.",
+          requestId: "req-recovery-1",
+          method: "epic.getTaskContexts",
+          fatalDetails: null,
+        }),
+      );
+      await elapse(0);
+      expect(isWaitingForTaskRetry(actualReadKey)).toBe(true);
+      await elapse(retryAfterMs / 2);
+      expect(isWaitingForTaskRetry(actualReadKey)).toBe(true);
+
+      act(() => {
+        createHostQueryInvalidator(queryClient).invalidateHostScope(HOST_ID, {
+          refetchActive: true,
+          recovery: "reconnect",
+        });
+      });
+      await elapse(0);
+      expect(transport.dispatched).toEqual([
+        { taskIds: ["epic-b"] },
+        { taskIds: ["epic-b"] },
+      ]);
+      expect(isWaitingForTaskRetry(actualReadKey)).toBe(false);
+      const recovered = observeTaskAnswer(queryClient, "epic-b", "found");
+      attempts.deferreds[1]?.resolve(
+        titledResponse("epic-b", "recovered-title", true),
+      );
+      await act(async () => {
+        await recovered;
+      });
+      await elapse(0);
+
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: {
+          pinned: false,
+          epic: { light: { title: "recovered-title" } },
+        },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      const afterRecovery =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+      const recoveredPublications = publications
+        .dataFor<GetTaskContextsResponse>(key)
+        .slice(acknowledgedAt, afterRecovery)
+        .map(pinSnapshot);
+      expect(
+        recoveredPublications.every(
+          (publication) =>
+            publication?.pinned === false &&
+            publication.title === "recovered-title",
+        ),
+      ).toBe(true);
+
+      askAgain(queryClient, "epic-b");
+      await elapse(0);
+      expect(transport.dispatched).toEqual([
+        { taskIds: ["epic-b"] },
+        { taskIds: ["epic-b"] },
+        { taskIds: ["epic-b"] },
+      ]);
+      const independent = observeTaskAnswer(queryClient, "epic-b", "found");
+      attempts.deferreds[2]?.resolve(
+        titledResponse("epic-b", "independent-title", true),
+      );
+      await act(async () => {
+        await independent;
+      });
+      await elapse(0);
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: {
+          pinned: true,
+          epic: { light: { title: "independent-title" } },
+        },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: true,
+        pinnedKnown: true,
+      });
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(afterRecovery)
+          .map(pinSnapshot)
+          .some(
+            (publication) =>
+              publication?.pinned === true &&
+              publication.title === "independent-title",
+          ),
+      ).toBe(true);
+    } finally {
+      await act(async () => {
+        await queryClient.cancelQueries({ queryKey: key }, { revert: true });
+      });
+      firstRead.answers[0]?.(response({ "epic-b": { pinned: true } }));
+      for (const attempt of attempts.deferreds)
+        attempt.resolve(titledResponse("epic-b", "cleanup", true));
+      await elapse(0);
+      attempts.restore();
+      publications.unsubscribe();
+    }
+  });
+
   it("does not let A's older refresh restore the prior acknowledgment after a newer B write", async () => {
     const { queryClient, key, publications, view, held } =
-      await readyComputerPinCase({ pinned: true });
+      await readyComputerPinCase({ pinned: true }, null);
     try {
       askAgain(queryClient, "epic-b");
       await elapse(0);

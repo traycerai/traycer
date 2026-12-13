@@ -86,7 +86,12 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
+import {
+  HostRpcError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { AuthService } from "@/lib/auth/auth-service";
+import { createAppQueryClient } from "@/lib/query-client";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   mountTestSelectionAuthority,
@@ -489,10 +494,11 @@ interface TaskMenuFixtureOptions {
   readonly useRealStripMenu?: boolean;
   readonly poolConfigured?: boolean;
   readonly organizationMenu?: boolean;
+  readonly onOpenOrganizationDialog?: OrganizationContextValue["openDialog"];
   readonly bindingHostId?: string;
   readonly taskContextResponseBuilder?: (
     taskIds: readonly string[],
-  ) => GetTaskContextsResponse;
+  ) => GetTaskContextsResponse | Promise<GetTaskContextsResponse>;
 }
 
 function renderTaskMenu(
@@ -529,6 +535,7 @@ function renderTaskMenu(
         value={taskMenuOrganizationContext(
           binding.hostClient,
           "synthetic-tab-viewer",
+          options.onOpenOrganizationDialog ?? (() => undefined),
         )}
       >
         {router}
@@ -542,6 +549,7 @@ function renderTaskMenu(
 function taskMenuOrganizationContext(
   client: HostClient<HostRpcRegistry>,
   userId: string,
+  openDialog: OrganizationContextValue["openDialog"],
 ): OrganizationContextValue {
   const view: OrganizationView = {
     catalog: [],
@@ -563,7 +571,7 @@ function taskMenuOrganizationContext(
     command: () => Promise.resolve(),
     editAppearance: () => Promise.resolve(),
     refresh: () => Promise.resolve(),
-    openDialog: () => undefined,
+    openDialog,
   };
 }
 
@@ -796,6 +804,66 @@ function waitForQuerySuccess<T>(
     });
   });
 }
+
+function waitForQueryFailureCount(
+  queryKey: readonly unknown[],
+  failureCount: number,
+): Promise<void> {
+  const hasFailure = () =>
+    (queryClient.getQueryState(queryKey)?.fetchFailureCount ?? 0) >=
+    failureCount;
+  if (hasFailure()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (JSON.stringify(event.query.queryKey) !== JSON.stringify(queryKey))
+        return;
+      if (!hasFailure()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+interface SharedTaskContextFailureCase {
+  readonly label: string;
+  readonly expectedAttempts: number;
+  readonly errorForAttempt: (attempt: number) => HostRpcError;
+}
+
+function rpcTaskContextError(attempt: number): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message: "The host did not answer the task context request.",
+    requestId: `context-rpc-error-${attempt}`,
+    method: "epic.getTaskContexts",
+    fatalDetails: null,
+  });
+}
+
+function exhaustedTaskContextTransportError(attempt: number): HostRpcError {
+  return new RetryableTransportError({
+    replaySafetyFromKey: false,
+    code: "RPC_ERROR",
+    message: "The transport exhausted retries before the host answered.",
+    requestId: `context-transport-retries-exhausted-${attempt}`,
+    method: "epic.getTaskContexts",
+    fatalDetails: null,
+  });
+}
+
+const SHARED_TASK_CONTEXT_FAILURES: ReadonlyArray<SharedTaskContextFailureCase> =
+  [
+    {
+      label: "eligible RPC_ERROR",
+      expectedAttempts: 2,
+      errorForAttempt: rpcTaskContextError,
+    },
+    {
+      label: "exhausted RetryableTransportError",
+      expectedAttempts: 1,
+      errorForAttempt: exhaustedTaskContextTransportError,
+    },
+  ];
 
 async function renderAt(path: string): Promise<HTMLElement> {
   render(<RouterProvider router={buildRouter(path, <ListPresentation />)} />);
@@ -1129,10 +1197,14 @@ describe("useTabStripController", () => {
     ).toEqual([]);
   });
 
-  it("shares the computer pin retry with the cold Labels lookup after a transport-unknown strip read", async () => {
+  it("retries an unknown computer pin with Labels through two menu openings", async () => {
     pinStateHook.useRealHook = true;
     const epicId = "personal-computer-shared-pin-label-context-read";
     let contextAnswerNumber = 0;
+    const firstSharedRequest = Promise.withResolvers<void>();
+    const firstSharedReply = Promise.withResolvers<GetTaskContextsResponse>();
+    const secondSharedRequest = Promise.withResolvers<void>();
+    const openDialog = vi.fn<OrganizationContextValue["openDialog"]>();
     const { messenger } = await mountPoolOnlyTaskMenu({
       epicId,
       listed: false,
@@ -1143,8 +1215,13 @@ describe("useTabStripController", () => {
       bindingHostId: personalRemoteEntry.hostId,
       useRealStripMenu: true,
       organizationMenu: true,
+      onOpenOrganizationDialog: openDialog,
       taskContextResponseBuilder: (taskIds) => {
         contextAnswerNumber += 1;
+        if (contextAnswerNumber === 2) {
+          firstSharedRequest.resolve();
+          return firstSharedReply.promise;
+        }
         if (contextAnswerNumber === 1) {
           return taskContextsAt14(
             taskIds,
@@ -1155,6 +1232,7 @@ describe("useTabStripController", () => {
             })),
           );
         }
+        secondSharedRequest.resolve();
         return taskContextsAt14(
           taskIds,
           taskIds.map((taskId): TaskContextScenarioAt14 => ({
@@ -1203,44 +1281,114 @@ describe("useTabStripController", () => {
       params: { taskIds: [epicId] },
     });
 
-    const pinRetry = waitForQuerySuccess<GetTaskContextsResponse>(pinKey, true);
-    const labelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
+    const firstPinRetry = waitForQuerySuccess<GetTaskContextsResponse>(
+      pinKey,
+      true,
+    );
+    const firstLabelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
       labelsKey,
       true,
     );
     fireEvent.contextMenu(trigger);
     expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
     expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe("fetching");
-
-    const [pinAnswer, labelsAnswer] = await Promise.all([
-      pinRetry,
-      labelsLookup,
-    ]);
-    expect(pinAnswer.tasks[epicId]).toMatchObject({
-      status: "found",
-      task: { epic: { light: { id: epicId } }, pinned: true },
-    });
-    expect(labelsAnswer.tasks[epicId]).toMatchObject({
-      status: "found",
-      task: { epic: { light: { id: epicId } }, pinned: true },
-    });
-    expect(queryClient.getQueryData(labelsKey)).toEqual(pinAnswer);
-    await screen.findByRole("menuitem", { name: "Labels" });
-    await screen.findByTestId(`tab-pin-history-${epicId}`);
-    expect(screen.getByTestId(`tab-pin-history-${epicId}`).textContent).toBe(
-      "Unpin Task in History",
-    );
-
-    const contextCalls = messenger.calls.filter(
+    await firstSharedRequest.promise;
+    const callsDuringFirstSharedRetry = messenger.calls.filter(
       (call) => call.method === "epic.getTaskContexts",
     );
-    expect(contextCalls).toHaveLength(2);
+    expect(callsDuringFirstSharedRetry).toHaveLength(2);
+    firstSharedReply.resolve(
+      taskContextsAt14(
+        [epicId],
+        [
+          {
+            kind: "unknown",
+            taskId: epicId,
+            reason: "transport",
+          },
+        ],
+      ),
+    );
+
+    const [firstPinAnswer, firstLabelsAnswer] = await Promise.all([
+      firstPinRetry,
+      firstLabelsLookup,
+    ]);
+    expect(firstPinAnswer.tasks[epicId]).toMatchObject({
+      status: "unknown",
+      reason: "transport",
+    });
+    expect(firstLabelsAnswer.tasks[epicId]).toMatchObject({
+      status: "unknown",
+      reason: "transport",
+    });
+    expect(queryClient.getQueryData(labelsKey)).toEqual(firstPinAnswer);
+    await screen.findByText("Pin Task in History — pin state unknown");
+    await screen.findByRole("menuitem", { name: "Labels" });
+    expect(screen.getByTestId(`tab-pin-history-${epicId}`).textContent).toBe(
+      "Pin Task in History — pin state unknown",
+    );
+
+    const firstMenuCalls = messenger.calls.filter(
+      (call) => call.method === "epic.getTaskContexts",
+    );
+    expect(firstMenuCalls).toHaveLength(2);
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    const nextPinRetry = waitForQuerySuccess<GetTaskContextsResponse>(
+      pinKey,
+      true,
+    );
+    const nextLabelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
+      labelsKey,
+      true,
+    );
+    fireEvent.contextMenu(trigger);
+    expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
+    expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe("fetching");
+    await secondSharedRequest.promise;
+
+    const [ownerPinAnswer, ownerLabelsAnswer] = await Promise.all([
+      nextPinRetry,
+      nextLabelsLookup,
+    ]);
+    expect(ownerPinAnswer.tasks[epicId]).toMatchObject({
+      status: "found",
+      task: { epic: { light: { id: epicId } }, pinned: true },
+    });
+    expect(ownerLabelsAnswer.tasks[epicId]).toMatchObject({
+      status: "found",
+      task: { epic: { light: { id: epicId } }, pinned: true },
+    });
+    expect(queryClient.getQueryData(labelsKey)).toEqual(ownerPinAnswer);
+    await screen.findByText("Unpin Task in History");
+    const pinItem = screen.getByTestId(`tab-pin-history-${epicId}`);
+    expect(pinItem.textContent).toBe("Unpin Task in History");
+    const labelsItem = await screen.findByRole("menuitem", { name: "Labels" });
+    expect(labelsItem.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(labelsItem);
+    expect(openDialog).toHaveBeenCalledExactlyOnceWith({
+      kind: "labels",
+      taskId: epicId,
+      canEdit: true,
+      poolFallback: true,
+    });
+
+    const allContextCalls = messenger.calls.filter(
+      (call) => call.method === "epic.getTaskContexts",
+    );
+    expect(allContextCalls).toHaveLength(3);
     expect(
-      contextCalls.map((call) => ({
+      allContextCalls.map((call) => ({
         hostId: call.authority.endpoint.hostId,
         params: call.params,
       })),
     ).toEqual([
+      {
+        hostId: personalRemoteEntry.hostId,
+        params: { taskIds: [epicId] },
+      },
       {
         hostId: personalRemoteEntry.hostId,
         params: { taskIds: [epicId] },
@@ -1254,6 +1402,123 @@ describe("useTabStripController", () => {
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);
   });
+
+  it.each(SHARED_TASK_CONTEXT_FAILURES)(
+    "keeps one retry budget for a shared $label failure",
+    async ({ errorForAttempt, expectedAttempts }) => {
+      queryClient = createAppQueryClient();
+      pinStateHook.useRealHook = true;
+      const epicId = `personal-computer-shared-query-${expectedAttempts}-attempts`;
+      const firstRequest = Promise.withResolvers<void>();
+      const secondRequest = Promise.withResolvers<void>();
+      const firstReply = Promise.withResolvers<GetTaskContextsResponse>();
+      const secondReply = Promise.withResolvers<GetTaskContextsResponse>();
+      let attempts = 0;
+      const { messenger } = await mountPoolOnlyTaskMenu({
+        epicId,
+        listed: false,
+        livePoolSession: false,
+        windowPeer: "personal",
+        taskPeer: null,
+        poolConfigured: false,
+        bindingHostId: personalRemoteEntry.hostId,
+        useRealStripMenu: true,
+        organizationMenu: true,
+        taskContextResponseBuilder: () => {
+          attempts += 1;
+          if (attempts === 1) {
+            firstRequest.resolve();
+            return firstReply.promise;
+          }
+          if (attempts === 2) {
+            secondRequest.resolve();
+            return secondReply.promise;
+          }
+          return Promise.reject(errorForAttempt(attempts));
+        },
+      });
+      const pinKey = openTaskContextReadKey(
+        personalRemoteEntry.hostId,
+        "synthetic-tab-viewer",
+        epicId,
+      );
+      const labelsKey = hostQueryKeys.epicTaskContexts(
+        personalRemoteEntry.hostId,
+        "synthetic-tab-viewer",
+        [epicId],
+      );
+      const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
+      expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
+      await firstRequest.promise;
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "epic.getTaskContexts",
+        ),
+      ).toHaveLength(1);
+
+      fireEvent.contextMenu(trigger);
+      expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
+      expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe(
+        "fetching",
+      );
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "epic.getTaskContexts",
+        ),
+      ).toHaveLength(1);
+      const pinFailure = waitForQueryFailureCount(pinKey, 1);
+      const labelsFailure = waitForQueryFailureCount(labelsKey, 1);
+
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const advance = async (milliseconds: number) => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(milliseconds);
+        });
+      };
+      firstReply.reject(errorForAttempt(1));
+      if (expectedAttempts === 2) {
+        await advance(999);
+        expect(
+          messenger.calls.filter(
+            (call) => call.method === "epic.getTaskContexts",
+          ),
+        ).toHaveLength(1);
+        await advance(1);
+        expect(attempts).toBe(2);
+        expect(
+          messenger.calls.filter(
+            (call) => call.method === "epic.getTaskContexts",
+          ),
+        ).toHaveLength(2);
+        await secondRequest.promise;
+        secondReply.reject(errorForAttempt(2));
+      }
+      await advance(0);
+      expect(queryClient.getQueryState(pinKey)).toMatchObject({
+        status: "error",
+        fetchStatus: "idle",
+      });
+      expect(queryClient.getQueryState(labelsKey)).toMatchObject({
+        status: "error",
+        fetchStatus: "idle",
+      });
+      await Promise.all([pinFailure, labelsFailure]);
+      expect(attempts).toBe(expectedAttempts);
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "epic.getTaskContexts",
+        ),
+      ).toHaveLength(expectedAttempts);
+
+      await advance(1_000);
+      expect(attempts).toBe(expectedAttempts);
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "epic.getTaskContexts",
+        ),
+      ).toHaveLength(expectedAttempts);
+    },
+  );
 
   it("keeps a pool task on the pool list after a settled miss instead of refetching the team window", async () => {
     pinStateHook.useRealHook = true;

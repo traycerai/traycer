@@ -28,6 +28,7 @@ import {
   useQueryClient,
   type UseQueryResult,
   type QueryFunctionContext,
+  type QueryClient,
 } from "@tanstack/react-query";
 import type {
   HostClient,
@@ -75,16 +76,14 @@ export type OpenTaskReadResult = Pick<
   | "dataUpdatedAt"
 >;
 
+interface TaskReadScope {
+  readonly client: Requester | null;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+}
+
 export function useOpenTaskContextReads<T>(
-  {
-    client,
-    hostId,
-    userId,
-  }: {
-    readonly client: Requester | null;
-    readonly hostId: string | null;
-    readonly userId: string | null;
-  },
+  { client, hostId, userId }: TaskReadScope,
   taskIds: readonly string[],
   staleTime: number,
   combine: (reads: ReadonlyArray<OpenTaskReadResult>) => T,
@@ -250,6 +249,34 @@ function authorityOf(client: Requester) {
   return client.getAuthorityRegistry?.() ?? client;
 }
 
+export function activeLabelsRequest(
+  queryClient: QueryClient,
+  { client, hostId, userId }: TaskReadScope,
+  taskId: string,
+): Promise<unknown> | undefined {
+  if (client === null || hostId === null || userId === null) return undefined;
+  const key = openTaskContextReadKey(hostId, userId, taskId);
+  const query = queryClient.getQueryCache().get(hashKey(key));
+  const read = query && activeReads.get(query.queryKey);
+  const live = query?.promise;
+  const loss = taskLossFor(
+    useTaskLossRegister.getState(),
+    userId,
+    hostId,
+    taskId,
+  );
+  if (
+    read !== undefined &&
+    live !== undefined &&
+    !read.context.signal.aborted &&
+    (loss === null || loss.sequence <= read.lossSequence) &&
+    authorityOf(read.client) === authorityOf(client)
+  ) {
+    return live;
+  }
+  return undefined;
+}
+
 export function labelsLookup(
   hostId: string,
   userId: string,
@@ -263,23 +290,12 @@ export function labelsLookup(
         client.getActiveHostId() === hostId &&
         client.getRequestContextUserId() === userId;
       if (!stillAddressed()) throw new CancelledError({ revert: true });
-      const key = openTaskContextReadKey(hostId, userId, taskId);
-      const query = context.client.getQueryCache().get(hashKey(key));
-      const read = query && activeReads.get(query.queryKey);
-      const live = query?.promise;
-      const loss = taskLossFor(
-        useTaskLossRegister.getState(),
-        userId,
-        hostId,
+      const live = activeLabelsRequest(
+        context.client,
+        { client, hostId, userId },
         taskId,
       );
-      if (
-        read !== undefined &&
-        live !== undefined &&
-        !read.context.signal.aborted &&
-        (loss === null || loss.sequence <= read.lossSequence) &&
-        authorityOf(read.client) === authorityOf(client)
-      ) {
+      if (live !== undefined) {
         try {
           const result = await live;
           if (isTaskContextsResponse(result)) return result;
@@ -531,6 +547,12 @@ function taskAnswer(
 const ACCESS_ANSWER_REASONS: ReadonlySet<TaskContextUnknownReason> =
   new Set<TaskContextUnknownReason>(["denied", "not-found-or-not-permitted"]);
 
+export function isTransientTaskAnswer(
+  row: TaskContextResolution | undefined,
+): boolean {
+  return row?.status === "unknown" && !ACCESS_ANSWER_REASONS.has(row.reason);
+}
+
 function answersLoss(
   loss: TaskLoss,
   taskId: string,
@@ -559,11 +581,7 @@ export function keepAnsweredOverTransientUnknown(
     // Typed as possibly absent: a record index is, whatever the record's type
     // says, and `isFoundTaskContext` takes the absence.
     const earlier: TaskContextResolution | undefined = previous.tasks[taskId];
-    if (
-      resolution.status !== "unknown" ||
-      ACCESS_ANSWER_REASONS.has(resolution.reason) ||
-      !isFoundTaskContext(earlier)
-    ) {
+    if (!isTransientTaskAnswer(resolution) || !isFoundTaskContext(earlier)) {
       continue;
     }
     tasks ??= { ...incoming.tasks };
