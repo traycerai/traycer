@@ -569,7 +569,7 @@ describe("useLandingComposerActions", () => {
   /** Press Send with the composer holding `editor`. */
   function pressSend(
     result: { readonly current: LandingComposerActions },
-    editor: ReturnType<typeof editorHandleForPrompt>,
+    editor: ComposerPromptEditorHandle,
   ): void {
     act(() => {
       result.current.submit({
