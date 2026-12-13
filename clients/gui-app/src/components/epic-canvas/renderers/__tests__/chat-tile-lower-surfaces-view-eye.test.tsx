@@ -111,8 +111,8 @@ afterEach(() => {
   coolAllEpics();
 });
 
-function render(ui: ReactElement) {
-  warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind: "bot" })]);
+function render(ui: ReactElement, chatKind: "bot" | "agent" = "bot") {
+  warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind })]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
   handleHostIds.set(handle, HOST);
@@ -369,6 +369,19 @@ describe("the view eye in a chat's lower surface", () => {
     expect(eyes()).toHaveLength(1);
     expect(bareRow()).not.toBeNull();
   });
+
+  it.each([false, true])(
+    "is not drawn for a worker's chat, in its row or a row of its own (message box open: %s)",
+    (messageInput) => {
+      render(
+        <ChatLowerInteractionSurfaces {...props({ messageInput }, {})} />,
+        "agent",
+      );
+
+      expect(eyes()).toHaveLength(0);
+      expect(bareRow()).toBeNull();
+    },
+  );
 
   it("is not drawn under a subagent's conversation", () => {
     const subagentView: SubagentDockView = {

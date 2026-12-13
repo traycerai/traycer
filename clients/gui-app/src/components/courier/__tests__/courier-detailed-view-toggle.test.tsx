@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -131,6 +137,22 @@ describe("the Detailed view eye", () => {
     expect(className).not.toContain("absolute");
     expect(className).not.toContain("top-3");
     expect(className).not.toContain("right-4");
+  });
+
+  it("keeps the focus where it was when the view is switched from somewhere else, as the menu does", () => {
+    setCourierDetailedView(BOT, false);
+    mountToggle(null);
+    const elsewhere = document.createElement("button");
+    document.body.append(elsewhere);
+    elsewhere.focus();
+
+    act(() => {
+      setCourierDetailedView(BOT, true);
+    });
+
+    expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 
   describe("on an old chat", () => {
