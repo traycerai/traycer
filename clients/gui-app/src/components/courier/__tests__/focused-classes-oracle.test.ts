@@ -188,6 +188,7 @@ interface GeneratedChat {
   readonly messages: readonly Message[];
   readonly events: readonly ChatEvent[];
   readonly rawBlocks: readonly RawBlock[];
+  readonly hasNestedPrefixEditOverlap: boolean;
 }
 
 function generateChat(seed: number): GeneratedChat {
@@ -216,6 +217,7 @@ function generateChat(seed: number): GeneratedChat {
   const messages: Message[] = [makeUserMessage("m-user-0", false, 10)];
   const rawBlocks: RawBlock[] = [];
   const cardIds: string[] = [];
+  let hasNestedPrefixEditOverlap = false;
 
   const pushSteer = (): void => {
     const qId = nextId("q");
@@ -318,7 +320,7 @@ function generateChat(seed: number): GeneratedChat {
   };
 
   const pushBlock = (): void => {
-    const choice = rng.int(19);
+    const choice = rng.int(20);
     switch (choice) {
       case 0:
         rawBlocks.push(
@@ -585,6 +587,68 @@ function generateChat(seed: number): GeneratedChat {
           );
         }
         break;
+      case 18: {
+        const outerCardId = nextId("sub");
+        rawBlocks.push(
+          base("subagent", outerCardId, {
+            name: "helper",
+            task: "work",
+            progressUpdates: [],
+            result: null,
+            spawnToolCallId: null,
+          }),
+        );
+        cardIds.push(outerCardId);
+        let targetCardId = outerCardId;
+        if (rng.chance(0.5)) {
+          const innerCardId = nextId("sub");
+          rawBlocks.push(
+            base("subagent", innerCardId, {
+              name: "nested-helper",
+              task: "nested work",
+              progressUpdates: [],
+              result: null,
+              spawnToolCallId: null,
+              parentBlockId: outerCardId,
+            }),
+          );
+          cardIds.push(innerCardId);
+          targetCardId = innerCardId;
+        }
+        const opId = nextId("op");
+        rawBlocks.push(
+          base("tool_call", opId, {
+            toolName: "traycer_send_message",
+            error: null,
+            parentBlockId: targetCardId,
+            agentMessageSend: {
+              receiverAgentId: "person",
+              message: "overlapped send",
+              responseId: null,
+              expectReply: false,
+            },
+          }),
+        );
+        rawBlocks.push(
+          base("tool_call", `${opId}:2`, {
+            toolName: "Edit",
+            error: null,
+            parentBlockId: targetCardId,
+          }),
+        );
+        rawBlocks.push(
+          base("file_change", `${opId}:2:file-change:0`, {
+            filePath: "overlap.ts",
+            operation: "edit",
+            diffSource: "none",
+            reason: "snapshot",
+            request: null,
+            parentBlockId: targetCardId,
+          }),
+        );
+        hasNestedPrefixEditOverlap = true;
+        break;
+      }
       default:
         pushSteer();
         break;
@@ -632,7 +696,14 @@ function generateChat(seed: number): GeneratedChat {
     );
   }
 
-  return { seed, harnessId, messages, events, rawBlocks };
+  return {
+    seed,
+    harnessId,
+    messages,
+    events,
+    rawBlocks,
+    hasNestedPrefixEditOverlap,
+  };
 }
 
 function summarizeBlocks(rawBlocks: readonly RawBlock[]): string {
@@ -660,6 +731,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     let suppressedSpawnOrEditSeeds = 0;
     let hiddenCodexRetrySliceSeeds = 0;
     let receiptNoticeWithAnchorSeeds = 0;
+    let nestedPrefixEditOverlapSeeds = 0;
 
     for (let seed = 1; seed <= TURN_COUNT; seed += 1) {
       const generated = generateChat(seed);
@@ -796,6 +868,9 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       if (hitSuppressedTool) suppressedSpawnOrEditSeeds += 1;
       if (hitHiddenCodexRetry) hiddenCodexRetrySliceSeeds += 1;
       if (hitReceiptWithAnchor) receiptNoticeWithAnchorSeeds += 1;
+      if (generated.hasNestedPrefixEditOverlap) {
+        nestedPrefixEditOverlapSeeds += 1;
+      }
 
       for (const rowId of drawnByApp) {
         const cls = classByRowId.get(rowId);
@@ -835,5 +910,6 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(suppressedSpawnOrEditSeeds).toBeGreaterThanOrEqual(1);
     expect(hiddenCodexRetrySliceSeeds).toBeGreaterThanOrEqual(1);
     expect(receiptNoticeWithAnchorSeeds).toBeGreaterThanOrEqual(1);
+    expect(nestedPrefixEditOverlapSeeds).toBeGreaterThanOrEqual(10);
   });
 });
