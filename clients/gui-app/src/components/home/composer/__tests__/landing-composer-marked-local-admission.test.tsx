@@ -150,7 +150,10 @@ interface AdmissionFixture {
   readonly actualHostCreateCount: () => number;
   readonly delivered: Promise<ObservedDelivery>;
   readonly runtimeIdle: Promise<void>;
-  readonly drain: (work: Promise<unknown>, incomplete: DrainPhase) => Promise<boolean>;
+  readonly drain: (
+    work: Promise<unknown>,
+    incomplete: DrainPhase,
+  ) => Promise<boolean>;
   readonly phase: (name: FixturePhase) => void;
   readonly cancelPending: () => void;
   readonly answerCreate: (answer: unknown) => void;
@@ -164,7 +167,9 @@ interface AdmissionFixture {
   readonly authOwnerAnswer: Promise<HostOwnershipResult>;
   readonly ownerAnswer: (result: HostOwnershipResult) => void;
   readonly answerDirectory: () => void;
-  readonly admissionStarted: Promise<{ admission: Promise<LandingPlacementRefusal | null> | null }>;
+  readonly admissionStarted: Promise<{
+    admission: Promise<LandingPlacementRefusal | null> | null;
+  }>;
   readonly admissionSettled: Promise<LandingPlacementRefusal | null>;
   readonly writePress: Promise<WritePress>;
   readonly deadline: Promise<LandingSendDeadline>;
@@ -201,7 +206,7 @@ function holdQueryUntil(
   return new Promise<void>((resolve, reject) => {
     let finished = false;
     let unsubscribe = (): void => undefined;
-    const finish = (error: unknown): void => {
+    const finish = (error: Error | null): void => {
       if (finished) return;
       finished = true;
       unsubscribe();
@@ -209,7 +214,12 @@ function holdQueryUntil(
       if (error !== null) reject(error);
       else resolve();
     };
-    const onAbort = (): void => finish(signal.reason);
+    const onAbort = (): void =>
+      finish(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Query hold aborted", { cause: signal.reason }),
+      );
     const check = (): void => {
       if (
         queryClient.getQueryCache().find({ queryKey, exact: true }) ===
@@ -232,8 +242,12 @@ function queryIs(
   status: string,
   fetchStatus: string,
 ): boolean {
-  const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-  return query?.state.status === status && query.state.fetchStatus === fetchStatus;
+  const query = queryClient
+    .getQueryCache()
+    .find({ queryKey: key, exact: true });
+  return (
+    query?.state.status === status && query.state.fetchStatus === fetchStatus
+  );
 }
 
 async function makeAdmissionFixture(
@@ -247,32 +261,39 @@ async function makeAdmissionFixture(
   let answerDirectory = (): void => undefined;
   let activeDeadline: LandingSendDeadline | null = null;
   let disposePromise: Promise<void> | null = null;
-  let closeMain = async (_keepDirectory: boolean): Promise<void> => undefined;
+  let closeMain = (_keepDirectory: boolean): Promise<void> => Promise.resolve();
   let stopRuntime = (): void => undefined;
-  let finishCreate = async (): Promise<void> => undefined;
+  let finishCreate = (): Promise<void> => Promise.resolve();
   const createAnswer = Promise.withResolvers<unknown>();
   const phases = new Set<FixturePhase>();
   const phase = (name: FixturePhase): void => {
-    if (phases.has(name)) return;
     phases.add(name);
-    console.info(`[marked-local-admission] ${name}`);
   };
+  const reached = (): string => [...phases].join(", ");
   phase("fixture-started");
   let unfinished = false;
   let lastAwait: AwaitedEvent = "fixture-start";
-  const wait = async <T,>(label: AwaitedEvent, work: Promise<T>): Promise<T> => {
+  const wait = async <T,>(
+    label: AwaitedEvent,
+    work: Promise<T>,
+  ): Promise<T> => {
     lastAwait = label;
     try {
       return await untilAborted(work, signal);
     } catch (error: unknown) {
-      throw new Error(`Admission fixture wait failed: ${label}`, { cause: error });
+      throw new Error(`Admission fixture wait failed: ${label}`, {
+        cause: error,
+      });
     }
   };
   const duplicateActivity = (): void => {
     unfinished = true;
     phase("duplicate-activity");
   };
-  const drain = async (work: Promise<unknown>, incomplete: DrainPhase): Promise<boolean> => {
+  const drain = async (
+    work: Promise<unknown>,
+    incomplete: DrainPhase,
+  ): Promise<boolean> => {
     try {
       await untilAborted(work, signal);
       return true;
@@ -326,7 +347,13 @@ async function makeAdmissionFixture(
           if (main !== null) {
             // Main keeps its files for inspection when teardown is incomplete.
             const keepDirectory = unfinished || signal.aborted;
-            if (await drain(closeMain(keepDirectory), "main-drain-incomplete") && !keepDirectory)
+            if (
+              (await drain(
+                closeMain(keepDirectory),
+                "main-drain-incomplete",
+              )) &&
+              !keepDirectory
+            )
               phase("main-removed");
             else {
               unfinished = true;
@@ -344,18 +371,31 @@ async function makeAdmissionFixture(
             if (originalFetchDescriptor === undefined)
               Reflect.deleteProperty(globalThis, "fetch");
             else
-              Object.defineProperty(globalThis, "fetch", originalFetchDescriptor);
+              Object.defineProperty(
+                globalThis,
+                "fetch",
+                originalFetchDescriptor,
+              );
           });
           fetchDescriptorCaptured = false;
         }
       }
       if (unfinished) {
-        const incomplete = new Error(`Admission fixture teardown is incomplete; last awaited: ${lastAwait}`);
+        const incomplete = new Error(
+          `Admission fixture teardown is incomplete; last awaited: ${lastAwait}; phases reached: ${reached()}`,
+        );
         if (cleanupError !== null)
-          throw new AggregateError([cleanupError, incomplete], "Admission fixture cleanup failed");
+          throw new AggregateError(
+            [cleanupError, incomplete],
+            "Admission fixture cleanup failed",
+          );
         throw incomplete;
       }
-      if (cleanupError !== null) throw cleanupError;
+      if (cleanupError instanceof Error) throw cleanupError;
+      if (cleanupError !== null)
+        throw new Error("Admission fixture cleanup failed", {
+          cause: cleanupError,
+        });
       phase("disposal-finished");
     })();
     return disposePromise;
@@ -363,7 +403,10 @@ async function makeAdmissionFixture(
 
   onTestFinished(dispose);
   try {
-    originalFetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+    originalFetchDescriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "fetch",
+    );
     fetchDescriptorCaptured = true;
     const signInPromise = createRealSignInBinding().then((created) => {
       if (signal.aborted) {
@@ -380,9 +423,7 @@ async function makeAdmissionFixture(
     host.placementHostId = placement.hostId;
     const directory: HostDirectoryFixture = {
       findById: (hostId) =>
-        hostId === LOCAL_HOST_ID
-          ? LOCAL_HOST_ENTRY
-          : null,
+        hostId === LOCAL_HOST_ID ? LOCAL_HOST_ENTRY : null,
       refresh: () => Promise.resolve([]),
       getLocalHostId: () => LOCAL_HOST_ID,
       onChange: () => ({ dispose: () => undefined }),
@@ -408,7 +449,10 @@ async function makeAdmissionFixture(
         if (request.kind === "retire-draft" && request.draftId === id) {
           const observed: ObservedDelivery = { request, answer: answer.kind };
           deliveries.push(observed);
-          if (request.hostDelivered === true && answer.kind === "draft-retired") {
+          if (
+            request.hostDelivered === true &&
+            answer.kind === "draft-retired"
+          ) {
             phase("delivery-recorded");
             deliveryRecorded.resolve(observed);
           }
@@ -419,7 +463,9 @@ async function makeAdmissionFixture(
     installDesktopLandingSends(recordingBridge);
 
     const ownerReadStarted = Promise.withResolvers<void>();
-    const provisionalHoldStarted = Promise.withResolvers<{ hold: Promise<void> }>();
+    const provisionalHoldStarted = Promise.withResolvers<{
+      hold: Promise<void>;
+    }>();
     const authOwnerAnswer = Promise.withResolvers<HostOwnershipResult>();
     let ownerReads = 0;
     vi.spyOn(activeSignIn.runnerHost, "readHostOwnership").mockImplementation(
@@ -455,7 +501,8 @@ async function makeAdmissionFixture(
     const admissionStarted = Promise.withResolvers<{
       admission: Promise<LandingPlacementRefusal | null> | null;
     }>();
-    const admissionSettled = Promise.withResolvers<LandingPlacementRefusal | null>();
+    const admissionSettled =
+      Promise.withResolvers<LandingPlacementRefusal | null>();
     const useActions = actionsModule.useLandingComposerActions;
     vi.spyOn(actionsModule, "useLandingComposerActions").mockImplementation(
       (target) => {
@@ -600,7 +647,8 @@ async function makeAdmissionFixture(
     });
     phase("projection-saved");
     const queryClient = host.composerQueryClient;
-    if (queryClient === null) throw new Error("composer QueryClient is missing");
+    if (queryClient === null)
+      throw new Error("composer QueryClient is missing");
     const queryKey = authQueryKeys.hostOwnership(
       activeSignIn.auth,
       "user-a",
@@ -616,13 +664,13 @@ async function makeAdmissionFixture(
       ),
     );
 
-    if (main === null || view === null)
-      throw new Error("the real composer fixture did not finish mounting");
     return {
       wait,
       deliveryRequests: () => deliveries,
       actualHostCreateCount: () =>
-        placement.messenger.calls.filter(({ method }) => method === "epic.create").length,
+        placement.messenger.calls.filter(
+          ({ method }) => method === "epic.create",
+        ).length,
       delivered: deliveryRecorded.promise,
       runtimeIdle: runtimeSettled.promise,
       drain,
@@ -656,7 +704,10 @@ async function makeAdmissionFixture(
     try {
       await dispose();
     } catch (cleanupError: unknown) {
-      throw new AggregateError([error, cleanupError], `Admission fixture setup and cleanup failed; last awaited: ${lastAwait}`);
+      throw new AggregateError(
+        [error, cleanupError],
+        `Admission fixture setup and cleanup failed; last awaited: ${lastAwait}; phases reached: ${reached()}`,
+      );
     }
     throw error;
   }
@@ -670,15 +721,16 @@ function mainDeliveries(fixture: AdmissionFixture) {
 }
 
 function resetLocalOwnerQuery(fixture: AdmissionFixture): Promise<void> {
-  let reset: Promise<void> | null = null;
+  const reset: { started: Promise<void> | null } = { started: null };
   act(() => {
-    reset = fixture.queryClient.resetQueries({
+    reset.started = fixture.queryClient.resetQueries({
       queryKey: fixture.queryKey,
       exact: true,
     });
   });
-  if (reset === null) throw new Error("owner query reset did not start");
-  return reset;
+  if (reset.started === null)
+    throw new Error("owner query reset did not start");
+  return reset.started;
 }
 
 function press(): void {
@@ -697,30 +749,30 @@ describe("a marked local task admitted before Send", () => {
     setLandingDraftDesktopProjectionBridge(null);
   });
 
-  it(
-    "does not submit the original local draft after its sign-in ends during owner admission",
-    async ({ signal }) => {
-      const fixture = await makeAdmissionFixture(
-        "marked-local-stale-press",
-        signal,
-      );
-      onTestFinished(fixture.dispose);
-      const originalEra = fixture.signIn.auth.currentAuthEra();
-      let signOut: Promise<boolean> | null = null;
-      const deleteStarted = Promise.withResolvers<void>();
-      const deleteRelease = Promise.withResolvers<void>();
-      let ownerReset: Promise<void> | null = null;
-      let disposePromise: Promise<void> | null = null;
-      const releaseStaleGates = (): void => {
-        fixture.cancelPending();
-        fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
-        deleteRelease.resolve();
-      };
-      signal.addEventListener("abort", releaseStaleGates, { once: true });
-      if (signal.aborted) releaseStaleGates();
-      const dispose = (): Promise<void> => {
-        if (disposePromise !== null) return disposePromise;
-        disposePromise = (async () => {
+  it("does not submit the original local draft after its sign-in ends during owner admission", async ({
+    signal,
+  }) => {
+    const fixture = await makeAdmissionFixture(
+      "marked-local-stale-press",
+      signal,
+    );
+    onTestFinished(fixture.dispose);
+    const originalEra = fixture.signIn.auth.currentAuthEra();
+    let signOut: Promise<boolean> | null = null;
+    const deleteStarted = Promise.withResolvers<void>();
+    const deleteRelease = Promise.withResolvers<void>();
+    let ownerReset: Promise<void> | null = null;
+    let disposePromise: Promise<void> | null = null;
+    const releaseStaleGates = (): void => {
+      fixture.cancelPending();
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+      deleteRelease.resolve();
+    };
+    signal.addEventListener("abort", releaseStaleGates, { once: true });
+    if (signal.aborted) releaseStaleGates();
+    const dispose = (): Promise<void> => {
+      if (disposePromise !== null) return disposePromise;
+      disposePromise = (async () => {
         releaseStaleGates();
         deleteRelease.resolve();
         try {
@@ -728,7 +780,10 @@ describe("a marked local task admitted before Send", () => {
           if (signOut !== null) pending.push(signOut);
           if (ownerReset !== null) pending.push(ownerReset);
           const allOutcomes = Promise.allSettled(pending);
-          const completed = await fixture.drain(allOutcomes, "owner-drain-incomplete");
+          const completed = await fixture.drain(
+            allOutcomes,
+            "owner-drain-incomplete",
+          );
           const outcomes = completed ? await allOutcomes : [];
           const rejected = outcomes.find(
             (outcome): outcome is PromiseRejectedResult =>
@@ -738,292 +793,323 @@ describe("a marked local task admitted before Send", () => {
         } finally {
           await fixture.dispose();
         }
-        })();
-        return disposePromise;
-      };
-      onTestFinished(dispose);
-      const deleteIfAccount =
-        fixture.signIn.runnerHost.tokenStore.deleteIfAccount.bind(
-          fixture.signIn.runnerHost.tokenStore,
-        );
-      vi.spyOn(
+      })();
+      return disposePromise;
+    };
+    onTestFinished(dispose);
+    const deleteIfAccount =
+      fixture.signIn.runnerHost.tokenStore.deleteIfAccount.bind(
         fixture.signIn.runnerHost.tokenStore,
-        "deleteIfAccount",
-      ).mockImplementation(async (...args) => {
-        fixture.phase("signout-delete-held");
-        deleteStarted.resolve();
-        await deleteRelease.promise;
-        return deleteIfAccount(...args);
+      );
+    vi.spyOn(
+      fixture.signIn.runnerHost.tokenStore,
+      "deleteIfAccount",
+    ).mockImplementation(async (...args) => {
+      fixture.phase("signout-delete-held");
+      deleteStarted.resolve();
+      await deleteRelease.promise;
+      return deleteIfAccount(...args);
+    });
+
+    try {
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(false);
+
+      press();
+      const { hold } = await fixture.wait(
+        "hold-start",
+        fixture.provisionalHoldStarted,
+      );
+      const deadline = await fixture.wait("deadline-start", fixture.deadline);
+      const originalWritePress = await fixture.wait(
+        "write-press",
+        fixture.writePress,
+      );
+      const originalSignIn = originalWritePress.signIn;
+      if (originalSignIn === null)
+        throw new Error("the Send did not capture a signed-in write press");
+      expect(originalSignIn.isCurrent()).toBe(true);
+      const reset = resetLocalOwnerQuery(fixture);
+      ownerReset = reset;
+      await fixture.wait("owner-read", fixture.ownerReadStarted);
+      expect(
+        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
+      ).toBe(true);
+      expect(mainDeliveries(fixture)).toEqual([]);
+      expect(createEpic).not.toHaveBeenCalled();
+      act(() => fixture.answerDirectory());
+      await fixture.wait("hold-release", hold);
+      const { admission } = await fixture.wait(
+        "admission-start",
+        fixture.admissionStarted,
+      );
+      if (admission === null)
+        throw new Error("expected asynchronous owner admission");
+      expect(mainDeliveries(fixture)).toEqual([]);
+      expect(createEpic).not.toHaveBeenCalled();
+
+      signOut = fixture.signIn.auth.signOut();
+      await fixture.wait("signout-delete", deleteStarted.promise);
+      expect(originalSignIn.isCurrent()).toBe(false);
+      expect(fixture.signIn.auth.currentAuthEra()).toEqual(originalEra);
+      expect(deadline.signal.aborted).toBe(false);
+      expect(deadline.pastDeadline()).toBe(false);
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-a");
+      expect(
+        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
+      ).toBe(true);
+
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+      await expect(
+        fixture.wait("admission-result", admission),
+      ).resolves.toBeNull();
+      await expect(
+        fixture.wait("owner-answer", fixture.authOwnerAnswer),
+      ).resolves.toEqual(localOwner(LOCAL_HOST_ID));
+      await fixture.wait("admission-settled", fixture.admissionSettled);
+      await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
+      await fixture.wait("owner-query-reset", reset);
+
+      expect(deadline.signal.aborted).toBe(false);
+      expect(deadline.pastDeadline()).toBe(false);
+      expect(mainDeliveries(fixture)).toEqual([]);
+      expect(createEpic).not.toHaveBeenCalled();
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs),
+      ).toEqual([]);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === fixture.id),
+      ).toMatchObject({
+        id: fixture.id,
+        content: TYPED,
+        intro: { environment: LOCAL_ENVIRONMENT },
       });
+    } finally {
+      signal.removeEventListener("abort", releaseStaleGates);
+      await dispose();
+    }
+  });
 
-      try {
-        expect(
-          screen.getByRole<HTMLButtonElement>("button", {
-            name: "Submit landing",
-          }).disabled,
-        ).toBe(false);
-
-        press();
-        const { hold } = await fixture.wait("hold-start", fixture.provisionalHoldStarted);
-        const deadline = await fixture.wait("deadline-start", fixture.deadline);
-        const originalWritePress = await fixture.wait("write-press", fixture.writePress);
-        const originalSignIn = originalWritePress.signIn;
-        if (originalSignIn === null)
-          throw new Error("the Send did not capture a signed-in write press");
-        expect(originalSignIn.isCurrent()).toBe(true);
-        const reset = resetLocalOwnerQuery(fixture);
-        ownerReset = reset;
-        await fixture.wait("owner-read", fixture.ownerReadStarted);
-        expect(
-          queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
-        ).toBe(true);
-        expect(mainDeliveries(fixture)).toEqual([]);
-        expect(createEpic).not.toHaveBeenCalled();
-        act(() => fixture.answerDirectory());
-        await fixture.wait("hold-release", hold);
-        const { admission } = await fixture.wait("admission-start", fixture.admissionStarted);
-        if (admission === null) throw new Error("expected asynchronous owner admission");
-        expect(mainDeliveries(fixture)).toEqual([]);
-        expect(createEpic).not.toHaveBeenCalled();
-
-        signOut = fixture.signIn.auth.signOut();
-        await fixture.wait("signout-delete", deleteStarted.promise);
-        expect(originalSignIn.isCurrent()).toBe(false);
-        expect(fixture.signIn.auth.currentAuthEra()).toEqual(originalEra);
-        expect(deadline.signal.aborted).toBe(false);
-        expect(deadline.pastDeadline()).toBe(false);
-        expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-a");
-        expect(
-          queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
-        ).toBe(true);
-
-        fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
-        await expect(fixture.wait("admission-result", admission)).resolves.toBeNull();
-        await expect(
-          fixture.wait("owner-answer", fixture.authOwnerAnswer),
-        ).resolves.toEqual(localOwner(LOCAL_HOST_ID));
-        await fixture.wait("admission-settled", fixture.admissionSettled);
-        await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
-        await fixture.wait("owner-query-reset", reset);
-
-        expect(deadline.signal.aborted).toBe(false);
-        expect(deadline.pastDeadline()).toBe(false);
-        expect(mainDeliveries(fixture)).toEqual([]);
-        expect(createEpic).not.toHaveBeenCalled();
-        expect(
-          Object.values(useInitialChatHandoffStore.getState().handoffs),
-        ).toEqual([]);
-        expect(
-          useLandingDraftStore
-            .getState()
-            .drafts.find(({ id }) => id === fixture.id),
-        ).toMatchObject({
-          id: fixture.id,
-          content: TYPED,
-          intro: { environment: LOCAL_ENVIRONMENT },
-        });
-      } finally {
-        signal.removeEventListener("abort", releaseStaleGates);
-        await dispose();
-      }
-    },
-  );
-
-  it(
-    "keeps a separate deadline expiry from dispatching after the owner answer",
-    async ({ signal }) => {
-      const fixture = await makeAdmissionFixture(
-        "marked-local-expired-press",
-        signal,
+  it("keeps a separate deadline expiry from dispatching after the owner answer", async ({
+    signal,
+  }) => {
+    const fixture = await makeAdmissionFixture(
+      "marked-local-expired-press",
+      signal,
+    );
+    onTestFinished(fixture.dispose);
+    let ownerReset: Promise<void> | null = null;
+    let disposePromise: Promise<void> | null = null;
+    const releaseOwnerGate = (): void => {
+      fixture.cancelPending();
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+    };
+    signal.addEventListener("abort", releaseOwnerGate, { once: true });
+    if (signal.aborted) releaseOwnerGate();
+    const dispose = (): Promise<void> => {
+      if (disposePromise !== null) return disposePromise;
+      disposePromise = (async () => {
+        releaseOwnerGate();
+        try {
+          if (ownerReset !== null)
+            await fixture.drain(ownerReset, "owner-drain-incomplete");
+        } finally {
+          await fixture.dispose();
+        }
+      })();
+      return disposePromise;
+    };
+    onTestFinished(dispose);
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      press();
+      const { hold } = await fixture.wait(
+        "hold-start",
+        fixture.provisionalHoldStarted,
       );
-      onTestFinished(fixture.dispose);
-      let ownerReset: Promise<void> | null = null;
-      let disposePromise: Promise<void> | null = null;
-      const releaseOwnerGate = (): void => {
-        fixture.cancelPending();
-        fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
-      };
-      signal.addEventListener("abort", releaseOwnerGate, { once: true });
-      if (signal.aborted) releaseOwnerGate();
-      const dispose = (): Promise<void> => {
-        if (disposePromise !== null) return disposePromise;
-        disposePromise = (async () => {
-          releaseOwnerGate();
-          try {
-            if (ownerReset !== null)
-              await fixture.drain(ownerReset, "owner-drain-incomplete");
-          } finally {
-            await fixture.dispose();
-          }
-        })();
-        return disposePromise;
-      };
-      onTestFinished(dispose);
-      try {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        press();
-        const { hold } = await fixture.wait("hold-start", fixture.provisionalHoldStarted);
-        const deadline = await fixture.wait("deadline-start", fixture.deadline);
-        const reset = resetLocalOwnerQuery(fixture);
-        ownerReset = reset;
-        await fixture.wait("owner-read", fixture.ownerReadStarted);
-        expect(
-          queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
-        ).toBe(true);
-        act(() => fixture.answerDirectory());
-        await fixture.wait("hold-release", hold);
-        const { admission } = await fixture.wait("admission-start", fixture.admissionStarted);
-        if (admission === null) throw new Error("expected asynchronous owner admission");
-
-        act(() => {
-          vi.setSystemTime(deadline.startedAt + HELD_LANDING_SEND_DEADLINE_MS);
-          // The timer calls this same expiry function; keep main's write timers real.
-          deadline.expire();
-        });
-        expect(deadline.pastDeadline()).toBe(true);
-        expect(deadline.signal.aborted).toBe(true);
-        await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
-
-        fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
-        await expect(fixture.wait("admission-result", admission)).resolves.toBeNull();
-        await expect(
-          fixture.wait("owner-answer", fixture.authOwnerAnswer),
-        ).resolves.toEqual(localOwner(LOCAL_HOST_ID));
-        await fixture.wait("admission-settled", fixture.admissionSettled);
-        await fixture.wait("owner-query-reset", reset);
-
-        expect(mainDeliveries(fixture)).toEqual([]);
-        expect(createEpic).not.toHaveBeenCalled();
-        expect(
-          useLandingDraftStore
-            .getState()
-            .drafts.find(({ id }) => id === fixture.id),
-        ).toMatchObject({
-          id: fixture.id,
-          content: TYPED,
-          intro: { environment: LOCAL_ENVIRONMENT },
-        });
-      } finally {
-        signal.removeEventListener("abort", releaseOwnerGate);
-        await dispose();
-      }
-    },
-  );
-
-  it(
-    "creates and consumes the same marked local draft when its owner answer and press are current",
-    async ({ signal }) => {
-      const fixture = await makeAdmissionFixture(
-        "marked-local-current-press",
-        signal,
+      const deadline = await fixture.wait("deadline-start", fixture.deadline);
+      const reset = resetLocalOwnerQuery(fixture);
+      ownerReset = reset;
+      await fixture.wait("owner-read", fixture.ownerReadStarted);
+      expect(
+        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
+      ).toBe(true);
+      act(() => fixture.answerDirectory());
+      await fixture.wait("hold-release", hold);
+      const { admission } = await fixture.wait(
+        "admission-start",
+        fixture.admissionStarted,
       );
-      onTestFinished(fixture.dispose);
-      let ownerReset: Promise<void> | null = null;
-      let stopDraftWatch = (): void => undefined;
-      let disposePromise: Promise<void> | null = null;
-      const releaseOwnerGate = (): void => {
-        fixture.cancelPending();
-        fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
-      };
-      signal.addEventListener("abort", releaseOwnerGate, { once: true });
-      if (signal.aborted) releaseOwnerGate();
-      const dispose = (): Promise<void> => {
-        if (disposePromise !== null) return disposePromise;
-        disposePromise = (async () => {
-          releaseOwnerGate();
-          stopDraftWatch();
-          try {
-            if (ownerReset !== null)
-              await fixture.drain(ownerReset, "owner-drain-incomplete");
-          } finally {
-            await fixture.dispose();
-          }
-        })();
-        return disposePromise;
-      };
-      onTestFinished(dispose);
+      if (admission === null)
+        throw new Error("expected asynchronous owner admission");
 
-      try {
+      act(() => {
+        vi.setSystemTime(deadline.startedAt + HELD_LANDING_SEND_DEADLINE_MS);
+        // The timer calls this same expiry function; keep main's write timers real.
+        deadline.expire();
+      });
+      expect(deadline.pastDeadline()).toBe(true);
+      expect(deadline.signal.aborted).toBe(true);
+      await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
 
-        press();
-        const { hold } = await fixture.wait("hold-start", fixture.provisionalHoldStarted);
-        const deadline = await fixture.wait("deadline-start", fixture.deadline);
-        const originalWritePress = await fixture.wait("write-press", fixture.writePress);
-        const originalSignIn = originalWritePress.signIn;
-        if (originalSignIn === null)
-          throw new Error("the Send did not capture a signed-in write press");
-        expect(originalSignIn.isCurrent()).toBe(true);
-        const reset = resetLocalOwnerQuery(fixture);
-        ownerReset = reset;
-        await fixture.wait("owner-read", fixture.ownerReadStarted);
-        expect(
-          queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
-        ).toBe(true);
-        act(() => fixture.answerDirectory());
-        await fixture.wait("hold-release", hold);
-        const { admission } = await fixture.wait("admission-start", fixture.admissionStarted);
-        if (admission === null) throw new Error("expected asynchronous owner admission");
-        fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
-        await expect(fixture.wait("admission-result", admission)).resolves.toBeNull();
-        await expect(
-          fixture.wait("owner-answer", fixture.authOwnerAnswer),
-        ).resolves.toEqual(localOwner(LOCAL_HOST_ID));
-        await fixture.wait("admission-settled", fixture.admissionSettled);
-        await fixture.wait("owner-query-reset", reset);
-        await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
-        expect({
-          mutationCalls: createEpic.mock.calls.length,
-          mockDispatchCount: host.createDispatchHostIds.length,
-        }).toEqual({ mutationCalls: 1, mockDispatchCount: 1 });
-        expect(host.createDispatchHostIds).toEqual([LOCAL_HOST_ID]);
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+      await expect(
+        fixture.wait("admission-result", admission),
+      ).resolves.toBeNull();
+      await expect(
+        fixture.wait("owner-answer", fixture.authOwnerAnswer),
+      ).resolves.toEqual(localOwner(LOCAL_HOST_ID));
+      await fixture.wait("admission-settled", fixture.admissionSettled);
+      await fixture.wait("owner-query-reset", reset);
 
-        expect(originalSignIn.isCurrent()).toBe(true);
-        expect(deadline.signal.aborted).toBe(false);
-        // Main records the delivery once the host has accepted the create.
-        expect(fixture.deliveryRequests()).toEqual([]);
-        expect(mainDeliveries(fixture)).toEqual([]);
-        expect(payloadAt(createEpic.mock.calls[0]?.[0], ["owner"])).toBeNull();
-        expect(
-          useLandingDraftStore.getState().drafts.some(({ id }) => id === fixture.id),
-        ).toBe(true);
-        const draftRemoved = Promise.withResolvers<void>();
-        stopDraftWatch = useLandingDraftStore.subscribe(() => {
-          if (
-            useLandingDraftStore
-              .getState()
-              .drafts.every(({ id }) => id !== fixture.id)
-          ) {
-            fixture.phase("draft-removed");
-            draftRemoved.resolve();
-          }
-        });
-        fixture.answerCreate({ roomInfo: null });
-        expect(
-          await fixture.wait("delivery-recorded", fixture.delivered),
-        ).toMatchObject({
-          request: {
-            draftId: fixture.id,
-            hostDelivered: true,
-            confirmedAccountId: "user-a",
-            confirmedSource: { kind: "row" },
-          },
-          answer: "draft-retired",
-        });
-        expect(fixture.deliveryRequests()).toHaveLength(1);
-        await fixture.wait("runtime-idle", fixture.runtimeIdle);
-        expect(fixture.actualHostCreateCount()).toBe(0);
-        await fixture.wait("draft-removed", draftRemoved.promise);
+      expect(mainDeliveries(fixture)).toEqual([]);
+      expect(createEpic).not.toHaveBeenCalled();
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === fixture.id),
+      ).toMatchObject({
+        id: fixture.id,
+        content: TYPED,
+        intro: { environment: LOCAL_ENVIRONMENT },
+      });
+    } finally {
+      signal.removeEventListener("abort", releaseOwnerGate);
+      await dispose();
+    }
+  });
+
+  it("creates and consumes the same marked local draft when its owner answer and press are current", async ({
+    signal,
+  }) => {
+    const fixture = await makeAdmissionFixture(
+      "marked-local-current-press",
+      signal,
+    );
+    onTestFinished(fixture.dispose);
+    let ownerReset: Promise<void> | null = null;
+    let stopDraftWatch = (): void => undefined;
+    let disposePromise: Promise<void> | null = null;
+    const releaseOwnerGate = (): void => {
+      fixture.cancelPending();
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+    };
+    signal.addEventListener("abort", releaseOwnerGate, { once: true });
+    if (signal.aborted) releaseOwnerGate();
+    const dispose = (): Promise<void> => {
+      if (disposePromise !== null) return disposePromise;
+      disposePromise = (async () => {
+        releaseOwnerGate();
         stopDraftWatch();
-        stopDraftWatch = (): void => undefined;
-        expect(
+        try {
+          if (ownerReset !== null)
+            await fixture.drain(ownerReset, "owner-drain-incomplete");
+        } finally {
+          await fixture.dispose();
+        }
+      })();
+      return disposePromise;
+    };
+    onTestFinished(dispose);
+
+    try {
+      press();
+      const { hold } = await fixture.wait(
+        "hold-start",
+        fixture.provisionalHoldStarted,
+      );
+      const deadline = await fixture.wait("deadline-start", fixture.deadline);
+      const originalWritePress = await fixture.wait(
+        "write-press",
+        fixture.writePress,
+      );
+      const originalSignIn = originalWritePress.signIn;
+      if (originalSignIn === null)
+        throw new Error("the Send did not capture a signed-in write press");
+      expect(originalSignIn.isCurrent()).toBe(true);
+      const reset = resetLocalOwnerQuery(fixture);
+      ownerReset = reset;
+      await fixture.wait("owner-read", fixture.ownerReadStarted);
+      expect(
+        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
+      ).toBe(true);
+      act(() => fixture.answerDirectory());
+      await fixture.wait("hold-release", hold);
+      const { admission } = await fixture.wait(
+        "admission-start",
+        fixture.admissionStarted,
+      );
+      if (admission === null)
+        throw new Error("expected asynchronous owner admission");
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+      await expect(
+        fixture.wait("admission-result", admission),
+      ).resolves.toBeNull();
+      await expect(
+        fixture.wait("owner-answer", fixture.authOwnerAnswer),
+      ).resolves.toEqual(localOwner(LOCAL_HOST_ID));
+      await fixture.wait("admission-settled", fixture.admissionSettled);
+      await fixture.wait("owner-query-reset", reset);
+      await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
+      expect({
+        mutationCalls: createEpic.mock.calls.length,
+        mockDispatchCount: host.createDispatchHostIds.length,
+      }).toEqual({ mutationCalls: 1, mockDispatchCount: 1 });
+      expect(host.createDispatchHostIds).toEqual([LOCAL_HOST_ID]);
+
+      expect(originalSignIn.isCurrent()).toBe(true);
+      expect(deadline.signal.aborted).toBe(false);
+      // Main records the delivery once the host has accepted the create.
+      expect(fixture.deliveryRequests()).toEqual([]);
+      expect(mainDeliveries(fixture)).toEqual([]);
+      expect(payloadAt(createEpic.mock.calls[0]?.[0], ["owner"])).toBeNull();
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.some(({ id }) => id === fixture.id),
+      ).toBe(true);
+      const draftRemoved = Promise.withResolvers<void>();
+      stopDraftWatch = useLandingDraftStore.subscribe(() => {
+        if (
           useLandingDraftStore
             .getState()
-            .drafts.every(({ id }) => id !== fixture.id),
-        ).toBe(true);
-      } finally {
-        signal.removeEventListener("abort", releaseOwnerGate);
-        await dispose();
-      }
-    },
-  );
+            .drafts.every(({ id }) => id !== fixture.id)
+        ) {
+          fixture.phase("draft-removed");
+          draftRemoved.resolve();
+        }
+      });
+      fixture.answerCreate({ roomInfo: null });
+      expect(
+        await fixture.wait("delivery-recorded", fixture.delivered),
+      ).toMatchObject({
+        request: {
+          draftId: fixture.id,
+          hostDelivered: true,
+          confirmedAccountId: "user-a",
+          confirmedSource: { kind: "row" },
+        },
+        answer: "draft-retired",
+      });
+      expect(fixture.deliveryRequests()).toHaveLength(1);
+      await fixture.wait("runtime-idle", fixture.runtimeIdle);
+      expect(fixture.actualHostCreateCount()).toBe(0);
+      await fixture.wait("draft-removed", draftRemoved.promise);
+      stopDraftWatch();
+      stopDraftWatch = (): void => undefined;
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.every(({ id }) => id !== fixture.id),
+      ).toBe(true);
+    } finally {
+      signal.removeEventListener("abort", releaseOwnerGate);
+      await dispose();
+    }
+  });
 });
