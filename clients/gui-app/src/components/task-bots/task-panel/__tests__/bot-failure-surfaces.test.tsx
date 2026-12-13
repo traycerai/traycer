@@ -573,3 +573,84 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
     expect(within(menu).getByTestId("bot-needs-you-label")).toBeTruthy();
   });
 });
+
+describe("the phone's open-tabs menu reads a failure as the panel's summary does", () => {
+  it.each([
+    ["Working", [BOT_ID], []],
+    ["Waiting", [], [BOT_ID]],
+    ["at rest", [], []],
+  ] as const)(
+    "shows Failed for a bot on host A whose only failure is on an untitled thread nobody wrote in, while %s",
+    async (_name, turn, background) => {
+      const threadId = "c-untitled-thread";
+      warmEpic(EPIC_ID, [
+        chatProjection(BOT_ID, {
+          title: "Deploy checker",
+          parentId: null,
+          chatKind: "bot",
+          hostId: HOST_A,
+          updatedAt: 1,
+        }),
+        chatProjection(threadId, {
+          title: "",
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          hostId: HOST_A,
+          updatedAt: 2,
+        }),
+      ]);
+      hostReportsFailure(HOST_A, threadId);
+      hostReportsActivity(HOST_A, turn, background);
+
+      // The panel's own row reads the failure, though the thread it sits on
+      // is not listed.
+      const tabId = openTaskWithChatTile(HOST_A);
+      render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
+        wrapper: Providers,
+      });
+      const row = screen.getByTestId("task-panel-bot-row");
+      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
+      expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
+      cleanup();
+
+      renderMenu(openTaskWithChatTile(HOST_A));
+      const menu = await openMenu();
+      expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
+    },
+  );
+
+  it("still hides it on a tile of another host, and shows it where the thread's host is unknown to the tile", async () => {
+    const threadId = "c-untitled-thread";
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Deploy checker",
+        parentId: null,
+        chatKind: "bot",
+        hostId: null,
+        updatedAt: 1,
+      }),
+      chatProjection(threadId, {
+        title: "",
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        hostId: HOST_A,
+        updatedAt: 2,
+      }),
+    ]);
+    hostReportsFailure(HOST_A, threadId);
+
+    renderMenu(openTaskWithChatTile(HOST_B));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
+    cleanup();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    renderMenu(openTaskWithChatTile(HOST_A));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
+  });
+});

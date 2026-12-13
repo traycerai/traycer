@@ -1,8 +1,15 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -26,6 +33,7 @@ import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
@@ -111,10 +119,36 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+let redraw: () => void = () => undefined;
+
 function renderRow(state: Partial<TaskBotState>): HTMLElement {
   current = { ...restState(), ...state };
-  render(<Panel />, { wrapper: Providers });
+  const view = render(<Panel />, { wrapper: Providers });
+  redraw = () => {
+    view.rerender(<Panel />);
+  };
   return screen.getByTestId("task-panel-bot-row");
+}
+
+/** The bot's state changes under the row that is drawn. */
+function changeState(state: Partial<TaskBotState>): void {
+  current = { ...restState(), ...state };
+  act(() => {
+    redraw();
+  });
+}
+
+/** Focus moves to a field outside the panel, as Tab does to the search box. */
+function focusElsewhere(): void {
+  const field = document.createElement("input");
+  document.body.append(field);
+  act(() => {
+    field.focus();
+  });
+}
+
+function nameOf(row: HTMLElement): HTMLElement {
+  return within(row).getByRole("button", { name: "Needle helper" });
 }
 
 /** The chats open in the task's bots pane, over every canvas the task has. */
@@ -353,6 +387,79 @@ describe("a bot's Needs you label", () => {
   });
 });
 
+describe("the tooltip on a bot's row opens only while the bot asks", () => {
+  beforeEach(() => {
+    tooltipsSuppressed = false;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("opens over the row on a hover while the bot asks", async () => {
+    const row = renderRow({ needsYou: "approval" });
+
+    await userEvent.setup().hover(nameOf(row));
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Needs you: approve an action",
+    );
+  });
+
+  it("does not open for a question that arrives after focus left the row", () => {
+    vi.useFakeTimers();
+    const row = renderRow({ activity: "working" });
+    act(() => {
+      nameOf(row).focus();
+    });
+    focusElsewhere();
+
+    changeState({ activity: "working", needsYou: "approval" });
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("does not open for a new question after the old one cleared while the name held focus and focus then left", () => {
+    vi.useFakeTimers();
+    const row = renderRow({ needsYou: "reply" });
+    act(() => {
+      nameOf(row).focus();
+    });
+    expect(screen.getByRole("tooltip").textContent).toContain("a question");
+
+    changeState({});
+    focusElsewhere();
+    changeState({ needsYou: "secret" });
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("opens again for a fresh focus while the new question stands", async () => {
+    const row = renderRow({ needsYou: "reply" });
+    act(() => {
+      nameOf(row).focus();
+    });
+    await screen.findByRole("tooltip");
+    changeState({});
+    focusElsewhere();
+    changeState({ needsYou: "secret" });
+
+    act(() => {
+      nameOf(screen.getByTestId("task-panel-bot-row")).focus();
+    });
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Needs you: approve a secret",
+    );
+  });
+});
+
 describe("a bot's row as something to press", () => {
   it.each([
     { activity: "working", activeWorkers: 2 },
@@ -381,6 +488,8 @@ describe("a bot's row as something to press", () => {
       .click(within(row).getByRole("button", { name: "Needle helper" }));
 
     expect(botsPaneChatIds()).toEqual([BOT_ID]);
-    expect(useTaskPanelStore.getState().pendingViewByEpicId).toEqual({});
+    expect(
+      renderHook(() => useWorkerListOpen(BOT_ID)).result.current,
+    ).toBeNull();
   });
 });
