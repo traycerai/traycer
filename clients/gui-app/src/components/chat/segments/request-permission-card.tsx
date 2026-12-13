@@ -330,8 +330,8 @@ function permissionOutcomeLine(
   switch (outcome) {
     case "allowedInChat":
       return edit
-        ? "The agent can make this edit again in this chat without asking. You can take it back in Settings > Permissions while this chat's host is selected."
-        : "The agent can run this again in this chat without asking. You can take it back in Settings > Permissions while this chat's host is selected.";
+        ? "The agent can make this edit again in this chat without asking."
+        : "The agent can run this again in this chat without asking.";
     case "allowedAlways":
       return "The agent can do this from now on without asking.";
     case "autoAllowed":

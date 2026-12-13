@@ -367,7 +367,7 @@ describe("RequestPermissionCard settled", () => {
     },
   );
 
-  it("says an allow in this chat is taken back from Settings with the chat's host selected", () => {
+  it("says an allow in this chat lets the agent run it again, and names no Settings path that may not reach its host", () => {
     seatRequests(session, OWNER_ACCESS, []);
     render(
       card(
@@ -382,7 +382,7 @@ describe("RequestPermissionCard settled", () => {
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     expect(
       screen.getByText(
-        "The agent can run this again in this chat without asking. You can take it back in Settings > Permissions while this chat's host is selected.",
+        "The agent can run this again in this chat without asking.",
       ),
     ).toBeDefined();
   });
