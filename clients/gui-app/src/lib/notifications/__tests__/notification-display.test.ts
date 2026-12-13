@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
@@ -903,17 +902,15 @@ describe("host channel emission focus gate", () => {
 
   it("carries the sender's mark on a displayed occurrence, and none without a sender", async () => {
     const target = displayTarget();
-    const withSender = (
-      entry: HostNotificationEntry,
-      sender: HostNotificationChatSender | null,
-    ): HostNotificationEntry =>
-      sender === null || entry.payload.kind !== "chat"
-        ? entry
-        : { ...entry, payload: { ...entry.payload, sender } };
-
-    await displayHostChannelEmission(
-      [
-        withSender(hostEntry("mark-bot", "chat-1", null), {
+    const base = hostEntry("mark-bot", "chat-1", null);
+    if (base.kind !== "agent.stopped" || base.payload.kind !== "chat") {
+      throw new Error("a chat id gives a chat row");
+    }
+    const fromBot: HostNotificationEntry = {
+      ...base,
+      payload: {
+        ...base.payload,
+        sender: {
           chatKind: "bot",
           hostId: "stream-host-1",
           bot: {
@@ -921,11 +918,11 @@ describe("host channel emission focus gate", () => {
             title: "Docs bot",
             appearance: { mark: null, color: "#2563eb" },
           },
-        }),
-      ],
-      target,
-      "stream-host-1",
-    );
+        },
+      },
+    };
+
+    await displayHostChannelEmission([fromBot], target, "stream-host-1");
     await displayHostChannelEmission(
       [hostEntry("mark-none", "chat-2", null)],
       target,
@@ -1628,6 +1625,7 @@ describe("forwarded foreground display gate", () => {
       originHostId: options.originHostId,
       epicId: options.epicId,
       chatId: options.chatId,
+      senderMark: null,
     };
   }
 

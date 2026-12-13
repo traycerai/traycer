@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import {
   chatProjection,
@@ -30,7 +31,7 @@ afterEach(() => {
 });
 
 describe("notificationSenderMark", () => {
-  const appearance = {
+  const appearance: ChatAppearance = {
     mark: { kind: "mascot", shape: "cat" },
     color: "#ff0000",
   };
