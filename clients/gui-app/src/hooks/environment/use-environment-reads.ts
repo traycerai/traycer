@@ -8,7 +8,7 @@ import type {
   EnvironmentReviewResponse,
   EnvironmentReviewResponseV11,
   EnvironmentStatusResponseV12,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { readNotices } from "@traycer-clients/shared/environment/environment-review";
 import { useEnvironmentCloudOwnRead } from "@/hooks/environment/use-environment-cloud";
@@ -58,7 +58,7 @@ export function useEnvironmentStatusRead(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   enabled: boolean,
-): EnvironmentRead<EnvironmentStatusResponseV13> {
+): EnvironmentRead<EnvironmentStatusResponseV14> {
   const supported = useHostMethodSupport(hostId, "environment.status");
   const query = useEnvironmentStatusQuery(hostId, {
     client,

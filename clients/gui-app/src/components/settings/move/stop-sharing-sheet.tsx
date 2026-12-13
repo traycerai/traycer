@@ -31,6 +31,11 @@ import {
   stopSharingDescription,
   type StopChoice,
 } from "@/components/settings/move/stop-sharing-copy";
+import {
+  SWITCH_TO_LOCAL_CONFIRM,
+  SWITCH_TO_LOCAL_EFFECT,
+  switchToLocalTitle,
+} from "@/components/settings/move/switch-to-local-copy";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { STOP_NEEDS_CONNECTION } from "@/lib/environment/computer-needs-connection";
 import { Button } from "@/components/ui/button";
@@ -55,6 +60,10 @@ export type StopPreviewStatus =
 export function StopSharingSheet(props: {
   readonly open: boolean;
   readonly hostName: string;
+  /** A sandbox switching to Local, rather than a computer stopping. */
+  readonly switchesToLocal: boolean;
+  /** Why authn or the sandbox did not take the last press; null otherwise. */
+  readonly refusal: string | null;
   readonly managed: readonly StopManagedRow[];
   readonly needsChoice: readonly StopNeedsChoiceRow[];
   readonly changedRows: readonly StopNeedsChoiceRow[] | null;
@@ -69,6 +78,8 @@ export function StopSharingSheet(props: {
       {props.open ? (
         <StopSharingBody
           hostName={props.hostName}
+          switchesToLocal={props.switchesToLocal}
+          refusal={props.refusal}
           managed={props.managed}
           needsChoice={props.needsChoice}
           changedRows={props.changedRows}
@@ -85,6 +96,8 @@ export function StopSharingSheet(props: {
 
 function StopSharingBody(props: {
   readonly hostName: string;
+  readonly switchesToLocal: boolean;
+  readonly refusal: string | null;
   readonly managed: readonly StopManagedRow[];
   readonly needsChoice: readonly StopNeedsChoiceRow[];
   readonly changedRows: readonly StopNeedsChoiceRow[] | null;
@@ -109,13 +122,12 @@ function StopSharingBody(props: {
       className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
       data-testid="stop-sharing-sheet"
     >
-      <DialogHeader>
-        <DialogTitle>{STOP_SHARING_TITLE}</DialogTitle>
-        <DialogDescription>
-          {stopSharingDescription(props.hostName)}
-        </DialogDescription>
-      </DialogHeader>
+      <StopSharingHeader
+        hostName={props.hostName}
+        switchesToLocal={props.switchesToLocal}
+      />
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pb-5">
+        <RefusalLine refusal={props.refusal} />
         {props.previewStatus === "loading" ? (
           <p
             className="flex items-center gap-2 text-ui-sm text-muted-foreground"
@@ -265,7 +277,9 @@ function StopSharingBody(props: {
             props.onStop(stopChoiceEntries(props.needsChoice, choices))
           }
         >
-          {STOP_SHARING_CONFIRM}
+          {props.switchesToLocal
+            ? SWITCH_TO_LOCAL_CONFIRM
+            : STOP_SHARING_CONFIRM}
           {props.confirmPending ? (
             <AgentSpinningDots
               className={undefined}
@@ -277,6 +291,38 @@ function StopSharingBody(props: {
         </Button>
       </DialogFooter>
     </DialogContent>
+  );
+}
+
+function StopSharingHeader(props: {
+  readonly hostName: string;
+  readonly switchesToLocal: boolean;
+}): ReactNode {
+  return (
+    <DialogHeader>
+      <DialogTitle>
+        {props.switchesToLocal
+          ? switchToLocalTitle(props.hostName)
+          : STOP_SHARING_TITLE}
+      </DialogTitle>
+      <DialogDescription>
+        {props.switchesToLocal
+          ? SWITCH_TO_LOCAL_EFFECT
+          : stopSharingDescription(props.hostName)}
+      </DialogDescription>
+    </DialogHeader>
+  );
+}
+
+function RefusalLine(props: { readonly refusal: string | null }): ReactNode {
+  return props.refusal === null ? null : (
+    <p
+      role="alert"
+      className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
+      data-testid="stop-sharing-refusal"
+    >
+      {props.refusal}
+    </p>
   );
 }
 

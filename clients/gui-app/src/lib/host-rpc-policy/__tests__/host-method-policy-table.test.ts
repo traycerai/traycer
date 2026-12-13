@@ -483,6 +483,28 @@ describe("host method poll policy table", () => {
     expect(HOST_METHOD_POLL_TABLE["environment.move.outcome"].poll).toBeNull();
   });
 
+  it("follows a sandbox's unfinished switch to Local at the move's pace", () => {
+    const statusPolicy = HOST_METHOD_POLL_TABLE["environment.status"].poll;
+    const lane = (state: "fencing" | "cleanup_pending" | "local") =>
+      statusPolicy.classify({
+        ...environmentStatusFixture({}),
+        localSwitch: {
+          localOperationId: "00000000-0000-4000-8000-0000000000c1",
+          state,
+          failure: null,
+        },
+      });
+    expect(lane("fencing")).toMatchObject({
+      id: "environment.status.move-running",
+    });
+    expect(lane("cleanup_pending")).toMatchObject({
+      id: "environment.status.move-running",
+    });
+    expect(lane("local")).not.toMatchObject({
+      id: "environment.status.move-running",
+    });
+  });
+
   // `host.getInstallationInfo` used to have no cadence at all. It is now
   // opted in for one caller: the Overview derives the two record-derived
   // parks (`legacy-update-facts.ts`) from the install/staged records beside

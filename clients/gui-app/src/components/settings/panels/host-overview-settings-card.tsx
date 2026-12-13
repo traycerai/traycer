@@ -46,6 +46,7 @@ import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/
 import type {
   EnvironmentStatusResponseV11,
   EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
@@ -59,12 +60,22 @@ import {
   type MoveProgress,
 } from "@/components/settings/move/move-progress-line";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
-import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
+import {
+  LocalSwitchSession,
+  StopSharingSession,
+} from "@/components/settings/move/stop-sharing-session";
 import {
   hostSettingsRowModel,
+  offeredSharingGeneration,
   type HostSettingsRowModel,
   type HostSettingsRowOption,
+  type LocalSwitchOffer,
 } from "@/components/settings/panels/host-overview-settings-card-model";
+import {
+  LOCAL_CLEANUP_PENDING_LINE,
+  SWITCHING_TO_LOCAL_LINE,
+} from "@/components/settings/move/switch-to-local-copy";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
 import {
@@ -166,7 +177,7 @@ export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV13 | null;
+  readonly status: EnvironmentStatusResponseV14 | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
@@ -174,18 +185,26 @@ export function HostOverviewSettingsCard(props: {
   readonly railFollowRef: RefObject<RailFollowOwner | null>;
 }): ReactNode {
   const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
-  const [stopOpen, setStopOpen] = useState(false);
+  // Which sheet the source opened, held while it is open so a re-read offer
+  // never turns a Switch to Local into a computer's Stop.
+  const [stopSheet, setStopSheet] = useState<StopSheet | null>(null);
   const hostIds = useMemo(() => [props.hostId], [props.hostId]);
   const statusVersion =
     useHostNegotiatedMethodVersions(hostIds, "environment.status").get(
       props.hostId,
     ) ?? null;
+  const teamOwner = props.owner?.kind === "team" ? props.owner : null;
+  const offer = useLocalSwitchOffer(
+    props.client,
+    props.hostId,
+    readsLocalSwitchOffer(props.status, teamOwner !== null),
+  );
   const model = hostSettingsRowModel(
     props.status,
     props.binding,
     props.hostName,
+    offer,
   );
-  const teamOwner = props.owner?.kind === "team" ? props.owner : null;
   const give = useCardGive(props);
   const railPick =
     model.kind === "loading" || props.status === null
@@ -249,6 +268,14 @@ export function HostOverviewSettingsCard(props: {
       </>
     );
   }
+  if (model.kind === "local_switch") {
+    return (
+      <>
+        <LocalSwitchRow hostName={props.hostName} state={model.state} />
+        <TransferReceipt value={props.receipt.line} />
+      </>
+    );
+  }
   return (
     <>
       <div className="shrink-0" data-testid="host-settings-source">
@@ -281,24 +308,173 @@ export function HostOverviewSettingsCard(props: {
                     hostName: props.hostName,
                   });
                 } else if (option.action === "stop_sharing") {
-                  setStopOpen(true);
+                  setStopSheet({ localSwitch: null });
+                } else if (option.action === "switch_to_local") {
+                  const sharingGeneration = offeredSharingGeneration(offer);
+                  if (sharingGeneration !== null)
+                    setStopSheet({ localSwitch: { sharingGeneration } });
                 }
               }}
             />
           }
         />
       </div>
+      <SourceSheets
+        client={props.client}
+        hostId={props.hostId}
+        hostName={props.hostName}
+        sheet={stopSheet}
+        offer={offer}
+        onClose={() => setStopSheet(null)}
+      />
+      <SettingsNotice
+        line={model.notice}
+        testId="host-settings-card-local-switch-stopped"
+      />
+      <SettingsNotice
+        line={give.notFinishedLine}
+        testId="host-settings-card-give-not-finished"
+      />
+      <TransferReceipt value={props.receipt.line} />
+    </>
+  );
+}
+
+interface StopSheet {
+  /** Non-null for a sandbox's Switch to Local, with the arrangement it ends. */
+  readonly localSwitch: { readonly sharingGeneration: number } | null;
+}
+
+/**
+ * A switch to Local the sandbox reports under way. Its source shows Local's
+ * name, and nothing says it is done until the sandbox's status does.
+ */
+function LocalSwitchRow(props: {
+  readonly hostName: string;
+  readonly state: Extract<
+    HostSettingsRowModel,
+    { kind: "local_switch" }
+  >["state"];
+}): ReactNode {
+  return (
+    <SettingsRow
+      row={HOST_OVERVIEW.definitions.settingsRow}
+      status={
+        <span
+          className="flex flex-wrap items-center gap-x-2 gap-y-1"
+          data-testid="host-settings-local-switch"
+        >
+          {props.state === "fencing"
+            ? SWITCHING_TO_LOCAL_LINE
+            : LOCAL_CLEANUP_PENDING_LINE}
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+            tone="muted"
+          />
+        </span>
+      }
+      control={<FixedSettingsSource value={props.hostName} />}
+    />
+  );
+}
+
+/** The sheet the source opened: a computer's Stop, or a sandbox's switch. */
+function SourceSheets(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly sheet: StopSheet | null;
+  readonly offer: LocalSwitchOffer | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const localSwitch = sessionLocalSwitch(props.sheet, props.offer);
+  const onOpenChange = (open: boolean): void => {
+    if (!open) props.onClose();
+  };
+  return (
+    <>
       <StopSharingSession
         client={props.client}
         hostId={props.hostId}
         hostName={props.hostName}
-        open={stopOpen}
-        onOpenChange={setStopOpen}
+        open={props.sheet !== null && props.sheet.localSwitch === null}
+        onOpenChange={onOpenChange}
       />
-      <GiveNotFinished line={give.notFinishedLine} />
-      <TransferReceipt value={props.receipt.line} />
+      {localSwitch === null ? null : (
+        <LocalSwitchSession
+          client={props.client}
+          hostId={props.hostId}
+          hostName={props.hostName}
+          localSwitch={localSwitch}
+          open
+          onOpenChange={onOpenChange}
+        />
+      )}
     </>
   );
+}
+
+/**
+ * Only a host in an environment, not a team's, is asked, and not while a
+ * switch is under way or done; a stopped switch may be tried again.
+ */
+function readsLocalSwitchOffer(
+  status: EnvironmentStatusResponseV14 | null,
+  teamOwned: boolean,
+): boolean {
+  if (teamOwned || status === null) return false;
+  const state = status.localSwitch?.state;
+  return (
+    (state === undefined || state === "failed") &&
+    localRowCohort(status).kind !== "local"
+  );
+}
+
+/** The open sheet's switch; a re-read offer names the arrangement a retry ends. */
+function sessionLocalSwitch(
+  sheet: StopSheet | null,
+  offer: LocalSwitchOffer | null,
+): { readonly sharingGeneration: number } | null {
+  const held = sheet?.localSwitch ?? null;
+  if (held === null) return null;
+  return {
+    sharingGeneration:
+      offeredSharingGeneration(offer) ?? held.sharingGeneration,
+  };
+}
+
+const EMPTY_PARAMS = {};
+
+/**
+ * The sandbox's own answer to whether its owner, the caller, may switch it to
+ * Local now (`environment.host.read@1.2`). A host below 1.2 offers nothing.
+ */
+function useLocalSwitchOffer(
+  client: HostClient<HostRpcRegistry>,
+  hostId: string,
+  enabled: boolean,
+): LocalSwitchOffer | null {
+  const version = useHostMethodSchemaVersion(hostId, "environment.host.read");
+  const supported =
+    version !== null && version.major === 1 && version.minor >= 2;
+  const read = useHostQuery<HostRpcRegistry, "environment.host.read">({
+    cacheKeyIdentity: undefined,
+    client,
+    method: "environment.host.read",
+    params: EMPTY_PARAMS,
+    requiredHostMethodVersion: () => ({
+      method: "environment.host.read",
+      version: { major: 1, minor: 2 },
+    }),
+    options: { enabled: enabled && supported, refetchOnWindowFocus: false },
+  });
+  if (!enabled || !supported || read.data === undefined) return null;
+  return {
+    canSwitchToLocal: read.data.canSwitchToLocal === true,
+    sharingGeneration: read.data.sharingGeneration,
+  };
 }
 
 function MoveProgressRow(
@@ -922,6 +1098,7 @@ function settingsRailPick(input: {
       ? PERSONAL_PICK
       : selectableLocalPick(hostId, hostName, status, version);
   }
+  if (model.kind === "local_switch") return null;
   return model.value === "local"
     ? selectableLocalPick(hostId, hostName, status, version)
     : PERSONAL_PICK;
@@ -1005,12 +1182,15 @@ export function HostOverviewSettingsCardSlot(props: {
   );
 }
 
-function GiveNotFinished(props: { readonly line: string | null }): ReactNode {
+function SettingsNotice(props: {
+  readonly line: string | null;
+  readonly testId: string;
+}): ReactNode {
   return props.line === null ? null : (
     <p
       role="status"
       className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
-      data-testid="host-settings-card-give-not-finished"
+      data-testid={props.testId}
     >
       {props.line}
     </p>

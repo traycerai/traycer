@@ -1,7 +1,15 @@
 import { unresolvedSetupText } from "@/components/settings/environment/environment-picker-model";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
 import { planesOfferStopSharing } from "@/components/settings/move/status-planes";
+import {
+  LOCAL_SANDBOX_LINE,
+  localSwitchStoppedLine,
+  SWITCH_TO_LOCAL_OPTION_DETAIL,
+} from "@/components/settings/move/switch-to-local-copy";
 import {
   localRowCohort,
   type LocalRowVerb,
@@ -98,22 +106,24 @@ export interface HostSettingsRowOption {
   readonly label: string;
   /** The sentence under the name in the menu. Hidden in the closed trigger. */
   readonly detail: string;
-  readonly action: "move" | "stop_sharing" | "none";
+  readonly action: "move" | "stop_sharing" | "switch_to_local" | "none";
 }
 
 const RUNS_PERSONAL = "Runs Personal";
 const RUNS_OWN_SETTINGS = "Runs its own settings, not in Personal yet";
 
+const PERSONAL_OPTION: HostSettingsRowOption = {
+  value: "personal",
+  label: "Personal",
+  detail: RUNS_PERSONAL,
+  action: "move",
+};
+
 function hostSettingsOptions(
   hostName: string,
 ): readonly HostSettingsRowOption[] {
   return [
-    {
-      value: "personal",
-      label: "Personal",
-      detail: RUNS_PERSONAL,
-      action: "move",
-    },
+    PERSONAL_OPTION,
     {
       value: "local",
       label: hostName,
@@ -121,6 +131,36 @@ function hostSettingsOptions(
       action: "stop_sharing",
     },
   ];
+}
+
+/**
+ * A sandbox's own answer (`environment.host.read@1.2`) to whether its owner,
+ * the caller, may switch it to Local now, and the arrangement a switch ends.
+ */
+export interface LocalSwitchOffer {
+  readonly canSwitchToLocal: boolean;
+  readonly sharingGeneration: number | null;
+}
+
+/** The sharing arrangement a switch would end, while the sandbox offers one. */
+export function offeredSharingGeneration(
+  offer: LocalSwitchOffer | null,
+): number | null {
+  return offer === null || !offer.canSwitchToLocal
+    ? null
+    : offer.sharingGeneration;
+}
+
+function sandboxLocalOption(
+  hostName: string,
+  action: HostSettingsRowOption["action"],
+): HostSettingsRowOption {
+  return {
+    value: "local",
+    label: hostName,
+    detail: SWITCH_TO_LOCAL_OPTION_DETAIL,
+    action,
+  };
 }
 
 export type HostSettingsRowModel =
@@ -139,33 +179,41 @@ export type HostSettingsRowModel =
       >;
     }
   | {
+      /** A switch to Local the sandbox has not finished: shown, never assumed done. */
+      readonly kind: "local_switch";
+      readonly state: "fencing" | "cleanup_pending";
+    }
+  | {
       readonly kind: "select";
       readonly value: "personal" | "local";
       readonly description: string;
       readonly options: readonly HostSettingsRowOption[];
+      /** A switch to Local that stopped, in the sandbox's words; null otherwise. */
+      readonly notice: string | null;
     };
 
 /**
  * Settings place comes from status; the binding answers only which team. A
  * computer that runs its own settings is in no team, and no binding is read
  * for it (`useEnvironmentHostReadQuery`), so its row does not wait for one.
+ *
+ * A sandbox's switch to Local is the sandbox's status alone: under way while
+ * it says `fencing` or `cleanup_pending`, and Local only once it says
+ * `local`, which it answers after authn committed the switch. Local is
+ * offered only where the sandbox answers `canSwitchToLocal`.
  */
 export function hostSettingsRowModel(
-  status: EnvironmentStatusResponseV11 | null,
+  status: EnvironmentStatusResponseV14 | null,
   binding: EnvironmentHostBinding | null,
   hostName: string,
+  offer: LocalSwitchOffer | null,
 ): HostSettingsRowModel {
   if (status === null) return { kind: "loading" };
+  const underWay = localSwitchUnderWay(status);
+  if (underWay !== null) return { kind: "local_switch", state: underWay };
   if (localRowCohort(status).kind !== "local") {
-    if (binding === null) return { kind: "loading" };
-    if (binding.explicit && binding.environment.ownerKind === "organization") {
-      return {
-        kind: "team",
-        environmentId: binding.environment.environmentId,
-        label: binding.environment.label,
-        description: `Runs ${binding.environment.label}`,
-      };
-    }
+    const team = teamRowModel(binding);
+    if (team !== null) return team;
   }
   const setup = unresolvedSetupText(status);
   if (setup !== null) {
@@ -176,20 +224,76 @@ export function hostSettingsRowModel(
       options: [
         { value: "local", label: hostName, detail: setup, action: "none" },
       ],
+      notice: null,
+    };
+  }
+  if (status.localSwitch?.state === "local") {
+    return {
+      kind: "select",
+      value: "local",
+      description: LOCAL_SANDBOX_LINE,
+      options: [PERSONAL_OPTION, sandboxLocalOption(hostName, "none")],
+      notice: null,
     };
   }
   const state = hostSettingsCardState(status);
   if (state.kind === "moving" || state.kind === "move_stopped")
     return { kind: "progress", progress: state };
   const value = state.kind === "local" ? "local" : "personal";
-  const offerStop = planesOfferStopSharing(status.planes);
   return {
     kind: "select",
     value,
     description: value === "local" ? RUNS_OWN_SETTINGS : RUNS_PERSONAL,
-    options: hostSettingsOptions(hostName).filter(
-      (option) =>
-        option.value === value || option.action === "move" || offerStop,
-    ),
+    options: sourceOptions(status, hostName, value, offer),
+    notice: localSwitchNotice(status),
   };
+}
+
+function localSwitchUnderWay(
+  status: EnvironmentStatusResponseV14,
+): "fencing" | "cleanup_pending" | null {
+  const state = status.localSwitch?.state;
+  return state === "fencing" || state === "cleanup_pending" ? state : null;
+}
+
+/** Loading until the binding answers; a team's when it names one. */
+function teamRowModel(
+  binding: EnvironmentHostBinding | null,
+): Extract<HostSettingsRowModel, { kind: "loading" | "team" }> | null {
+  if (binding === null) return { kind: "loading" };
+  if (!binding.explicit || binding.environment.ownerKind !== "organization")
+    return null;
+  return {
+    kind: "team",
+    environmentId: binding.environment.environmentId,
+    label: binding.environment.label,
+    description: `Runs ${binding.environment.label}`,
+  };
+}
+
+function localSwitchNotice(
+  status: EnvironmentStatusResponseV14,
+): string | null {
+  const localSwitch = status.localSwitch;
+  return localSwitch?.state === "failed"
+    ? localSwitchStoppedLine(localSwitch.failure)
+    : null;
+}
+
+/**
+ * A sandbox that offers the switch shows Local as its switch; any other host
+ * keeps a computer's choices.
+ */
+function sourceOptions(
+  status: EnvironmentStatusResponseV11,
+  hostName: string,
+  value: HostSettingsRowOption["value"],
+  offer: LocalSwitchOffer | null,
+): readonly HostSettingsRowOption[] {
+  if (offeredSharingGeneration(offer) !== null)
+    return [PERSONAL_OPTION, sandboxLocalOption(hostName, "switch_to_local")];
+  const offerStop = planesOfferStopSharing(status.planes);
+  return hostSettingsOptions(hostName).filter(
+    (option) => option.value === value || option.action === "move" || offerStop,
+  );
 }

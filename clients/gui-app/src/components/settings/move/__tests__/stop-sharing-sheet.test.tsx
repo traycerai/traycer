@@ -45,6 +45,8 @@ function renderSheet(
 ): void {
   render(
     <StopSharingSheet
+      switchesToLocal={false}
+      refusal={null}
       open
       hostName="MacBook Pro"
       managed={[
@@ -118,6 +120,8 @@ describe("StopSharingSheet row names", () => {
     };
     render(
       <StopSharingSheet
+        switchesToLocal={false}
+        refusal={null}
         open
         hostName="MacBook Pro"
         managed={stopManagedFromPreview(preview)}
@@ -208,6 +212,8 @@ describe("StopSharingSheet", () => {
     });
     render(
       <StopSharingSheet
+        switchesToLocal={false}
+        refusal={null}
         open
         hostName="MacBook Pro"
         managed={[]}
@@ -277,6 +283,8 @@ describe("StopSharingSheet", () => {
     (origin, usedBy, line) => {
       render(
         <StopSharingSheet
+          switchesToLocal={false}
+          refusal={null}
           open
           hostName="MacBook Pro"
           managed={[]}
@@ -318,6 +326,8 @@ describe("StopSharingSheet groups", () => {
   ): void {
     render(
       <StopSharingSheet
+        switchesToLocal={false}
+        refusal={null}
         open
         hostName="MacBook Pro"
         managed={managed}

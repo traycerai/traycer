@@ -21,6 +21,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -58,6 +59,11 @@ import {
 } from "@/components/settings/panels/host-overview-settings-card";
 import { WithReceipt } from "@/components/settings/panels/__tests__/ownership-receipt-test-support";
 import { moveDiagnosticsExport } from "@/components/settings/move/move-diagnostics-export";
+import {
+  LOCAL_CLEANUP_PENDING_LINE,
+  SWITCH_TO_LOCAL_EFFECT,
+  SWITCH_TO_LOCAL_OPTION_DETAIL,
+} from "@/components/settings/move/switch-to-local-copy";
 import {
   moveHasStopped,
   moveIsRunning,
@@ -378,6 +384,8 @@ interface CardRenderOptions {
   readonly isLocalMachine: boolean;
   readonly hostId?: string;
   readonly previewLocalFactsSupported?: boolean;
+  /** The host answers `environment.host.read@1.2`, the Local switch offer. */
+  readonly hostReadSupported?: boolean;
   readonly statusController?: CardStatusController;
 }
 
@@ -407,14 +415,14 @@ function setEnvironmentDirectory(
  * dated lines, Stop using Personal and the retrospective run their real reads.
  */
 function renderCard(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
   return renderCardWithRetry(status, handlers, true);
 }
 
 function renderCardWithRetry(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   retrySupported: boolean,
 ): QueryClient {
@@ -428,7 +436,7 @@ function renderCardWithRetry(
 }
 
 function renderCardWithBinding(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   options: CardRenderOptions,
 ): QueryClient {
@@ -452,6 +460,9 @@ function renderCardWithBinding(
     ...(options.previewLocalFactsSupported === true
       ? { "environment.previewLocalFacts": { major: 1, minor: 0 } }
       : {}),
+    ...(options.hostReadSupported === true
+      ? { "environment.host.read": { major: 1, minor: 2 } }
+      : {}),
     ...(options.retrySupported
       ? { "environment.setup.retry": { major: 1, minor: 0 } }
       : {}),
@@ -460,7 +471,7 @@ function renderCardWithBinding(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
-  const cardTree = (cardStatus: EnvironmentStatusResponseV13) => (
+  const cardTree = (cardStatus: EnvironmentStatusResponseV14) => (
     <QueryClientProvider client={queryClient}>
       <WithReceipt>
         {(receipt) => (
@@ -1503,6 +1514,68 @@ describe("<HostOverviewSettingsCard />", () => {
     ).toBe(false);
   });
 
+  it("offers a sandbox's Local where the sandbox answers it can switch, and opens the switch with the owner's terms", async () => {
+    renderCardWithBinding(
+      environmentStatusFixture({}),
+      {
+        "environment.host.read": () => ({
+          ...PERSONAL_BINDING,
+          sharingGeneration: 4,
+          canSwitchToLocal: true,
+          localSwitch: null,
+        }),
+        "environment.move.stopPreview": () => ({
+          managed: [],
+          needsChoice: [],
+        }),
+      },
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: false,
+        hostReadSupported: true,
+      },
+    );
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
+      key: "ArrowDown",
+    });
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: new RegExp(SWITCH_TO_LOCAL_OPTION_DETAIL),
+      }),
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Switch Old laptop to Local",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByText(SWITCH_TO_LOCAL_EFFECT)).toBeTruthy();
+  });
+
+  it("shows a sandbox's switch under way from its status alone, with nothing to choose", () => {
+    renderCard(
+      {
+        ...environmentStatusFixture({}),
+        localSwitch: {
+          localOperationId: "00000000-0000-4000-8000-0000000000d1",
+          state: "cleanup_pending",
+          failure: null,
+        },
+      },
+      {},
+    );
+
+    expect(
+      screen.getByTestId("host-settings-local-switch").textContent,
+    ).toContain(LOCAL_CLEANUP_PENDING_LINE);
+    expect(
+      screen.getByRole("combobox", { name: "Environment" }),
+    ).toHaveProperty("disabled", true);
+  });
+
   it("shows the host name and its detail after every plane stopped using Personal", () => {
     renderCard(
       environmentStatusFixture({
@@ -1725,6 +1798,7 @@ describe("hostSettingsRowModel", () => {
       environmentStatusFixture(overrides),
       PERSONAL_BINDING,
       "Old laptop",
+      null,
     );
     if (expected === "progress") {
       expect(model.kind).toBe("progress");
@@ -1748,6 +1822,7 @@ describe("hostSettingsRowModel", () => {
       }),
       PERSONAL_BINDING,
       "Old laptop",
+      null,
     );
     expect(model).toMatchObject({
       kind: "select",
@@ -1777,6 +1852,7 @@ describe("hostSettingsRowModel", () => {
         }),
         PERSONAL_BINDING,
         "Old laptop",
+        null,
       ),
     ).toMatchObject({ kind: "select", value: "personal" });
   });
@@ -1787,6 +1863,7 @@ describe("hostSettingsRowModel", () => {
         environmentStatusFixture({}),
         TEAM_BINDING,
         "Old laptop",
+        null,
       ),
     ).toEqual({
       kind: "team",
@@ -1806,7 +1883,7 @@ describe("hostSettingsRowModel", () => {
       },
     });
     expect(
-      hostSettingsRowModel(status, PERSONAL_BINDING, "Old laptop"),
+      hostSettingsRowModel(status, PERSONAL_BINDING, "Old laptop", null),
     ).toMatchObject({
       kind: "select",
       value: "personal",
@@ -1823,6 +1900,7 @@ describe("hostSettingsRowModel", () => {
         }),
         PERSONAL_BINDING,
         "Old laptop",
+        null,
       ),
     ).toEqual({
       kind: "select",
@@ -1836,16 +1914,21 @@ describe("hostSettingsRowModel", () => {
           action: "none",
         },
       ],
+      notice: null,
     });
   });
 
   it("reserves the row while status or binding is unread", () => {
     expect(
-      hostSettingsRowModel(null, PERSONAL_BINDING, "Old laptop").kind,
+      hostSettingsRowModel(null, PERSONAL_BINDING, "Old laptop", null).kind,
     ).toBe("loading");
     expect(
-      hostSettingsRowModel(environmentStatusFixture({}), null, "Old laptop")
-        .kind,
+      hostSettingsRowModel(
+        environmentStatusFixture({}),
+        null,
+        "Old laptop",
+        null,
+      ).kind,
     ).toBe("loading");
   });
 });
