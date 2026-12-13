@@ -110,6 +110,14 @@ export const reasoning = (extra: Block): Block =>
 export const toolCall = (extra: Block): Block =>
   blockBase("tool_call", { toolName: "Read", error: null, ...extra });
 
+export const commandBlock = (extra: Block): Block =>
+  blockBase("command", {
+    command: "echo ok",
+    cwd: null,
+    exitCode: 0,
+    ...extra,
+  });
+
 export const sendToPerson = (extra: Block): Block =>
   toolCall({
     toolName: "traycer_send_message",
