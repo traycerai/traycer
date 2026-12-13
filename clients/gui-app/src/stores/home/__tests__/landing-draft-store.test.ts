@@ -345,7 +345,7 @@ describe("useLandingDraftStore", () => {
       settings: null,
       workspace: null,
       closed: null,
-      retainedEdit: true,
+      retainedEdit: true as const,
     };
     const released = {
       ...existing,

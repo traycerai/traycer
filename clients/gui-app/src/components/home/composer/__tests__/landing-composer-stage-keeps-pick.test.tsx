@@ -47,7 +47,6 @@ import {
   type AccountHost,
 } from "@/lib/host/__tests__/account-host-fixtures";
 import { authQueryKeys } from "@/lib/query-keys";
-import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -599,7 +598,6 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import {
   readStagedWorktreeIntent,
-  stagedWorktreeIntentIsSuspended,
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import type { DraftWrite, WorktreeIntent } from "@traycer/protocol/host";

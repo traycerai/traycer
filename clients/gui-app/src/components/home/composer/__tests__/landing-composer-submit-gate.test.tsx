@@ -88,7 +88,7 @@ const DIRTY_CONTENT: JsonContent = {
 const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
 
 const testState = vi.hoisted(() => ({
-  submit: vi.fn((_args: unknown): unknown => null),
+  submit: vi.fn((_args: LandingComposerSubmitArgs): unknown => null),
   resolveOwnerForCreate: vi.fn<
     (
       owner: LandingOwnerTeam | null,
@@ -773,9 +773,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
       admitIntroDraft: () => null,
-      submit: (args: {
-        readonly settled: ((dispatched: boolean) => void) | null;
-      }) => {
+      submit: (args: LandingComposerSubmitArgs) => {
         const refusal: unknown = testState.submit(args);
         // The real submit tells `settled` once its create went out.
         if (refusal === null) args.settled?.(true);
