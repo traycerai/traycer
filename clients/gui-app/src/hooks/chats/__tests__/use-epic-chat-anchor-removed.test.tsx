@@ -76,7 +76,7 @@ function signInAs(userId: string): void {
 function cloudRow(
   anchorRemovedAt: number | undefined,
   taskId: string,
-  chatId: string = CHAT_ID,
+  chatId: string,
 ): CloudChatSummaryV14 {
   return {
     identity: { taskId, chatId, ownerUserId: TEAMMATE },
@@ -137,7 +137,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function mountHook(epicId: string = EPIC_ID) {
+function mountHook(epicId: string) {
   return renderHook(() => useEpicChatAnchorRemoved(epicId, TEAMMATE, CHAT_ID), {
     wrapper: Providers,
   });
@@ -229,7 +229,7 @@ afterEach(() => {
 describe("the references alone", () => {
   it("is true for the owner's entry that states it, false for another owner's and for an entry that does not", () => {
     answerRefs(REMOVED_AT);
-    expect(mountHook().result.current).toBe(true);
+    expect(mountHook(EPIC_ID).result.current).toBe(true);
     cleanup();
 
     const other = renderHook(
@@ -240,15 +240,15 @@ describe("the references alone", () => {
     cleanup();
 
     answerRefs(undefined);
-    expect(mountHook().result.current).toBe(true);
+    expect(mountHook(EPIC_ID).result.current).toBe(true);
   });
 });
 
 describe("a chat only the cloud list holds", () => {
   it("shows from a 1.4 row that states it", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
 
-    const view = mountHook();
+    const view = mountHook(EPIC_ID);
 
     await waitFor(() => {
       expect(view.result.current).toBe(true);
@@ -257,11 +257,11 @@ describe("a chat only the cloud list holds", () => {
 
   it("says nothing for a row that does not state it, or for another task's row", async () => {
     hostList = [
-      cloudRow(undefined, EPIC_ID),
-      cloudRow(REMOVED_AT, "other-task"),
+      cloudRow(undefined, EPIC_ID, CHAT_ID),
+      cloudRow(REMOVED_AT, "other-task", CHAT_ID),
     ];
 
-    const view = mountHook();
+    const view = mountHook(EPIC_ID);
     await waitFor(() => {
       expect(listRequests).toBeGreaterThan(0);
     });
@@ -270,8 +270,8 @@ describe("a chat only the cloud list holds", () => {
   });
 
   it("clears once a newer answer no longer lists the chat", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
-    const view = mountHook();
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
+    const view = mountHook(EPIC_ID);
     const reader = mountListReader();
     await waitFor(() => {
       expect(view.result.current).toBe(true);
@@ -289,8 +289,8 @@ describe("a chat only the cloud list holds", () => {
   });
 
   it("stays across a downgrade to 1.3 while the chat is still listed", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
-    const view = mountHook();
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
+    const view = mountHook(EPIC_ID);
     const reader = mountListReader();
     await waitFor(() => {
       expect(view.result.current).toBe(true);
@@ -298,7 +298,7 @@ describe("a chat only the cloud list holds", () => {
 
     // The older host lists the chat and states nothing about it.
     recordNegotiatedHostManifest(HOST_ID, AT_1_3);
-    hostList = [cloudRow(undefined, EPIC_ID)];
+    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
     clock += 1;
     await act(async () => {
       await reader.result.current.refetch();
@@ -309,13 +309,13 @@ describe("a chat only the cloud list holds", () => {
 
   it("reads the list again when the host's list turns 1.4", async () => {
     recordNegotiatedHostManifest(HOST_ID, AT_1_3);
-    hostList = [cloudRow(undefined, EPIC_ID)];
-    const view = mountHook();
+    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
+    const view = mountHook(EPIC_ID);
     await waitFor(() => {
       expect(listRequests).toBe(1);
     });
 
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
     clock += 1;
     act(() => {
       recordNegotiatedHostManifest(HOST_ID, AT_1_4);
@@ -330,12 +330,12 @@ describe("a chat only the cloud list holds", () => {
 
 describe("with both sources populated", () => {
   beforeEach(() => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
   });
 
   async function mountBoth() {
     answerRefs(REMOVED_AT);
-    const view = mountHook();
+    const view = mountHook(EPIC_ID);
     await waitFor(() => {
       expect(listRequests).toBe(1);
     });
@@ -382,7 +382,7 @@ describe("with both sources populated", () => {
     });
   });
 
-  it("is false under a session for another task, for both sources", async () => {
+  it("is false under a session for another task, for both sources", () => {
     answerRefs(REMOVED_AT);
 
     const view = mountHook("another-task");
@@ -419,9 +419,9 @@ describe("an answer read before the references lost the chat", () => {
   ])(
     "never brings the line back when it is released after $loss",
     async ({ lose }) => {
-      hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
+      hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
       answerRefs(REMOVED_AT);
-      const view = mountHook();
+      const view = mountHook(EPIC_ID);
       const reader = mountListReader();
       await waitFor(() => {
         expect(view.result.current).toBe(true);
@@ -442,7 +442,7 @@ describe("an answer read before the references lost the chat", () => {
 
       // The old answer ends later than the loss, though it began before it.
       clock += 1;
-      held.resolve({ chats: [cloudRow(REMOVED_AT, EPIC_ID)] });
+      held.resolve({ chats: [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)] });
       await act(async () => {
         await read;
       });
@@ -455,14 +455,14 @@ describe("an answer read before the references lost the chat", () => {
 describe("a chat only the cloud list holds, whatever the clock reads", () => {
   it("shows a positive that a later read brings, though both reads end at one instant", async () => {
     hostList = [];
-    const view = mountHook();
+    const view = mountHook(EPIC_ID);
     const reader = mountListReader();
     await waitFor(() => {
       expect(listRequests).toBe(1);
     });
     expect(view.result.current).toBe(false);
 
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
     await act(async () => {
       await reader.result.current.refetch();
     });
@@ -511,9 +511,9 @@ describe("a hook switched to another chat or viewer", () => {
 
 describe("a tile that is closed and opened again", () => {
   it("says nothing for a chat the references lost while it was closed, against a list that still states it", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
     answerRefs(REMOVED_AT);
-    const first = mountHook();
+    const first = mountHook(EPIC_ID);
     await waitFor(() => {
       expect(listRequests).toBe(1);
     });
@@ -521,7 +521,7 @@ describe("a tile that is closed and opened again", () => {
     first.unmount();
 
     dropRefs();
-    const second = mountHook();
+    const second = mountHook(EPIC_ID);
 
     expect(second.result.current).toBe(false);
     await waitFor(() => {
@@ -530,21 +530,21 @@ describe("a tile that is closed and opened again", () => {
   });
 
   it("keeps a stamp the list stated after a 1.3 answer lists the chat without it, until a later answer unlists it", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID)];
-    const first = mountHook();
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
+    const first = mountHook(EPIC_ID);
     const reader = mountListReader();
     await waitFor(() => {
       expect(first.result.current).toBe(true);
     });
 
     recordNegotiatedHostManifest(HOST_ID, AT_1_3);
-    hostList = [cloudRow(undefined, EPIC_ID)];
+    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
     await act(async () => {
       await reader.result.current.refetch();
     });
     first.unmount();
 
-    const second = mountHook();
+    const second = mountHook(EPIC_ID);
     expect(second.result.current).toBe(true);
 
     hostList = [];
