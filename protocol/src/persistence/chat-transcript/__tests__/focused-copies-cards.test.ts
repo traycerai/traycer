@@ -11,15 +11,18 @@
  *   description/preview, or answers matching no question.
  * - Open question (the composer's card):
  *   questions whole (`questionId`, `question`, `header`, options with
- *   label/description/preview, `multiSelect`, `allowsCustomAnswer`); no answers
- *   or drafts.
+ *   label/description/preview, `multiSelect`, `allowsCustomAnswer`), except
+ *   simple open questions (`courierAsksSimply` with `allowsCustomAnswer` not
+ *   `true`), which drop `header` and option `preview` while keeping labels and
+ *   descriptions; no answers or drafts.
  * - Approval, no request (decided line):
  *   `toolName`, `inputSummary`, `inputDetail` (whole), `decision.approved` and
  *   `reason`; `description` only when `toolName` is null.
  * - Approval with a request (permission card), by subject:
  *   - command: `inputDetail.command` only;
  *   - named: `toolName`, `inputSummary`, `inputDetail`, and `description` only
- *     when `approvalCardText(...).headline` is not null;
+ *     when `approvalCardText(...).headline` is not null and the tool name is
+ *     not its whole input (`!nameIsWholeInput`);
  *   - unnamed: `inputSummary` and `description`.
  *   The decision keeps `approved`, with reason null. The stamp keeps
  *   `requestId` and settlement `{outcome, at, by}`, `note` only when the
@@ -28,8 +31,8 @@
  *   raw `filePath`, `operation`, the stamp (as above). Nothing of the diff,
  *   capture or counts.
  * - Folded sibling (`foldedFileEditCopy(block, roots)`):
- *   only `filePath`. Under a root it is kept; otherwise it becomes
- *   `"/" + file name`.
+ *   only `filePath`. Under a root (`relativeTo`) it is kept; otherwise it
+ *   becomes `"/" + leafOf(filePath)`.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -415,6 +418,41 @@ describe("focused-copies cards", () => {
     expect(JSON.stringify(allowedStamp)).not.toContain("MARKER-ALLOWED-NOTE");
   });
 
+  it("drops a permission card's description when the tool name is its whole input", () => {
+    const wholeInput = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-whole-input",
+        toolName: "Lookup",
+        inputSummary: null,
+        description: "MARKER-WHOLE-INPUT-DESC",
+        inputDetail: {
+          kind: "fields",
+          entries: [{ key: "target", label: "Target", value: "Lookup" }],
+        },
+        request: PERMISSION_REQUEST_STAMP,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(wholeInput.description).toBeNull();
+    expect(JSON.stringify(wholeInput)).not.toContain("MARKER-WHOLE-INPUT-DESC");
+
+    const distinctInput = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-distinct-input",
+        toolName: "Lookup",
+        inputSummary: null,
+        description: "Distinct detail",
+        inputDetail: {
+          kind: "fields",
+          entries: [{ key: "target", label: "Target", value: "other-target" }],
+        },
+        request: PERMISSION_REQUEST_STAMP,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(distinctInput.description).toBe("Distinct detail");
+  });
+
   it("copies lead file edits without diff or request payloads, and shortens outside folded sibling paths", () => {
     const lead = fileEditCopy(
       parseFileChange({
@@ -489,6 +527,30 @@ describe("focused-copies cards", () => {
     );
     expect(outsideSibling.filePath).toBe("/b.ts");
     expect(JSON.stringify(outsideSibling)).not.toContain("X-DIR");
+  });
+
+  it("uses leafOf for folded sibling paths across POSIX backslashes and Windows paths", () => {
+    const posixBackslash = foldedFileEditCopy(
+      parseFileChange({
+        blockId: "fc-posix-bs",
+        filePath: "/x/ref\\main.ts",
+        operation: "edit",
+      }),
+      [],
+    );
+    expect(posixBackslash.filePath).toBe("/ref\\main.ts");
+    expect(JSON.stringify(posixBackslash)).not.toContain("/x/");
+
+    const windowsPath = foldedFileEditCopy(
+      parseFileChange({
+        blockId: "fc-win",
+        filePath: "C:\\dir\\b.ts",
+        operation: "edit",
+      }),
+      [],
+    );
+    expect(windowsPath.filePath).toBe("/b.ts");
+    expect(JSON.stringify(windowsPath)).not.toContain("dir");
   });
 
   it("keeps answered interview prompts, option labels, answers, and forkedWithoutAnswer while dropping settlement, metadata, diagnostics, and extensions", () => {
@@ -916,6 +978,119 @@ describe("focused-copies cards", () => {
     const json = JSON.stringify(copy);
     expect(json).not.toContain("MARKER-OPEN-ANS");
     expect(json).not.toContain("MARKER-OPEN-DRAFT");
+  });
+
+  it("drops header and option previews on simple open questions without custom answers, and keeps them otherwise", () => {
+    const simpleOpen = interviewCopy(
+      parseInterview({
+        blockId: "iv-simple-open",
+        status: "streaming",
+        outcome: null,
+        questions: [
+          {
+            questionId: "q-s1",
+            question: "Proceed?",
+            header: "MARKER-SIMPLE-HDR",
+            options: [
+              {
+                label: "Yes",
+                description: "Continue run",
+                preview: "MARKER-SIMPLE-PREV-1",
+              },
+              {
+                label: "No",
+                description: "Stop run",
+                preview: "MARKER-SIMPLE-PREV-2",
+              },
+            ],
+            multiSelect: false,
+            allowsCustomAnswer: false,
+          },
+        ],
+      }),
+    );
+    expect(simpleOpen.questions).toEqual([
+      {
+        questionId: "q-s1",
+        question: "Proceed?",
+        header: null,
+        options: [
+          { label: "Yes", description: "Continue run", preview: null },
+          { label: "No", description: "Stop run", preview: null },
+        ],
+        multiSelect: false,
+        allowsCustomAnswer: false,
+      },
+    ]);
+    const simpleJson = JSON.stringify(simpleOpen);
+    expect(simpleJson).not.toContain("MARKER-SIMPLE-HDR");
+    expect(simpleJson).not.toContain("MARKER-SIMPLE-PREV-1");
+    expect(simpleJson).not.toContain("MARKER-SIMPLE-PREV-2");
+
+    const withCustom = interviewCopy(
+      parseInterview({
+        blockId: "iv-simple-custom",
+        status: "streaming",
+        outcome: null,
+        questions: [
+          {
+            questionId: "q-sc1",
+            question: "Proceed?",
+            header: "Kept Header",
+            options: [
+              {
+                label: "Yes",
+                description: "Continue run",
+                preview: "Kept Preview 1",
+              },
+              {
+                label: "No",
+                description: "Stop run",
+                preview: "Kept Preview 2",
+              },
+            ],
+            multiSelect: false,
+            allowsCustomAnswer: true,
+          },
+        ],
+      }),
+    );
+    expect(withCustom.questions[0]?.header).toBe("Kept Header");
+    expect(withCustom.questions[0]?.options[0]?.preview).toBe("Kept Preview 1");
+    expect(withCustom.questions[0]?.options[1]?.preview).toBe("Kept Preview 2");
+
+    const twoQuestions = interviewCopy(
+      parseInterview({
+        blockId: "iv-two-open",
+        status: "streaming",
+        outcome: null,
+        questions: [
+          {
+            questionId: "q-t1",
+            question: "First?",
+            header: "Header 1",
+            options: [
+              { label: "A", description: null, preview: "Preview A" },
+              { label: "B", description: null, preview: "Preview B" },
+            ],
+            multiSelect: false,
+            allowsCustomAnswer: false,
+          },
+          {
+            questionId: "q-t2",
+            question: "Second?",
+            header: "Header 2",
+            options: [{ label: "C", description: null, preview: "Preview C" }],
+            multiSelect: false,
+            allowsCustomAnswer: false,
+          },
+        ],
+      }),
+    );
+    expect(twoQuestions.questions[0]?.header).toBe("Header 1");
+    expect(twoQuestions.questions[0]?.options[0]?.preview).toBe("Preview A");
+    expect(twoQuestions.questions[1]?.header).toBe("Header 2");
+    expect(twoQuestions.questions[1]?.options[0]?.preview).toBe("Preview C");
   });
 
   it("neutralizes an interview's toolName to tool", () => {
