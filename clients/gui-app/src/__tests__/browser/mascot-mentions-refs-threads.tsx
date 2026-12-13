@@ -412,6 +412,7 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
       },
     ],
     archivedThreadIds: [],
+    archivedThreads: [],
     failedHostIds: [],
   },
 ];
