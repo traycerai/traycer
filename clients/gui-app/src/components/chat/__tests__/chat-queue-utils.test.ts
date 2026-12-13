@@ -4,6 +4,7 @@ import type {
   ChatQueuedItem,
   ChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { drainingQueuePrompt } from "@/lib/chat/draining-queue-item";
 import {
   isWaitingPersonSend,
   queuedPromptMessageIds,
@@ -256,12 +257,15 @@ describe("isWaitingPersonSend", () => {
     return promptWith(messageId, changes);
   }
 
-  it.each(["pending", "steer_requested", "steering", "fallback"] as const)(
-    "is true for a person's typed message that is %s",
-    (status) => {
-      expect(isWaitingPersonSend(typedBy("m", { status }))).toBe(true);
-    },
-  );
+  it.each([
+    "pending",
+    "steer_requested",
+    "steering",
+    "injected",
+    "fallback",
+  ] as const)("is true for a person's typed message that is %s", (status) => {
+    expect(isWaitingPersonSend(typedBy("m", { status }))).toBe(true);
+  });
 
   it("is true for a person's message waiting for a safe point in the running turn", () => {
     expect(
@@ -286,12 +290,17 @@ describe("isWaitingPersonSend", () => {
     ).toBe(true);
   });
 
-  it.each(["paused", "injected"] as const)(
-    "is false for a person's message that is %s",
-    (status) => {
-      expect(isWaitingPersonSend(typedBy("m", { status }))).toBe(false);
-    },
-  );
+  it("is false for a person's message that is paused", () => {
+    expect(isWaitingPersonSend(typedBy("m", { status: "paused" }))).toBe(false);
+  });
+
+  it("is true for a person's message draining into its turn, though its last status was paused", () => {
+    expect(
+      isWaitingPersonSend(
+        drainingQueuePrompt(promptWith("m", { status: "paused" })),
+      ),
+    ).toBe(true);
+  });
 
   it("is false for an agent's message", () => {
     expect(
@@ -359,15 +368,24 @@ describe("splitWaitingPersonSends", () => {
     return promptWith(messageId, { status });
   }
 
+  const AGENT_SENDER: PromptItem["sender"] = {
+    type: "agent",
+    harnessId: "claude",
+    agentId: "agent-1",
+    displayName: "Reviewer",
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  };
+  const NOTICE_SENDER: PromptItem["sender"] = {
+    type: "agent",
+    harnessId: "claude",
+    agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+    displayName: "Traycer",
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  };
   const AGENT_ITEM: ChatQueuedItem = promptWith("message-from-agent", {
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "agent-1",
-      displayName: "Reviewer",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
+    sender: AGENT_SENDER,
   });
   const PAUSED_ITEM: ChatQueuedItem = promptWith("message-paused", {
     status: "paused",
@@ -412,7 +430,7 @@ describe("splitWaitingPersonSends", () => {
     status: "paused",
   });
 
-  it("hands the person's waiting messages to the transcript and keeps the rest in the panel, an agent's waiting message in neither", () => {
+  it("hands the person's waiting messages to the transcript and keeps only the paused one in the panel, an agent's waiting message in neither", () => {
     const waiting = waitingItem("message-waiting", "pending");
     const fallback = waitingItem("message-fallback", "fallback");
     const input = queue([
@@ -426,8 +444,8 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.waiting).toEqual([waiting, fallback]);
-    expect(split.panel.items).toEqual([PAUSED_ITEM, INJECTED_ITEM]);
+    expect(split.waiting).toEqual([waiting, INJECTED_ITEM, fallback]);
+    expect(split.panel.items).toEqual([PAUSED_ITEM]);
     expect(split.panel.status).toBe(input.status);
   });
 
@@ -441,7 +459,7 @@ describe("splitWaitingPersonSends", () => {
   });
 
   it("returns the same queue object when it removes nothing: a person's paused message", () => {
-    const input = queue([PAUSED_ITEM, INJECTED_ITEM]);
+    const input = queue([PAUSED_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
@@ -468,9 +486,9 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel.items).toEqual([PAUSED_ITEM, INJECTED_ITEM]);
+    expect(split.panel.items).toEqual([PAUSED_ITEM]);
     expect(split.panel.status).toBe("running");
-    expect(split.waiting).toEqual([]);
+    expect(split.waiting).toEqual([INJECTED_ITEM]);
   });
 
   it.each([
@@ -587,6 +605,114 @@ describe("splitWaitingPersonSends", () => {
 
     expect(split.waiting).toEqual([waiting]);
     expect(split.panel.items).toEqual([commandWith("same_turn", "paused")]);
+  });
+
+  const SLACK_MESSAGE: PromptItem["message"] = {
+    kind: "slack",
+    content: CONTENT,
+    author: { displayName: "Sam", slackUserId: "U1", traycerUserId: null },
+    ts: "1.1",
+    trigger: "mention",
+    followUp: false,
+    omitted: [],
+  };
+  const AGENT_PAYLOAD_MESSAGE: PromptItem["message"] = {
+    kind: "agent",
+    content: CONTENT,
+    fromAgentId: "agent-1",
+    senderTitle: null,
+    senderHarnessId: null,
+    reply: { expectsReply: false },
+  };
+  const PROMPT_STATUSES = [
+    "pending",
+    "steer_requested",
+    "steering",
+    "injected",
+    "fallback",
+  ] as const;
+  const NON_PAUSED_ITEMS: ReadonlyArray<readonly [string, ChatQueuedItem]> = [
+    ...PROMPT_STATUSES.flatMap((status): Array<[string, ChatQueuedItem]> => [
+      [`a person's ${status} message`, promptWith("m", { status })],
+      [
+        `a Slack ${status} message`,
+        promptWith("m", { status, message: SLACK_MESSAGE }),
+      ],
+      [
+        `an agent-payload ${status} message from a person`,
+        promptWith("m", { status, message: AGENT_PAYLOAD_MESSAGE }),
+      ],
+      [
+        `an agent's ${status} message`,
+        promptWith("m", { status, sender: AGENT_SENDER }),
+      ],
+      [
+        `Traycer's ${status} notice`,
+        promptWith("m", { status, sender: NOTICE_SENDER }),
+      ],
+    ]),
+    ...SYSTEM_DELIVERIES,
+    [
+      "a person's draining message, last paused",
+      drainingQueuePrompt(promptWith("m", { status: "paused" })),
+    ],
+  ];
+
+  it.each(["running", "idle"] as const)(
+    "puts nothing that merely waits, whatever its kind or status, in the panel of a %s queue",
+    (status) => {
+      for (const [, item] of NON_PAUSED_ITEMS) {
+        const input: ChatQueueState = { status, items: [item] };
+
+        expect(splitWaitingPersonSends(input, true).panel.items).toEqual([]);
+      }
+    },
+  );
+
+  it("keeps every one of them, as the same queue object, in the Detailed view", () => {
+    const input = queue(NON_PAUSED_ITEMS.map(([, item]) => item));
+
+    const split = splitWaitingPersonSends(input, false);
+
+    expect(split.panel).toBe(input);
+    expect(split.waiting).toEqual([]);
+  });
+
+  it("fills the panel only with paused items of a running queue, never a draining one", () => {
+    const draining = drainingQueuePrompt(
+      promptWith("m-draining", { status: "paused" }),
+    );
+    const input = queue([
+      PAUSED_ITEM,
+      draining,
+      PAUSED_AGENT_ITEM,
+      waitingItem("m-pending", "pending"),
+    ]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel.items).toEqual([PAUSED_ITEM, PAUSED_AGENT_ITEM]);
+    expect(split.waiting).toEqual([
+      draining,
+      waitingItem("m-pending", "pending"),
+    ]);
+  });
+
+  it("keeps every item but a draining one in the panel of a paused queue", () => {
+    const draining = drainingQueuePrompt(
+      promptWith("m-draining", { status: "paused" }),
+    );
+    const pending = waitingItem("m-pending", "pending");
+    const input: ChatQueueState = {
+      status: "paused",
+      pausedReason: "stopped",
+      items: [pending, AGENT_ITEM, draining],
+    };
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel.items).toEqual([pending, AGENT_ITEM]);
+    expect(split.waiting).toEqual([draining]);
   });
 
   it("keeps an agent's paused message in the panel, where its Resume is", () => {

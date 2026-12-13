@@ -1,3 +1,4 @@
+import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import { toast } from "sonner";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
@@ -15981,7 +15982,7 @@ describe("<ChatTile />", () => {
           queue: {
             status: "paused",
             pausedReason: "stopped",
-            items: [shellOutput("shell-a", {})],
+            items: [shellOutput("shell-a", { status: "paused" })],
           },
         });
       });
@@ -15993,6 +15994,123 @@ describe("<ChatTile />", () => {
       expect(rows).toHaveLength(1);
       expect(within(rows[0]).getByText("Shell output")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+    });
+
+    function emitQueue(
+      queue:
+        | {
+            readonly status: "idle" | "running";
+            readonly items: ChatQueuedItem[];
+          }
+        | {
+            readonly status: "paused";
+            readonly pausedReason: string;
+            readonly items: ChatQueuedItem[];
+          },
+    ): void {
+      act(() => {
+        chatHarness.callbacks().onQueueChanged({
+          kind: "queueChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          queue,
+        });
+      });
+    }
+
+    const expectNoQueueBlock = (step: string): void => {
+      expect(screen.queryByTestId("queued-message-rows"), step).toBeNull();
+      expect(screen.queryAllByTestId("queued-message-row"), step).toHaveLength(
+        0,
+      );
+    };
+
+    it("never draws the queue block while one person send goes from the composer to the transcript", async () => {
+      await openWith([]);
+      const sentMessage = (
+        changes: Partial<Extract<ChatQueuedItem, { kind: "prompt" }>>,
+      ) => waitingPrompt("one", changes);
+      const steps: ReadonlyArray<readonly [string, ChatQueuedItem]> = [
+        [
+          "optimistic",
+          sentMessage({
+            queueItemId: optimisticQueuedItemId("action-1"),
+            delivery: "next_turn",
+            targetTurnId: null,
+          }),
+        ],
+        ["pending", sentMessage({ delivery: "next_turn", targetTurnId: null })],
+        ["steer_requested", sentMessage({ status: "steer_requested" })],
+        ["steering", sentMessage({ status: "steering" })],
+        ["injected", sentMessage({ status: "injected" })],
+        [
+          "fallback",
+          sentMessage({
+            status: "fallback",
+            delivery: "next_turn",
+            targetTurnId: null,
+            fallbackReason: REASON,
+          }),
+        ],
+      ];
+
+      for (const [step, item] of steps) {
+        emitQueue({ status: "running", items: [item] });
+        await settleLegendList();
+
+        expectNoQueueBlock(step);
+        expect(
+          screen.queryAllByText("Queued prompt").length,
+          step,
+        ).toBeGreaterThan(0);
+      }
+
+      emitQueue({ status: "idle", items: [] });
+      await settleLegendList();
+      expectNoQueueBlock("queue emptied before the saved row");
+
+      act(() => {
+        chatHarness.callbacks().onMessageAccepted({
+          kind: "messageAccepted",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          message: {
+            role: "user",
+            messageId: "message-one",
+            sender: { type: "user", userId: "owner-1" },
+            message: {
+              kind: "user",
+              content: QUEUED_CONTENT,
+              browserAnnotations: [],
+            },
+            timestamp: 9,
+            sessionAnchor: null,
+          },
+        });
+      });
+      await settleLegendList();
+
+      expectNoQueueBlock("saved row");
+      expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
+    });
+
+    it("draws a paused person send as a row with Resume and lets go of it the moment the host pops it", async () => {
+      await openWith([]);
+      emitQueue({
+        status: "paused",
+        pausedReason: "stopped",
+        items: [waitingPrompt("one", { status: "paused" })],
+      });
+      await settleLegendList();
+
+      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+
+      emitQueue({ status: "idle", items: [] });
+
+      expectNoQueueBlock("popped while paused");
     });
 
     it("still draws the person's waiting message in the conversation while shell output waiting beside it draws no queue block", async () => {

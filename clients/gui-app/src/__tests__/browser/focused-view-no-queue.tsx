@@ -48,7 +48,11 @@ const params = new URLSearchParams(window.location.search);
 const FOCUSED = params.get("view") !== "detailed";
 const PAUSED = params.get("paused") === "1";
 
-function shellOutput(id: string, createdAt: number): OpenChatQueuedItem {
+function shellOutput(
+  id: string,
+  createdAt: number,
+  status: "pending" | "paused",
+): OpenChatQueuedItem {
   return {
     kind: "managed-command",
     queueItemId: `queue-${id}`,
@@ -58,18 +62,18 @@ function shellOutput(id: string, createdAt: number): OpenChatQueuedItem {
     monitoring: true,
     delivery: "same_turn",
     targetTurnId: "turn-1",
-    status: "pending",
+    status,
     createdAt,
     updatedAt: createdAt,
   };
 }
 
 const PAUSED_ITEMS: ReadonlyArray<OpenChatQueuedItem> = [
-  shellOutput("shell-a", 1),
+  shellOutput("shell-a", 1, "paused"),
 ];
 const WAITING_ITEMS: ReadonlyArray<OpenChatQueuedItem> = [
-  shellOutput("shell-a", 1),
-  shellOutput("shell-b", 2),
+  shellOutput("shell-a", 1, "pending"),
+  shellOutput("shell-b", 2, "pending"),
 ];
 
 const QUESTION: InterviewQuestion = {
