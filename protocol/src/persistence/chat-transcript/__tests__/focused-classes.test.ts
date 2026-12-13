@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { RETRY_IN_PROGRESS_ERROR_CODE } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import {
   focusedRowClasses,
   type FocusedTurnModels,
@@ -393,5 +395,135 @@ describe("focusedRowClasses", () => {
 
     expect(unitByRowId).toEqual(wholeByRowId);
     expect(drawnIdsByTurn(unitTurns)).toEqual(drawnIdsByTurn(whole.turns));
+  });
+
+  describe("incomplete or malformed slice runs", () => {
+    function twoSliceTurn() {
+      const steerMsg = userMessage("m-s", PERSON_SENDER, PLAIN_TEXT_CONTENT);
+      const turn = assistantTurn(
+        [
+          sendToPerson({ blockId: "send-0" }),
+          steer({ blockId: "s-1", queueItemId: "q-1", messageId: "m-s" }),
+          sendToPerson({ blockId: "send-1" }),
+        ],
+        "t-slices",
+      );
+      const messages = [steerMsg, turn];
+      const rows = projectTranscriptRows(chat(messages, []));
+      return { messages, rows };
+    }
+
+    it("classes every slice as full and returns unknown when a chunkIndex repeats", () => {
+      const { messages, rows } = twoSliceTurn();
+      const firstChunk = rows.find(
+        (row) => row.source.kind === "assistant-slice",
+      );
+      if (
+        firstChunk === undefined ||
+        firstChunk.source.kind !== "assistant-slice"
+      ) {
+        throw new Error("expected first assistant slice");
+      }
+      const targetChunkIndex = firstChunk.source.chunkIndex;
+      const duplicatedRows = rows.map((row) =>
+        row.source.kind === "assistant-slice" &&
+        row.source.chunkIndex !== targetChunkIndex
+          ? {
+              ...row,
+              source: { ...row.source, chunkIndex: targetChunkIndex },
+            }
+          : row,
+      );
+
+      const { classes, turns } = focusedRowClasses(
+        duplicatedRows,
+        messages,
+        [],
+      );
+      const sliceClasses = duplicatedRows.flatMap((row, index) =>
+        row.source.kind === "assistant-slice" ? [classes[index]] : [],
+      );
+      expect(sliceClasses).toEqual(["full", "full"]);
+      expect(turns.get("t-slices")).toBe("unknown");
+    });
+
+    it("classes the remaining slice as full when an earlier chunk is skipped", () => {
+      const { messages, rows } = twoSliceTurn();
+      const withoutFirstSlice = rows.filter(
+        (row) =>
+          !(
+            row.source.kind === "assistant-slice" && row.source.chunkIndex === 0
+          ),
+      );
+
+      const { classes, turns } = focusedRowClasses(
+        withoutFirstSlice,
+        messages,
+        [],
+      );
+      const sliceClasses = withoutFirstSlice.flatMap((row, index) =>
+        row.source.kind === "assistant-slice" ? [classes[index]] : [],
+      );
+      expect(sliceClasses).toEqual(["full"]);
+      expect(turns.get("t-slices")).toBe("unknown");
+    });
+
+    it("keeps normal non-full classes for the untouched two-slice turn", () => {
+      const { messages, rows } = twoSliceTurn();
+      const { classes, turns } = focusedRowClasses(rows, messages, []);
+      const sliceClasses = rows.flatMap((row, index) =>
+        row.source.kind === "assistant-slice" ? [classes[index]] : [],
+      );
+      expect(sliceClasses).toEqual(["drawn", "drawn"]);
+      expect(turns.get("t-slices")).not.toBe("unknown");
+    });
+  });
+
+  it("tracks turn.started -> turn.completed -> turn.started lifecycle for a codex retry child on a send", () => {
+    const baseTurn = assistantTurn(
+      [
+        sendToPerson({ blockId: "send-1" }),
+        errorBlock({
+          blockId: "retry-1",
+          parentBlockId: "send-1",
+          code: RETRY_IN_PROGRESS_ERROR_CODE,
+          message: "Reconnecting 1/3",
+        }),
+      ],
+      "t-codex",
+    );
+    const codexTurn = messageSchema.parse({
+      ...baseTurn,
+      sender: { ...AGENT_SENDER, harnessId: "codex" },
+    });
+
+    const started1 = eventOf("turn.started", {
+      eventId: "e-start-1",
+      turnId: "t-codex",
+      timestamp: 1,
+    });
+    const completed = eventOf("turn.completed", {
+      eventId: "e-done-1",
+      turnId: "t-codex",
+      timestamp: 2,
+    });
+    const started2 = eventOf("turn.started", {
+      eventId: "e-start-2",
+      turnId: "t-codex",
+      timestamp: 3,
+    });
+
+    const classify = (events: readonly OpenChatEvent[]) => {
+      const rows = projectTranscriptRows(chat([codexTurn], events));
+      const { classes } = focusedRowClasses(rows, [codexTurn], events);
+      const index = rows.findIndex(
+        (row) => row.source.kind === "assistant-slice",
+      );
+      return classes[index];
+    };
+
+    expect(classify([started1])).toBe("none");
+    expect(classify([started1, completed])).toBe("drawn");
+    expect(classify([started1, completed, started2])).toBe("none");
   });
 });
