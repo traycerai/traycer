@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -540,6 +541,21 @@ describe("taking your own reaction back by its pill", () => {
     });
   });
 
+  it("hands the focus back without opening React's label", () => {
+    renderBubble(vi.fn());
+    const pill = screen.getByRole("button", {
+      name: "You reacted with heart. Remove",
+    });
+    pill.focus();
+
+    fireEvent.click(pill);
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "React" }),
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("marks the React button with the send it belongs to", () => {
     renderBubble(vi.fn());
 
@@ -725,5 +741,49 @@ describe("CourierReactionPicker", () => {
 
     expect(onPick).toHaveBeenCalledTimes(1);
     expect(onPick).toHaveBeenCalledWith(null);
+  });
+
+  it("hands the focus back to React after a pick, without opening its label", async () => {
+    renderPicker(null, vi.fn());
+
+    // The press that opened the menu has ended, as a mouse click's does.
+    fireEvent.pointerUp(document);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Heart/u }));
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "React" }),
+      );
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("hands the focus back to React after Remove reaction, without opening its label", async () => {
+    renderPicker("👍", vi.fn());
+
+    // The press that opened the menu has ended, as a mouse click's does.
+    fireEvent.pointerUp(document);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove reaction" }));
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "React" }),
+      );
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("returns the focus to React when the menu is closed with Escape and nothing is picked", async () => {
+    const onPick = vi.fn();
+    renderPicker(null, onPick);
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "React" }),
+      );
+    });
+    expect(onPick).not.toHaveBeenCalled();
   });
 });

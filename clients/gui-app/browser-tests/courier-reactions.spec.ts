@@ -352,6 +352,20 @@ test.describe("React on a bot's bubble", () => {
     await expect(stored).toHaveCSS("opacity", "1");
   });
 
+  test("a mouse pick leaves the focus on React with no label shown", async ({
+    page,
+  }) => {
+    await openReactingFixture(page);
+    const react = await revealActions(page);
+    await react.click();
+
+    await page.getByRole("menuitemradio", { name: /Party popper/u }).click();
+
+    await expect(react).toBeFocused();
+    await nextFrames(page, 6);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+
   test("pressing the viewer's mark takes the reaction back and moves focus to React", async ({
     page,
   }) => {
