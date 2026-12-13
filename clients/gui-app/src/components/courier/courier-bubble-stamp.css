@@ -323,6 +323,7 @@
   content: var(--courier-stamp) / "";
   display: inline-block;
   visibility: hidden;
+  min-width: var(--courier-stamp-min, 0);
   max-width: 100%;
   /* Not `hidden`: an inline-block that is a scroll container sits on its
      bottom edge, which would move every bubble's last line. */
@@ -336,14 +337,37 @@
   user-select: none;
 }
 
-/* The time, on a line of its own under the content, at the bubble's end. */
+/*
+ * The time, on a line of its own under the content, at the bubble's end. It
+ * keeps the same room as the copy above: a hidden copy of the label in the
+ * same cell as the time, and the same least width, so a bubble that ends on a
+ * block is not widened by a wider time. Over the copy, it covers just the
+ * copy.
+ */
 [data-courier-bubble-stamp] {
-  display: flex;
-  justify-content: flex-end;
+  display: grid;
+  justify-items: end;
+  min-width: var(--courier-stamp-min, 0);
   max-width: 100%;
   margin-top: 0.25rem;
   line-height: 1;
   white-space: nowrap;
+}
+
+[data-courier-bubble-stamp] > *,
+[data-courier-bubble-stamp]::before {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+[data-courier-bubble-stamp]::before {
+  content: var(--courier-stamp) / "";
+  height: 0;
+  overflow: clip;
+  visibility: hidden;
+  padding-inline-start: 0.5rem;
+  pointer-events: none;
+  user-select: none;
 }
 
 [data-courier-stamp-frame][data-courier-stamp-inline]

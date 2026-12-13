@@ -12,6 +12,15 @@ import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
 /**
+ * The least room the person's bubble keeps for its time, in the time's own
+ * em: wider than the widest clock the app's typeface writes in this app's
+ * locales, so the room does not change when that typeface replaces a
+ * fallback one, whose clock is a different width. A label wider than this
+ * (another locale's) widens the room to itself.
+ */
+const PERSON_STAMP_MIN = "5.75em";
+
+/**
  * A bubble's content with its time in the bubble's bottom-right corner, in
  * small type. The time shares the last line of text when the line has room for
  * it and takes a short line of its own inside the bubble when it does not, or
@@ -25,8 +34,10 @@ import "./courier-bubble-stamp.css";
  * time from the first paint. The person's corner never reads a status: a
  * message on its way shows its time too, so nothing in the corner changes as
  * the message is sent, stored and taken. Its bubble keeps the room of the
- * widest clock this device writes, so a time that moves to the host's stored
- * one keeps the bubble's size. The Layout setting that hides message times
+ * widest clock this device writes, and at least `PERSON_STAMP_MIN`, on the
+ * last line of text and on the time's own line alike, so neither a time that
+ * moves to the host's stored one, a new minute, nor the app's typeface
+ * replacing a fallback one changes the room. The Layout setting that hides message times
  * hides the corner, which then keeps no room. The content is drawn fainter
  * until the host has the message (`faded`).
  * The time is a `<time>` naming the full instant, after the text in reading
@@ -73,7 +84,11 @@ export function CourierStampedBubble(props: {
       style={
         room === null
           ? undefined
-          : ({ "--courier-stamp": JSON.stringify(room) } as CSSProperties)
+          : ({
+              "--courier-stamp": JSON.stringify(room),
+              "--courier-stamp-min":
+                props.side === "person" ? PERSON_STAMP_MIN : "0",
+            } as CSSProperties)
       }
     >
       <div
