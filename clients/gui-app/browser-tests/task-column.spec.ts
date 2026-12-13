@@ -106,6 +106,50 @@ test.describe("collapsed", () => {
     await shot(page, "collapsed-strip");
   });
 
+  test("heads the collapsed strip with the task menu above the icons, opens its entries, and returns it to the name row on reopen", async ({
+    page,
+  }) => {
+    const collapsedMenu = page.getByTestId("epic-sidebar-collapsed-menu");
+    const more = collapsedMenu.getByTestId("task-panel-more");
+    const rail = page.getByTestId("epic-sidebar-rail");
+    await expect(more).toBeVisible();
+    await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
+
+    const [moreBox, firstIconBox] = await Promise.all([
+      more.boundingBox(),
+      rail.getByRole("button").first().boundingBox(),
+    ]);
+    if (moreBox === null || firstIconBox === null) {
+      throw new Error("no layout for collapsed strip menu");
+    }
+    expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(firstIconBox.y);
+
+    await more.click();
+    await expect(page.getByTestId("epic-connection-status")).toBeVisible();
+    await expect(page.getByTestId("epic-sweep-menu-item")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await setCollapsed(page, false);
+    await expect(page.getByTestId("epic-sidebar-collapsed-menu")).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
+    const header = page.getByTestId("epic-sidebar-task-header");
+    await expect(header).toBeVisible();
+    const [headerBox, expandedMoreBox] = await Promise.all([
+      header.boundingBox(),
+      page.getByTestId("task-panel-more").boundingBox(),
+    ]);
+    if (headerBox === null || expandedMoreBox === null) {
+      throw new Error("no layout for expanded header menu");
+    }
+    const headerMid = headerBox.y + headerBox.height / 2;
+    expect(expandedMoreBox.y).toBeLessThan(headerMid);
+    expect(expandedMoreBox.y + expandedMoreBox.height).toBeGreaterThan(
+      headerMid,
+    );
+  });
+
   for (const [testId, panelId] of [
     ["epic-rail-bots", "bots"],
     ["epic-rail-chats", "chats"],

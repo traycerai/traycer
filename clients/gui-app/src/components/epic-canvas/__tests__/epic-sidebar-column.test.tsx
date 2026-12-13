@@ -979,19 +979,29 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
   });
 
-  it("shows no header while the panel is collapsed", () => {
+  it("shows no header while the panel is collapsed, and moves the task menu above the vertical rail", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
 
-    renderColumn();
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
     expect(screen.getByTestId("epic-sidebar-task-header")).not.toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-collapsed-menu")).toBeNull();
+    expect(screen.getAllByTestId("task-panel-more-menu-stub")).toHaveLength(1);
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
     });
 
     expect(screen.queryByTestId("epic-sidebar-task-header")).toBeNull();
+    const collapsedMenu = screen.getByTestId("epic-sidebar-collapsed-menu");
+    const rail = screen.getByTestId("epic-rail-live-stub");
+    expect(
+      (collapsedMenu.compareDocumentPosition(rail) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    ).toBe(true);
+    expect(screen.getAllByTestId("task-panel-more-menu-stub")).toHaveLength(1);
   });
 
   it("renders no header when the tab cannot be resolved", () => {
