@@ -12,6 +12,7 @@ import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 export interface VersionChange {
   /** The files that differ, by fingerprint. */
   readonly files: readonly ChangedSkillFile[];
+  readonly gone: boolean;
   /** Against a live version before it: it removes the skill. */
   readonly removes: boolean;
   /** Against a live version before it: the name it gives the skill, or null for the same name. */
@@ -71,6 +72,7 @@ function changeBetween(
   const kept = live !== null && !after.gone ? live : null;
   return {
     files: changedSkillFiles(before, after),
+    gone: after.gone,
     removes: live !== null && after.gone,
     renamedTo: kept !== null && kept.name !== after.name ? after.name : null,
     moved:

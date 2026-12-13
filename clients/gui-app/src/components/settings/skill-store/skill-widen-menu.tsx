@@ -19,9 +19,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
+  changeableSkill,
   useSkillWiden,
   useSkillWriteOnItsWay,
-  widenBase,
   type SkillWidenWrite,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
@@ -68,13 +68,10 @@ export function SkillHeaderPlaceChip(props: {
   // The answer the menu offers from: none while it is read or after its read fails.
   const offer = props.version.isError ? undefined : props.version.data;
   const wider = offer?.wider ?? [];
-  const base = widenBase(props.skill);
+  const target = changeableSkill(props.skill);
   return (
     <>
-      {offer === undefined ||
-      wider.length === 0 ||
-      base === null ||
-      props.skill.waiting.length > 0 ? (
+      {offer === undefined || wider.length === 0 || target === null ? (
         <SkillPlaceChip
           places={props.skill.inUse.places}
           owner={props.skill.owner}
@@ -85,7 +82,7 @@ export function SkillHeaderPlaceChip(props: {
           skill={props.skill}
           wider={wider}
           offeredBy={offer.version}
-          base={base}
+          base={target.base}
           chip={chipRef}
           onChoose={setChosen}
         />

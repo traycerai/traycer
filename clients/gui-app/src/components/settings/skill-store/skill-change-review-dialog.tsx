@@ -29,6 +29,7 @@ import {
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   alreadyInUseLine,
+  alreadyRemovedLine,
   changeFrom,
   otherChangesLine,
 } from "./skill-dialog-words";
@@ -156,12 +157,9 @@ export function SkillChangeReviewDialog(props: {
 }
 
 /**
- * A change made where the skill is not frozen is already in use there, and a
- * decision settles every change waiting on the skill, not only this one.
- * Accepting a live proposal of a skill that was removed brings it back. What
- * depends on the change itself waits until both versions are read, and a
- * change that only moves the skill, as a widening does, gets no line about
- * use: declining it moves the skill back rather than removing it.
+ * A decision settles every change waiting on the skill. After the comparison
+ * loads, explain a removal, a restoration or an edit already in use. A
+ * move-only change is described by its comparison.
  */
 function DecisionNotes(props: {
   readonly skill: ListedSkill;
@@ -175,7 +173,9 @@ function DecisionNotes(props: {
     <>
       {props.skill.frozen || compared === null || movesOnly(compared) ? null : (
         <p className="text-muted-foreground">
-          {alreadyInUseLine(props.change.environment)}
+          {props.change.gone
+            ? alreadyRemovedLine(props.change.environment)
+            : alreadyInUseLine(props.change.environment)}
         </p>
       )}
       {otherCount === 0 ? null : (
