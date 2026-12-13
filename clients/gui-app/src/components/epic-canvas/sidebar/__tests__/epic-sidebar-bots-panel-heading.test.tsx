@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   chatProjection,
@@ -23,6 +24,7 @@ import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-b
 import { TaskPanelSkillsTab } from "@/components/task-bots/task-panel/task-panel-skills-tab";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -45,10 +47,16 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
 // Starting a bot goes through the app's task list and the host; its own
 // suites (`start-thread.test.ts`) hold that. Here the add button's claim is
 // that it asks for a bot in this task.
-const startNewBot = vi.hoisted(() => vi.fn<(taskId: string) => void>());
+const startNewBot = vi.hoisted(() => vi.fn<(taskId: string) => boolean>());
 vi.mock(
   "@/components/task-bots/new-conversation-actions",
   async (original) => ({
@@ -255,6 +263,7 @@ function headerTitleRow(section: HTMLElement, title: string): string {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -286,6 +295,7 @@ describe("the task column's Bots panel", () => {
     expect(within(section).getAllByText("Bots", { exact: true })).toHaveLength(
       1,
     );
+    expect(section.querySelector('[data-row-key="heading:bots"]')).toBeNull();
     expect(
       within(section).getAllByRole("button", { name: "Add a bot" }),
     ).toHaveLength(1);
@@ -293,6 +303,27 @@ describe("the task column's Bots panel", () => {
       1,
     );
     expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("keeps the column count and one heading while a large Bots list virtualizes its rows", () => {
+    const bots = Array.from({ length: 180 }, (_, index) =>
+      bot(`bot-${String(index).padStart(3, "0")}`, `Helper ${String(index)}`),
+    );
+    putBots(bots);
+    chatTreeLayout.setViewport(240);
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots180");
+    expect(within(section).getAllByText("Bots", { exact: true })).toHaveLength(
+      1,
+    );
+    expect(section.querySelector('[data-row-key="heading:bots"]')).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+    expect(
+      within(section).getAllByTestId("task-panel-bot-row").length,
+    ).toBeLessThan(bots.length);
   });
 
   it("counts a teammate's bot with the task's own, and lists its row in the section", () => {
@@ -433,30 +464,33 @@ describe("a folded section in the task column", () => {
 });
 
 describe("the phone drawer's lists", () => {
-  function Lists(): ReactNode {
+  function Lists(props: { readonly closeDrawer: () => void }): ReactNode {
     const bots = useOpenTaskBots(EPIC_ID);
     return (
-      <>
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={tabId}
-          sessionHostId={HOST_ID}
-          bots={bots}
-          frontBotId={null}
-        />
-        <TaskPanelSkillsTab
-          epicId={EPIC_ID}
-          sessionHostId={HOST_ID}
-          bots={bots}
-          frontBotId={null}
-        />
-      </>
+      <TaskPanelDrawerContext.Provider value={props.closeDrawer}>
+        <>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={tabId}
+            sessionHostId={HOST_ID}
+            bots={bots}
+            frontBotId={null}
+          />
+          <TaskPanelSkillsTab
+            epicId={EPIC_ID}
+            sessionHostId={HOST_ID}
+            bots={bots}
+            frontBotId={null}
+          />
+        </>
+      </TaskPanelDrawerContext.Provider>
     );
   }
 
   it("keeps each list's own heading, with its count and add button", () => {
     putSkills(["greeter"]);
-    render(<Lists />, { wrapper: Providers });
+    chatTreeLayout.setViewport(240);
+    render(<Lists closeDrawer={() => undefined} />, { wrapper: Providers });
 
     const botsHeading = screen.getByText("Bots", { exact: true });
     expect(botsHeading.parentElement?.textContent).toContain("1");
@@ -468,5 +502,31 @@ describe("the phone drawer's lists", () => {
     expect(
       screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
     ).toHaveLength(1);
+  });
+
+  it("closes after Add focuses an existing bot in the virtualized phone list", () => {
+    const bots = Array.from({ length: 180 }, (_, index) =>
+      bot(`bot-${index}`, `Bot ${index}`),
+    );
+    putBots(bots);
+    chatTreeLayout.setViewport(240);
+    const closeDrawer = vi.fn();
+    render(<Lists closeDrawer={closeDrawer} />, { wrapper: Providers });
+
+    expect(screen.getAllByTestId("task-panel-bot-row").length).toBeLessThan(
+      bots.length,
+    );
+    const addButton = screen.getByRole("button", { name: "Add a bot" });
+    startNewBot.mockReturnValue(false);
+    fireEvent.click(addButton);
+    expect(closeDrawer).not.toHaveBeenCalled();
+
+    startNewBot.mockReturnValue(true);
+    fireEvent.click(addButton);
+
+    expect(startNewBot).toHaveBeenCalledTimes(2);
+    expect(startNewBot).toHaveBeenNthCalledWith(1, EPIC_ID);
+    expect(startNewBot).toHaveBeenNthCalledWith(2, EPIC_ID);
+    expect(closeDrawer).toHaveBeenCalledOnce();
   });
 });

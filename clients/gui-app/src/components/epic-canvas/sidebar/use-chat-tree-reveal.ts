@@ -34,22 +34,36 @@ export function useChatTreeReveal(
   const {
     virtualizer,
     model,
+    scrollElement,
     regionElement,
     indexOfNodeId,
     scrollToIndex,
     rangeVersion,
+    measureVersion,
+    attachmentVersion,
   } = api;
   const hasLayout = (virtualizer.scrollRect?.height ?? 0) > 0;
   useLayoutEffect(() => {
-    if (request === null || !inFront) return;
-    const region = regionElement();
-    if (region === null || !hasLayout) return;
     if (
-      typeof region.checkVisibility === "function" &&
-      !region.checkVisibility()
-    ) {
+      request === null ||
+      !inFront ||
+      (request.destination !== undefined && request.destination !== panelId)
+    )
       return;
-    }
+    const region = regionElement();
+    const scroller = scrollElement();
+    if (
+      region === null ||
+      scroller === null ||
+      scroller.clientHeight === 0 ||
+      virtualizer.scrollElement !== scroller ||
+      !hasLayout
+    )
+      return;
+    if (!regionIsVisible(region)) return;
+    // A re-presented tree can have old row sizes until its observer delivers.
+    // Bring mounted measurements up to date before consuming the request.
+    if (refreshMountedSizes(virtualizer)) return;
     const index = indexOfNodeId(request.nodeId, request.localChat);
     // A request for the task's own chat looks only inside that chat's row, so
     // another owner's row with the same id is never the one revealed.
@@ -64,15 +78,42 @@ export function useChatTreeReveal(
     if (index >= 0) scrollToIndex(index);
   }, [
     inFront,
+    panelId,
     request,
     tabId,
     hasLayout,
     model,
     regionElement,
+    scrollElement,
     indexOfNodeId,
     scrollToIndex,
     rangeVersion,
+    measureVersion,
+    attachmentVersion,
+    virtualizer,
   ]);
+}
+
+function regionIsVisible(region: HTMLElement): boolean {
+  return (
+    typeof region.checkVisibility !== "function" || region.checkVisibility()
+  );
+}
+
+function refreshMountedSizes(
+  virtualizer: ChatTreeVirtualApi["virtualizer"],
+): boolean {
+  let resized = false;
+  for (const shell of virtualizer.elementsCache.values()) {
+    if (!shell.isConnected) continue;
+    const index = virtualizer.indexFromElement(shell);
+    const size = shell.offsetHeight;
+    if (size > 0 && size !== virtualizer.measurementsCache[index]?.size) {
+      virtualizer.resizeItem(index, size);
+      resized = true;
+    }
+  }
+  return resized;
 }
 
 /** The drawn element of the row at `index`, or null while it is not drawn. */

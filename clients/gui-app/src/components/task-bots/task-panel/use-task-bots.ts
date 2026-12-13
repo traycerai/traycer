@@ -429,19 +429,23 @@ export function useOpenTaskAgentsOutsideBots(
 }
 
 /** The open task's archived bots, each with its archived threads and agents. */
-export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
+export function useArchivedTaskBots(
+  enabled: boolean,
+): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
-      archivedTaskBots({
-        chats: rows,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-        uncheckedChatIds,
-      }),
-    [artifacts, deletedArtifacts, rows, uncheckedChatIds],
+      enabled
+        ? archivedTaskBots({
+            chats: rows,
+            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            uncheckedChatIds,
+          })
+        : [],
+    [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
   );
 }
 

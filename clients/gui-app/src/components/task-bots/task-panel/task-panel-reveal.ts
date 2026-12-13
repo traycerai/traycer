@@ -17,6 +17,7 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   requestLocalChatReveal,
+  requestPanelChatReveal,
   requestSidebarNodeReveal,
 } from "@/stores/epics/sidebar-node-reveal-store";
 import {
@@ -104,8 +105,8 @@ export function revealChatInTaskPanel(
   }
   // Agents also draws another owner's chat with this id, if the cloud lists
   // one, as a row of its own: the reveal names the task's own row.
-  requestLocalChatReveal(tabId, chatId);
   useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
+  requestReveal(tabId, chatId, true, panelId);
 }
 
 /**
@@ -158,11 +159,10 @@ function revealInDrawer(
   nodeId: string,
   localChat: boolean,
 ): void {
-  useLeftPanelStore
-    .getState()
-    .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
+  const panelId = drawerPanelForTaskPanelView(view);
+  useLeftPanelStore.getState().setActivePanelId(tabId, panelId);
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);
-  requestReveal(tabId, nodeId, localChat);
+  requestReveal(tabId, nodeId, localChat, panelId);
 }
 
 function revealOnRail(
@@ -172,7 +172,7 @@ function revealOnRail(
   localChat: boolean,
 ): void {
   useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
-  requestReveal(tabId, nodeId, localChat);
+  requestReveal(tabId, nodeId, localChat, panelId);
 }
 
 /**
@@ -183,7 +183,10 @@ function requestReveal(
   tabId: string,
   nodeId: string,
   localChat: boolean,
+  panelId: LeftPanelId,
 ): void {
-  if (localChat) requestLocalChatReveal(tabId, nodeId);
+  if (localChat && (panelId === "bots" || panelId === "chats"))
+    requestPanelChatReveal(tabId, nodeId, panelId);
+  else if (localChat) requestLocalChatReveal(tabId, nodeId);
   else requestSidebarNodeReveal(tabId, nodeId);
 }

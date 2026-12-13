@@ -23,6 +23,8 @@ export interface ChatTreeVirtualApi {
   readonly rangeVersion: string;
   /** Changes when any rendered row's offset or size changes. */
   readonly measureVersion: string;
+  /** Changes when a pending request can use a reattached virtualizer. */
+  readonly attachmentVersion: number;
 }
 
 export const ChatTreeVirtualContext = createContext<ChatTreeVirtualApi | null>(

@@ -3822,7 +3822,12 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    ).toEqual({
+      nodeId: CHAT.id,
+      nonce: 1,
+      localChat: true,
+      destination: "bots",
+    });
     expect(
       useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
     ).toBe("bots");
@@ -3867,7 +3872,12 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    ).toEqual({
+      nodeId: CHAT.id,
+      nonce: 1,
+      localChat: true,
+      destination: "chats",
+    });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "chats",
     );
@@ -3953,7 +3963,12 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    ).toEqual({
+      nodeId: CHAT.id,
+      nonce: 1,
+      localChat: true,
+      destination: "chats",
+    });
   });
 
   it("offers no Reveal in Sidebar for a chat tab whose chat the task does not hold", () => {

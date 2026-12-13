@@ -167,6 +167,8 @@ interface MarksReading {
   readonly partsOutside: ReadonlyArray<string>;
   readonly marksInsideRow: boolean;
   readonly rowScrolls: boolean;
+  readonly failureAligned: boolean | null;
+  readonly failureInside: boolean | null;
 }
 
 /**
@@ -188,6 +190,32 @@ function readMarks(row: Locator): Promise<MarksReading> {
     const word = drawn('[data-testid="bot-activity-word"]').at(0);
     const time = drawn('[data-testid="bot-activity-time"]').at(0);
     const needsYou = drawn('[data-testid="bot-needs-you-label"]').at(0);
+    const failure = drawn(
+      '[data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]',
+    ).at(0);
+    const failureGeometry = (): {
+      aligned: boolean | null;
+      inside: boolean | null;
+    } => {
+      if (failure === undefined || word === undefined)
+        return { aligned: null, inside: null };
+      const failureBox = failure.getBoundingClientRect();
+      const wordBox = word.getBoundingClientRect();
+      const rowBox = rowElement.getBoundingClientRect();
+      return {
+        aligned:
+          Math.abs(
+            (failureBox.top + failureBox.bottom) / 2 -
+              (wordBox.top + wordBox.bottom) / 2,
+          ) <= 0.5,
+        inside:
+          failureBox.top >= markBox.top - 0.5 &&
+          failureBox.bottom <= markBox.bottom + 0.5 &&
+          failureBox.top >= rowBox.top - 0.5 &&
+          failureBox.bottom <= rowBox.bottom + 0.5,
+      };
+    };
+    const failurePosition = failureGeometry();
     const needsYouWordShown =
       needsYou !== undefined &&
       Array.from(needsYou.querySelectorAll("span")).some(
@@ -219,6 +247,8 @@ function readMarks(row: Locator): Promise<MarksReading> {
       marksInsideRow:
         markBox.right <= rowElement.getBoundingClientRect().right + 0.5,
       rowScrolls: rowElement.scrollWidth > rowElement.clientWidth + 1,
+      failureAligned: failurePosition.aligned,
+      failureInside: failurePosition.inside,
     };
   }, DRAWN_PART);
 }
@@ -245,6 +275,15 @@ function expectFold(
   expect(reading.rowScrolls, `${label}: the row does not scroll sideways`).toBe(
     false,
   );
+  if (expected.failed) {
+    expect(
+      reading.failureAligned,
+      `${label}: Failed aligns with activity`,
+    ).toBe(true);
+    expect(reading.failureInside, `${label}: Failed stays inside the row`).toBe(
+      true,
+    );
+  }
   if (reading.fit === "full") {
     expect(reading.timeShown, `${label}: the time, while it fits`).toBe(
       expected.time ? true : null,
@@ -488,6 +527,7 @@ test.describe("a bot row in a 256 wide desktop list, its name focused", () => {
     await page.mouse.move(1, 790);
     await nextFrames(page, 6);
 
+    const failedFits = new Set<string>();
     for (const expected of EXPECTED) {
       const row = rowOf(page, expected.id);
       await row.locator("button").first().focus();
@@ -498,8 +538,11 @@ test.describe("a bot row in a 256 wide desktop list, its name focused", () => {
       await expect(
         row.getByRole("button", { name: "New thread", exact: true }),
       ).toBeVisible();
-      expectFold(await readMarks(row), expected, "256, name focused");
+      const reading = await readMarks(row);
+      if (expected.failed && reading.fit !== null) failedFits.add(reading.fit);
+      expectFold(reading, expected, "256, name focused");
     }
+    expect(failedFits.has("glyphs")).toBe(true);
     await rowOf(page, IDS.workingBoth).locator("button").first().focus();
     await nextFrames(page, 2);
     await rowOf(page, IDS.workingBoth).screenshot({

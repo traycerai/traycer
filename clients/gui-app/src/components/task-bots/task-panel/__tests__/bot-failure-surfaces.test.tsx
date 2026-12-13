@@ -18,6 +18,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
@@ -49,6 +50,12 @@ function wordsIn(root: HTMLElement): string[] {
     (word) => word.textContent,
   );
 }
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
@@ -221,6 +228,7 @@ function openMenu(): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type {
@@ -51,9 +52,14 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
-import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ArchivedTaskBot, TaskThreadSummary } from "../task-bots-model";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
@@ -61,6 +67,41 @@ import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
+const listBuild = vi.hoisted(() => ({
+  threadSorts: 0,
+  archivedDerivations: 0,
+}));
+vi.mock("../task-bots-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../task-bots-model")>();
+  return {
+    ...actual,
+    archivedTaskBots: (
+      ...args: Parameters<typeof actual.archivedTaskBots>
+    ): ReadonlyArray<ArchivedTaskBot> => {
+      listBuild.archivedDerivations += 1;
+      return actual.archivedTaskBots(...args);
+    },
+  };
+});
+vi.mock("../task-thread-state", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../task-thread-state")>();
+  return {
+    ...actual,
+    newestStartedFirst: (
+      ...args: Parameters<typeof actual.newestStartedFirst>
+    ): ReadonlyArray<TaskThreadSummary> => {
+      listBuild.threadSorts += 1;
+      return actual.newestStartedFirst(...args);
+    },
+  };
+});
 
 const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -199,6 +240,33 @@ function renderPanel(): void {
   render(<Panel />, { wrapper: Providers });
 }
 
+function putBots(count: number): void {
+  const bots = Array.from({ length: count }, (_, index) =>
+    chatProjection(index === 0 ? BOT_ID : `${BOT_ID}-${String(index)}`, {
+      title: index === 0 ? "Needle helper" : `Helper ${String(index)}`,
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+    }),
+  );
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState({
+      chats: {
+        allIds: bots.map((bot) => bot.id),
+        byId: Object.fromEntries(bots.map((bot) => [bot.id, bot])),
+      },
+    });
+  });
+}
+
+function visibleBotIds(): string[] {
+  return screen
+    .queryAllByTestId("task-panel-bot-row")
+    .map((row) => row.getAttribute("data-chat-id") ?? "");
+}
+
 function searchInput(): HTMLInputElement {
   const input = screen.getByTestId("task-panel-bots-search-input");
   if (!(input instanceof HTMLInputElement)) {
@@ -266,6 +334,7 @@ function sidePaneChatIds(): string[] {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -301,6 +370,8 @@ beforeEach(() => {
   sessionHostId = HOST_ID;
   navigateSpy.mockReset();
   setMessageMatches([]);
+  listBuild.threadSorts = 0;
+  listBuild.archivedDerivations = 0;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
 
@@ -312,6 +383,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useChatSearchStore.getState().resetForTests();
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   resetNegotiatedManifests();
 });
 
@@ -339,13 +411,36 @@ function teammateRow(
 }
 
 describe("TaskPanelBotsTab task search", () => {
-  it("shows the Bots list while blank, replaces it with title matches, and restores it when cleared", async () => {
+  it("skips building hidden rows during search and restores the list when cleared", async () => {
     const user = userEvent.setup();
+    putBots(180);
+    chatTreeLayout.setViewport(240);
     renderPanel();
     expect(screen.getByText("Bots", { exact: true })).toBeTruthy();
-    expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
-      "Needle helper",
+    const needleRow = screen
+      .getAllByTestId("task-panel-bot-row")
+      .find((row) => row.textContent.includes("Needle helper"));
+    if (needleRow === undefined)
+      throw new Error("the matching bot row is missing");
+    expect(needleRow.textContent).toContain("Needle helper");
+    const initialIds = visibleBotIds();
+    expect(initialIds.length).toBeLessThan(180);
+    expect(initialIds.length).toBeGreaterThan(1);
+    expect(listBuild.archivedDerivations).toBe(0);
+    act(() =>
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All),
     );
+    expect(listBuild.archivedDerivations).toBeGreaterThan(0);
+
+    chatTreeLayout.scrollTo(1_800);
+    const scrolledIds = visibleBotIds();
+    expect(scrolledIds).not.toContain(initialIds[1]);
+    expect(scrolledIds.length).toBeGreaterThan(0);
+    const listBuildsBeforeSearch = listBuild.threadSorts;
+    const archivesBeforeSearch = listBuild.archivedDerivations;
+    expect(listBuildsBeforeSearch).toBeGreaterThan(0);
 
     const input = searchInput();
     await user.type(input, "Needle");
@@ -354,12 +449,18 @@ describe("TaskPanelBotsTab task search", () => {
     expect(
       screen.getByTestId("task-panel-bots-search-result").textContent,
     ).toContain("Needle helper");
+    expect(visibleBotIds()).toEqual([]);
+    expect(listBuild.threadSorts).toBe(listBuildsBeforeSearch);
+    expect(listBuild.archivedDerivations).toBe(archivesBeforeSearch);
+    expect(screen.getByTestId("task-panel-bots-search-input")).toBe(input);
 
     await user.click(screen.getByRole("button", { name: "Clear search" }));
     expect(await screen.findByText("Bots", { exact: true })).toBeTruthy();
-    expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
-      "Needle helper",
-    );
+    expect(visibleBotIds().length).toBeGreaterThan(0);
+    expect(listBuild.threadSorts).toBeGreaterThan(listBuildsBeforeSearch);
+    expect(listBuild.archivedDerivations).toBeGreaterThan(archivesBeforeSearch);
+    expect(screen.getByTestId("task-panel-bots-search-input")).toBe(input);
+    expect(document.activeElement).toBe(input);
   });
 
   it("clears and handles Escape only when the field is nonblank", async () => {
@@ -907,7 +1008,18 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "Needle");
     await screen.findByTestId("task-panel-bots-search-result");
     act(() => {
-      requestSidebarNodeReveal(tabId, BOT_ID);
+      useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
+      requestPanelChatReveal(tabId, BOT_ID, "chats");
+    });
+    expect(searchInput().value).toBe("Needle");
+    act(() => {
+      useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
+      requestPanelChatReveal(tabId, BOT_ID, "bots");
+    });
+    expect(searchInput().value).toBe("Needle");
+    act(() => {
+      useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
+      requestPanelChatReveal(tabId, BOT_ID, "bots");
     });
     expect(searchInput().value).toBe("");
     expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(

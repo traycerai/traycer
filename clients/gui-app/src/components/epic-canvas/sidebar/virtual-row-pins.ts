@@ -24,6 +24,49 @@ export interface VirtualRowPinStore {
   readonly pin: (key: string) => () => void;
 }
 
+export interface OwnedVirtualRowPins extends VirtualRowPinStore {
+  readonly releaseAll: () => void;
+}
+
+// A released lease must not retain the list that owned its pin.
+function createClearableRelease(): {
+  readonly slot: { run: (() => void) | null };
+  readonly release: () => void;
+} {
+  const slot: { run: (() => void) | null } = { run: null };
+  return {
+    slot,
+    release: () => {
+      const run = slot.run;
+      slot.run = null;
+      run?.();
+    },
+  };
+}
+
+export function createOwnedVirtualRowPins(
+  store: VirtualRowPinStore,
+): OwnedVirtualRowPins {
+  const releases = new Set<() => void>();
+  return {
+    subscribe: store.subscribe,
+    getSnapshot: store.getSnapshot,
+    pin: (key) => {
+      const releasePin = store.pin(key);
+      const { slot, release } = createClearableRelease();
+      slot.run = () => {
+        releases.delete(release);
+        releasePin();
+      };
+      releases.add(release);
+      return release;
+    },
+    releaseAll: () => {
+      for (const release of releases) release();
+    },
+  };
+}
+
 const NO_PINS: ReadonlySet<string> = new Set();
 
 export function createVirtualRowPinStore(): VirtualRowPinStore {

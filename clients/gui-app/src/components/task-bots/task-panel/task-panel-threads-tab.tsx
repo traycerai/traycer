@@ -188,6 +188,7 @@ function ThreadRow(props: {
     chat: thread.chat,
     rowKind: "thread",
     label: title,
+    pinKey: null,
   });
   // Set aside: it does not open, and Report is all it offers.
   if (powers === "set-aside") {

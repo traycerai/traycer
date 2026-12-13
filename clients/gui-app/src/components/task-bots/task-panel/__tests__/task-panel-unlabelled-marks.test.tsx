@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
@@ -39,6 +40,12 @@ import {
   BRANCH_COMPUTER_METHODS,
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 const freshThreads = vi.hoisted(() => ({ startedFor: [] as string[] }));
 
@@ -210,6 +217,7 @@ function marks(): Readonly<Record<string, string | undefined>> {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   freshThreads.startedFor = [];
   warmTask();
 });

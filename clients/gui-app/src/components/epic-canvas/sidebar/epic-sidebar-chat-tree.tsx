@@ -151,6 +151,7 @@ import {
   isChatFilterActive,
   matchesChatOwnershipFilter,
   useAcknowledgedRootCreatePending,
+  useActiveLeftPanelId,
   useChatArchiveVisibility,
   useChatFilter,
   useChatSort,
@@ -800,7 +801,15 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const allRootIds = usePanelRootIds(panelId, comparator);
   const { filterMatchIds, filterVisibleIds } = props;
   const tree = useEpicTreeIndex();
-  const revealRequest = useSidebarNodeRevealRequest(tabId);
+  const pendingReveal = useSidebarNodeRevealRequest(tabId);
+  const activePanel = useActiveLeftPanelId(tabId);
+  const revealPanel = botsLayout === null ? "chats" : "bots";
+  const revealRequest =
+    activePanel === revealPanel &&
+    (pendingReveal?.destination === undefined ||
+      pendingReveal.destination === revealPanel)
+      ? pendingReveal
+      : null;
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
   // Bulk selection owns the header outright (`LeftPanelSectionHeader` returns
   // the selection actions before it ever considers the search row), so while
@@ -3368,7 +3377,7 @@ function BotsWorkerEndMarks(props: {
         nodeId={props.nodeId}
         ownerHostId={props.ownerHostId}
         artifactType={props.artifactType}
-        collapsed={props.hasChildren && !props.expanded}
+        collapsed={props.hasChildren ? !props.expanded : false}
       />
       {failed ? <SideTabFailedChip /> : null}
     </>

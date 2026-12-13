@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -48,6 +48,7 @@ import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import {
+  requestPanelChatReveal,
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
@@ -55,6 +56,8 @@ import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useOpenTaskBots } from "../use-task-bots";
 import { drawnByTestId } from "./bot-marks-queries";
+import type { TaskBotSummary } from "../task-bots-model";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * The Bots panel with workers, through the real panel and the real chat tree
@@ -352,7 +355,7 @@ function Panel(): ReactNode {
 }
 
 function BotsTab(props: {
-  readonly bots: ReturnType<typeof useOpenTaskBots>;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReactNode {
   return (
     <TeammateTaskBotsContext value={teammates}>
@@ -369,7 +372,7 @@ function BotsTab(props: {
   );
 }
 
-function mount(chats: ReturnType<typeof bot>[]): void {
+function mount(chats: ChatProjection[]): void {
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -594,6 +597,16 @@ describe("the Bots panel with Show workers on", () => {
     setView(true, false);
   });
 
+  it("shows loading rows in the tree while the task snapshot is pending", () => {
+    mount([]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => handle.store.setState({ snapshotLoaded: false }));
+    expect(screen.getByText("Loading")).not.toBeNull();
+    act(() => handle.store.setState({ snapshotLoaded: true }));
+    expect(screen.queryByText("Loading")).toBeNull();
+  });
+
   it("lists every worker one level under its bot, newest activity first, a thread drawing no row", () => {
     mount(SEED);
 
@@ -724,7 +737,7 @@ describe("the Bots panel with Working only on", () => {
 });
 
 describe("the Bots filter menu", () => {
-  async function openMenu(): Promise<ReturnType<typeof userEvent.setup>> {
+  async function openMenu(): Promise<UserEvent> {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("task-panel-bots-filter"));
     return user;
@@ -1222,6 +1235,52 @@ describe("the Bots panel's folds", () => {
 });
 
 describe("a reveal in the Bots panel", () => {
+  it("keeps a queued Bots reveal for its panel when Workers becomes active", () => {
+    panelTab = "both";
+    setView(true, false);
+    mount(SEED);
+    act(() => {
+      useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
+      requestPanelChatReveal(tabId, "w-new", "bots");
+      useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
+    });
+    const handle = openedHandle();
+    act(() => {
+      const state = handle.store.getState();
+      const chat = worker("w-new", "botA", 950);
+      const chats = {
+        ...state.chats,
+        allIds: [...state.chats.allIds, chat.id],
+        byId: { ...state.chats.byId, [chat.id]: chat },
+      };
+      handle.store.setState({
+        chats,
+        tree: projectTreeSlice(state.artifacts, chats),
+      });
+    });
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).toMatchObject({
+      nodeId: "w-new",
+      localChat: true,
+      destination: "bots",
+    });
+    expect(
+      within(screen.getByTestId("workers-side"))
+        .getByTestId("epic-sidebar-item-w-new")
+        .getAttribute("data-sidebar-reveal-highlighted"),
+    ).toBeNull();
+    act(() => useLeftPanelStore.getState().setActivePanelId(tabId, "bots"));
+    expect(
+      within(screen.getByTestId("bots-side"))
+        .getByTestId("epic-sidebar-item-w-new")
+        .getAttribute("data-sidebar-reveal-highlighted"),
+    ).toBe("true");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).toBeUndefined();
+  });
+
   it("is served by the panel in front: a reveal for Workers stays out of the Bots tree that draws the row too", () => {
     panelTab = "both";
     setView(true, false);

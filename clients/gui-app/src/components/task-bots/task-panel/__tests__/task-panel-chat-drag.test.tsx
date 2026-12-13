@@ -239,6 +239,7 @@ function Row(props: {
     chat: props.chat,
     rowKind: props.rowKind,
     label: props.chat.title,
+    pinKey: null,
   });
   return (
     <button

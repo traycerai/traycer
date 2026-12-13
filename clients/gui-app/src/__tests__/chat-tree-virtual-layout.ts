@@ -175,6 +175,14 @@ export async function mockReactVirtual(
           // jsdom reports a scrollHeight of 0, which the virtualizer reads as
           // "nothing to scroll" and clamps every scroll to 0.
           if (scroller !== null) {
+            Object.defineProperty(scroller, "clientHeight", {
+              configurable: true,
+              get: () => (state.hidden ? 0 : state.viewportHeight),
+            });
+            Object.defineProperty(scroller, "clientWidth", {
+              configurable: true,
+              get: () => (state.hidden ? 0 : VIEWPORT_WIDTH_PX),
+            });
             Object.defineProperty(scroller, "scrollHeight", {
               configurable: true,
               get: () =>

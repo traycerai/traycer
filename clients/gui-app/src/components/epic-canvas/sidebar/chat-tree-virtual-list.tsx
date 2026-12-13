@@ -3,6 +3,7 @@ import {
   memo,
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -39,6 +40,7 @@ import {
 } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import {
   createVirtualRowPinStore,
+  createOwnedVirtualRowPins,
   usePinnedRowKeys,
   VirtualRowPinContext,
   withPinnedIndexes,
@@ -48,6 +50,7 @@ import { useChatTreeRowPresence } from "@/components/epic-canvas/sidebar/use-cha
 import { useChatTreeFocusPins } from "@/components/epic-canvas/sidebar/use-chat-tree-focus-pins";
 import { useChatTreeReveal } from "@/components/epic-canvas/sidebar/use-chat-tree-reveal";
 import { useChatTreeScrollAnchor } from "@/components/epic-canvas/sidebar/use-chat-tree-scroll-anchor";
+import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { ChatTreeDragSupport } from "@/components/epic-canvas/sidebar/chat-tree-drag-support";
 import {
   ChatTreeVirtualContext,
@@ -185,9 +188,18 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
   const { model, departing, motionStamp, completeExit } =
     useChatTreeRowPresence(props.model, isRowGone, !useReducedMotion());
   const { rows, indexByKey } = model;
-  const [pinStore] = useState(createVirtualRowPinStore);
+  const [pinStore] = useState(() =>
+    createOwnedVirtualRowPins(createVirtualRowPinStore()),
+  );
   const pinnedKeys = usePinnedRowKeys(pinStore);
   const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null) return undefined;
+    return () => {
+      if (!list.isConnected) pinStore.releaseAll();
+    };
+  }, [pinStore]);
   const scrollMargin = useListScrollMargin(scrollElement, listRef);
   const rangeExtractor = useCallback(
     (range: Range) =>
@@ -208,6 +220,17 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
     rangeExtractor,
     measureElement: measureRow,
   });
+  const [attachmentVersion, setAttachmentVersion] = useState(0);
+  useLayoutEffect(() => {
+    if (
+      scrollElement !== null &&
+      virtualizer.scrollElement === scrollElement &&
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId] !==
+        undefined
+    ) {
+      setAttachmentVersion((version) => version + 1);
+    }
+  }, [scrollElement, tabId, virtualizer]);
   const items = virtualizer.getVirtualItems();
   const ends = useMemo(() => subtreeEnds(rows), [rows]);
   const rails = groupRails(
@@ -284,6 +307,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
       },
       rangeVersion,
       measureVersion,
+      attachmentVersion,
     }),
     [
       virtualizer,
@@ -293,6 +317,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
       indexOfNodeId,
       rangeVersion,
       measureVersion,
+      attachmentVersion,
     ],
   );
   return (
