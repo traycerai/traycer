@@ -1,5 +1,5 @@
 import {
-  useLayoutEffect,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
@@ -226,13 +226,15 @@ function expandedFloorOf(strip: HTMLElement): number {
  * {@link expandedFloorOf} the strip, kept while it is expanded: the rail sets
  * a floor of its own. Measured again as the strip resizes, which a change of
  * interface size or of the traffic-light inset does to a strip at its floor.
+ * Measured after layout effects: the strip is the handle's parent, and its
+ * ref is attached only after the handle's own layout effects have run.
  */
 function useExpandedFloor(
   stripRef: RefObject<HTMLElement | null>,
   collapsed: boolean,
 ): number {
   const [floorPx, setFloorPx] = useState(SIDE_STRIP_MIN_WIDTH_PX);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const strip = stripRef.current;
     if (strip === null || collapsed) return;
     const measure = (): void => {
