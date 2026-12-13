@@ -1067,7 +1067,7 @@ function listedTask(id: string, updatedAt: number): ListTaskLight {
 }
 
 const THREE_MINUTES_AGO = (): number => Date.now() - 3 * 60_000;
-const TIME = /\b3m\b/;
+const TIME = /3m$/;
 
 describe("a row's time", () => {
   it.each([false, true])(
