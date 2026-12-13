@@ -154,9 +154,9 @@ function renderThreadsTab(): void {
 /** The mascot drawn in the heading just before `label`, or `null`. */
 function mascotBefore(label: string, chatId: string): Element | null {
   const lead = screen.getByText(label).previousElementSibling;
-  return lead === null
-    ? null
-    : lead.querySelector(`[data-testid="bot-mascot-${chatId}"]`);
+  return lead?.getAttribute("data-testid") === `bot-mascot-${chatId}`
+    ? lead
+    : null;
 }
 
 /** What `BotMascot` draws for `chatId` in `appearance`, as markup. */

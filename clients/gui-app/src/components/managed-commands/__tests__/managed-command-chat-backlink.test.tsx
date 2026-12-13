@@ -131,11 +131,11 @@ describe("ManagedCommandChatBacklink names its chat", () => {
     ]) {
       renderBacklink(untitledTask, chatId);
       const mark = screen.getByTestId(testId);
+      const classes = mark.getAttribute("class") ?? "";
       expect(
-        mark.className.includes("size-3") ||
-          mark.className.includes("data-[size=xs]:size-3"),
+        classes.includes("size-3") || classes.includes("data-[size=xs]:size-3"),
       ).toBe(true);
-      expect(mark.className).not.toContain("size-3.5");
+      expect(classes).not.toContain("size-3.5");
       cleanup();
     }
   });

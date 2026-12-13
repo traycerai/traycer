@@ -385,12 +385,13 @@ describe("OpenTaskChatMark registry observation", () => {
 
   function emitUnrelated(): void {
     act(() => {
-      warmEpic(UNRELATED_ID, []);
+      __getOpenEpicRegistryForTests().release(UNRELATED_ID, "discard", null);
     });
   }
 
   it("registers no listener and peeks nothing for 100 marks of the surrounding task", () => {
     warmEpic(EPIC_ID, KINDS);
+    warmEpic(UNRELATED_ID, []);
     const watch = watchRegistry();
     renderMarks(EPIC_ID);
     expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(COUNT);
@@ -402,6 +403,7 @@ describe("OpenTaskChatMark registry observation", () => {
 
   it("registers no listener and peeks nothing for 100 marks of no task", () => {
     warmEpic(EPIC_ID, KINDS);
+    warmEpic(UNRELATED_ID, []);
     const watch = watchRegistry();
     renderMarks(null);
     expect(screen.getAllByTestId("existing-icon")).toHaveLength(COUNT);
@@ -413,23 +415,19 @@ describe("OpenTaskChatMark registry observation", () => {
 
   it("shares one listener and one peek per emission across 100 marks of one foreign task", () => {
     warmEpic(EPIC_ID, []);
+    warmEpic(FOREIGN_ID, KINDS);
     const watch = watchRegistry();
     renderMarks(FOREIGN_ID);
-    expect(screen.getAllByTestId("existing-icon")).toHaveLength(COUNT);
+    expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(COUNT);
     expect(watch.listeners()).toBe(1);
 
     watch.peek.mockClear();
     act(() => {
-      warmEpic(FOREIGN_ID, KINDS);
+      __getOpenEpicRegistryForTests().release(FOREIGN_ID, "discard", null);
     });
     expect(
       watch.peek.mock.calls.filter(([id]) => id === FOREIGN_ID),
     ).toHaveLength(1);
-    expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(COUNT);
-
-    act(() => {
-      __getOpenEpicRegistryForTests().disposeAll();
-    });
     expect(screen.getAllByTestId("existing-icon")).toHaveLength(COUNT);
     expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
 
