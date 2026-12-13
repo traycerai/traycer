@@ -1,4 +1,3 @@
-import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   OpenChatQueuedItem,
   ChatQueuedManagedCommandItem,
@@ -6,6 +5,7 @@ import type {
   OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
+import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -120,22 +120,6 @@ export function splitWaitingPersonSends(
 }
 
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
-
-/**
- * A person's reaction to a bot's message waiting in the queue, paused or not:
- * never a queue row. The transcript holds it as a mark under the bubble it
- * names, from the moment it is sent.
- */
-function isQueuedPersonReaction(
-  item: OpenChatQueuedItem,
-): item is OpenChatQueuedPromptItem {
-  return (
-    item.kind === "prompt" &&
-    item.sender.type === "user" &&
-    item.message.kind === "user" &&
-    personReactionOfContent(item.message.content) !== null
-  );
-}
 
 /**
  * Prompt ids the host still holds in the queue.

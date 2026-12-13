@@ -2,7 +2,7 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
-import { personReactionOfRow } from "@/components/courier/courier-reaction-pairing";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 
 // A synthesized row whose single segment is a setup-card / forked-chat-link /
 // imported-chat-marker / auto-judge-unattended-denial / auto-judge-notice /
@@ -33,7 +33,7 @@ export function singleSpecialSegment(
  * A row the transcript deliberately draws nothing for.
  *
  * A person's reaction: it is drawn as a mark under the bot's bubble it names
- * (`courier-reaction-pairing.ts`), never as a bubble of its own.
+ * (`person-reaction-rows.ts`), never as a bubble of its own.
  *
  * The legacy auto-mode judge notice. Hosts no longer write it - the judge's reason rides
  * the approval card it escalated to, and a durable line that outlived its

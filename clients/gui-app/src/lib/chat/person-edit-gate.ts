@@ -2,7 +2,7 @@ import type {
   OpenMessage,
   OpenUserMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
+import { isPersonReactionRecord } from "@/lib/chat/person-reaction-rows";
 import { otherPersonSenderId } from "@/lib/chat/sender-display";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
@@ -38,12 +38,7 @@ export function ownEditableMessageIds(input: {
     if (message.role !== "user" || message.sender.type !== "user") continue;
     // A reaction, or its clearing, is no one's writing: it neither blocks the
     // messages above it nor is a message to edit.
-    if (
-      message.message.kind === "user" &&
-      personReactionOfContent(message.message.content) !== null
-    ) {
-      continue;
-    }
+    if (isPersonReactionRecord(message)) continue;
     if (writtenByAnotherPerson(message, profile)) break;
     if (message.message.kind !== "user") continue;
     editable.add(message.messageId);
@@ -75,6 +70,8 @@ function writtenByAnotherPerson(
 /**
  * Whether sending an edit of `messageId` clears any message after it: so
  * when one follows it, or when the window does not hold every row below it.
+ * A person's reaction after it is no message: the edit takes it away with the
+ * rest, but it is not one of the messages the person is warned of.
  */
 export function editClearsLaterMessages(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -91,7 +88,12 @@ export function editClearsLaterMessages(input: {
   const index = messages.findIndex(
     (message) => message.role === "user" && message.messageId === messageId,
   );
-  return index === -1 || index < messages.length - 1;
+  return (
+    index === -1 ||
+    messages
+      .slice(index + 1)
+      .some((message) => !isPersonReactionRecord(message))
+  );
 }
 
 /**

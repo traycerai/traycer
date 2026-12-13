@@ -19,7 +19,10 @@ import {
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
-import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  isPersonReactionEntry,
+  personReactionOfRow,
+} from "@/lib/chat/person-reaction-rows";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   isOldHistoryRow,
@@ -41,7 +44,8 @@ const NO_PART_CUTS: readonly string[] = [];
  * # The list the transcript draws: hydrated rows and placeholders together
  *
  * On the windowed line the renderer holds bodies for only part of the
- * transcript, but the list has to be `rowCount` long anyway - otherwise
+ * transcript, but the list has to be `rowCount` long anyway (less the rows
+ * the skeleton names as a person's reaction, which are marks) - otherwise
  * scrolling up reaches the top of what happens to be loaded rather than the top
  * of the chat, and the viewport can never ask for anything it does not already
  * have. This module is the merge that makes the list full length.
@@ -1235,10 +1239,11 @@ function invalidatedTranscriptListRows(
     placedRowIds: staleSeatedRowIds,
     // Collected and DISCARDED, deliberately. Suppression means "draw nothing
     // at this ordinal", which the ordinal space below cannot honour: its rows
-    // are identity-free spacers whose whole job is to keep the list exactly
-    // `rowCount` long so LegendList keeps its measurements and the chat cannot
-    // flash the empty state. Dropping one would shorten the list to buy the
-    // absence of a row the reader cannot tell from its neighbours anyway.
+    // are identity-free spacers whose whole job is to keep the list as long
+    // as the settled list (every ordinal but a known person's reaction, which
+    // neither list draws) so LegendList keeps its measurements and the chat
+    // cannot flash the empty state. Dropping one would shorten the list to buy
+    // the absence of a row the reader cannot tell from its neighbours anyway.
     suppressedOrdinals: new Set<number>(),
     excludedRowIds: EMPTY_ROW_IDS,
   });
@@ -1256,11 +1261,16 @@ function invalidatedTranscriptListRows(
   const rows: TranscriptListRow[] = [];
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = staleByOrdinal.get(ordinal);
-    rows.push(
-      model === undefined
-        ? placeholderAt(ordinal)
-        : { kind: "hydrated", key: model.id, ordinal, model, part: null },
-    );
+    if (model !== undefined) {
+      rows.push({ kind: "hydrated", key: model.id, ordinal, model, part: null });
+      continue;
+    }
+    // A row the skeleton names as a person's reaction is a mark, never a row,
+    // here as in the settled list: the refresh keeps the settled list's
+    // length rather than adding a spacer, and a target, the settled list
+    // never draws.
+    if (skeletonEntryIsPersonReaction(window, ordinal)) continue;
+    rows.push(placeholderAt(ordinal));
   }
   for (const model of unplacedRendered) {
     rows.push({
@@ -1402,14 +1412,13 @@ function foldRowDescription(
     return {
       rowId: row.entry.rowId,
       role: row.entry.role,
-      reaction: row.entry.personReaction === true,
+      reaction: isPersonReactionEntry(row.entry),
     };
   }
-  const content = row.model.structuredContent;
   return {
     rowId: row.model.id,
     role: row.model.role,
-    reaction: content !== null && personReactionOfContent(content) !== null,
+    reaction: personReactionOfRow(row.model) !== null,
   };
 }
 
@@ -1602,7 +1611,7 @@ function skeletonEntryIsPersonReaction(
   ordinal: number,
 ): boolean {
   const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
-  return entry?.personReaction === true;
+  return entry !== undefined && isPersonReactionEntry(entry);
 }
 
 /** What {@link unplacedRenderedRows} decided, for the merge after the loop. */

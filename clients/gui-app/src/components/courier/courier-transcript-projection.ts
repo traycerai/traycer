@@ -2,7 +2,7 @@ import {
   COURIER_PERSON_RECIPIENT,
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
-import { personReactionOfRow } from "@/components/courier/courier-reaction-pairing";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";

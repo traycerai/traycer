@@ -222,6 +222,7 @@ import {
   pinnedTodoSnapshotsEqual,
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
   ChatQuoteJumpContext,
@@ -4913,7 +4914,10 @@ function useChatTileSessionViewModel(
       revertOnEditOpen: uiState.revertOnEditOpen,
       revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
       messageInput: !inputClosed,
-      queuedCount: state.queue.items.length,
+      // A queued reaction is no message: the edit dialog counts messages.
+      queuedCount: state.queue.items.filter(
+        (item) => !isQueuedPersonReaction(item),
+      ).length,
       // The same getter the composer's submit and the handoff driver take, and
       // for the same reason: an edit's image preparation is asynchronous, so the
       // capability has to be read where it is used rather than captured here.
