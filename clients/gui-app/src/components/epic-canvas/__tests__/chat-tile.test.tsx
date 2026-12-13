@@ -11346,7 +11346,7 @@ describe("<ChatTile />", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("courier-working-status").textContent).toBe(
-        "Running a command…",
+        "Running a command",
       );
     });
   });

@@ -466,14 +466,14 @@ describe("the working line's state and wording", () => {
   );
 
   it.each([
-    [{ kind: "waiting" } as const, "Waiting on workers…"],
-    [{ kind: "bot", doing: "writingToYou" } as const, "Writing to you…"],
-    [{ kind: "bot", doing: "messagingWorker" } as const, "Messaging a worker…"],
-    [{ kind: "bot", doing: "messagingBot" } as const, "Messaging a bot…"],
-    [{ kind: "bot", doing: "messagingThread" } as const, "Messaging a thread…"],
-    [{ kind: "bot", doing: "sendingMessage" } as const, "Sending a message…"],
-    [{ kind: "bot", doing: "runningSubagent" } as const, "Running a subagent…"],
-    [{ kind: "bot", doing: "working" } as const, "Working…"],
+    [{ kind: "waiting" } as const, "Waiting on workers"],
+    [{ kind: "bot", doing: "writingToYou" } as const, "Writing to you"],
+    [{ kind: "bot", doing: "messagingWorker" } as const, "Messaging a worker"],
+    [{ kind: "bot", doing: "messagingBot" } as const, "Messaging a bot"],
+    [{ kind: "bot", doing: "messagingThread" } as const, "Messaging a thread"],
+    [{ kind: "bot", doing: "sendingMessage" } as const, "Sending a message"],
+    [{ kind: "bot", doing: "runningSubagent" } as const, "Running a subagent"],
+    [{ kind: "bot", doing: "working" } as const, "Working"],
   ])("words %j as %s", (state, text) => {
     expect(courierWorkingLineText(state)).toBe(text);
   });

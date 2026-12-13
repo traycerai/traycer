@@ -78,7 +78,7 @@ describe("CourierWorkingLine", () => {
     render(line({ doing: "reading", working: true, count: 0, failed: 0 }));
 
     const status = screen.getByTestId("courier-working-status");
-    expect(status.textContent).toBe("Reading files…");
+    expect(status.textContent).toBe("Reading files");
     expect(status.closest("button")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     expect(status.closest("[aria-live]")).toBeNull();
@@ -100,10 +100,10 @@ describe("CourierWorkingLine", () => {
         line({ doing: "searching", working: true, count: 0, failed: 0 }),
       );
       advance(HOLD_MS - 200 - 1);
-      expect(statusText()).toBe("Thinking…");
+      expect(statusText()).toBe("Thinking");
 
       advance(1);
-      expect(statusText()).toBe("Searching…");
+      expect(statusText()).toBe("Searching");
     });
 
     it("replaces a wording shown for 600 ms at once", () => {
@@ -117,10 +117,10 @@ describe("CourierWorkingLine", () => {
       );
       advance(0);
 
-      expect(statusText()).toBe("Reading files…");
+      expect(statusText()).toBe("Reading files");
     });
 
-    it("never shows Working… for a gap shorter than 600 ms", () => {
+    it("never shows Working for a gap shorter than 600 ms", () => {
       const view = render(
         line({ doing: "reading", working: true, count: 0, failed: 0 }),
       );
@@ -130,16 +130,16 @@ describe("CourierWorkingLine", () => {
         line({ doing: "working", working: true, count: 0, failed: 0 }),
       );
       advance(HOLD_MS - 1);
-      expect(statusText()).toBe("Reading files…");
+      expect(statusText()).toBe("Reading files");
 
       view.rerender(
         line({ doing: "editing", working: true, count: 0, failed: 0 }),
       );
       advance(HOLD_MS);
-      expect(statusText()).toBe("Editing files…");
+      expect(statusText()).toBe("Editing files");
     });
 
-    it("shows Working… once the gap lasts 600 ms", () => {
+    it("shows Working once the gap lasts 600 ms", () => {
       const view = render(
         line({ doing: "reading", working: true, count: 0, failed: 0 }),
       );
@@ -150,11 +150,11 @@ describe("CourierWorkingLine", () => {
       );
       advance(HOLD_MS);
 
-      expect(statusText()).toBe("Working…");
+      expect(statusText()).toBe("Working");
     });
   });
 
-  it("goes from the bot's last step straight to Waiting on workers…, never through Working…", () => {
+  it("goes from the bot's last step straight to Waiting on workers, never through Working", () => {
     const view = render(
       line({ doing: "runningCommand", working: true, count: 13, failed: 0 }),
     );
@@ -175,9 +175,9 @@ describe("CourierWorkingLine", () => {
       seen.push(statusText());
     }
 
-    expect(seen).not.toContain("Working…");
-    expect(seen[0]).toBe("Running a command…");
-    expect(statusText()).toBe("Waiting on workers…");
+    expect(seen).not.toContain("Working");
+    expect(seen[0]).toBe("Running a command");
+    expect(statusText()).toBe("Waiting on workers");
     const status = screen.getByTestId("courier-working-status");
     expect(status.hasAttribute("data-waiting")).toBe(true);
     expect(status.className).toContain("text-muted-foreground");
@@ -189,14 +189,14 @@ describe("CourierWorkingLine", () => {
       const view = render(
         line({ doing: "working", working: false, count: 13, failed: 0 }),
       );
-      expect(statusText()).toBe("Waiting on workers…");
+      expect(statusText()).toBe("Waiting on workers");
       expect(screen.getByTestId("courier-workers-chip").textContent).toBe("13");
 
       view.rerender(
         line({ doing: "working", working: false, count: 12, failed: 0 }),
       );
 
-      expect(statusText()).toBe("Waiting on workers…");
+      expect(statusText()).toBe("Waiting on workers");
       expect(screen.getByTestId("courier-workers-chip").textContent).toBe("12");
     });
 
@@ -208,7 +208,7 @@ describe("CourierWorkingLine", () => {
       view.rerender(
         line({ doing: "working", working: false, count: 2, failed: 0 }),
       );
-      expect(statusText()).toBe("Waiting on workers…");
+      expect(statusText()).toBe("Waiting on workers");
 
       advance(100);
       view.rerender(
@@ -220,9 +220,9 @@ describe("CourierWorkingLine", () => {
         seen.push(statusText());
       }
 
-      expect(new Set(seen)).toEqual(new Set(["Waiting on workers…"]));
+      expect(new Set(seen)).toEqual(new Set(["Waiting on workers"]));
       advance(1);
-      expect(statusText()).toBe("Working…");
+      expect(statusText()).toBe("Working");
     });
 
     it("ends at once when the last worker stops during the hand-over", () => {
@@ -238,7 +238,7 @@ describe("CourierWorkingLine", () => {
         line({ doing: "working", working: true, count: 0, failed: 0 }),
       );
 
-      expect(statusText()).toBe("Working…");
+      expect(statusText()).toBe("Working");
       expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
     });
 
@@ -252,10 +252,10 @@ describe("CourierWorkingLine", () => {
         line({ doing: "reading", working: true, count: 0, failed: 0 }),
       );
 
-      expect(statusText()).toBe("Reading files…");
+      expect(statusText()).toBe("Reading files");
     });
 
-    it("gives way to Working… at once for a new turn when it has been up for 600 ms", () => {
+    it("gives way to Working at once for a new turn when it has been up for 600 ms", () => {
       const view = render(
         line({ doing: "working", working: false, count: 13, failed: 0 }),
       );
@@ -266,7 +266,7 @@ describe("CourierWorkingLine", () => {
       );
       advance(0);
 
-      expect(statusText()).toBe("Working…");
+      expect(statusText()).toBe("Working");
       expect(
         screen
           .getByTestId("courier-working-status")
@@ -284,10 +284,10 @@ describe("CourierWorkingLine", () => {
         line({ doing: "working", working: true, count: 13, failed: 0 }),
       );
       advance(HOLD_MS - 200 - 1);
-      expect(statusText()).toBe("Waiting on workers…");
+      expect(statusText()).toBe("Waiting on workers");
 
       advance(1);
-      expect(statusText()).toBe("Working…");
+      expect(statusText()).toBe("Working");
     });
   });
 

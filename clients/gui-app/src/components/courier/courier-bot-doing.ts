@@ -183,23 +183,23 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
-  thinking: "Thinking…",
-  writingToYou: "Writing to you…",
-  messagingWorker: "Messaging a worker…",
-  messagingBot: "Messaging a bot…",
-  messagingThread: "Messaging a thread…",
-  sendingMessage: "Sending a message…",
-  reading: "Reading files…",
-  searching: "Searching…",
-  editing: "Editing files…",
-  runningCommand: "Running a command…",
-  browsing: "Browsing…",
-  usingTool: "Using a tool…",
-  runningSubagent: "Running a subagent…",
-  compacting: "Compacting…",
-  retrying: "Retrying…",
-  stopping: "Stopping…",
-  working: "Working…",
+  thinking: "Thinking",
+  writingToYou: "Writing to you",
+  messagingWorker: "Messaging a worker",
+  messagingBot: "Messaging a bot",
+  messagingThread: "Messaging a thread",
+  sendingMessage: "Sending a message",
+  reading: "Reading files",
+  searching: "Searching",
+  editing: "Editing files",
+  runningCommand: "Running a command",
+  browsing: "Browsing",
+  usingTool: "Using a tool",
+  runningSubagent: "Running a subagent",
+  compacting: "Compacting",
+  retrying: "Retrying",
+  stopping: "Stopping",
+  working: "Working",
 };
 
 /**
@@ -222,6 +222,17 @@ export function courierWorkingLineState(input: {
   return { kind: "none" };
 }
 
+const WAITING_TEXT = "Waiting on workers";
+
+/**
+ * Every wording the line can show, so it can keep room for the longest and
+ * never change its width, or the row around it, from one step to the next.
+ */
+export const COURIER_WORKING_LINE_WORDINGS: ReadonlyArray<string> = [
+  ...Object.values(DOING_TEXT),
+  WAITING_TEXT,
+];
+
 /** The line's words; `null` for none. The count is the chip's to show. */
 export function courierWorkingLineText(
   state: CourierWorkingLineState,
@@ -230,7 +241,7 @@ export function courierWorkingLineText(
     case "bot":
       return DOING_TEXT[state.doing];
     case "waiting":
-      return "Waiting on workers…";
+      return WAITING_TEXT;
     case "none":
       return null;
   }
