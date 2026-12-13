@@ -374,6 +374,87 @@ for (const form of FORMS) {
       }
     });
 
+    test("the marks' hidden measuring copy draws Failed in the same box as the drawn chip", async ({
+      page,
+    }, testInfo) => {
+      test.skip(form.name === "360", "measured at 1280 and 390");
+      const readings = [];
+      for (const expected of EXPECTED.filter((entry) => entry.failed)) {
+        const row = rowOf(page, expected.id);
+        const reading = await row.evaluate((rowElement) => {
+          const marks = rowElement.querySelector(
+            '[data-testid="bot-state-marks"]',
+          );
+          if (
+            marks === null ||
+            marks.getAttribute("data-marks-fit") !== "full"
+          ) {
+            return null;
+          }
+          const chip = marks.querySelector<HTMLElement>(
+            '[data-testid="side-tab-failed-chip"]',
+          );
+          const copy = marks
+            .querySelector("[inert]")
+            ?.children.item(0)
+            ?.querySelector<HTMLElement>('[data-slot="badge"]');
+          if (chip === null || copy === null || copy === undefined) {
+            throw new Error("the marks have no drawn chip or measured badge");
+          }
+          const look = (badge: HTMLElement) => {
+            const style = getComputedStyle(badge);
+            const box = badge.getBoundingClientRect();
+            return {
+              width: box.width,
+              height: box.height,
+              padding: [
+                style.paddingTop,
+                style.paddingRight,
+                style.paddingBottom,
+                style.paddingLeft,
+              ].join(" "),
+              border: [
+                style.borderTopWidth,
+                style.borderRightWidth,
+                style.borderBottomWidth,
+                style.borderLeftWidth,
+              ].join(" "),
+              fontSize: style.fontSize,
+            };
+          };
+          return { drawn: look(chip), measured: look(copy) };
+        });
+        if (reading !== null) readings.push({ id: expected.id, ...reading });
+      }
+      expect(
+        readings.length,
+        "a failed row is drawn whole at this width",
+      ).toBeGreaterThan(0);
+      for (const reading of readings) {
+        testInfo.annotations.push({
+          type: `failed-chip-box ${form.name} ${reading.id}`,
+          description: JSON.stringify(reading),
+        });
+        expect(
+          Math.abs(reading.drawn.width - reading.measured.width),
+          `${reading.id}: width`,
+        ).toBeLessThanOrEqual(0.5);
+        expect(reading.drawn.height, `${reading.id}: height`).toBeCloseTo(
+          reading.measured.height,
+          1,
+        );
+        expect(reading.drawn.padding, `${reading.id}: padding`).toBe(
+          reading.measured.padding,
+        );
+        expect(reading.drawn.border, `${reading.id}: border`).toBe(
+          reading.measured.border,
+        );
+        expect(reading.drawn.fontSize, `${reading.id}: font size`).toBe(
+          reading.measured.fontSize,
+        );
+      }
+    });
+
     test("the resting words keep their time while it fits, and Replied needs no time to be Replied", async ({
       page,
     }) => {
