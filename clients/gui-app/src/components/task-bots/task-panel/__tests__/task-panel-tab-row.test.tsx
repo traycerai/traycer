@@ -50,6 +50,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar", () => ({
   EpicLeftPanelSlots: () => null,
   EpicLeftPanelLoneSection: () => null,
+  SidebarBulkSelectionScope: (props: { readonly children: ReactNode }) =>
+    props.children,
+  SidebarBulkSelectionActions: () => null,
 }));
 vi.mock(
   "@/components/epic-canvas/panels/epic-connection-pill",
@@ -228,12 +231,40 @@ describe("the phone drawer's tab row", () => {
     expectShownPanel("bots", "Bots");
   });
 
-  it("honours the panel the task has chosen, the default Workers included", () => {
-    useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
+  it("honours the panel the task has chosen", () => {
+    useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
 
     renderPanel(vi.fn());
 
-    expectShownPanel("chats", "Workers");
+    expectShownPanel("artifacts", "Artifacts");
+  });
+
+  it("has no Workers tab, in the row or under More, since Bots lists the workers", async () => {
+    useLayoutStore.getState().setRegionValues("railSharing", {
+      shown: "hidden",
+    });
+    renderPanel(vi.fn());
+
+    expect(rowPanelIds()).not.toContain("chats");
+    expect(screen.queryByRole("tab", { name: "Workers" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More categories" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Sharing" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Workers" })).toBeNull();
+  });
+
+  it("opens on the rail's first panel when Workers is the stored panel, as an earlier build left it", () => {
+    Reflect.set(
+      useLeftPanelStore.getState().activePanelIdByTabId,
+      tabId,
+      "chats",
+    );
+
+    renderPanel(vi.fn());
+
+    expectShownPanel("bots", "Bots");
   });
 
   it("opens on the rail's first panel when the stored panel is one this build does not list", () => {

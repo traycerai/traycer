@@ -38,11 +38,19 @@ test.describe("Bots panel task search on desktop", () => {
         .getByTestId("task-panel-bots-search-result")
         .filter({ hasText: "Review thread" }),
     ).toBeVisible();
+    // A worker that matches by title is the tree's row under Results, not a
+    // list result.
+    await expect(
+      page
+        .getByRole("region", { name: "Results" })
+        .getByTestId("epic-sidebar-item-task-panel-tabs-agent")
+        .filter({ hasText: "Release reviewer" }),
+    ).toBeVisible();
     await expect(
       page
         .getByTestId("task-panel-bots-search-result")
         .filter({ hasText: "Release reviewer" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
 
     await input.fill("");
     await input.focus();

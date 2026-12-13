@@ -3,7 +3,6 @@ import { frame } from "motion/react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -451,11 +450,7 @@ export function Fixture(): ReactNode {
         data-fixture-panel
         className="flex h-full w-full max-w-72 flex-col border-r border-border bg-background"
       >
-        <ChatTreePanelBody
-          epicId={EPIC_ID}
-          tabId={TAB_ID}
-          messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-        />
+        <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
       </div>
     </div>
   );

@@ -1,7 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -16,6 +23,10 @@ import {
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  SidebarBulkSelectionProvider,
+  useSidebarBulkSelection,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
@@ -28,6 +39,12 @@ import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -40,17 +57,11 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TaskPanelScrollerContext } from "../task-rail-context";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
-import {
-  requestSidebarNodeReveal,
-  useSidebarNodeRevealStore,
-} from "@/stores/epics/sidebar-node-reveal-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -230,9 +241,11 @@ let tabId = "";
 let inDrawer = false;
 let unreadFailures: ReadonlySet<string> = new Set();
 let closeDrawer = vi.fn<() => void>();
-let panelTab: "bots" | "threads" | "workers" | "both" = "bots";
+let panelTab: "bots" | "threads" = "bots";
 let teammates: ReadonlyArray<TeammateTaskBot> = [];
 let dndKeyboard = false;
+/** Whether the desktop rail's bulk selection stands above the panel. */
+let withBulkSelection = false;
 let pendingApprovals: ReadonlySet<string> = new Set();
 /** What the task's records say about who started a chat, by chat id. */
 let starters: Readonly<Record<string, string>> = {};
@@ -290,31 +303,6 @@ function ScrollerHolder(props: { readonly children: ReactNode }): ReactNode {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
-  if (panelTab === "both") {
-    return (
-      <>
-        <div data-testid="bots-side">
-          <BotsTab bots={bots} />
-        </div>
-        <div data-testid="workers-side">
-          <ChatTreePanelBody
-            epicId={EPIC_ID}
-            tabId={tabId}
-            messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-          />
-        </div>
-      </>
-    );
-  }
-  if (panelTab === "workers") {
-    return (
-      <ChatTreePanelBody
-        epicId={EPIC_ID}
-        tabId={tabId}
-        messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-      />
-    );
-  }
   if (panelTab === "threads") {
     return <TaskPanelThreadsTab epicId={EPIC_ID} tabId={tabId} bots={bots} />;
   }
@@ -324,7 +312,7 @@ function Panel(): ReactNode {
 function BotsTab(props: {
   readonly bots: ReturnType<typeof useOpenTaskBots>;
 }): ReactNode {
-  return (
+  const tab = (
     <TeammateTaskBotsContext value={teammates}>
       <TaskPanelDrawerContext value={inDrawer ? closeDrawer : null}>
         <TaskPanelBotsTab
@@ -336,6 +324,30 @@ function BotsTab(props: {
         />
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
+  );
+  if (!withBulkSelection) return tab;
+  return (
+    <SidebarBulkSelectionProvider panelId="bots">
+      <SelectionReadout />
+      {tab}
+    </SidebarBulkSelectionProvider>
+  );
+}
+
+/** What the panel's selection holds, read where the header's actions would. */
+function SelectionReadout(): ReactNode {
+  const selection = useSidebarBulkSelection();
+  return (
+    <>
+      <output data-testid="selection-readout">
+        {selection.selectionMode
+          ? selection.selectedVisibleIds.join(",")
+          : "off"}
+      </output>
+      <button type="button" onClick={selection.selectAllVisible}>
+        Select every worker
+      </button>
+    </>
   );
 }
 
@@ -379,6 +391,21 @@ function mount(chats: ReturnType<typeof bot>[]): void {
     </QueryClientProvider>,
   );
 }
+
+/** What `SEED` draws with Show workers on and nothing folded by hand. */
+const WITH_WORKERS = [
+  "botA",
+  "w1",
+  "th1",
+  "w3",
+  "w2",
+  "w2x",
+  "botB",
+  "b1",
+  "r1",
+  "th-gone",
+  "g1",
+];
 
 /** The ids the list draws, in order: bots and workers alike. */
 function listedIds(): string[] {
@@ -436,6 +463,31 @@ function failedTagIds(): string[] {
     );
 }
 
+/** The worker ids with a checkbox on their row: the rows that can be selected. */
+function checkboxIds(): string[] {
+  return Array.from(
+    screen
+      .getByTestId("task-panel-bots")
+      .querySelectorAll<HTMLElement>('[data-testid^="epic-sidebar-select-"]'),
+    (box) =>
+      box.getAttribute("data-testid")?.slice("epic-sidebar-select-".length) ??
+      "",
+  );
+}
+
+/** Opens the ⋯ menu, which holds Select workers. */
+async function openMoreMenu(): Promise<ReturnType<typeof userEvent.setup>> {
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId("epic-sidebar-more-chats"));
+  return user;
+}
+
+async function startSelecting(): Promise<ReturnType<typeof userEvent.setup>> {
+  const user = await openMoreMenu();
+  await user.click(await screen.findByTestId("task-panel-bots-select-workers"));
+  return user;
+}
+
 function setView(showWorkers: boolean, workingOnly: boolean): void {
   act(() => {
     useLeftPanelStore
@@ -475,7 +527,10 @@ beforeEach(() => {
   panelTab = "bots";
   teammates = [];
   dndKeyboard = false;
+  withBulkSelection = false;
   tileNavigation.openTile.mockReset();
+  useNewConversationModalOpenStore.getState().close();
+  useEpicCanvasStore.setState({ pendingRootCreatesByEpic: {} });
   pendingApprovals = new Set();
   archiveChats.mutateAsync.mockReset();
   archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
@@ -494,7 +549,7 @@ afterEach(() => {
     showWorkers: false,
     workingOnly: false,
   });
-  setShowArchived(false);
+  useLeftPanelStore.getState().resetChatView(EPIC_ID);
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
@@ -557,26 +612,14 @@ describe("the Bots panel with Show workers on", () => {
     setView(true, false);
   });
 
-  it("lists every worker one level under its bot, newest activity first, a thread drawing no row", () => {
+  it("lists every thread and worker one level under its bot, newest activity first, a thread's workers under it", () => {
     mount(SEED);
 
-    expect(listedIds()).toEqual([
-      "botA",
-      "w1",
-      "w3",
-      "w2",
-      "w2x",
-      "botB",
-      "b1",
-      "r1",
-      "g1",
-    ]);
+    expect(listedIds()).toEqual(WITH_WORKERS);
     expect(headings()).toEqual(["Without a bot"]);
-    expect(isListed("th1")).toBe(false);
-    expect(isListed("th-gone")).toBe(false);
   });
 
-  it("nests a thread the person started under its bot and not one another person started", () => {
+  it("draws a thread another person started as a row under its bot too, where the plain list holds only the person's", () => {
     starters = { "th-mine": OWNER, "th-theirs": "teammate-1" };
     mount([
       bot("botA", 900),
@@ -584,6 +627,10 @@ describe("the Bots panel with Show workers on", () => {
       thread("th-theirs", "botA", 700),
     ]);
 
+    expect(listedIds()).toEqual(["botA", "th-mine", "th-theirs"]);
+    expect(screen.queryAllByTestId("task-panel-thread-row")).toEqual([]);
+
+    setView(false, false);
     expect(
       screen
         .getAllByTestId("task-panel-thread-row")
@@ -594,13 +641,27 @@ describe("the Bots panel with Show workers on", () => {
 
   it("keeps the tree's stored fold for a worker's own workers below the top level", () => {
     mount(SEED);
-    expect(listedIds().slice(0, 5)).toEqual(["botA", "w1", "w3", "w2", "w2x"]);
+    expect(listedIds().slice(0, 6)).toEqual([
+      "botA",
+      "w1",
+      "th1",
+      "w3",
+      "w2",
+      "w2x",
+    ]);
 
     act(() => {
       useEpicSidebarExpansionStore.getState().collapse(tabId, "chats", "w2");
     });
 
-    expect(listedIds().slice(0, 5)).toEqual(["botA", "w1", "w3", "w2", "botB"]);
+    expect(listedIds().slice(0, 6)).toEqual([
+      "botA",
+      "w1",
+      "th1",
+      "w3",
+      "w2",
+      "botB",
+    ]);
   });
 
   it("tags a failed worker where it stands, and no bot's Failed line is added by it", () => {
@@ -612,11 +673,11 @@ describe("the Bots panel with Show workers on", () => {
     expect(botRows[0].textContent).not.toContain("Failed");
   });
 
-  it("lists a worker whose bot is gone under Without a bot, lifted out of its thread", () => {
+  it("lists a thread whose bot is gone under Without a bot, with its worker under it", () => {
     mount(SEED);
 
     const ids = listedIds();
-    expect(ids.slice(ids.indexOf("r1"))).toEqual(["r1", "g1"]);
+    expect(ids.slice(ids.indexOf("r1"))).toEqual(["r1", "th-gone", "g1"]);
   });
 
   it("lists an archived worker only with Show archived, and an archived bot under Archived with Restore", async () => {
@@ -689,7 +750,7 @@ describe("the Bots filter menu", () => {
     return user;
   }
 
-  it("writes Show workers, Working only and Show archived to the stores", async () => {
+  it("writes Show workers, Working only and the archive view to the stores", async () => {
     mount(SEED);
     const user = await openMenu();
 
@@ -709,8 +770,9 @@ describe("the Bots filter menu", () => {
     ).toEqual({ showWorkers: true, workingOnly: true });
     expect(isListed("w1")).toBe(false);
 
-    await user.click(
-      screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    await user.click(screen.getByText("Show", { selector: "span" }));
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "All workers" }),
     );
     expect(
       useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
@@ -843,11 +905,21 @@ describe("the marks on the Bots panel's rows", () => {
   it("leads a thread row with the thread mark, with workers shown", () => {
     mount(MARKED);
 
-    expect(
-      within(screen.getByTestId("task-panel-thread-row")).getByTestId(
-        "thread-mark",
-      ),
-    ).toBeTruthy();
+    expect(within(rowEl("th1")).getByTestId("thread-mark")).toBeTruthy();
+    expect(within(rowEl("th1")).queryByTestId("worker-mark")).toBeNull();
+  });
+
+  it("leads a bot the panel lists no block for with the bot's mascot, as a row", () => {
+    mount([
+      bot("botA", 900),
+      { ...archived(bot("botE", 50)), title: "", parentId: "botA" },
+    ]);
+    setShowArchived(true);
+
+    const row = rowEl("botE");
+    expect(within(row).queryByTestId("worker-mark")).toBeNull();
+    expect(within(row).queryByTestId("thread-mark")).toBeNull();
+    expect(row.querySelector("svg, img")).not.toBeNull();
   });
 
   it("leads a thread row with the thread mark in the plain list too", () => {
@@ -916,20 +988,15 @@ describe("the marks on the Bots panel's rows", () => {
       useEpicSidebarExpansionStore.getState().collapse(tabId, "chats", "w2");
     });
 
-    expect(listedIds().slice(0, 5)).toEqual(["botA", "w1", "w3", "w2", "w2x"]);
+    expect(listedIds().slice(0, 6)).toEqual([
+      "botA",
+      "w1",
+      "th1",
+      "w3",
+      "w2",
+      "w2x",
+    ]);
     expect(failedTagIds()).toEqual(["w2x"]);
-  });
-
-  it("leaves the Workers panel's row with its status in front and no harness or worker mark", () => {
-    panelTab = "workers";
-    mount(MARKED);
-    setWorking(["w-claude"]);
-
-    const row = rowEl("w-claude");
-    expect(row.querySelector('[data-status-glyph="running"]')).not.toBeNull();
-    expect(within(row).queryByTestId("worker-mark")).toBeNull();
-    expect(row.querySelector(".working-dots")).toBeNull();
-    expect(within(rowEl("w-codex")).queryByTestId("worker-mark")).toBeNull();
   });
 });
 
@@ -985,9 +1052,9 @@ function openedHandle() {
 }
 
 describe("the Bots panel's archive view", () => {
-  it("reads the Workers panel's Archived only as All, keeping the saved choice, so a live failed worker stays listed", () => {
+  it("keeps a failed worker and its path under Archived only, hiding the live idle ones, and an archived worker shows", () => {
     unreadFailures = new Set(["w2x"]);
-    mount(SEED);
+    mount([...SEED, archived(worker("aw", "botA", 100))]);
     act(() => {
       useLeftPanelStore
         .getState()
@@ -999,27 +1066,15 @@ describe("the Bots panel's archive view", () => {
     expect(failedTagIds()).toEqual(["w2x"]);
 
     setView(true, false);
-    expect(listedIds()).toEqual([
-      "botA",
-      "w1",
-      "w3",
-      "w2",
-      "w2x",
-      "botB",
-      "b1",
-      "r1",
-      "g1",
-    ]);
+    expect(listedIds()).toEqual(["botA", "w2", "w2x", "aw", "botB"]);
+    expect(isListed("w1")).toBe(false);
 
     setView(true, true);
     expect(listedIds()).toEqual(["botA", "w2", "w2x", "botB"]);
     expect(failedTagIds()).toEqual(["w2x"]);
-    expect(
-      useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
-    ).toBe(CHAT_ARCHIVE_VISIBILITY.Archived);
   });
 
-  it("lifts the workers of an archived bot with no title to where it stood, a failed archived one listed with Show archived off", () => {
+  it("lists an archived bot with no title as a row, a failed archived worker under it with Show archived off", () => {
     unreadFailures = new Set(["ef"]);
     mount([
       ...SEED,
@@ -1027,12 +1082,12 @@ describe("the Bots panel's archive view", () => {
       archived(worker("ef", "botE", 40)),
     ]);
 
-    expect(listedIds()).toEqual(["botA", "botB", "ef"]);
+    expect(listedIds()).toEqual(["botA", "botB", "botE", "ef"]);
     expect(failedTagIds()).toEqual(["ef"]);
     expect(headings()).toEqual(["Without a bot"]);
   });
 
-  it("lists the workers of an archived bot with no title with workers and archived shown", () => {
+  it("lists an archived bot with no title as a row with workers and archived shown", () => {
     mount([
       bot("botA", 900),
       worker("w1", "botA", 800),
@@ -1042,7 +1097,7 @@ describe("the Bots panel's archive view", () => {
     setView(true, false);
     setShowArchived(true);
 
-    expect(listedIds()).toEqual(["botA", "w1", "ew"]);
+    expect(listedIds()).toEqual(["botA", "w1", "botE", "ew"]);
   });
 });
 
@@ -1091,7 +1146,7 @@ describe("the Bots panel's cloud rows", () => {
     ]);
   });
 
-  it("draws no row for a cloud bot with no block of its own, its rows taking its place", () => {
+  it("draws a cloud bot with no block of its own as a row, its worker under it", () => {
     setCloudChats([
       cloudRow({
         chatId: "cb",
@@ -1117,7 +1172,7 @@ describe("the Bots panel's cloud rows", () => {
     ]);
     mount([bot("botA", 900), worker("w1", "botA", 800)]);
 
-    expect(listedIds()).toEqual(["botA", "w1", "cw", "acw"]);
+    expect(listedIds()).toEqual(["botA", "w1", "cb", "cw", "acw"]);
     expect(headings()).toEqual(["Without a bot"]);
   });
 });
@@ -1145,11 +1200,13 @@ describe("the Bots panel's folds", () => {
     expect(listedIds()).toEqual([
       "botA",
       "w1",
+      "th1",
       "w3",
       "w2",
       "botB",
       "b1",
       "r1",
+      "th-gone",
       "g1",
     ]);
   });
@@ -1181,32 +1238,6 @@ describe("the Bots panel's folds", () => {
 });
 
 describe("a reveal in the Bots panel", () => {
-  it("is served by the panel in front: a reveal for Workers stays out of the Bots tree that draws the row too", () => {
-    panelTab = "both";
-    setView(true, false);
-    mount(SEED);
-    act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
-      requestSidebarNodeReveal(tabId, "w1");
-    });
-
-    const workers = within(screen.getByTestId("workers-side"));
-    const bots = within(screen.getByTestId("bots-side"));
-    expect(
-      workers
-        .getByTestId("epic-sidebar-item-w1")
-        .getAttribute("data-sidebar-reveal-highlighted"),
-    ).toBe("true");
-    expect(
-      bots
-        .getByTestId("epic-sidebar-item-w1")
-        .getAttribute("data-sidebar-reveal-highlighted"),
-    ).toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
-    ).toBeUndefined();
-  });
-
   it("highlights the task's own bot, not a teammate's worker with the same chat id", () => {
     const TB = cloudRow({
       chatId: "tb",
@@ -1271,7 +1302,7 @@ describe("a worker row's keyboard in the Bots panel", () => {
   const pickedUp = (): boolean =>
     document.body.textContent.includes("Picked up draggable item");
 
-  it("opens the worker on Enter and on Space instead of starting a drag", async () => {
+  it("opens the worker on Enter and lifts it on Space, as the Workers panel did", async () => {
     mount(SEED);
     const user = userEvent.setup();
     const row = screen.getByTestId("epic-sidebar-item-w1");
@@ -1279,19 +1310,514 @@ describe("a worker row's keyboard in the Bots panel", () => {
     row.focus();
     await user.keyboard("{Enter}");
     expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
-    await user.keyboard(" ");
-    expect(tileNavigation.openTile).toHaveBeenCalledTimes(2);
     expect(pickedUp()).toBe(false);
+
+    await user.keyboard(" ");
+    expect(pickedUp()).toBe(true);
+    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a bot's block in the Bots panel", () => {
+  beforeEach(() => {
+    setView(true, false);
   });
 
-  it("still lifts a Workers panel row by keyboard", async () => {
-    panelTab = "workers";
+  function chevronOf(index: number): Element {
+    const folds = screen.getAllByTestId("bots-block-fold");
+    const chevron = folds[index].querySelector("svg");
+    if (chevron === null) throw new Error("the bot has no chevron");
+    return chevron;
+  }
+
+  it("opens every bot by default and folds one by its chevron, the others staying open", async () => {
+    mount(SEED);
+    const user = userEvent.setup();
+    expect(listedIds()).toEqual(WITH_WORKERS);
+
+    await user.click(chevronOf(0));
+
+    expect(listedIds()).toEqual(["botA", "botB", "b1", "r1", "th-gone", "g1"]);
+    expect(screen.getAllByTestId("bots-block-fold")).toHaveLength(2);
+
+    await user.click(chevronOf(0));
+
+    expect(listedIds()).toEqual(WITH_WORKERS);
+  });
+
+  it("keeps a bot's fold by its chat id, so the tree's own fold store holds it", async () => {
     mount(SEED);
 
-    screen.getByTestId("epic-sidebar-item-w1").focus();
-    await userEvent.setup().keyboard(" ");
+    await userEvent.setup().click(chevronOf(1));
 
-    expect(pickedUp()).toBe(true);
+    expect(
+      Object.values(
+        useEpicSidebarExpansionStore.getState().userCollapsedByScope,
+      ).some((collapsed) => collapsed.has("botB")),
+    ).toBe(true);
+    expect(isListed("b1")).toBe(false);
+  });
+
+  it("holds a folded bot open for a failed worker under it, with the worker drawn", async () => {
+    unreadFailures = new Set(["b1"]);
+    mount(SEED);
+
+    await userEvent.setup().click(chevronOf(1));
+
+    expect(listedIds()).toContain("b1");
+    expect(failedTagIds()).toEqual(["b1"]);
+  });
+
+  it("holds a folded bot open for a working worker under Working only", async () => {
+    setView(true, true);
+    mount(SEED);
+    setWorking(["b1"]);
+    expect(listedIds()).toEqual(["botA", "botB", "b1"]);
+
+    await userEvent.setup().click(chevronOf(1));
+
+    expect(listedIds()).toEqual(["botA", "botB", "b1"]);
+  });
+
+  describe("right-click menu", () => {
+    async function openBlockMenu(botId: string): Promise<void> {
+      const block = [
+        ...screen.getAllByTestId("task-panel-bot-row"),
+        ...screen.queryAllByTestId("task-panel-archived-bot-row"),
+      ].find((row) => row.getAttribute("data-chat-id") === botId);
+      if (block === undefined) throw new Error(`${botId} has no block`);
+      fireEvent.contextMenu(block);
+      await screen.findByTestId(`epic-sidebar-context-copy-id-${botId}`);
+    }
+
+    it("starts a child agent under the bot from New child agent", async () => {
+      mount(SEED);
+      await openBlockMenu("botA");
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("epic-sidebar-context-new-child-botA"));
+
+      expect(useNewConversationModalOpenStore.getState().request).toEqual({
+        epicId: EPIC_ID,
+        tabId,
+        placement: null,
+        parentId: "botA",
+        hostId: null,
+      });
+    });
+
+    it("copies the bot's id from Copy ID", async () => {
+      const user = userEvent.setup();
+      const writeText = vi.spyOn(navigator.clipboard, "writeText");
+      mount(SEED);
+      await openBlockMenu("botB");
+
+      await user.click(screen.getByTestId("epic-sidebar-context-copy-id-botB"));
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("botB");
+    });
+
+    it("is on an archived bot's block too, and not on a teammate's", async () => {
+      const THEIRS = cloudRow({
+        chatId: "tb",
+        kind: "bot",
+        parentId: null,
+        updatedAt: 500,
+      });
+      setCloudChats([THEIRS]);
+      teammates = [teammateBot(THEIRS)];
+      mount([...SEED, archived(bot("botZ", 50))]);
+      setShowArchived(true);
+
+      await openBlockMenu("botZ");
+
+      const theirs = screen.getByTestId("task-panel-teammate-bot-row");
+      fireEvent.contextMenu(theirs);
+      expect(
+        screen.queryByTestId("epic-sidebar-context-copy-id-tb"),
+      ).toBeNull();
+    });
+  });
+});
+
+describe("the roots being created in the Bots panel", () => {
+  it("draws a pending root under Without a bot, after the chats there", () => {
+    setView(true, false);
+    mount(SEED);
+
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .registerPendingRootCreate(EPIC_ID, "pending-1", "Fresh agent");
+    });
+
+    expect(headings()).toEqual(["Without a bot"]);
+    const pending = screen.getByText("Fresh agent");
+    const last = rowEl("g1");
+    expect(
+      last.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("draws one with nothing else under no bot, opening the group", () => {
+    setView(true, false);
+    mount([bot("botA", 900)]);
+
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .registerPendingRootCreate(EPIC_ID, "pending-1", "Fresh agent");
+    });
+
+    expect(headings()).toEqual(["Without a bot"]);
+    expect(screen.getByText("Fresh agent")).toBeTruthy();
+  });
+});
+
+describe("a reveal in the Bots panel lands on its row", () => {
+  const ME_STARTED = "th-mine";
+  const THEY_STARTED = "th-theirs";
+  const REVEAL_SEED = [
+    bot("botA", 900),
+    worker("w1", "botA", 800),
+    thread(ME_STARTED, "botA", 700),
+    thread(THEY_STARTED, "botA", 600),
+    archived(bot("botZ", 50)),
+    archived(worker("zw", "botZ", 40)),
+    archived(bot("botY", 30)),
+    archived(thread("th-arch", "botA", 20)),
+    archived(worker("aw", "botA", 10)),
+  ];
+
+  beforeEach(() => {
+    starters = { [ME_STARTED]: OWNER, [THEY_STARTED]: "teammate-1" };
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+    useSidebarNodeRevealStore.setState({
+      requestsByViewTabId: {},
+      visibleByViewTabId: {},
+    });
+  });
+
+  /** The row drawn, flashed, and the request consumed: what landing means. */
+  function expectLanded(chatId: string): void {
+    expect(isListed(chatId)).toBe(true);
+    const flashed = document.querySelector(
+      '[data-sidebar-reveal-highlighted="true"]',
+    );
+    expect(flashed?.getAttribute("data-sidebar-node-id")).toBe(chatId);
+    const { requestsByViewTabId, visibleByViewTabId } =
+      useSidebarNodeRevealStore.getState();
+    expect(requestsByViewTabId[tabId]).toBeUndefined();
+    expect(visibleByViewTabId[tabId]?.nodeId).toBe(chatId);
+  }
+
+  /**
+   * Reveal in Sidebar is the tab menu's, so the chat is open as a tile of the
+   * task, which keeps an archived chat's row in the tree once it is served.
+   */
+  function reveal(chatId: string): void {
+    const instanceId = `tile-${chatId}`;
+    act(() => {
+      useEpicCanvasStore.setState((state) => ({
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [tabId]: {
+            root: {
+              kind: "pane",
+              id: "reveal-pane",
+              tabInstanceIds: [instanceId],
+              activeTabId: instanceId,
+              previewTabId: null,
+              activationHistory: [instanceId],
+            },
+            activePaneId: "reveal-pane",
+            tilesByInstanceId: {
+              [instanceId]: {
+                id: chatId,
+                instanceId,
+                type: "chat",
+                name: chatId,
+                hostId: HOST,
+              },
+            },
+            sizesByGroupId: {},
+          },
+        },
+      }));
+      revealChatInTaskPanel(openedHandle(), tabId, chatId);
+    });
+  }
+
+  it.each([ME_STARTED, THEY_STARTED])(
+    "reveals %s with Threads switched off, turning Show workers on",
+    (threadId) => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("railThreads", { shown: "hidden" });
+      mount(REVEAL_SEED);
+      expect(isListed(threadId)).toBe(false);
+
+      reveal(threadId);
+
+      expectLanded(threadId);
+      expect(
+        useLeftPanelStore.getState().botsWorkersViewByEpicId[EPIC_ID],
+      ).toEqual({ showWorkers: true, workingOnly: false });
+    },
+  );
+
+  it("reveals an archived bot with Show archived off, listing it for the reveal alone", () => {
+    mount(REVEAL_SEED);
+    expect(isListed("botY")).toBe(false);
+
+    reveal("botY");
+
+    expectLanded("botY");
+    expect(isListed("botZ")).toBe(false);
+    expect(
+      useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
+    ).toBeUndefined();
+  });
+
+  it("reveals an archived bot with Show archived on", () => {
+    mount(REVEAL_SEED);
+    setShowArchived(true);
+    expect(isListed("botY")).toBe(true);
+
+    reveal("botY");
+
+    expectLanded("botY");
+  });
+
+  it("reveals the worker under an archived bot with Show archived off, listing the bot above it", () => {
+    mount(REVEAL_SEED);
+
+    reveal("zw");
+
+    expectLanded("zw");
+    expect(isListed("botZ")).toBe(true);
+  });
+
+  it("reveals an archived thread with Show archived off", () => {
+    mount(REVEAL_SEED);
+
+    reveal("th-arch");
+
+    expectLanded("th-arch");
+  });
+
+  it("reveals an archived worker with Show archived off", () => {
+    mount(REVEAL_SEED);
+
+    reveal("aw");
+
+    expectLanded("aw");
+  });
+});
+
+describe("the Bots panel honours the view the filter menu sets", () => {
+  beforeEach(() => {
+    setView(true, false);
+  });
+
+  it("orders each bot's threads and workers by the chosen field and direction", () => {
+    mount(SEED);
+    act(() => {
+      useLeftPanelStore.getState().setChatSortField(EPIC_ID, "name");
+    });
+
+    expect(listedIds()).toEqual([
+      "botA",
+      "w2",
+      "w2x",
+      "w1",
+      "th1",
+      "w3",
+      "botB",
+      "b1",
+      "r1",
+      "th-gone",
+      "g1",
+    ]);
+
+    act(() => {
+      useLeftPanelStore.getState().toggleChatSortDirection(EPIC_ID);
+    });
+
+    expect(listedIds()).toEqual([
+      "botA",
+      "th1",
+      "w3",
+      "w1",
+      "w2",
+      "w2x",
+      "botB",
+      "b1",
+      "th-gone",
+      "g1",
+      "r1",
+    ]);
+  });
+
+  describe("ownership", () => {
+    const THEIR_BOT = cloudRow({
+      chatId: "tb",
+      kind: "bot",
+      parentId: null,
+      updatedAt: 500,
+    });
+
+    function setOwnership(ownership: "all" | "mine" | "others"): void {
+      act(() => {
+        useLeftPanelStore.getState().setChatOwnership(EPIC_ID, ownership);
+      });
+    }
+
+    function mountWithTeammate(): void {
+      setCloudChats([
+        THEIR_BOT,
+        cloudRow({
+          chatId: "tw",
+          kind: "agent",
+          parentId: "tb",
+          updatedAt: 490,
+        }),
+      ]);
+      teammates = [teammateBot(THEIR_BOT)];
+      mount([bot("botA", 900), worker("w1", "botA", 800)]);
+    }
+
+    it("lists the person's own workers under Mine and a teammate's under Others", () => {
+      mountWithTeammate();
+      expect(listedIdsWithTeammateBots()).toEqual(["botA", "w1", "tb", "tw"]);
+
+      setOwnership("mine");
+      expect(listedIdsWithTeammateBots()).toEqual(["botA", "w1", "tb"]);
+
+      setOwnership("others");
+      expect(listedIdsWithTeammateBots()).toEqual(["botA", "tb", "tw"]);
+    });
+
+    it("keeps a failed worker listed, with its Failed tag, whatever the ownership", () => {
+      unreadFailures = new Set(["w1"]);
+      mountWithTeammate();
+
+      setOwnership("others");
+
+      expect(listedIdsWithTeammateBots()).toEqual(["botA", "w1", "tb", "tw"]);
+      expect(failedTagIds()).toEqual(["w1"]);
+    });
+  });
+});
+
+describe("the Bots panel's keyboard", () => {
+  beforeEach(() => {
+    setView(true, false);
+  });
+
+  it("opens the search with the key typed on a focused worker row", async () => {
+    mount(SEED);
+    const user = userEvent.setup();
+
+    screen.getByTestId("epic-sidebar-item-w1").focus();
+    await user.keyboard("n");
+
+    const field = await screen.findByTestId("task-panel-bots-search-input");
+    expect(field).toHaveProperty("value", "n");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("types a key into the search box without opening it again", async () => {
+    mount(SEED);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-bots-search-input"));
+
+    await user.keyboard("w2");
+
+    expect(screen.getByTestId("task-panel-bots-search-input")).toHaveProperty(
+      "value",
+      "w2",
+    );
+  });
+
+  it("leaves a typed key alone while selecting", async () => {
+    withBulkSelection = true;
+    mount(SEED);
+    const user = await startSelecting();
+
+    screen.getByTestId("epic-sidebar-item-w1").focus();
+    await user.keyboard("n");
+
+    expect(screen.getByTestId("task-panel-bots-search-input")).toHaveProperty(
+      "value",
+      "",
+    );
+  });
+});
+
+describe("the Bots panel with Working only and nothing working", () => {
+  it("says no workers are working, once none works and none has failed", () => {
+    setView(true, true);
+    mount(SEED);
+
+    expect(
+      screen.getByTestId("epic-chat-sidebar-working-empty").textContent,
+    ).toContain("No workers are working.");
+
+    setWorking(["w2x"]);
+
+    expect(screen.queryByTestId("epic-chat-sidebar-working-empty")).toBeNull();
+  });
+
+  it("does not say it while a failed worker is listed, nor with Working only off", () => {
+    unreadFailures = new Set(["w1"]);
+    setView(true, true);
+    mount(SEED);
+    expect(screen.queryByTestId("epic-chat-sidebar-working-empty")).toBeNull();
+
+    unreadFailures = new Set();
+    setView(true, false);
+    expect(screen.queryByTestId("epic-chat-sidebar-working-empty")).toBeNull();
+  });
+});
+
+describe("selecting by Ctrl or Cmd click in the Bots panel", () => {
+  beforeEach(() => {
+    withBulkSelection = true;
+    setView(true, false);
+  });
+
+  it.each(["Control", "Meta"])(
+    "selects a worker on %s-click, and clears it on a second",
+    async (modifier) => {
+      mount(SEED);
+      const user = userEvent.setup();
+
+      await user.keyboard(`{${modifier}>}`);
+      await user.click(screen.getByTestId("epic-sidebar-item-w1"));
+      await user.keyboard(`{/${modifier}}`);
+
+      expect(screen.getByTestId("selection-readout").textContent).toBe("w1");
+      expect(tileNavigation.openTile).not.toHaveBeenCalled();
+
+      await user.keyboard(`{${modifier}>}`);
+      await user.click(screen.getByTestId("epic-sidebar-item-w1"));
+      await user.keyboard(`{/${modifier}}`);
+
+      expect(screen.getByTestId("selection-readout").textContent).toBe("");
+    },
+  );
+
+  it("selects a thread row too", async () => {
+    mount(SEED);
+    const user = userEvent.setup();
+
+    await user.keyboard("{Control>}");
+    await user.click(screen.getByTestId("epic-sidebar-item-th1"));
+    await user.keyboard("{/Control}");
+
+    expect(screen.getByTestId("selection-readout").textContent).toBe("th1");
   });
 });
 
@@ -1415,5 +1941,113 @@ describe("an unlabelled teammate bot", () => {
 
     expect(listedIdsWithTeammateBots()).toEqual(["botA", "tb", "tw"]);
     expect(headings()).toEqual([]);
+  });
+});
+
+describe("the Bots panel's worker selection", () => {
+  beforeEach(() => {
+    withBulkSelection = true;
+  });
+
+  it("offers Select workers in the ⋯ menu only where a selection stands above the panel, never in the filter", async () => {
+    setView(true, false);
+    withBulkSelection = false;
+    mount(SEED);
+    await openMoreMenu();
+
+    await screen.findByRole("menuitem", { name: "Collapse all" });
+    expect(screen.queryByTestId("task-panel-bots-select-workers")).toBeNull();
+  });
+
+  it("keeps Select workers out of the filter menu", async () => {
+    setView(true, false);
+    mount(SEED);
+    await userEvent.setup().click(screen.getByTestId("task-panel-bots-filter"));
+
+    await screen.findByRole("menuitemcheckbox", { name: "Show workers" });
+    expect(screen.queryByTestId("task-panel-bots-select-workers")).toBeNull();
+  });
+
+  it("disables Select workers while no worker is drawn: Show workers off and none failed", async () => {
+    mount(SEED);
+    await openMoreMenu();
+
+    const item = await screen.findByTestId("task-panel-bots-select-workers");
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("selection-readout").textContent).toBe("off");
+  });
+
+  it("enters selection mode from Select workers once workers are drawn", async () => {
+    setView(true, false);
+    mount(SEED);
+
+    await startSelecting();
+
+    expect(screen.getByTestId("selection-readout").textContent).toBe("");
+    expect(checkboxIds()).not.toEqual([]);
+  });
+
+  it("gives a checkbox to the local threads and workers alone, in drawn order, none to bots or headings", async () => {
+    setView(true, false);
+    mount(SEED);
+    await startSelecting();
+
+    const workers = listedIds().filter((id) => !id.startsWith("bot"));
+    expect(checkboxIds()).toEqual(workers);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Select every worker" }));
+    expect(screen.getByTestId("selection-readout").textContent).toBe(
+      workers.join(","),
+    );
+    expect(headings()).toEqual(["Without a bot"]);
+  });
+
+  it("gives no checkbox to a teammate's cloud rows", async () => {
+    setView(true, false);
+    setCloudChats([
+      cloudRow({ chatId: "tb", kind: "bot", parentId: null, updatedAt: 500 }),
+      cloudRow({ chatId: "tw", kind: "agent", parentId: "tb", updatedAt: 490 }),
+    ]);
+    teammates = [
+      teammateBot(
+        cloudRow({ chatId: "tb", kind: "bot", parentId: null, updatedAt: 500 }),
+      ),
+    ];
+    mount([bot("botA", 900), worker("w1", "botA", 800)]);
+    await startSelecting();
+
+    expect(listedIdsWithTeammateBots()).toEqual(["botA", "w1", "tb", "tw"]);
+    expect(checkboxIds()).toEqual(["w1"]);
+  });
+
+  it("leaves out the workers under a folded worker", async () => {
+    setView(true, false);
+    mount(SEED);
+    act(() => {
+      useEpicSidebarExpansionStore.getState().collapse(tabId, "chats", "w2");
+    });
+    await startSelecting();
+
+    expect(isListed("w2x")).toBe(false);
+    expect(checkboxIds()).toEqual([
+      "w1",
+      "th1",
+      "w3",
+      "w2",
+      "b1",
+      "r1",
+      "th-gone",
+      "g1",
+    ]);
+  });
+
+  it("selects only the failed workers, and the rows above them, with Show workers off", async () => {
+    unreadFailures = new Set(["w2x"]);
+    mount(SEED);
+    await startSelecting();
+
+    expect(listedIds()).toEqual(["botA", "w2", "w2x", "botB"]);
+    expect(checkboxIds()).toEqual(["w2", "w2x"]);
   });
 });

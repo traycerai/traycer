@@ -209,7 +209,7 @@ describe("sidebar selection projection reconciliation", () => {
     const handle = createSession();
     const view = render(
       <EpicSessionContext.Provider value={handle}>
-        <SidebarBulkSelectionProvider panelId="chats">
+        <SidebarBulkSelectionProvider panelId="bots">
           <ProjectionSelectionProbe />
         </SidebarBulkSelectionProvider>
       </EpicSessionContext.Provider>,
@@ -248,7 +248,7 @@ describe("sidebar selection projection reconciliation", () => {
     const handle = createSession();
     const view = render(
       <EpicSessionContext.Provider value={handle}>
-        <SidebarBulkSelectionProvider panelId="chats">
+        <SidebarBulkSelectionProvider panelId="bots">
           <ProjectionSelectionProbe />
         </SidebarBulkSelectionProvider>
       </EpicSessionContext.Provider>,

@@ -35,6 +35,76 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
+
+// The Bots heading's ⋯ menu resolves where "Add agent" would start a chat,
+// which asks for a computer's client; none of this suite's claims go through one.
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).hostClientForHostIdMock(importOriginal),
+);
+
+// jsdom has no layout, so the workers' rows are drawn by the stand-in
+// virtualizer, and the tree's host hooks answer for one reachable computer.
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+vi.mock(
+  "@/hooks/epic/use-task-hosts-view",
+  async () =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).taskHostsViewMock,
+);
+vi.mock(
+  "@/hooks/pr/use-owner-pr-references",
+  async () =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).ownerPrReferencesMock,
+);
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).notificationIndicatorsMock(importOriginal),
+);
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).hostReachabilityMock(importOriginal),
+);
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).cloudChatQueriesMock(importOriginal),
+);
+
+// "Add agent" on a phone starts an empty chat through the switcher's own hook,
+// whose suite holds the create; here the item's claim is that it asks for one
+// under no bot, and not for the desktop's dialog.
+const newChat = vi.hoisted(() => ({
+  start: vi.fn<(parentId: string | null) => void>(),
+  phone: true,
+}));
+vi.mock("@/components/epic-canvas/mobile/use-switcher-new-chat", () => ({
+  useSwitcherNewChat: () => ({
+    start: newChat.start,
+    isPending: false,
+    unavailable: false,
+  }),
+}));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => newChat.phone,
+}));
 
 // The drawer draws only for the task on screen; which task that is, is the
 // tab strip's, not under test here.
@@ -161,6 +231,8 @@ function searchInput(): HTMLInputElement {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
+  newChat.start.mockReset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -175,6 +247,11 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useMobileTaskPanelStore.setState({ openTabId: null });
+  useNewConversationModalOpenStore.getState().close();
+  useLeftPanelStore.getState().setBotsWorkersView(EPIC_ID, {
+    showWorkers: false,
+    workingOnly: false,
+  });
 });
 
 describe("the phone's task drawer with the Bots search box", () => {
@@ -209,6 +286,72 @@ describe("the phone's task drawer with the Bots search box", () => {
       }),
     );
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+});
+
+describe("the phone's task drawer with the Bots workers", () => {
+  beforeEach(() => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats, artifacts } = handle.store.getState();
+    handle.store.setState({
+      permissionRole: "editor",
+      tree: projectTreeSlice(artifacts, chats),
+    });
+    useLeftPanelStore
+      .getState()
+      .setBotsWorkersView(EPIC_ID, { showWorkers: true, workingOnly: false });
+  });
+
+  it("draws the ⋯ menu beside the Bots heading, with the filter", async () => {
+    renderOpenDrawer(null);
+
+    const more = await screen.findByRole("button", {
+      name: "More worker actions",
+    });
+    const botsList = screen.getByTestId("task-panel-bots");
+    expect(botsList.contains(more)).toBe(true);
+    expect(
+      more.parentElement?.contains(
+        screen.getByTestId("task-panel-bots-filter"),
+      ),
+    ).toBe(true);
+  });
+
+  it("starts an empty chat under no bot from Add agent, with no dialog", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer(null);
+
+    await user.click(await screen.findByTestId("epic-sidebar-more-chats"));
+    await user.click(await screen.findByTestId("epic-sidebar-add-chat-root"));
+
+    expect(newChat.start).toHaveBeenCalledExactlyOnceWith(null);
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+
+  it("selects workers from the ⋯ menu: the heading shows the selection actions, rows get checkboxes, and Cancel brings the menu back", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer(null);
+
+    await user.click(await screen.findByTestId("epic-sidebar-more-chats"));
+    await user.click(
+      await screen.findByTestId("task-panel-bots-select-workers"),
+    );
+
+    expect(
+      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe("0 selected");
+    expect(screen.queryByTestId("epic-sidebar-more-chats")).toBeNull();
+    expect(screen.queryByTestId("task-panel-bots-filter")).toBeNull();
+    await user.click(screen.getByTestId(`epic-sidebar-select-${WORKER_ID}`));
+    expect(
+      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe("1 selected");
+
+    await user.click(screen.getByRole("button", { name: "Cancel selection" }));
+
+    expect(screen.getByTestId("epic-sidebar-more-chats")).toBeTruthy();
+    expect(screen.queryByTestId(`epic-sidebar-select-${WORKER_ID}`)).toBeNull();
   });
 });
 

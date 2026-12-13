@@ -211,19 +211,19 @@ When a reply ends with suggested next steps, each one is a button. Click it to s
 
 ## Creating An Agent
 
-Click `+` in the Agents panel header to open **Start a new agent**. Write a prompt and click **Send** to create the agent and start its first turn. ⌘Enter / Ctrl+Enter also sends. What you type in the dialog is kept as a [draft](/panels/agents/composer#drafts) until you send it.
+Choose **Add agent** in the ⋯ menu of the Bots panel header to open **Start a new agent**. Write a prompt and click **Send** to create the agent and start its first turn. ⌘Enter / Ctrl+Enter also sends. What you type in the dialog is kept as a [draft](/panels/agents/composer#drafts) until you send it.
 
 The dialog has no name field. Until the agent has a generated title, it appears as **Untitled agent**; use **Rename** in its row menu to name it yourself.
 
 To create a **child agent** beneath an existing one, open the agent row's ⋯ menu, or right-click the row, and choose **New child agent**. Delegated work then stays attached to where it came from.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/create-agent.mp4" label="Create an agent from the Agents panel" />
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/create-agent.mp4" label="Create an agent" />
 
 ## Hierarchy
 
-The Agents panel is a tree, not a flat list.
+Agents are listed in the Bots panel, beneath the bot or thread that started them. Turn on **Show workers** in **Filter bots** to see them; an agent that failed is always listed, marked **Failed**. Agents under no bot are listed under **Without a bot**.
 
-Top-level agents appear at the root of the panel. When an agent starts another agent, the new agent appears beneath the agent that spawned it. This creates a visible lineage:
+When an agent starts another agent, the new agent appears beneath the agent that spawned it. This creates a visible lineage:
 
 ```text
 Agent: feature planning
@@ -236,13 +236,6 @@ Agent: feature planning
 
 These nested entries are often the sub-agents of the original work. They are separate agents with their own history, but the tree shows which agent created them. The delegation model is covered in [Agent-to-Agent](/concepts/agent-to-agent).
 
-Agents nest only under other agents, either because one agent started another or because you moved it there. To move an agent yourself:
-
-- drag its row onto another agent's row to nest it there, or
-- drag it onto empty space in the panel to move it back to the root.
-
-You can't drop an agent onto itself or onto one of its own children.
-
 Parent and child relationships are navigation and provenance. They do not restrict which agents you can reference — see [Agent-to-Agent](/concepts/agent-to-agent).
 
 ## Panel Controls
@@ -253,19 +246,21 @@ The ⋯ menu in the panel header offers:
 
 | Item              | What it does                                                                                                                                    |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Search agents** | Filters the tree by agent title. Matches in message text are listed below the tree under **In messages**.                                       |
-| **Agent office**  | Opens a view of how the Task's agents are talking to each other. See [Agent-to-Agent](/concepts/agent-to-agent).                              |
-| **Collapse all**  | Collapses every branch of the tree.                                                                                                             |
-| **Select agents** | Select several agents to archive or delete them together.                                                                                       |
+| **Search workers** | Searches the panel: bots, threads and messages that match, and the agents whose title matches, beneath their bots.                            |
+| **Add agent**      | Opens **Start a new agent** for an agent under no bot.                                                                                          |
+| **Agent office**   | Opens a view of how the Task's agents are talking to each other. See [Agent-to-Agent](/concepts/agent-to-agent).                              |
+| **Collapse all**   | Collapses every bot and every branch beneath one.                                                                                               |
+| **Select workers** | Select several agents to archive or delete them together.                                                                                       |
 
 To search agent titles and messages across Tasks, use **Search agents** (⌘⇧F / Ctrl+Shift+F). See [Search and navigation](/concepts/search-and-navigation).
 
-### Filter Agents
+### Filter Bots
 
-The **Filter agents** menu controls what the tree shows and in what order.
+The **Filter bots** menu controls which agents the panel lists and in what order.
 
 | Section       | Options                                                                              |
 | ------------- | ------------------------------------------------------------------------------------ |
+| **Show workers** | Lists each bot's threads and agents beneath it. **Working only** keeps the agents that are working or waiting on you. |
 | **Ordering**  | **Last updated** (default), **Date created**, or **Name**; **Descending** or **Ascending**. |
 | **Show**      | **Unarchived only** (default), **Archived only**, or **All agents**.                  |
 | **Ownership** | **All**, **Mine**, or **Others**.                                                    |
@@ -287,7 +282,7 @@ Open an agent row's ⋯ menu, or right-click the row:
 | **Copy ID**                         | Copies the agent's ID.                                                                            |
 | **Delete**                          | Deletes the agent after you confirm. By default, agents nested under it are kept, and the ones directly under it move to the top level. |
 
-In the Agents panel, deleting a single agent with nested agents offers an unchecked **Also delete all … nested agents** option. Select it to include every level of nested agents; the confirmation button shows the total number to delete. This option is unavailable while the list is loading, any included agent is working, or a required host is offline or unavailable.
+In the Bots panel, deleting a single agent with nested agents offers an unchecked **Also delete all … nested agents** option. Select it to include every level of nested agents; the confirmation button shows the total number to delete. This option is unavailable while the list is loading, any included agent is working, or a required host is offline or unavailable.
 
 If deletion stops partway through, the dialog reports how many agents were deleted and where it stopped. Agents already deleted are not restored.
 

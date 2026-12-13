@@ -28,6 +28,11 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { TabStripContextMenu } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
@@ -56,20 +61,31 @@ import "@/index.css";
  * THE BOTS PANEL WITH WORKERS, in real Chrome: the real `EpicSidebarColumn` on
  * its Bots panel (`?drawer=1`: the real `TaskPanel` in the phone's drawer)
  * over a task of two bots. "Release helper" has workers three levels deep
- * under it and under a thread, one waiting on an approval; "Docs writer" has
- * workers three levels deep too. Some workers are archived, and an archived
- * bot holds two. The agent-activity store is seeded as a host's state frame
- * leaves it. `window.__botsPanelProbe` sets the panel's filter and which
- * workers have an unread failure.
+ * under it and under two threads (one the person started, one another person
+ * did), one worker waiting on an approval; "Docs writer" has workers three
+ * levels deep too. Some workers and a thread are archived, and archived bots
+ * hold two workers and none. The agent-activity store is seeded as a host's
+ * state frame leaves it. `window.__botsPanelProbe` sets the panel's filter and
+ * which workers have an unread failure.
+ *
+ * `?tab=<chatId>` adds a tab-like trigger in the main area, whose context
+ * menu is the real tab menu for that chat. `?teammate=1` lists a teammate's
+ * worker that shares that chat's id, as a fork does, and `?cloud=hold|fail`
+ * holds or fails the cloud list's first answer (`__cloudListProbe`).
+ * `?teammate=search` lists a teammate's bot with a worker under it.
  */
 interface BotsPanelProbe {
   readonly ready: true;
   readonly view: (showWorkers: boolean, archived: boolean) => void;
   readonly failed: (chatIds: ReadonlyArray<string>) => void;
-  /** The task's "Reveal in Sidebar" for a chat. */
+  /** The task's "Reveal in Sidebar" for a chat, which is open as a tile. */
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  /** Switches the Threads panel off in the layout, as the person can. */
+  readonly threadsOff: () => void;
+  /** Whether a reveal request is still waiting to be served. */
+  readonly revealPending: () => boolean;
 }
 
 declare global {
@@ -118,6 +134,11 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
 };
 
 const NEEDS_YOU_CHAT = "wp-anchor-check";
+const SEARCH = new URLSearchParams(window.location.search);
+/** `?tab=<chatId>`: the chat whose tab menu the main area offers. */
+const TAB_CHAT_ID = SEARCH.get("tab");
+/** `?teammate=1` | `?teammate=search`: a teammate's rows in the cloud list. */
+const TEAMMATE = SEARCH.get("teammate");
 
 /** The workers with an unread failure; the probe changes it. */
 let failedChatIds: ReadonlySet<string> = new Set(["wp-glossary"]);
@@ -156,11 +177,118 @@ function indicatorState() {
 }
 const INDICATORS = createNotificationIndicatorsStore(indicatorState());
 
+function cloudRow(
+  chatId: string,
+  title: string,
+  kind: "bot" | "agent",
+  parentChatId: string | null,
+): CloudChatSummaryV13 {
+  return {
+    identity: {
+      taskId: EPIC_ID,
+      chatId,
+      ownerUserId: "teammate-user",
+    },
+    ownerHostId: "teammate-host",
+    createdAt: NOW - 3_600_000 + 4500,
+    visibility: "task",
+    title,
+    isTitleEditedByUser: false,
+    parentChatId,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: NOW,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    chatKind: kind,
+  };
+}
+
+// A teammate's rows. `?teammate=1`: a worker that shares the tab chat's id, as
+// a fork does, so it sorts above it under no bot. `?teammate=search`: a bot
+// with a worker under it.
+function teammateRows(): ReadonlyArray<CloudChatSummaryV13> {
+  if (TEAMMATE === "1" && TAB_CHAT_ID !== null) {
+    return [cloudRow(TAB_CHAT_ID, "Team fork", "agent", null)];
+  }
+  if (TEAMMATE === "search") {
+    return [
+      cloudRow("wp-their-bot", "Dana's helper", "bot", null),
+      cloudRow("wp-their-worker", "Pelican fixer", "agent", "wp-their-bot"),
+    ];
+  }
+  return [];
+}
+const TEAMMATE_ROWS = teammateRows();
+if (TEAMMATE !== null) {
+  // The cloud list is read only for a signed-in viewer.
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "viewer-user",
+      userName: "Viewer",
+      email: "viewer@example.com",
+    },
+    contextMetadata: { userId: "viewer-user", username: "Viewer" },
+  });
+}
+// `?cloud=hold` answers the list only once `__cloudListProbe.release` is
+// called; `?cloud=fail` fails its first answer and answers the teammate's rows
+// from the next read on (`__cloudListProbe.refetch` asks again).
+const CLOUD_MODE = SEARCH.get("cloud");
+let releaseCloudList: () => void = () => undefined;
+const cloudListHeld = new Promise<void>((resolve) => {
+  releaseCloudList = resolve;
+});
+let cloudListReads = 0;
+const CLOUD_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCloudChats": () => {
+    cloudListReads += 1;
+    const answer = { chats: [...TEAMMATE_ROWS] };
+    if (CLOUD_MODE === "hold") return cloudListHeld.then(() => answer);
+    if (CLOUD_MODE === "fail" && cloudListReads === 1) {
+      return Promise.reject(new Error("the computer did not answer"));
+    }
+    return Promise.resolve(answer);
+  },
+};
+
+interface CloudListProbe {
+  readonly release: () => void;
+  readonly refetch: () => void;
+  readonly hideTree: (hidden: boolean) => void;
+}
+
+declare global {
+  interface Window {
+    __cloudListProbe?: CloudListProbe;
+  }
+}
+
+window.__cloudListProbe = {
+  release: releaseCloudList,
+  refetch: () => {
+    void queryClient.invalidateQueries();
+  },
+  // A hidden tab hides the whole column, scroller included, so the tree has
+  // no layout and a reveal waits; showing it again gives the tree its layout.
+  hideTree: (hidden) => {
+    const column = document.querySelector(
+      '[data-testid="epic-sidebar-column"]',
+    );
+    if (column instanceof HTMLElement) {
+      column.style.display = hidden ? "none" : "";
+    }
+  },
+};
+
 const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-column-session",
   bearerToken: "tok-1",
-  handlers: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS },
+  handlers: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS, ...CLOUD_HANDLERS },
 });
 
 const messengerFactory = createFixtureMessengerFactory({
@@ -272,8 +400,11 @@ function chat(input: {
   readonly archived?: boolean;
   /** The harness that runs the chat; none when absent. */
   readonly harness?: "claude" | "codex";
+  /** Whether the person started the chat: false for another person's. */
+  readonly mine?: boolean;
 }) {
   return chatProjection(input.id, {
+    ownedByViewer: input.mine ?? true,
     archivedAt: input.archived === true ? NOW - input.age : null,
     title: input.title,
     hostId: HOST_ID,
@@ -353,6 +484,14 @@ const BASE_CHATS = [
     age: 8000,
   }),
   chat({
+    id: "wp-thread-other",
+    title: "Vendor sign-off question",
+    kind: "thread",
+    parentId: "wp-release-bot",
+    mine: false,
+    age: 8500,
+  }),
+  chat({
     id: "wp-rehearsal",
     harness: "codex",
     title: "Rollback rehearsal",
@@ -420,6 +559,22 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-docs-bot",
     age: 4500,
+    archived: true,
+  }),
+  chat({
+    id: "wp-arch-thread",
+    title: "Old rollout thread",
+    kind: "thread",
+    parentId: "wp-release-bot",
+    age: 9600,
+    archived: true,
+  }),
+  chat({
+    id: "wp-arch-empty",
+    title: "Retired helper",
+    kind: "bot",
+    parentId: null,
+    age: 150,
     archived: true,
   }),
   chat({
@@ -592,6 +747,12 @@ useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
+// `?archive=all` shows archived rows without a reveal.
+if (SEARCH.get("archive") === "all") {
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+}
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
 for (const id of [
@@ -603,6 +764,84 @@ for (const id of [
   "wp-triage-a",
 ]) {
   useEpicSidebarExpansionStore.getState().expand(VIEW_TAB_ID, "chats", id);
+}
+
+/**
+ * Opens the chat as the front tile of the task, as the tab whose menu offers
+ * Reveal in Sidebar is: an open chat's row stays in the tree under any archive
+ * view.
+ */
+function openAsTile(chatId: string): void {
+  const chatRecord = CHATS.find((entry) => entry.id === chatId);
+  if (chatRecord === undefined) return;
+  const instanceId = `front-${chatId}`;
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [VIEW_TAB_ID]: {
+        root: {
+          kind: "pane",
+          id: "bots-panel-pane",
+          tabInstanceIds: [instanceId],
+          activeTabId: instanceId,
+          previewTabId: null,
+          activationHistory: [instanceId],
+        },
+        activePaneId: "bots-panel-pane",
+        tilesByInstanceId: {
+          [instanceId]: {
+            id: chatId,
+            instanceId,
+            type: "chat",
+            name: chatRecord.title,
+            hostId: HOST_ID,
+          },
+        },
+        sizesByGroupId: {},
+      },
+    },
+  }));
+}
+if (TAB_CHAT_ID !== null) openAsTile(TAB_CHAT_ID);
+
+const TAB_CHAT_TITLE =
+  CHATS.find((entry) => entry.id === TAB_CHAT_ID)?.title ?? "";
+
+/** The chat's tab, as the tab menu's chat is: its context menu is the real one. */
+function ChatTab(): ReactNode {
+  if (TAB_CHAT_ID === null) return null;
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div
+          data-testid="archived-chat-tab"
+          className="m-4 inline-block rounded-md border border-border px-3 py-1.5 text-sm"
+        >
+          {TAB_CHAT_TITLE}
+        </div>
+      </ContextMenuTrigger>
+      <TabStripContextMenu
+        groupId="bots-panel-pane"
+        tabId={`front-${TAB_CHAT_ID}`}
+        canCloseRight={false}
+        onClose={() => undefined}
+        onCloseOthers={() => undefined}
+        onCloseRight={() => undefined}
+        onCloseAll={() => undefined}
+        onSplit={() => undefined}
+        onRevealInSidebar={() => {
+          revealChatInTaskPanel(SESSION, VIEW_TAB_ID, TAB_CHAT_ID);
+        }}
+        revealRow={{ kind: "chat", id: TAB_CHAT_ID, published: false }}
+        onCopyFilePath={null}
+        onRename={() => undefined}
+        canRename={false}
+        onEditTitle={null}
+        onOpenUsage={null}
+        chatRouting={null}
+      />
+    </ContextMenu>
+  );
 }
 
 export function Column(): ReactNode {
@@ -627,8 +866,18 @@ export function Column(): ReactNode {
         INDICATORS.setState(indicatorState(), true);
       },
       reveal: (chatId) => {
+        openAsTile(chatId);
         revealChatInTaskPanel(SESSION, VIEW_TAB_ID, chatId);
       },
+      threadsOff: () => {
+        useLayoutStore
+          .getState()
+          .setRegionValues("railThreads", { shown: "hidden" });
+      },
+      revealPending: () =>
+        useSidebarNodeRevealStore.getState().requestsByViewTabId[
+          VIEW_TAB_ID
+        ] !== undefined,
       openedChatIds: () =>
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
@@ -671,7 +920,9 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="workers-panel-main" className="min-w-0 flex-1" />
+        <main data-testid="bots-panel-main" className="min-w-0 flex-1">
+          <ChatTab />
+        </main>
       </RootDndProvider>
     </div>
   );

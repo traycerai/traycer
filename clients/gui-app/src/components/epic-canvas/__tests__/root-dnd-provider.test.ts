@@ -481,14 +481,14 @@ describe("dnd-store preview tick suppression", () => {
   it("treats matching left-panel previews as equal", () => {
     expect(
       epicCanvasDropPreviewEqual(
-        { kind: "left-panel-rail", panelId: "chats", position: "after" },
-        { kind: "left-panel-rail", panelId: "chats", position: "after" },
+        { kind: "left-panel-rail", panelId: "bots", position: "after" },
+        { kind: "left-panel-rail", panelId: "bots", position: "after" },
       ),
     ).toBe(true);
     expect(
       epicCanvasDropPreviewEqual(
-        { kind: "left-panel-rail", panelId: "chats", position: "after" },
-        { kind: "left-panel-rail", panelId: "chats", position: "before" },
+        { kind: "left-panel-rail", panelId: "bots", position: "after" },
+        { kind: "left-panel-rail", panelId: "bots", position: "before" },
       ),
     ).toBe(false);
     expect(

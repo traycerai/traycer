@@ -12,7 +12,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { railFromPanelIdOrder } from "@/lib/layout/rail";
-import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import { LEFT_PANEL_IDS, isRailPanelId } from "@/lib/left-panel-ids";
 import type {
   EpicArtifactRef,
   EpicCanvasTileRef,
@@ -131,13 +131,13 @@ describe("<TabSwitcherSheet />", () => {
     expect(panel.classList.contains("pb-safe-bottom")).toBe(true);
   });
 
-  it("renders every category in the rail's order, with no More entry", () => {
+  it("renders the Workers chip first and every rail category after it in the rail's order, with no More entry", () => {
     // No PR presence and no revealed comment: on the phone Auto still reads as
     // shown, so Pull Requests and Comments are chips like the rest.
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
-      "mobile-switcher-tab-artifacts",
       "mobile-switcher-tab-chats",
+      "mobile-switcher-tab-artifacts",
       "mobile-switcher-tab-terminals",
       "mobile-switcher-tab-browsers",
       "mobile-switcher-tab-simulators",
@@ -152,8 +152,8 @@ describe("<TabSwitcherSheet />", () => {
     ).toBeNull();
   });
 
-  it("orders the bar by the user's rail order from Settings > Layout", () => {
-    const reversed = [...LEFT_PANEL_IDS].reverse();
+  it("orders the bar by the user's rail order from Settings > Layout, Workers still first", () => {
+    const reversed = LEFT_PANEL_IDS.filter(isRailPanelId).reverse();
     useLayoutStore.setState({
       arrangement: {
         ...useLayoutStore.getState().arrangement,
@@ -161,14 +161,15 @@ describe("<TabSwitcherSheet />", () => {
       },
     });
     renderSheet(true, () => {});
-    expect(tabIds()).toEqual(
-      reversed
+    expect(tabIds()).toEqual([
+      "mobile-switcher-tab-chats",
+      ...reversed
         .filter(
           (panelId) =>
             panelId !== "bots" && panelId !== "threads" && panelId !== "skills",
         )
         .map((panelId) => `mobile-switcher-tab-${panelId}`),
-    );
+    ]);
   });
 
   it("moves a panel turned off in Settings into More, and picking it selects it like its chip", async () => {
@@ -255,15 +256,53 @@ describe("<TabSwitcherSheet />", () => {
 
       const selected = screen.getAllByRole("tab", { selected: true });
       expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
-        "mobile-switcher-tab-artifacts",
+        "mobile-switcher-tab-chats",
       ]);
       expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
-      expect(screen.getByRole("tabpanel", { name: "Artifacts" })).toBeTruthy();
+      expect(screen.getByRole("tabpanel", { name: "Workers" })).toBeTruthy();
       expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
         chosen,
       );
     },
   );
+
+  it("keeps the Workers choice of its own while the sheet is open, without touching the rail's active panel", async () => {
+    const user = userEvent.setup();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
+    renderSheet(true, () => {});
+    expect(screen.queryByTestId("mock-agents-list")).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "Workers" }));
+    expect(screen.getByTestId("mock-agents-list")).toBeTruthy();
+    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+      "artifacts",
+    );
+
+    // The rail's selection moving elsewhere (the desktop column, the drawer)
+    // does not take the sheet off Workers.
+    act(() => {
+      useLeftPanelStore.getState().setActivePanelId(TAB_ID, "browsers");
+    });
+    expect(
+      screen.getByRole("tab", { name: "Workers" }).getAttribute("data-state"),
+    ).toBe("active");
+    expect(screen.getByTestId("mock-agents-list")).toBeTruthy();
+  });
+
+  it("sets the active panel when a rail chip is picked after Workers, and leaves Workers", async () => {
+    const user = userEvent.setup();
+    renderSheet(true, () => {});
+    await user.click(screen.getByRole("tab", { name: "Workers" }));
+    await user.click(screen.getByRole("tab", { name: "Terminals" }));
+    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+      "terminals",
+    );
+    expect(
+      screen.getByRole("tab", { name: "Workers" }).getAttribute("data-state"),
+    ).toBe("inactive");
+    expect(screen.queryByTestId("mock-agents-list")).toBeNull();
+    expect(screen.getByTestId("mock-terminals-list")).toBeTruthy();
+  });
 
   it("carries no visible 'Switch tab' heading - the DrawerTitle is screen-reader only", () => {
     renderSheet(true, () => {});

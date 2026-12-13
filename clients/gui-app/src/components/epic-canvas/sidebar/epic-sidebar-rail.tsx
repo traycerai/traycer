@@ -70,7 +70,7 @@ import {
   useEpicLeftPanelStore,
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { useActiveEpicArtifactId } from "@/stores/epics/canvas/store";
 import {
   getLeftPanelDefinition,
@@ -280,7 +280,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // The icon the pointer was over when the menu opened, or null for empty rail
   // space. Set on the button's own contextmenu after the rail's capture-phase
   // reset, so both land in the same render as Radix opening the menu.
-  const [contextPanelId, setContextPanelId] = useState<LeftPanelId | null>(
+  const [contextPanelId, setContextPanelId] = useState<RailPanelId | null>(
     null,
   );
   const handleRailContextMenuCapture = useCallback((): void => {
@@ -339,7 +339,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // middle-band preview can be read as a join or nothing (L-181).
   const dragSource = useLeftPanelRailDragSource(tabId);
   const dropCueFor = (
-    targetPanelId: LeftPanelId,
+    targetPanelId: RailPanelId,
   ): Exclude<RailStackJoin, "same"> | null => {
     if (dragSource === null || previewPositionFor(targetPanelId) !== "combine")
       return null;
@@ -357,7 +357,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // next to it. The icon used to light on `isOver` alone, which said "into
   // this one" for all three.
   const previewPositionFor = (
-    panelId: LeftPanelId,
+    panelId: RailPanelId,
   ): LeftPanelRailDropPosition | null =>
     railPanelDropPreview?.kind === "left-panel-rail" &&
     railPanelDropPreview.panelId === panelId
@@ -369,7 +369,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // and clicking the lit icon has to collapse the column the way clicking a
   // lit icon always does rather than silently re-selecting it.
   const handleClick = useCallback(
-    (panelId: LeftPanelId) => {
+    (panelId: RailPanelId) => {
       if (panelId === displayedPanelId) {
         toggleMainCollapsed(tabId);
         return;
@@ -386,7 +386,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // drawing every member at once, never shows. Opening the stack lands on a
   // member that is already open, so it changes no section either.
   const handleGroupClick = useCallback(
-    (members: ReadonlyArray<LeftPanelId>) => {
+    (members: ReadonlyArray<RailPanelId>) => {
       if (members.some((member) => member === displayedPanelId)) {
         toggleMainCollapsed(tabId);
         return;
@@ -609,7 +609,7 @@ interface RailPanelButtonProps {
   readonly dropCue: Exclude<RailStackJoin, "same"> | null;
   readonly onClick: () => void;
   /** Reports the panel under the pointer to the rail-wide context menu. */
-  readonly onContextMenu: (panelId: LeftPanelId) => void;
+  readonly onContextMenu: (panelId: RailPanelId) => void;
 }
 
 function RailPanelButton(props: RailPanelButtonProps) {
@@ -687,7 +687,7 @@ function RailPanelButton(props: RailPanelButtonProps) {
 export interface RailButtonProps {
   readonly buttonRef: (element: HTMLElement | null) => void;
   readonly handleListeners: DraggableSyntheticListeners;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly label: string;
   readonly orientation: RailOrientation;
   readonly active: boolean;

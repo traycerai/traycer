@@ -170,6 +170,11 @@ interface PlannedRow {
   readonly children: readonly PlannedRow[];
 }
 
+/** A bot's planned block, with how many rows it holds folded or not. */
+interface PlannedBot extends PlannedRow {
+  readonly childCount: number;
+}
+
 /** Where a row sits in the tree. */
 interface RowPlacement {
   readonly key: string;
@@ -416,7 +421,7 @@ export interface FlattenBotsTreeRowsInput extends Omit<
   RowPlannerInput,
   "childPlacement"
 > {
-  /** How a worker's child is drawn: a thread is lifted, a bot skipped. */
+  /** How a chat under a bot is drawn: a bot the panel lists is skipped. */
   readonly childPlacement: (nodeId: string) => ChatTreeChildPlacement;
   /** The person's own bots, then teammates', in the panel's order. */
   readonly bots: readonly ChatTreeBotEntry[];
@@ -424,54 +429,74 @@ export interface FlattenBotsTreeRowsInput extends Omit<
   readonly cloudChildrenOf: (
     botKey: string,
   ) => readonly UnifiedCloudChatEntry[];
-  /**
-   * The local roots under no listed bot, as `childPlacement` places them: a
-   * thread whose bot is gone is lifted, a bot skipped.
-   */
+  /** The local roots under no listed bot, as `childPlacement` places them. */
   readonly withoutBotRootIds: readonly string[];
   /** The cloud rows under no listed bot. */
   readonly withoutBotCloud: readonly UnifiedCloudChatEntry[];
+  /** The roots being created, drawn last under no bot. */
+  readonly pendingRoots: readonly ChatTreePendingRootInput[];
   /** A cloud row as the comparator reads it, its activity clock applied. */
   readonly cloudSortable: (entry: UnifiedCloudChatEntry) => SortableNode;
   /** The archived bots, newest first. */
   readonly archivedBots: readonly string[];
   /**
    * Whether the archived bots are listed. While they are not, one is listed
-   * only for a worker under it that the tree still shows (an archived worker
-   * asking for attention, as a failed one does).
+   * only for a chat under it that the tree still shows (an archived worker
+   * asking for attention, as a failed one does), for a reveal, or while the
+   * tree's archive view keeps the bot itself (open in a tile, working or
+   * unread).
    */
   readonly showArchivedBots: boolean;
+  /** The bots a reveal lands on or under, listed whatever the archive view. */
+  readonly revealBotIds: ReadonlySet<string>;
+  /**
+   * The panel searches: only the bots that hold a match are listed, each
+   * open, and a group's heading only over the rows it holds.
+   */
+  readonly searching: boolean;
+}
+
+/** The id a bot's fold is kept by: its chat id, or a teammate's row key. */
+export function chatTreeBotFoldId(entry: ChatTreeBotEntry): string {
+  return entry.ref.kind === "teammate" ? entry.ref.key : entry.nodeId;
 }
 
 const BOT_ROW_KEY_PREFIX = "bot:";
 const HEADING_ROW_KEY_PREFIX = "heading:";
 
 /**
- * The rows the Bots panel draws: each bot, then its workers as the tree's
- * rows one level in, then the workers under no listed bot under their
- * heading, then the archived bots under theirs, each with its workers.
- * While archived bots are hidden, one still shows for a worker under it that
- * the tree shows.
+ * The rows the Bots panel draws: each bot, then its threads and workers as
+ * the tree's rows one level in, then the chats under no listed bot under
+ * their heading, then the archived bots under theirs, each with its chats.
+ * While archived bots are hidden, one still shows for a chat under it that
+ * the tree shows, or for a reveal.
  *
- * Under a bot, a thread draws no row and its workers sit at the bot's level
- * (`childPlacement`). A bot's row is always open: it has no chevron.
+ * A bot folds like any row (`chatTreeBotFoldId`). A bot the panel lists is
+ * drawn as its own block, never as a row under another chat.
  */
 export function flattenBotsTreeRows(
   input: FlattenBotsTreeRowsInput,
 ): readonly ChatTreeRow[] {
   const planner = rowPlanner(input);
-  const planBot = (entry: ChatTreeBotEntry): PlannedRow => {
+  const planBot = (entry: ChatTreeBotEntry): PlannedBot => {
     const key = `${BOT_ROW_KEY_PREFIX}${entry.ref.key}`;
+    const expanded =
+      input.searching || input.expandedIds.has(chatTreeBotFoldId(entry));
     const children: PlannedRow[] = [];
+    let childCount = 0;
     if (entry.ref.kind === "teammate") {
-      for (const child of input.cloudChildrenOf(entry.ref.key)) {
+      const cloudChildren = input.cloudChildrenOf(entry.ref.key);
+      childCount = cloudChildren.length;
+      for (const child of expanded ? cloudChildren : []) {
         children.push(
           planner.planCloud(child, childRowKey(key, child.key), key, 1),
         );
       }
     } else if (Object.hasOwn(input.tree.nodeById, entry.nodeId)) {
       const ancestors = new Set([entry.nodeId]);
-      for (const childId of planner.childIdsOf(entry.nodeId)) {
+      const childIds = planner.childIdsOf(entry.nodeId);
+      childCount = childIds.length;
+      for (const childId of expanded ? childIds : []) {
         const child = planner.planLocal(
           childId,
           {
@@ -494,10 +519,11 @@ export function flattenBotsTreeRows(
         setSize,
         nodeId: entry.nodeId,
         bot: entry.ref,
-        hasChildren: children.length > 0,
-        expanded: children.length > 0,
+        hasChildren: childCount > 0,
+        expanded: childCount > 0 && expanded,
       }),
       children,
+      childCount,
     };
   };
   const planHeading = (
@@ -520,7 +546,9 @@ export function flattenBotsTreeRows(
     children: [],
   });
 
-  const roots: PlannedRow[] = input.bots.map(planBot);
+  const roots: PlannedRow[] = input.bots
+    .map(planBot)
+    .filter((planned) => !input.searching || planned.childCount > 0);
   // Local and cloud rows in one order, by the same clock.
   const withoutBotSorted: { planned: PlannedRow; sortable: SortableNode }[] =
     [];
@@ -555,13 +583,36 @@ export function flattenBotsTreeRows(
     withoutBotSorted.sort((a, b) => compare(a.sortable, b.sortable));
   }
   const withoutBot = withoutBotSorted.map((item) => item.planned);
+  for (const pending of input.pendingRoots) {
+    withoutBot.push({
+      build: (posInSet, setSize) => ({
+        kind: "pending",
+        key: pending.key,
+        parentKey: null,
+        depth: 0,
+        posInSet,
+        setSize,
+        nodeId: null,
+        name: pending.name,
+        hasChildren: false,
+        expanded: false,
+      }),
+      children: [],
+    });
+  }
   if (withoutBot.length > 0) {
     roots.push(planHeading("without-bot", withoutBot.length), ...withoutBot);
   }
   const archived = input.archivedBots
     .map((id) => planBot({ ref: { kind: "archived", key: id }, nodeId: id }))
-    .filter((planned) => input.showArchivedBots || planned.children.length > 0);
-  if (input.showArchivedBots || archived.length > 0) {
+    .filter(
+      (planned, index) =>
+        (input.showArchivedBots && !input.searching) ||
+        planned.childCount > 0 ||
+        input.revealBotIds.has(input.archivedBots[index]) ||
+        input.visibleIds?.has(input.archivedBots[index]) === true,
+    );
+  if ((input.showArchivedBots && !input.searching) || archived.length > 0) {
     roots.push(planHeading("archived", archived.length), ...archived);
   }
   return emitPlannedRows(roots);

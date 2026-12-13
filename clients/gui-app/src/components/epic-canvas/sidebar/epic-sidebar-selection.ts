@@ -28,7 +28,7 @@ import {
   useChatSort,
 } from "@/stores/epics/left-panel-store";
 
-export type SidebarBulkSelectionPanelId = "chats" | "artifacts";
+export type SidebarBulkSelectionPanelId = "bots" | "artifacts";
 
 export type SidebarTreeFilterFn = (type: string | null | undefined) => boolean;
 
@@ -110,7 +110,7 @@ const SidebarBulkSelectionContext =
 export function isSidebarBulkSelectionPanelId(
   panelId: string,
 ): panelId is SidebarBulkSelectionPanelId {
-  return panelId === "chats" || panelId === "artifacts";
+  return panelId === "bots" || panelId === "artifacts";
 }
 
 export function SidebarBulkSelectionProvider(

@@ -81,7 +81,7 @@ function fadeClassForEdges(edges: ScrollEdges): string | null {
  * naming its body. `trailing` ends the row past More, pinned like it.
  */
 export function SwitcherCategoryTabs(props: {
-  readonly categories: SwitcherCategories;
+  readonly categories: SwitcherCategories<LeftPanelId>;
   readonly activeCategory: LeftPanelId | null;
   readonly onSelect: (id: LeftPanelId) => void;
   readonly trailing: ReactNode;
@@ -193,7 +193,7 @@ export function SwitcherCategoryTabs(props: {
  * `min-h-11`, as the chips explain.
  */
 function SwitcherMoreMenu(props: {
-  readonly panels: SwitcherCategories["more"];
+  readonly panels: SwitcherCategories<LeftPanelId>["more"];
   readonly onSelect: (id: LeftPanelId) => void;
 }) {
   const { panels, onSelect } = props;

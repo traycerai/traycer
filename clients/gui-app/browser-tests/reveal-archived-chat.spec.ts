@@ -3,17 +3,29 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // An archived chat's tab offers Reveal in Sidebar on desktop, and choosing it
-// brings the chat's row into the Agents tree: the tree shows every bot with
-// Working off. The fixture opens the chat's tab, with another bot picked and
-// Working on, so the row is out of the tree until the reveal. The menu is the
-// real tab menu in a fixture over the Workers panel.
+// brings the chat's row into the Bots panel's tree, with the workers shown
+// and the saved archive view as it was. The fixture opens the chat's tab with
+// the workers hidden, so the row is out of the tree until the reveal. The menu
+// is the real tab menu in a fixture over the Bots panel.
 
 test.use({
   viewport: { width: 1280, height: 800 },
   colorScheme: "dark",
 });
 
-const TITLE = "Old screenshot sweep";
+const CHAT_ID = "wp-old-notes";
+
+/** Whether the fixture's task still holds a reveal request nobody served. */
+function revealPending(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const probe: unknown = Reflect.get(window, "__botsPanelProbe");
+    const pending: unknown = Reflect.get(Object(probe), "revealPending");
+    return typeof pending === "function"
+      ? Reflect.apply(pending, probe, []) === true
+      : true;
+  });
+}
+const TITLE = "Release notes first draft";
 
 async function picture(
   page: Page,
@@ -50,16 +62,16 @@ async function settled(page: Page): Promise<void> {
   );
 }
 
-test("Reveal in Sidebar on an archived chat's tab shows its row in the Agents tree", async ({
+test("Reveal in Sidebar on an archived chat's tab shows its row in the Bots panel's tree", async ({
   page,
 }, testInfo) => {
-  await page.goto(`${fixture("workers-panel")}?archived=1`);
-  await page.waitForFunction(() => window.__workersPanelProbe?.ready === true);
-  await expect(page.getByTestId("epic-chat-tree-region")).toBeVisible();
+  await page.goto(`${fixture("bots-panel-workers")}?tab=${CHAT_ID}`);
+  await page.waitForFunction(() => Reflect.has(window, "__botsPanelProbe"));
+  await expect(page.getByTestId("task-panel-bot-row").first()).toBeVisible();
   await expect(page.locator("html")).toHaveClass(/\bdark\b/);
   await nextFrames(page, 4);
 
-  const row = page.getByRole("treeitem").filter({ hasText: TITLE });
+  const row = page.locator(`[data-sidebar-node-id="${CHAT_ID}"]`);
   await expect(row).toHaveCount(0);
 
   await page.getByTestId("archived-chat-tab").click({ button: "right" });
@@ -69,19 +81,14 @@ test("Reveal in Sidebar on an archived chat's tab shows its row in the Agents tr
   await picture(page, testInfo, "menu-archived-chat-dark.png");
 
   await item.click();
-  await expect(page.getByRole("combobox", { name: "Bot" })).toContainText(
-    "All bots",
-  );
-  await expect(page.getByRole("switch", { name: "Working" })).not.toBeChecked();
   await expect(row).toBeVisible();
-  await expect(row).toContainText("Archived");
-  const target = page.locator('[data-sidebar-node-id="wp-old-sweep"]');
-  await expect(target).toHaveAttribute(
-    "data-sidebar-reveal-highlighted",
-    "true",
-  );
-  await expect(target).toBeInViewport({ ratio: 1 });
+  await expect(row).toContainText(TITLE);
+  await expect(row).toHaveAttribute("data-sidebar-reveal-highlighted", "true");
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => revealPending(page)).toBe(false);
   await settled(page);
+  // The request is served, and the row stays drawn after it.
+  await expect(row).toBeVisible();
   await picture(page, testInfo, "revealed-archived-row-dark.png");
 });
 
@@ -127,10 +134,10 @@ for (const { timing, cloud, archive } of TIMINGS) {
     page,
   }) => {
     await page.goto(
-      `${fixture("workers-panel")}?archived=1&teammate=1&cloud=${cloud}${archive}`,
+      `${fixture("bots-panel-workers")}?tab=${CHAT_ID}&teammate=1&cloud=${cloud}${archive}`,
     );
     await page.waitForFunction(() => window.__cloudListProbe !== undefined);
-    await expect(page.getByTestId("epic-chat-tree-region")).toBeVisible();
+    await expect(page.getByTestId("task-panel-bot-row").first()).toBeVisible();
     await nextFrames(page, 4);
     // Records any moment either row is lit, however brief.
     await page.evaluate(() => {
@@ -144,11 +151,11 @@ for (const { timing, cloud, archive } of TIMINGS) {
             continue;
           }
           if (
-            target.dataset.testid === "epic-sidebar-cloud-item-wp-old-sweep"
+            target.dataset.testid === "epic-sidebar-cloud-item-wp-old-notes"
           ) {
             document.documentElement.dataset.teammateRowLit = "true";
           }
-          if (target.dataset.testid === "epic-sidebar-item-wp-old-sweep") {
+          if (target.dataset.testid === "epic-sidebar-item-wp-old-notes") {
             document.documentElement.dataset.ownRowLit = "true";
           }
         }
@@ -159,7 +166,7 @@ for (const { timing, cloud, archive } of TIMINGS) {
       });
     });
     const teammateRow = page.getByTestId(
-      "epic-sidebar-cloud-item-wp-old-sweep",
+      "epic-sidebar-cloud-item-wp-old-notes",
     );
 
     await page.getByTestId("archived-chat-tab").click({ button: "right" });

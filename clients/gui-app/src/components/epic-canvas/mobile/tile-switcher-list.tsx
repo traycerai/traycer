@@ -6,6 +6,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -14,6 +15,7 @@ import {
   listedInSheet,
   shownCategory,
   switcherCategories,
+  withWorkersCategory,
 } from "@/components/epic-canvas/mobile/switcher-categories";
 import {
   useLayoutRail,
@@ -39,7 +41,7 @@ import {
   useActiveLeftPanelId,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
-import { isLeftPanelId, type LeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId, type LeftPanelId } from "@/lib/left-panel-ids";
 
 // Lazy so the desktop File-tree / Git-diff / Pull-requests / Sharing bodies -
 // and the heavy epic-sidebar module they pull in - load only when a phone user
@@ -114,12 +116,19 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
   // The rail-shared selection can be a panel this list has no tab for (Bots,
   // Threads and Skills live in the phone's drawer): the list then shows its
   // first, and leaves the selection for the drawer to show again.
-  const chosenCategory = useActiveLeftPanelId(tabId);
+  const railCategory = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
+  // Workers is the sheet's own chip, which no rail panel stands for, so its
+  // choice stays here while the sheet is open.
+  const [workersChosen, setWorkersChosen] = useState(false);
+  const chosenCategory: LeftPanelId = workersChosen ? "chats" : railCategory;
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides, listedInSheet),
+    () =>
+      withWorkersCategory(
+        switcherCategories(rail, visibilityOverrides, listedInSheet),
+      ),
     [rail, visibilityOverrides],
   );
   const activeCategory = shownCategory(categories, chosenCategory);
@@ -128,7 +137,12 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
     (value: string) => {
       // Persist through the SAME desktop left-panel store so mobile and desktop
       // stay in sync; ignore any value that is not a panel id defensively.
-      if (isLeftPanelId(value)) setActivePanelId(tabId, value);
+      if (value === "chats") {
+        setWorkersChosen(true);
+      } else if (isRailPanelId(value)) {
+        setWorkersChosen(false);
+        setActivePanelId(tabId, value);
+      }
     },
     [setActivePanelId, tabId],
   );

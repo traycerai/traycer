@@ -1,5 +1,6 @@
 import {
   use,
+  useEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -83,9 +84,14 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
 export function TaskBotsSearchField(props: {
   readonly value: string;
   readonly onValueChange: (value: string) => void;
+  /** Moves each time a search is asked of the panel: the box takes the focus. */
+  readonly focusRequest: number;
 }): ReactNode {
-  const { value, onValueChange } = props;
+  const { value, onValueChange, focusRequest } = props;
   const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusRequest > 0) inputRef.current?.focus();
+  }, [focusRequest]);
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
   // Under the column's panel header the box starts the list: nothing above
@@ -146,10 +152,18 @@ export function TaskBotsSearchResults(props: {
   readonly query: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly showArchived: boolean;
+  /** The workers that match, as the tree lists them, after the results. */
+  readonly workers: ReactNode;
+  readonly workerCount: number;
 }): ReactNode {
   const { epicId, sessionHostId, query } = props;
   const search = useTaskBotsSearch(props);
-  const { inBots, other } = search.results;
+  // A worker that matches by its title is the tree's row (`workers`); one
+  // that matches by its messages is listed here, with the message.
+  const inBots = search.results.inBots.filter(
+    (result) => result.subject.kind !== "agent" || result.message !== null,
+  );
+  const { other } = search.results;
   const { messages } = search;
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const openCloud = useOpenCloudTaskChat(epicId);
@@ -202,48 +216,57 @@ export function TaskBotsSearchResults(props: {
         messageId,
       });
   };
-  const total = inBots.length + other.length;
-  const groups = [
-    { label: "Results", results: inBots },
-    { label: "Other chats in this task", results: other },
-  ].filter((group) => group.results.length > 0);
+  const resultsCount = inBots.length + props.workerCount;
+  const total = resultsCount + other.length;
+  const resultRow = (result: TaskSearchResult): ReactNode => (
+    <SearchResultRow
+      key={result.key}
+      epicId={epicId}
+      sessionHostId={sessionHostId}
+      result={result}
+      expansionBase={
+        result.message === null
+          ? null
+          : search.expansionBases[result.message.source]
+      }
+      client={search.client}
+      onOpen={open}
+    />
+  );
   const waiting = messages.kind === "loading";
   return (
     <div className="flex flex-col" data-testid="task-panel-bots-search-results">
       <p className="sr-only" role="status" aria-live="polite">
         {searchStatusLine(total, waiting)}
       </p>
-      {groups.map((group, index) => (
+      {/* The matching workers' tree stays mounted while nothing matches:
+          it is what counts them. */}
+      <section aria-label="Results" className="flex flex-col">
+        {resultsCount > 0 ? (
+          <PanelGroupHeading
+            label="Results"
+            count={resultsCount}
+            add={null}
+            end={<AllTasksLink query={query} />}
+          />
+        ) : null}
+        <ul className="flex flex-col gap-px">{inBots.map(resultRow)}</ul>
+        {props.workers}
+      </section>
+      {other.length > 0 ? (
         <section
-          key={group.label}
-          aria-label={group.label}
+          aria-label="Other chats in this task"
           className="flex flex-col"
         >
           <PanelGroupHeading
-            label={group.label}
-            count={group.results.length}
+            label="Other chats in this task"
+            count={other.length}
             add={null}
-            end={index === 0 ? <AllTasksLink query={query} /> : null}
+            end={resultsCount > 0 ? null : <AllTasksLink query={query} />}
           />
-          <ul className="flex flex-col gap-px">
-            {group.results.map((result) => (
-              <SearchResultRow
-                key={result.key}
-                epicId={epicId}
-                sessionHostId={sessionHostId}
-                result={result}
-                expansionBase={
-                  result.message === null
-                    ? null
-                    : search.expansionBases[result.message.source]
-                }
-                client={search.client}
-                onOpen={open}
-              />
-            ))}
-          </ul>
+          <ul className="flex flex-col gap-px">{other.map(resultRow)}</ul>
         </section>
-      ))}
+      ) : null}
       {messages.kind === "ready" ? (
         <SectionContinuation
           error={messages.loadMoreError}

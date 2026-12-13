@@ -33,7 +33,6 @@ import type {
   TaskHostRow,
 } from "@traycer/protocol/host/task-host-summary";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
@@ -292,11 +291,7 @@ function renderPanel(): void {
       <TooltipProvider>
         <PersonMembersContext.Provider value={resolveDirectoryPerson}>
           <EpicSessionContext.Provider value={session}>
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
           </EpicSessionContext.Provider>
         </PersonMembersContext.Provider>
       </TooltipProvider>

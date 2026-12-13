@@ -24,8 +24,10 @@ import type {
   ChatTreeBotRef,
   ChatTreeHeading,
 } from "@/components/epic-canvas/sidebar/chat-tree-rows";
-import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
-import type { ChatTreeMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
+import {
+  ChatTreeSurfaceContext,
+  type ChatTreeSurface,
+} from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -96,6 +98,14 @@ import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { TeammateBotRow, TeammateBotRows } from "./task-panel-teammate-rows";
 import { BotsListFilter } from "./task-panel-bots-filter";
 import {
+  usePanelHeaderSearchOpen,
+  usePanelHeaderSearchQuery,
+  usePanelHeaderSearchStore,
+} from "@/stores/epics/panel-header-search-store";
+import { SidebarBulkSelectionActions } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { useMaybeSidebarBulkSelection } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import { BotsMoreMenu } from "./task-panel-bots-more-menu";
+import {
   useArchivedTaskBots,
   useInFrontOnCanvas,
   useTaskFailedWorkerIds,
@@ -106,14 +116,16 @@ import {
 } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
-import { useDrawerChatTreeSurface } from "./use-drawer-chat-tree-surface";
+import { useSwitcherNewChat } from "@/components/epic-canvas/mobile/use-switcher-new-chat";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
- * Each bot with the threads the person started nested under it, its workers
- * under those as the filter asks (its failed ones always), and the removed
- * bots while the task's archive view asks for them, under a search box whose
- * results take the list's place while it holds a query.
+ * Each bot with the threads the person started nested under it, or, while
+ * the filter lists workers (its failed ones always), every thread and worker
+ * as the tree's rows under it; the removed bots while the task's archive view
+ * asks for them; under a search box whose results take the list's place while
+ * it holds a query.
  */
 export function TaskPanelBotsTab(props: {
   readonly epicId: string;
@@ -129,6 +141,7 @@ export function TaskPanelBotsTab(props: {
   const [query, setQuery] = useState("");
   const searching = query.trim().length > 0;
   useReportSearching(searching);
+  const focusRequest = useSearchRequest(props.tabId, setQuery);
   // A tile's "Reveal in Sidebar" lands on a row of the list, which a query
   // hides: a new reveal clears the query.
   const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
@@ -139,20 +152,80 @@ export function TaskPanelBotsTab(props: {
   }
   return (
     <div className="flex flex-col" data-testid="task-panel-bots">
-      <TaskBotsSearchField value={query} onValueChange={setQuery} />
+      <TaskBotsSearchField
+        value={query}
+        onValueChange={setQuery}
+        focusRequest={focusRequest}
+      />
       {searching ? (
-        <TaskBotsSearchResults
-          epicId={epicId}
-          sessionHostId={props.sessionHostId}
-          query={query}
-          bots={props.bots}
-          showArchived={showArchived}
-        />
+        <TaskBotsSearch {...props} query={query} showArchived={showArchived} />
       ) : (
         <TaskBotsList {...props} showArchived={showArchived} />
       )}
     </div>
   );
+}
+
+/**
+ * The panel's search: its bots, threads and messages that match, and its
+ * workers that match as the tree's own rows, under the bots and threads that
+ * hold them, with their menus, drag and keyboard.
+ */
+function TaskBotsSearch(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+  readonly showArchived: boolean;
+  readonly query: string;
+}): ReactNode {
+  const [workerCount, setWorkerCount] = useState(0);
+  const failedIds = useTaskFailedWorkerIds(props.epicId);
+  return (
+    <TaskBotsSearchResults
+      epicId={props.epicId}
+      sessionHostId={props.sessionHostId}
+      query={props.query}
+      bots={props.bots}
+      showArchived={props.showArchived}
+      workerCount={workerCount}
+      workers={
+        <TaskBotsTree
+          {...props}
+          view={SEARCH_VIEW}
+          failedIds={failedIds}
+          searchQuery={props.query}
+          onSearchRows={setWorkerCount}
+        />
+      }
+    />
+  );
+}
+
+/** A search reads every worker, whatever the filter lists. */
+const SEARCH_VIEW: BotsWorkersView = { showWorkers: true, workingOnly: false };
+
+/**
+ * A search asked of the panel, from its ⋯ Search workers or a key typed on a
+ * worker row: the box takes the key typed and the focus. Returns a count that
+ * moves with each request, for the box to take the focus on.
+ */
+function useSearchRequest(
+  tabId: string,
+  setQuery: (query: string) => void,
+): number {
+  const requested = usePanelHeaderSearchOpen(tabId, "bots");
+  const seed = usePanelHeaderSearchQuery(tabId, "bots");
+  const closeSearch = usePanelHeaderSearchStore((state) => state.closeSearch);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!requested) return;
+    setQuery(seed);
+    setCount((current) => current + 1);
+    closeSearch(tabId, "bots");
+  }, [closeSearch, requested, seed, setQuery, tabId]);
+  return count;
 }
 
 /**
@@ -186,6 +259,8 @@ function TaskBotsList(props: {
   const teammateBots = use(TeammateTaskBotsContext);
   const view = useBotsWorkersView(epicId);
   const failedIds = useTaskFailedWorkerIds(epicId);
+  // The drawer's own selection: on the rail the panel's header carries it.
+  const selection = useMaybeSidebarBulkSelection();
   // Workers are the tree's rows, in its list. With none to list, the bots
   // are drawn as they always were.
   const withWorkers = view.showWorkers || failedIds.size > 0;
@@ -195,32 +270,43 @@ function TaskBotsList(props: {
         label="Bots"
         count={props.bots.length + teammateBots.length}
         add={
-          <>
-            <BotsListFilter epicId={epicId} />
-            {addBot === null ? null : (
-              <PanelIconButton
-                label="Add a bot"
-                onClick={() => {
-                  const focusedOpenBot = addBot(epicId);
-                  // On a phone an open bot that is focused may already be
-                  // the tile in front, which would not move the drawer, so
-                  // the drawer goes. A new bot's tile closes it once the host
-                  // makes it; a create that fails leaves the drawer open over
-                  // its error.
-                  if (focusedOpenBot && closeDrawer !== null) closeDrawer();
-                }}
-              >
-                <Plus />
-              </PanelIconButton>
-            )}
-          </>
+          selection?.selectionMode === true ? (
+            <SidebarBulkSelectionActions />
+          ) : (
+            <>
+              <BotsMoreMenu epicId={epicId} tabId={props.tabId} look="list" />
+              <BotsListFilter epicId={epicId} tabId={props.tabId} />
+              {addBot === null ? null : (
+                <PanelIconButton
+                  label="Add a bot"
+                  onClick={() => {
+                    const focusedOpenBot = addBot(epicId);
+                    // On a phone an open bot that is focused may already be
+                    // the tile in front, which would not move the drawer, so
+                    // the drawer goes. A new bot's tile closes it once the host
+                    // makes it; a create that fails leaves the drawer open over
+                    // its error.
+                    if (focusedOpenBot && closeDrawer !== null) closeDrawer();
+                  }}
+                >
+                  <Plus />
+                </PanelIconButton>
+              )}
+            </>
+          )
         }
       />
       {props.bots.length === 0 ? (
         <PanelEmpty text={null} action={null} />
       ) : null}
       {withWorkers ? (
-        <TaskBotsTree {...props} view={view} failedIds={failedIds} />
+        <TaskBotsTree
+          {...props}
+          view={view}
+          failedIds={failedIds}
+          searchQuery=""
+          onSearchRows={null}
+        />
       ) : (
         <TaskBotsPlainList {...props} />
       )}
@@ -253,6 +339,7 @@ function TaskBotsPlainList(props: {
           bot={bot}
           front={bot.chat.id === props.frontBotId}
           showArchived={showArchived}
+          threadLines
         />
       ))}
       <TeammateBotRows epicId={epicId} />
@@ -262,8 +349,6 @@ function TaskBotsPlainList(props: {
     </div>
   );
 }
-
-const NO_MESSAGE_HITS: ChatTreeMessageHits = { state: "absent", node: null };
 
 /**
  * The bots with their workers: the task's chat tree in the Bots layout, each
@@ -279,6 +364,8 @@ function TaskBotsTree(props: {
   readonly showArchived: boolean;
   readonly view: BotsWorkersView;
   readonly failedIds: ReadonlySet<string>;
+  readonly searchQuery: string;
+  readonly onSearchRows: ((count: number) => void) | null;
 }): ReactNode {
   const { epicId, tabId, sessionHostId, bots, frontBotId, showArchived } =
     props;
@@ -318,6 +405,7 @@ function TaskBotsTree(props: {
               bot={bot}
               front={bot.chat.id === frontBotId}
               showArchived={showArchived}
+              threadLines={false}
             />
           );
         }
@@ -365,6 +453,8 @@ function TaskBotsTree(props: {
       showWorkers: props.view.showWorkers,
       workingOnly: props.view.workingOnly,
       failedIds: props.failedIds,
+      searchQuery: props.searchQuery,
+      onSearchRows: props.onSearchRows,
       scrollElement,
       renderBot,
       renderHeading: renderBotsHeading,
@@ -373,6 +463,8 @@ function TaskBotsTree(props: {
       archivedIds,
       entries,
       props.failedIds,
+      props.onSearchRows,
+      props.searchQuery,
       props.view,
       renderBot,
       scrollElement,
@@ -381,11 +473,7 @@ function TaskBotsTree(props: {
   );
   const tree = (
     <ChatTreeBotsLayoutContext value={layout}>
-      <ChatTreePanelBody
-        epicId={epicId}
-        tabId={tabId}
-        messageHits={NO_MESSAGE_HITS}
-      />
+      <ChatTreePanelBody epicId={epicId} tabId={tabId} />
     </ChatTreeBotsLayoutContext>
   );
   if (!inDrawer) return tree;
@@ -398,20 +486,39 @@ function TaskBotsTree(props: {
 
 /**
  * The tree's surface in the phone's drawer: a tap opens a worker and closes
- * the drawer, and the row's controls are shown on touch.
+ * the drawer, and the row's controls are shown on touch. "New child agent"
+ * makes an empty chat under the row and opens it, as the phone's tab switcher
+ * does, since a phone cold-launched onto a task never draws the desktop's New
+ * Conversation dialog. The Bots search replaces the list, so nothing narrows
+ * the tree.
  */
 function DrawerTreeSurface(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const surface = useDrawerChatTreeSurface(props.epicId, props.tabId, "");
+  const close = useTaskPanelDrawerClose() ?? keepDrawerOpen;
+  const coarsePointer = useCoarsePointer();
+  const newChat = useSwitcherNewChat(props.epicId, props.tabId, close);
+  const { start, unavailable } = newChat;
+  const surface = useMemo<ChatTreeSurface>(
+    () => ({
+      onRowActivated: close,
+      revealRowControls: coarsePointer,
+      searchQuery: "",
+      startNewChat: start,
+      newChatUnavailable: unavailable,
+    }),
+    [close, coarsePointer, start, unavailable],
+  );
   return (
     <ChatTreeSurfaceContext value={surface}>
       {props.children}
     </ChatTreeSurfaceContext>
   );
 }
+
+function keepDrawerOpen(): void {}
 
 /** A group's heading in the Bots list's layout of the tree. */
 function renderBotsHeading(heading: ChatTreeHeading, count: number): ReactNode {
@@ -530,7 +637,11 @@ function ArchivedBotRow(props: {
     <div
       data-testid="task-panel-archived-bot-row"
       data-chat-id={bot.chat.id}
-      className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
+      data-sidebar-node-id={bot.chat.id}
+      className={cn(
+        "flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5",
+        SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+      )}
     >
       <BotMascot
         chatId={bot.chat.id}
@@ -598,6 +709,11 @@ function TaskBotBlock(props: {
   readonly front: boolean;
   /** Whether the task's archive view is showing what was removed. */
   readonly showArchived: boolean;
+  /**
+   * Whether the block lists the bot's threads itself. Under the tree, which
+   * draws every thread as its own row, it does not.
+   */
+  readonly threadLines: boolean;
 }): ReactNode {
   const { epicId, bot } = props;
   const now = useSampledNow();
@@ -607,9 +723,11 @@ function TaskBotBlock(props: {
   ]);
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
-  const threads = newestStartedFirst(
-    bot.threads.filter((thread) => inMyThreads(thread, viewerId)),
-  );
+  const threads = props.threadLines
+    ? newestStartedFirst(
+        bot.threads.filter((thread) => inMyThreads(thread, viewerId)),
+      )
+    : [];
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
   // With no hover in the phone's drawer, the gear and + are always drawn.
   const revealed = useTaskPanelDrawerClose() !== null;
@@ -654,7 +772,9 @@ function TaskBotBlock(props: {
           </div>
         )}
       </div>
-      {props.showArchived && bot.archivedThreadIds.length > 0 ? (
+      {props.threadLines &&
+      props.showArchived &&
+      bot.archivedThreadIds.length > 0 ? (
         <ArchivedThreadsRow
           epicId={epicId}
           sessionHostId={props.sessionHostId}

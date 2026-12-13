@@ -10,9 +10,11 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // scroller reaches the Archived group.
 //
 // Pictures, saved with the test's output path: a) workers hidden with one
-// failed worker, b) the filter menu open, c) workers shown three levels deep
-// under two bots, d) a failed worker three levels deep, e) Show archived on,
-// scrolled to the end.
+// failed worker, b) the filter menu open, c) workers shown, with thread rows,
+// three levels deep under two bots, d) a failed worker three levels deep, e)
+// Show archived on, scrolled to the end, f-h) marks, i) selection mode with
+// two workers checked, j) one bot folded and the others open, k) the ⋯ menu
+// open, l) a search with the workers it matches drawn as the tree's rows.
 
 declare global {
   interface Window {
@@ -22,11 +24,14 @@ declare global {
       readonly failed: (chatIds: ReadonlyArray<string>) => void;
       readonly reveal: (chatId: string) => void;
       readonly openedChatIds: () => ReadonlyArray<string>;
+      readonly threadsOff: () => void;
+      readonly revealPending: () => boolean;
     };
   }
 }
 
 const RELEASE_BOT = "wp-release-bot";
+const NEEDS_YOU = "wp-anchor-check";
 const DOCS_BOT = "wp-docs-bot";
 
 async function open(page: Page, query: string): Promise<void> {
@@ -146,6 +151,11 @@ for (const form of [
       await expect(
         page.getByRole("menuitemcheckbox", { name: "Working only" }),
       ).toBeDisabled();
+      for (const name of ["Ordering", "Show", "Ownership"]) {
+        await expect(
+          page.getByRole("menuitem", { name, exact: false }).first(),
+        ).toBeVisible();
+      }
       await page.screenshot({
         path: testInfo.outputPath("b-filter-menu-open.png"),
       });
@@ -198,13 +208,16 @@ for (const form of [
       for (const [id, title] of [
         ["wp-migration", "Migration planner"],
         ["wp-deps", "Dependency audit"],
-        ["wp-rehearsal", "Rollback rehearsal"],
+        ["wp-thread", "Rollout timing question"],
+        ["wp-thread-other", "Vendor sign-off question"],
       ]) {
         const left = await titleLeftOf(rowOf(page, id), title);
         expect(Math.abs(left - reviewer), id).toBeLessThanOrEqual(1);
       }
-      // A thread draws no row.
-      await expect(rowOf(page, "wp-thread")).toHaveCount(0);
+      // A thread's worker sits one level in from the thread's row.
+      expect(
+        await titleLeftOf(rowOf(page, "wp-rehearsal"), "Rollback rehearsal"),
+      ).toBeGreaterThan(reviewer);
       await page.screenshot({
         path: testInfo.outputPath("c-workers-shown-three-levels.png"),
       });
@@ -285,11 +298,12 @@ for (const form of [
       await setView(page, true, false);
       await park(page);
 
-      await expect(rowOf(page, "wp-thread")).toHaveCount(0);
-      const threadRow = page
-        .getByTestId("task-panel-thread-row")
-        .filter({ hasText: "Rollout timing question" });
-      await expect(threadRow.getByTestId("thread-mark")).toBeVisible();
+      for (const id of ["wp-thread", "wp-thread-other"]) {
+        await expect(
+          rowOf(page, id).getByTestId("thread-mark"),
+          id,
+        ).toBeVisible();
+      }
       // A harness's mark and the worker mark lead their rows, before the title.
       for (const [id, title, mark] of [
         ["wp-reviewer", "Release reviewer", "svg"],
@@ -348,6 +362,150 @@ for (const form of [
       });
     });
 
+    test("folds one bot by its chevron, hiding its rows and leaving the others open", async ({
+      page,
+    }, testInfo) => {
+      await open(page, form.query);
+      await setView(page, true, false);
+      await park(page);
+      const chevron = page
+        .getByTestId("bots-block-fold")
+        .filter({ has: rowOf(page, RELEASE_BOT) })
+        .locator('span[aria-hidden="true"]')
+        .first();
+
+      await chevron.click();
+
+      for (const id of ["wp-reviewer", "wp-thread", "wp-deps"]) {
+        await expect(rowOf(page, id), id).toHaveCount(0);
+      }
+      await expect(rowOf(page, "wp-api-ref")).toBeVisible();
+      await expect(
+        page.getByTestId("task-panel-bot-row").first(),
+      ).toBeVisible();
+      await park(page);
+      await page.screenshot({
+        path: testInfo.outputPath("j-one-bot-folded-others-open.png"),
+      });
+
+      await chevron.click();
+      await expect(rowOf(page, "wp-reviewer")).toBeVisible();
+    });
+
+    test("opens the ⋯ menu beside the filter, with its five items", async ({
+      page,
+    }, testInfo) => {
+      await open(page, form.query);
+      await setView(page, true, false);
+      await park(page);
+
+      await page.getByTestId("epic-sidebar-more-chats").first().click();
+
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      await expect(menu.getByRole("menuitem")).toHaveText([
+        "Search workers",
+        "Add agent",
+        "Agent office",
+        "Collapse all",
+        "Select workers",
+      ]);
+      await page.screenshot({
+        path: testInfo.outputPath("k-more-menu-open.png"),
+      });
+    });
+
+    test("takes Search workers to the search box and leaves the focus there", async ({
+      page,
+    }) => {
+      await open(page, form.query);
+
+      await page.getByTestId("epic-sidebar-more-chats").first().click();
+      await page.getByRole("menuitem", { name: "Search workers" }).click();
+
+      const field = page.getByTestId("task-panel-bots-search-input");
+      await expect(field).toBeVisible();
+      await expect(field).toBeFocused();
+    });
+
+    test("folds every bot and worker from Collapse all", async ({ page }) => {
+      await open(page, form.query);
+      // A failed worker holds its bot open, so none has failed here.
+      await setFailed(page, []);
+      await setView(page, true, false);
+
+      await page.getByTestId("epic-sidebar-more-chats").first().click();
+      await page.getByRole("menuitem", { name: "Collapse all" }).click();
+
+      await expect(rowOf(page, "wp-reviewer")).toHaveCount(0);
+      await expect(rowOf(page, "wp-api-ref")).toHaveCount(0);
+      await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(2);
+    });
+
+    test("draws the workers that match a search as the tree's rows under the bots that hold them", async ({
+      page,
+    }, testInfo) => {
+      await open(page, form.query);
+      await page.getByTestId("task-panel-bots-search-input").fill("check");
+      await nextFrames(page, 8);
+
+      for (const id of [
+        RELEASE_BOT,
+        "wp-reviewer",
+        "wp-changelog",
+        NEEDS_YOU,
+      ]) {
+        await expect(rowOf(page, id), id).toBeVisible();
+      }
+      await expect(rowOf(page, DOCS_BOT)).toHaveCount(0);
+      await expect(rowOf(page, "wp-deps")).toHaveCount(0);
+      await park(page);
+      await page.screenshot({
+        path: testInfo.outputPath("l-search-with-tree-matches.png"),
+      });
+    });
+
+    for (const [chatId, label, threadsOff] of [
+      ["wp-thread", "a thread the person started, with Threads off", true],
+      [
+        "wp-thread-other",
+        "a thread another person started, with Threads off",
+        true,
+      ],
+      [
+        "wp-arch-empty",
+        "an archived bot with no rows, with Show archived off",
+        false,
+      ],
+      ["wp-arch-thread", "an archived thread, with Show archived off", false],
+    ] as const) {
+      test(`reveals ${label}: the row is drawn, flashed, and the request cleared`, async ({
+        page,
+      }) => {
+        await open(page, form.query);
+        if (threadsOff) {
+          await page.evaluate(() => window.__botsPanelProbe?.threadsOff());
+          await nextFrames(page, 4);
+        }
+
+        await page.evaluate(
+          (id) => window.__botsPanelProbe?.reveal(id),
+          chatId,
+        );
+
+        const flashed = page.locator(
+          `[data-sidebar-node-id="${chatId}"][data-sidebar-reveal-highlighted="true"]`,
+        );
+        await expect(flashed).toBeVisible();
+        await expect(flashed).toBeInViewport();
+        await expect
+          .poll(() =>
+            page.evaluate(() => window.__botsPanelProbe?.revealPending()),
+          )
+          .toBe(false);
+      });
+    }
+
     test("scrolls to the Archived group's last row", async ({
       page,
     }, testInfo) => {
@@ -385,7 +543,7 @@ for (const form of [
         ),
       ).toBeLessThanOrEqual(1);
       await expect(
-        page.getByTestId("task-panel-archived-bot-row"),
+        page.getByTestId("task-panel-archived-bot-row").last(),
       ).toBeVisible();
       await park(page);
       await page.screenshot({
@@ -398,53 +556,190 @@ for (const form of [
 test.describe("a worker row's keyboard, desktop column 1280", () => {
   test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
 
-  for (const [key, id] of [
-    ["Enter", "wp-reviewer"],
-    ["Space", "wp-deps"],
-  ] as const) {
-    test(`opens the worker on ${key} instead of starting a drag`, async ({
-      page,
-    }) => {
-      await open(page, "");
-      await setView(page, true, false);
+  test("opens the worker on Enter instead of starting a drag", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await setView(page, true, false);
 
-      await rowOf(page, id).focus();
-      await page.keyboard.press(key);
+    await rowOf(page, "wp-reviewer").focus();
+    await page.keyboard.press("Enter");
 
-      await expect
-        .poll(() =>
-          page.evaluate(() => window.__botsPanelProbe?.openedChatIds() ?? []),
-        )
-        .toContain(id);
-      await expect(page.locator('[id^="DndLiveRegion"]')).not.toContainText(
-        "Picked up",
-      );
-    });
-  }
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__botsPanelProbe?.openedChatIds() ?? []),
+      )
+      .toContain("wp-reviewer");
+    await expect(page.locator('[id^="DndLiveRegion"]')).not.toContainText(
+      "Picked up",
+    );
+  });
+
+  test("lifts the worker on Space, and opens nothing", async ({ page }) => {
+    await open(page, "");
+    await setView(page, true, false);
+
+    await rowOf(page, "wp-deps").focus();
+    await page.keyboard.press("Space");
+
+    // The pick-up is announced, then the move over the row's own drop area.
+    await expect(page.locator('[id^="DndLiveRegion"]')).toContainText(
+      /Picked up|was moved over/,
+    );
+    expect(
+      await page.evaluate(() => window.__botsPanelProbe?.openedChatIds() ?? []),
+    ).toEqual([]);
+  });
+
+  test("opens the search with a key typed on a focused worker row", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await setView(page, true, false);
+
+    await rowOf(page, "wp-reviewer").focus();
+    await page.keyboard.press("p");
+
+    const field = page.getByTestId("task-panel-bots-search-input");
+    await expect(field).toHaveValue("p");
+    await expect(field).toBeFocused();
+  });
 });
 
 test.describe("a reveal in the phone drawer, 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
 
-  test("highlights the row in the panel the drawer moves to, on the first try", async ({
+  test("highlights the worker in Bots on the first try, from the Threads panel", async ({
+    page,
+  }) => {
+    await open(page, "?drawer=1");
+    await page.getByRole("tab", { name: /Threads/ }).click();
+    await expect(page.getByTestId("task-panel-view-threads")).toBeVisible();
+
+    await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-links"));
+
+    await expect(
+      page
+        .getByTestId("task-panel-view-bots")
+        .locator('[data-sidebar-node-id="wp-links"]'),
+    ).toHaveAttribute("data-sidebar-reveal-highlighted", "true");
+  });
+});
+
+test.describe("Select workers in the desktop column, 1280", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+
+  test("checks workers, selects all drawn ones without a bot, and Cancel returns the filter", async ({
+    page,
+  }, testInfo) => {
+    await open(page, "");
+    await setView(page, true, false);
+    await park(page);
+
+    await page.getByTestId("epic-sidebar-more-chats").click();
+    await page.getByTestId("task-panel-bots-select-workers").click();
+    const count = page.getByTestId("epic-sidebar-artifact-selection-count");
+    await expect(count).toHaveText("0 selected");
+    await expect(page.getByTestId("task-panel-bots-filter")).toHaveCount(0);
+    await expect(page.getByTestId("epic-sidebar-more-chats")).toHaveCount(0);
+
+    await page.getByTestId("epic-sidebar-select-wp-reviewer").check();
+    await page.getByTestId("epic-sidebar-select-wp-deps").check();
+    await expect(count).toHaveText("2 selected");
+    await park(page);
+    await page.screenshot({
+      path: testInfo.outputPath("i-selection-mode-two-checked.png"),
+    });
+
+    await page.getByRole("button", { name: "Select all" }).click();
+    const workers = await page
+      .locator('[data-testid="task-panel-bots"] [data-sidebar-node-id]')
+      .evaluateAll((elements) =>
+        elements
+          .filter(
+            (element) =>
+              element.closest('[data-testid="task-panel-bot-row"]') === null &&
+              element.getAttribute("data-testid") !== "task-panel-bot-row",
+          )
+          .map((element) => element.getAttribute("data-sidebar-node-id") ?? ""),
+      );
+    expect(workers.length).toBeGreaterThan(5);
+    await expect(count).toHaveText(`${String(workers.length)} selected`);
+    for (const id of workers) {
+      await expect(page.getByTestId(`epic-sidebar-select-${id}`)).toBeChecked();
+    }
+    await expect(
+      page.getByTestId("task-panel-bot-row").locator("input[type=checkbox]"),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId(`epic-sidebar-select-${RELEASE_BOT}`),
+    ).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Cancel selection" }).click();
+    await expect(page.getByTestId("task-panel-bots-filter")).toBeVisible();
+    await expect(page.getByTestId("epic-sidebar-more-chats")).toBeVisible();
+    await expect(count).toHaveCount(0);
+  });
+});
+
+test.describe("Select workers in the phone drawer, 390", () => {
+  test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
+
+  test("is in the ⋯ menu beside the Bots heading, and its selection actions take the heading", async ({
     page,
   }) => {
     await open(page, "?drawer=1");
     await setView(page, true, false);
 
-    await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-links"));
+    await page.getByTestId("epic-sidebar-more-chats").first().click();
+    await page.getByTestId("task-panel-bots-select-workers").click();
 
-    const row = page
-      .getByTestId("task-panel-view-chats")
-      .locator('[data-sidebar-node-id="wp-links"]');
-    await expect(row).toHaveAttribute(
-      "data-sidebar-reveal-highlighted",
-      "true",
-    );
+    const count = page.getByTestId("epic-sidebar-artifact-selection-count");
+    await expect(count).toHaveText("0 selected");
+    await page.getByTestId("epic-sidebar-select-wp-reviewer").check();
+    await expect(count).toHaveText("1 selected");
+    await page.getByRole("button", { name: "Cancel selection" }).click();
+    await expect(count).toHaveCount(0);
+  });
+});
+
+test.describe("the filter in the phone drawer, 390", () => {
+  test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
+
+  test("offers no Select workers", async ({ page }) => {
+    await open(page, "?drawer=1");
+    await page.getByTestId("task-panel-bots-filter").first().click();
+
     await expect(
-      page
-        .getByTestId("task-panel-view-bots")
-        .locator('[data-sidebar-reveal-highlighted="true"]'),
+      page.getByRole("menuitemcheckbox", { name: "Show workers" }),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("task-panel-bots-select-workers"),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("search for a teammate's worker, desktop column 1280", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+
+  test("shows a cloud worker that matches by title in the tree, under its bot", async ({
+    page,
+  }) => {
+    await open(page, "?teammate=search");
+    await page.getByTestId("task-panel-bots-search-input").fill("Pelican");
+    await nextFrames(page, 8);
+
+    const worker = page.getByTestId("epic-sidebar-cloud-item-wp-their-worker");
+    await expect(worker).toBeVisible();
+    const bot = page
+      .getByTestId("task-panel-teammate-bot-row")
+      .filter({ hasText: "Dana's helper" });
+    await expect(bot).toBeVisible();
+    const botBox = await boxOf(bot);
+    const workerBox = await boxOf(worker);
+    expect(workerBox.y).toBeGreaterThan(botBox.y + botBox.height - 1);
+    await expect(page.getByText("Without a bot", { exact: true })).toHaveCount(
+      0,
+    );
   });
 });

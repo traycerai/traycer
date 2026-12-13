@@ -12,7 +12,6 @@ import {
 } from "@/stores/layout/layout-store";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
-import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -32,7 +31,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
 
 /**
  * Which task panel list has a row for a chat, and where "Reveal in sidebar"
- * on a chat's tile lands: an agent's row is in the Agents tab.
+ * on a chat's tile lands: a worker's row is in Bots, under its bot.
  */
 
 const EPIC_ID = "epic-reveal-agent";
@@ -142,7 +141,7 @@ beforeEach(() => {
   viewport.mobile = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useLeftPanelStore.setState({
-    // Not the default panel, so a reveal that lands on Agents is a move.
+    // Not the default panel, so a reveal that lands on Bots is a move.
     activePanelIdByTabId: { [TAB]: "artifacts" },
     mainCollapsedByTabId: {},
   });
@@ -211,96 +210,112 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
   });
 
-  it("opens the chat tree for an agent, and for an archived agent", () => {
+  it("opens Bots for a thread while Threads is switched off, and reveals its row there", () => {
+    switchOff("railThreads");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+
+    expect(activePanel()).toBe("bots");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-1");
+  });
+
+  it("opens Bots for a worker and for an archived chat, and reveals the row", () => {
     revealChatInTaskPanel(handleOf(), TAB, "agent-1");
-    expect(activePanel()).toBe("chats");
+    expect(activePanel()).toBe("bots");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
     ).toBe("agent-1");
 
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB, "bots");
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB, "artifacts");
     revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
-    expect(activePanel()).toBe("chats");
+    expect(activePanel()).toBe("bots");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
     ).toBe("agent-archived");
   });
 
-  it("falls back to the chat tree for a bot while Bots is switched off", () => {
+  it("opens Bots for a bot even when a stored layout hides Bots, which is always on the rail", () => {
     switchOff("railBots");
 
     revealChatInTaskPanel(handleOf(), TAB, "bot-1");
 
-    expect(activePanel()).toBe("chats");
-  });
-
-  it("falls back to the chat tree for a thread while Threads is switched off", () => {
-    switchOff("railThreads");
-
-    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
-
-    expect(activePanel()).toBe("chats");
+    expect(activePanel()).toBe("bots");
   });
 });
 
-describe("a reveal in the Workers tree shows every worker", () => {
+describe("a reveal among the workers shows every worker", () => {
+  const FILTERED = { showWorkers: false, workingOnly: true };
+
   function chosenView() {
-    return (
-      useChatTreeViewStore.getState().viewByTabId[TAB] ?? {
-        pick: null,
-        working: false,
-      }
-    );
+    return useLeftPanelStore.getState().botsWorkersViewByEpicId[EPIC_ID];
   }
 
   beforeEach(() => {
-    useChatTreeViewStore.setState({
-      viewByTabId: { [TAB]: { pick: { bot: "bot-1" }, working: true } },
+    useLeftPanelStore.setState({
+      botsWorkersViewByEpicId: { [EPIC_ID]: FILTERED },
     });
   });
 
   afterEach(() => {
-    useChatTreeViewStore.setState({ viewByTabId: {} });
+    useLeftPanelStore.setState({ botsWorkersViewByEpicId: {} });
   });
 
-  it("picks All bots and switches Working off for an agent on the desktop column", () => {
-    revealChatInTaskPanel(handleOf(), TAB, "agent-1");
+  it.each([false, true])(
+    "turns Show workers on and Working only off for a worker (phone: %s)",
+    (mobile) => {
+      viewport.mobile = mobile;
 
-    expect(chosenView()).toEqual({ pick: { bot: null }, working: false });
-  });
+      revealChatInTaskPanel(handleOf(), TAB, "agent-1");
 
-  it("does the same for an agent in the phone's drawer", () => {
+      expect(chosenView()).toEqual({ showWorkers: true, workingOnly: false });
+    },
+  );
+
+  it.each([false, true])(
+    "does the same for an archived chat, which no list classifies (phone: %s)",
+    (mobile) => {
+      viewport.mobile = mobile;
+
+      revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
+
+      expect(chosenView()).toEqual({ showWorkers: true, workingOnly: false });
+    },
+  );
+
+  it.each([false, true])(
+    "leaves the filter alone for a bot, a thread with Threads on and a skill (phone: %s)",
+    (mobile) => {
+      viewport.mobile = mobile;
+      addSkill();
+
+      revealChatInTaskPanel(handleOf(), TAB, "bot-1");
+      revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+      revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID);
+
+      expect(chosenView()).toEqual(FILTERED);
+    },
+  );
+
+  it.each(["thread-1", "thread-started-by-other", "thread-not-started"])(
+    "turns Show workers on for %s on the desktop while Threads is switched off, as the thread is a row of Bots then",
+    (chatId) => {
+      switchOff("railThreads");
+
+      revealChatInTaskPanel(handleOf(), TAB, chatId);
+
+      expect(chosenView()).toEqual({ showWorkers: true, workingOnly: false });
+    },
+  );
+
+  it("leaves the filter alone for a thread with Threads off on a phone, whose drawer has Threads", () => {
     viewport.mobile = true;
+    switchOff("railThreads");
 
-    revealChatInTaskPanel(handleOf(), TAB, "agent-1");
-
-    expect(chosenView()).toEqual({ pick: { bot: null }, working: false });
-  });
-
-  it("does so for a bot revealed in the chat tree because Bots is switched off", () => {
-    switchOff("railBots");
-
-    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
-
-    expect(chosenView()).toEqual({ pick: { bot: null }, working: false });
-  });
-
-  it("leaves the filter alone for a bot, a thread and a skill, which other lists serve", () => {
-    addSkill();
-
-    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
     revealChatInTaskPanel(handleOf(), TAB, "thread-1");
-    revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID);
 
-    expect(chosenView()).toEqual({ pick: { bot: "bot-1" }, working: true });
-  });
-
-  it("leaves the filter alone for a chat with no row on the phone", () => {
-    viewport.mobile = true;
-
-    revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
-
-    expect(chosenView()).toEqual({ pick: { bot: "bot-1" }, working: true });
+    expect(chosenView()).toEqual(FILTERED);
   });
 });
 
@@ -309,36 +324,36 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     viewport.mobile = true;
   });
 
-  it("shows the Chats panel, opens the panel, and asks it to reveal the agent's row", () => {
-    useLeftPanelStore.getState().setActivePanelId(TAB, "bots");
+  it("shows the Bots panel, opens the panel, and asks it to reveal the worker's row", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
     useLeftPanelStore.getState().setMainCollapsed(TAB, true);
 
     revealChatInTaskPanel(handleOf(), TAB, "agent-1");
 
-    expect(activePanel()).toBe("chats");
+    expect(activePanel()).toBe("bots");
     expect(useLeftPanelStore.getState().mainCollapsedByTabId[TAB]).toBe(false);
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
     ).toBe("agent-1");
   });
 
-  it("moves nothing for an archived agent, which has no row", () => {
-    useLeftPanelStore.getState().setActivePanelId(TAB, "bots");
+  it("shows Bots and reveals the row for an archived chat", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
 
     revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
 
     expect(activePanel()).toBe("bots");
     expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toBeUndefined();
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("agent-archived");
   });
 
-  it("still shows Bots for a bot", () => {
-    useLeftPanelStore.getState().setActivePanelId(TAB, "chats");
-
+  it("shows Bots for a bot and Threads for a thread", () => {
     revealChatInTaskPanel(handleOf(), TAB, "bot-1");
-
     expect(activePanel()).toBe("bots");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+    expect(activePanel()).toBe("threads");
   });
 });
 

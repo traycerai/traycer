@@ -2,10 +2,9 @@
  * What a non-desktop surface changes about the chat tree, named so the tree
  * itself stays one component instead of being re-implemented per form factor.
  *
- * `null` - the default, and what the desktop sidebar provides by not providing
- * anything - means the tree behaves exactly as it always has: a row opens its
- * tile and nothing else happens, the row's controls reveal on hover, and the
- * query comes from the panel's own persisted state.
+ * `null` - what the desktop Bots panel provides by not providing anything -
+ * means the tree behaves as on the desktop: a row opens its tile and nothing
+ * else happens, the row's controls reveal on hover, and nothing narrows it.
  *
  * A phone has no hover to reveal by, a sheet has to close itself once it has
  * handed a tile over, and a sheet's search query dies with it. Those are the
@@ -39,17 +38,11 @@ export interface ChatTreeSurface {
    */
   readonly revealRowControls: boolean;
   /**
-   * The query to narrow the tree by, when the surface owns it; `null` to read
-   * the panel's own per-tab query, which is the desktop behaviour.
-   *
-   * A sheet's query is deliberately NOT the panel's. The sidebar persists its
-   * query per tab because its panel stays on screen across everything the user
-   * does; a sheet is dismissed the moment a row is tapped, so a query outliving
-   * it would greet the next open with a narrowed list and no memory of why.
-   * A surface owning its query also owns the input that edits it, so the tree
-   * renders none of its own.
+   * The query to narrow the tree by. The surface owns its query and the box
+   * that edits it, so the tree renders none of its own; a query outliving a
+   * sheet would greet the next open with a narrowed list.
    */
-  readonly searchQuery: string | null;
+  readonly searchQuery: string;
   /**
    * "New child agent" on this surface: create the agent and show it, in place
    * of the New Conversation modal the desktop opens. The phone sheet creates an
@@ -57,12 +50,6 @@ export interface ChatTreeSurface {
    */
   readonly startNewChat: (parentId: string | null) => void;
   readonly newChatUnavailable: boolean;
-  /**
-   * The panel header's "+" where the surface draws the panel's own header
-   * (the phone's task drawer): the Bots tab's "Add a bot", the same path and
-   * the same bot. `null` where the surface draws a header of its own.
-   */
-  readonly addBot: (() => void) | null;
 }
 
 export const ChatTreeSurfaceContext = createContext<ChatTreeSurface | null>(

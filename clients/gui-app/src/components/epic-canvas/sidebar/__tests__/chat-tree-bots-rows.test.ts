@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatTreeBotFoldId,
   flattenBotsTreeRows,
   placeCloudEntries,
   type ChatTreeBotEntry,
@@ -39,11 +40,9 @@ function describeRows(rows: readonly ChatTreeRow[]): string[] {
 
 const BY_NEWEST = makeNodeComparator(DEFAULT_SORT_MODE);
 
-/** Threads (ids starting "th") are lifted; bots (ids starting "bot") skipped. */
+/** A bot the panel lists (ids starting "bot") is skipped; any other chat is a row. */
 function placeByName(nodeId: string): ChatTreeChildPlacement {
-  if (nodeId.startsWith("th")) return "lift";
-  if (nodeId.startsWith("bot")) return "skip";
-  return "row";
+  return nodeId.startsWith("bot") ? "skip" : "row";
 }
 
 function botsInput(
@@ -54,6 +53,14 @@ function botsInput(
     pendingRoots: _pending,
     ...base
   } = flattenInput({ comparator: BY_NEWEST });
+  const bots = overrides.bots ?? [];
+  const archivedBots = overrides.archivedBots ?? [];
+  // The panel opens each bot by default.
+  const expandedIds = new Set([
+    ...bots.map(chatTreeBotFoldId),
+    ...archivedBots,
+    ...(overrides.expandedIds ?? []),
+  ]);
   return {
     ...base,
     childPlacement: placeByName,
@@ -62,9 +69,13 @@ function botsInput(
     withoutBotRootIds: [],
     withoutBotCloud: [],
     cloudSortable: (entry) => cloudChatSortable(entry.chat),
+    pendingRoots: [],
     archivedBots: [],
     showArchivedBots: false,
+    revealBotIds: new Set(),
+    searching: false,
     ...overrides,
+    expandedIds,
   };
 }
 
@@ -111,7 +122,7 @@ describe("flattenBotsTreeRows", () => {
     });
   });
 
-  it("draws no row for a thread and sorts its workers in with the bot's own, newest first", () => {
+  it("draws a thread as a row under its bot, with its workers one level in it", () => {
     const tree = treeOf([
       chatNode("botA", null, 1),
       chatNode("w-mid", "botA", 20),
@@ -120,15 +131,64 @@ describe("flattenBotsTreeRows", () => {
       chatNode("w-old", "th1", 10),
     ]);
     const rows = flattenBotsTreeRows(
-      botsInput({ tree, bots: [ownBot("botA")] }),
+      botsInput({
+        tree,
+        bots: [ownBot("botA")],
+        expandedIds: new Set(["th1"]),
+      }),
     );
 
     expect(describeRows(rows)).toEqual([
       "0:bot botA",
-      "1:w-new",
+      "1:th1",
+      "2:w-new",
+      "2:w-old",
       "1:w-mid",
-      "1:w-old",
     ]);
+  });
+
+  it("draws a bot the panel does not list as a row, its workers under it", () => {
+    const tree = treeOf([
+      chatNode("botA", null, 1),
+      chatNode("ubx", "botA", 50),
+      chatNode("w1", "ubx", 10),
+    ]);
+    const rows = flattenBotsTreeRows(
+      botsInput({
+        tree,
+        bots: [ownBot("botA")],
+        expandedIds: new Set(["ubx"]),
+      }),
+    );
+
+    expect(describeRows(rows)).toEqual(["0:bot botA", "1:ubx", "2:w1"]);
+    expect(rows[1]).toMatchObject({ kind: "local", hasChildren: true });
+  });
+
+  it("folds a bot's rows unless its fold id is expanded, and says how it stands", () => {
+    const tree = treeOf([
+      chatNode("botA", null, 1),
+      chatNode("w1", "botA", 10),
+    ]);
+    const input = botsInput({ tree, bots: [ownBot("botA")] });
+    const folded = flattenBotsTreeRows({ ...input, expandedIds: new Set() });
+
+    expect(describeRows(folded)).toEqual(["0:bot botA"]);
+    expect(folded[0]).toMatchObject({ hasChildren: true, expanded: false });
+    expect(describeRows(flattenBotsTreeRows(input))).toEqual([
+      "0:bot botA",
+      "1:w1",
+    ]);
+  });
+
+  it("keys a teammate's bot fold by its row key, not its chat id", () => {
+    const entry: ChatTreeBotEntry = {
+      ref: { kind: "teammate", key: "cloud:tbot" },
+      nodeId: "tbot",
+    };
+
+    expect(chatTreeBotFoldId(entry)).toBe("cloud:tbot");
+    expect(chatTreeBotFoldId(ownBot("botA"))).toBe("botA");
   });
 
   it("skips a bot started under a worker, with everything under it", () => {
@@ -247,7 +307,7 @@ describe("flattenBotsTreeRows", () => {
       ]);
     });
 
-    it("lifts the workers of a root thread whose bot is gone into the group", () => {
+    it("lists a thread whose bot is gone as a row, with its workers under it", () => {
       const tree = treeOf([
         chatNode("th1", null, 50),
         chatNode("w-a", "th1", 10),
@@ -255,10 +315,42 @@ describe("flattenBotsTreeRows", () => {
         chatNode("botGone", null, 60),
       ]);
       const rows = flattenBotsTreeRows(
-        botsInput({ tree, withoutBotRootIds: ["th1", "botGone"] }),
+        botsInput({
+          tree,
+          withoutBotRootIds: ["th1", "botGone"],
+          expandedIds: new Set(["th1"]),
+        }),
       );
 
-      expect(describeRows(rows)).toEqual(["0:#without-bot", "0:w-b", "0:w-a"]);
+      expect(describeRows(rows)).toEqual([
+        "0:#without-bot",
+        "0:th1",
+        "1:w-b",
+        "1:w-a",
+      ]);
+    });
+
+    it("draws the roots being created last, as pending rows", () => {
+      const tree = treeOf([chatNode("r1", null, 10)]);
+      const rows = flattenBotsTreeRows(
+        botsInput({
+          tree,
+          withoutBotRootIds: ["r1"],
+          pendingRoots: [{ key: "pending:1", name: "Fresh agent" }],
+        }),
+      );
+
+      expect(rows.map((row) => row.kind)).toEqual([
+        "heading",
+        "local",
+        "pending",
+      ]);
+      expect(rows[2]).toMatchObject({
+        kind: "pending",
+        key: "pending:1",
+        name: "Fresh agent",
+      });
+      expect(rows[0]).toMatchObject({ count: 2 });
     });
   });
 
@@ -327,6 +419,49 @@ describe("flattenBotsTreeRows", () => {
         "1:wa",
       ]);
       expect(rows[0]).toMatchObject({ count: 1 });
+    });
+  });
+
+  describe("archived bots a reveal lands on", () => {
+    const tree = treeOf([
+      chatNode("arch1", null, 1),
+      chatNode("arch2", null, 2),
+      chatNode("wa", "arch1", 10),
+    ]);
+
+    it("lists an archived bot with no rows while a reveal lands on it, whatever the archive view", () => {
+      const rows = flattenBotsTreeRows(
+        botsInput({
+          tree,
+          archivedBots: ["arch1", "arch2"],
+          showArchivedBots: false,
+          visibleIds: new Set(),
+          revealBotIds: new Set(["arch2"]),
+        }),
+      );
+
+      expect(describeRows(rows)).toEqual(["0:#archived", "0:bot arch2"]);
+    });
+  });
+
+  describe("while the panel searches", () => {
+    it("lists only the bots that hold a match, each open, and no empty group", () => {
+      const tree = treeOf([
+        chatNode("botA", null, 9),
+        chatNode("botB", null, 8),
+        chatNode("w1", "botA", 10),
+      ]);
+      const input = botsInput({
+        tree,
+        bots: [ownBot("botA"), ownBot("botB")],
+        showArchivedBots: true,
+        archivedBots: ["arch1"],
+        visibleIds: new Set(["botA", "w1"]),
+        searching: true,
+      });
+      const rows = flattenBotsTreeRows({ ...input, expandedIds: new Set() });
+
+      expect(describeRows(rows)).toEqual(["0:bot botA", "1:w1"]);
     });
   });
 

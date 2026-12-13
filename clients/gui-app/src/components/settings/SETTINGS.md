@@ -2443,7 +2443,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     While General > Voice input is off, the Microphone row is dimmed and disabled with "Turn on Voice input in General settings to use this." (C4).
     Context usage opens with Pin breakdown, then under it Chip style (disabled while pinned) and Breakdown rows (disabled while not pinned); its state word is "Pinned" while pinned (C1).
     In the phone layout the Minimap row says "Shows on wider windows with a mouse.", once: its Side row adds nothing of its own. The installed app has no Minimap row.
-    On the rail, the last panel shown cannot be hidden or set to Auto ("One panel always stays shown.", the rail menu's rule too), and a stack row is dimmed while fewer than two of its panels are shown (T3).
+    On the rail, Bots and the last panel shown cannot be hidden or set to Auto ("Bots always stays shown." and "One panel always stays shown.", the rail menu's rule too), and a stack row is dimmed while fewer than two of its panels are shown (T3).
 
   The rules below describe the CHROME these controls configure. They live here
   because the chrome has no other doc, not because this page owns them.
@@ -2746,11 +2746,13 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       after another, since with the panels around it hidden it would space
       nothing; in a session (`"handles"`) every divider is drawn, as a handle.
       `isRailStackDrawn` says whether a stack still has two shown members.
-      The last shown panel cannot leave `shown`, neither to Hidden nor to
-      Auto: `isLastShownRailPanel` is the one rule, and the rail's menu and
-      the layout form both ask it of the saved values
-      (`railPanelShownByValue`, where an `auto` panel never counts, since the
-      layout must hold in a task with no pull requests or comments). Both say
+      Bots and the last shown panel cannot leave `shown`, neither to Hidden
+      nor to Auto: `railPanelLockReason` is the one rule (Bots always,
+      `isLastShownRailPanel` for the last one), and the rail's menu and the
+      layout form both ask it of the saved values (`railPanelShownByValue`,
+      which reads Bots as shown even where a layout saved it hidden, and where
+      an `auto` panel never counts, since the layout must hold in a task with
+      no pull requests or comments). Both say "Bots always stays shown." or
       "One panel always stays shown." (T3); the menu's item stays focusable
       with that reason as its description.
       So in the form the last shown panel cannot move to Auto either: every option but Shown is off.

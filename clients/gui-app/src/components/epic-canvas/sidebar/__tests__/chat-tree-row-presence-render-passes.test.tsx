@@ -17,7 +17,6 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 import { ChatTreeVirtualList } from "@/components/epic-canvas/sidebar/chat-tree-virtual-list";
 import type { EpicTreeIndex } from "@/lib/epic-selectors";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import {
   SidebarBulkSelectionProvider,
   useSidebarBulkSelection,
@@ -167,13 +166,9 @@ function mountTree(): OpenedStoreForTest {
       <EpicSessionContext.Provider value={opened}>
         <DndContext>
           <LazyMotion features={domMax}>
-            <SidebarBulkSelectionProvider panelId="chats">
+            <SidebarBulkSelectionProvider panelId="bots">
               <EnterSelectionMode />
-              <ChatTreePanelBody
-                epicId={EPIC_ID}
-                tabId={TAB_ID}
-                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-              />
+              <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
             </SidebarBulkSelectionProvider>
           </LazyMotion>
         </DndContext>

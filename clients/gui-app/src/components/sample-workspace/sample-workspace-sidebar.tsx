@@ -66,7 +66,7 @@ import {
   usePanelVisibilityOverrides,
 } from "@/lib/layout/rail-view";
 import type { RailRegionId } from "@/lib/layout/region-id";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import { cn } from "@/lib/utils";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
@@ -123,7 +123,7 @@ export function SampleWorkspaceSidebar(): ReactNode {
   const visibilityOverrideById = usePanelVisibilityOverrides();
   const hovered = useLayoutEditorStore((state) => state.hovered);
   const selected = useLayoutEditorStore((state) => state.selected);
-  const [contextPanelId, setContextPanelId] = useState<LeftPanelId | null>(
+  const [contextPanelId, setContextPanelId] = useState<RailPanelId | null>(
     null,
   );
   const context: LeftPanelAvailabilityContext = {
@@ -284,7 +284,7 @@ function firstPanel(
 }
 
 /** The rail panel under the pointer, read off the region the tile names. */
-function pointedPanelId(target: EventTarget): LeftPanelId | null {
+function pointedPanelId(target: EventTarget): RailPanelId | null {
   if (!(target instanceof Element)) return null;
   const named = target
     .closest("[data-layout-region]")
@@ -324,7 +324,7 @@ function SampleRailTile(props: {
 }
 
 /** A panel as the real sidebar body takes it, with the sample's own Body. */
-function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
+function samplePanelDefinition(panelId: RailPanelId): LeftPanelDefinition {
   return {
     ...getLeftPanelDefinition(panelId),
     Body: SAMPLE_PANEL_BODIES[panelId],
@@ -336,13 +336,12 @@ function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
 }
 
 /**
- * Each panel's sample Body. The sample task has agents, artifacts, pull
- * requests and comments; every other panel draws the sidebar's own empty
- * state for it.
+ * Each panel's sample Body. The sample task has workers, which Bots lists,
+ * artifacts, pull requests and comments; every other panel draws the
+ * sidebar's own empty state for it.
  */
-const SAMPLE_PANEL_BODIES: Readonly<Record<LeftPanelId, () => ReactNode>> = {
-  bots: sampleEmptyBody("bots"),
-  chats: SampleAgentsBody,
+const SAMPLE_PANEL_BODIES: Readonly<Record<RailPanelId, () => ReactNode>> = {
+  bots: SampleAgentsBody,
   threads: sampleEmptyBody("threads"),
   skills: sampleEmptyBody("skills"),
   artifacts: SampleArtifactsBody,
@@ -540,7 +539,7 @@ function SampleTreeItem(props: {
 }
 
 /** A Body for a panel the sample task has no rows for. */
-function sampleEmptyBody(panelId: LeftPanelId): () => ReactNode {
+function sampleEmptyBody(panelId: RailPanelId): () => ReactNode {
   const definition = getLeftPanelDefinition(panelId);
   return function SamplePanelEmptyBody(): ReactNode {
     return (

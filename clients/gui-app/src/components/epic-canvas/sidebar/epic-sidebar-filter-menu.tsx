@@ -127,12 +127,26 @@ function useViewMenuState<TDetail extends string>(
   };
 }
 
+/** How a view menu's trigger is drawn: in a panel header, or beside a list's heading. */
+export interface ViewMenuTriggerLook {
+  readonly variant: "muted" | "ghost";
+  readonly size: "icon-sm" | "icon-xs" | "icon-sm-touch";
+  readonly testId: string | undefined;
+}
+
+const HEADER_TRIGGER_LOOK: ViewMenuTriggerLook = {
+  variant: "muted",
+  size: "icon-sm",
+  testId: undefined,
+};
+
 function ViewMenuTrigger(props: {
   readonly filterCount: number;
   readonly label: string;
   readonly setTriggerElement: (element: HTMLButtonElement | null) => void;
+  readonly look: ViewMenuTriggerLook;
 }) {
-  const { filterCount, label, setTriggerElement } = props;
+  const { filterCount, label, setTriggerElement, look } = props;
   return (
     <TooltipWrapper
       label={label}
@@ -144,9 +158,10 @@ function ViewMenuTrigger(props: {
         <Button
           ref={setTriggerElement}
           type="button"
-          variant="muted"
-          size="icon-sm"
+          variant={look.variant}
+          size={look.size}
           aria-label={label}
+          data-testid={look.testId}
           className="relative shrink-0"
         >
           <ListFilter className="size-4" />
@@ -229,10 +244,22 @@ function DrillInHeader(props: {
   );
 }
 
+/**
+ * The Bots panel's view of its workers: the items that list them under each
+ * bot (`workersItems`, counted in `workersCount`), then the Workers panel's
+ * ordering, archive view and ownership, and Reset view.
+ */
 export function ChatFilterMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly canArchive: boolean;
+  readonly panelId: LeftPanelId;
+  readonly workersItems: ReactNode;
+  readonly workersCount: number;
+  readonly trigger: ViewMenuTriggerLook;
+  readonly side: "top" | "right" | "bottom" | "left";
+  readonly align: "start" | "end";
+  readonly avoidCollisions: boolean;
 }) {
   const { epicId } = props;
   const filter = useChatFilter(epicId);
@@ -248,13 +275,12 @@ export function ChatFilterMenu(props: {
   );
   const resetChatView = useLeftPanelStore((state) => state.resetChatView);
   const filterActive = isChatFilterActive(filter);
-  const filterCount = chatFilterCount(filter);
+  const filterCount = chatFilterCount(filter) + props.workersCount;
   const archiveVisibilityChanged =
     archiveVisibility !== DEFAULT_CHAT_ARCHIVE_VISIBILITY;
   const active =
     filterActive || archiveVisibilityChanged || isSortModeActive(sort);
-  const menu = useViewMenuState<ChatViewDetail>(props.tabId, "chats");
-  const placement = useHeaderMenuPlacement();
+  const menu = useViewMenuState<ChatViewDetail>(props.tabId, props.panelId);
 
   const detailProps = {
     filterOwnership: filter.ownership,
@@ -271,7 +297,7 @@ export function ChatFilterMenu(props: {
     CHAT_OWNERSHIP_OPTIONS.find((option) => option.value === filter.ownership)
       ?.label ?? "All";
   const triggerLabel = viewTriggerLabel({
-    base: "Filter workers",
+    base: "Filter bots",
     filterCount,
     sort,
     // Gated on `canArchive` alongside the Show detail itself: a stored
@@ -289,12 +315,13 @@ export function ChatFilterMenu(props: {
         filterCount={filterCount}
         label={triggerLabel}
         setTriggerElement={menu.setTriggerElement}
+        look={props.trigger}
       />
       <DropdownMenuContent
-        side={placement.side}
-        align={placement.align}
+        side={props.side}
+        align={props.align}
         sideOffset={8}
-        avoidCollisions={placement.avoidCollisions}
+        avoidCollisions={props.avoidCollisions}
         className={VIEW_MENU_CONTENT_CLASS}
         style={{ maxHeight: VIEW_MENU_MAX_HEIGHT }}
         data-testid="epic-sidebar-agent-view-menu"
@@ -309,6 +336,8 @@ export function ChatFilterMenu(props: {
           </>
         ) : (
           <>
+            {props.workersItems}
+            <DropdownMenuSeparator />
             <ViewDetailEntry
               detail="ordering"
               drillIn={menu.drillIn}
@@ -426,6 +455,7 @@ export function ArtifactFilterMenu(props: {
         filterCount={filterCount}
         label={triggerLabel}
         setTriggerElement={menu.setTriggerElement}
+        look={HEADER_TRIGGER_LOOK}
       />
       <DropdownMenuContent
         side={placement.side}

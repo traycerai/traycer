@@ -5,7 +5,10 @@ import {
   USAGE_PROVIDER_IDS,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
-import { resolvePersistedArrangement } from "@/lib/layout/arrangement-persist";
+import {
+  readRailEntries,
+  resolvePersistedArrangement,
+} from "@/lib/layout/arrangement-persist";
 import {
   areRailsEqual,
   DEFAULT_RAIL,
@@ -97,14 +100,24 @@ const PRE_BOTS_RAIL_LAYOUT_VERSION = 10;
 export const LAYOUT_PERSIST_VERSION = 11;
 
 /**
+ * A rail entry as an earlier build stored it. The frozen rails below stay in
+ * this raw form, read the way a stored rail is (`readRailEntries`): they name
+ * the Workers panel's `railAgents`, which this build drops.
+ */
+interface StoredRailEntry {
+  readonly kind: "panel" | "stack";
+  readonly id: string;
+}
+
+/**
  * The rail every desktop-v1.5 release shipped, frozen: Agents with
  * Artifacts stacked under it, then every other panel alone. desktop-v1.5.0's
  * rail had no Simulators, which `normalizeRail` puts back where this one has
  * it.
  */
-const EARLIER_INSTALL_RAIL: ReadonlyArray<RailEntry> = [
+const EARLIER_INSTALL_RAIL: ReadonlyArray<StoredRailEntry> = [
   { kind: "panel", id: "railAgents" },
-  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "stack", id: "stack:railAgents+railArtifacts" },
   { kind: "panel", id: "railArtifacts" },
   { kind: "panel", id: "railTerminals" },
   { kind: "panel", id: "railBrowsers" },
@@ -120,15 +133,15 @@ const EARLIER_INSTALL_RAIL: ReadonlyArray<RailEntry> = [
  * The first rail a new install got at version 9, frozen: the earlier rail with
  * Git Diff stacked on Pull Requests, and Browsers and Simulators alone.
  */
-const VERSION_9_FIRST_RAIL: ReadonlyArray<RailEntry> = [
+const VERSION_9_FIRST_RAIL: ReadonlyArray<StoredRailEntry> = [
   { kind: "panel", id: "railAgents" },
-  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "stack", id: "stack:railAgents+railArtifacts" },
   { kind: "panel", id: "railArtifacts" },
   { kind: "panel", id: "railTerminals" },
   { kind: "panel", id: "railBrowsers" },
   { kind: "panel", id: "railSimulators" },
   { kind: "panel", id: "railGitDiff" },
-  { kind: "stack", id: railStackId(["railGitDiff", "railPullRequests"]) },
+  { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
   { kind: "panel", id: "railPullRequests" },
   { kind: "panel", id: "railFileTree" },
   { kind: "panel", id: "railSharing" },
@@ -139,16 +152,16 @@ const VERSION_9_FIRST_RAIL: ReadonlyArray<RailEntry> = [
  * The rail a new install got later at version 9 and at version 10, frozen:
  * the first version-9 rail with Browsers stacked on Simulators as well.
  */
-const VERSION_9_RAIL: ReadonlyArray<RailEntry> = [
+const VERSION_9_RAIL: ReadonlyArray<StoredRailEntry> = [
   { kind: "panel", id: "railAgents" },
-  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "stack", id: "stack:railAgents+railArtifacts" },
   { kind: "panel", id: "railArtifacts" },
   { kind: "panel", id: "railTerminals" },
   { kind: "panel", id: "railBrowsers" },
-  { kind: "stack", id: railStackId(["railBrowsers", "railSimulators"]) },
+  { kind: "stack", id: "stack:railBrowsers+railSimulators" },
   { kind: "panel", id: "railSimulators" },
   { kind: "panel", id: "railGitDiff" },
-  { kind: "stack", id: railStackId(["railGitDiff", "railPullRequests"]) },
+  { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
   { kind: "panel", id: "railPullRequests" },
   { kind: "panel", id: "railFileTree" },
   { kind: "panel", id: "railSharing" },
@@ -169,7 +182,7 @@ const FORMER_SHIPPED_RAILS: ReadonlyArray<ReadonlyArray<RailEntry>> = [
   EARLIER_INSTALL_RAIL,
   VERSION_9_FIRST_RAIL,
   VERSION_9_RAIL,
-].map(normalizeRail);
+].map((rail) => normalizeRail(readRailEntries(rail)));
 
 /**
  * The fields whose shipped default changed after a release wrote records, as
@@ -189,7 +202,7 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
   tabStripPlacement: "top",
   sidebarSide: "left",
   sideStripView: "layered",
-  rail: EARLIER_INSTALL_RAIL,
+  rail: readRailEntries(EARLIER_INSTALL_RAIL),
 };
 
 /**

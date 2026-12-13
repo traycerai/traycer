@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   ArtifactFilterMenu,
   ChatFilterMenu,
+  type ViewMenuTriggerLook,
 } from "../epic-sidebar-filter-menu";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 
@@ -18,51 +20,85 @@ afterEach(() => {
     usePanelHeaderMenuStore.getInitialState(),
     true,
   );
-  Object.defineProperty(window, "innerWidth", {
-    configurable: true,
-    value: 1024,
-  });
 });
 
-/**
- * Direct coverage of the REAL Agents filter menu.
- *
- * The sidebar integration test mocks this component out with a stub, so every
- * string the rename introduced here - the trigger name, the interface axis
- * options, the group label - was unasserted. A regression in exactly those
- * strings would have gone undetected.
- */
-describe("<ChatFilterMenu />", () => {
-  function open(canArchive: boolean): void {
-    render(
-      <ChatFilterMenu
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        canArchive={canArchive}
-      />,
-    );
-    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter workers" }),
-      { button: 0 },
-    );
-  }
+const LOOK: ViewMenuTriggerLook = {
+  variant: "muted",
+  size: "icon-sm",
+  testId: "filter-trigger",
+};
 
-  it("names the trigger for Agents, not chats", () => {
-    render(
-      <ChatFilterMenu epicId={EPIC_ID} tabId={TAB_ID} canArchive={false} />,
+/** The Bots panel's filter, as its panel mounts it, with a stand-in for its workers items. */
+function BotsFilter(props: {
+  readonly canArchive: boolean;
+  readonly workersCount: number;
+}) {
+  return (
+    <ChatFilterMenu
+      epicId={EPIC_ID}
+      tabId={TAB_ID}
+      canArchive={props.canArchive}
+      panelId="bots"
+      workersCount={props.workersCount}
+      trigger={LOOK}
+      side="bottom"
+      align="end"
+      avoidCollisions
+      workersItems={
+        <DropdownMenuCheckboxItem checked={false}>
+          Show workers
+        </DropdownMenuCheckboxItem>
+      }
+    />
+  );
+}
+
+function openMenu(name: string): void {
+  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+  fireEvent.pointerDown(screen.getByRole("button", { name }), { button: 0 });
+}
+
+function radioLabels(): (string | null)[] {
+  return screen.getAllByRole("menuitemradio").map((item) => item.textContent);
+}
+
+describe("<ChatFilterMenu /> in the Bots panel", () => {
+  it("lists the workers items first, then Ordering, Show, Ownership", () => {
+    render(<BotsFilter canArchive workersCount={0} />);
+    openMenu("Filter bots");
+
+    const entries = Array.from(
+      screen
+        .getByTestId("epic-sidebar-agent-view-menu")
+        .querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]'),
+      (item) => item.textContent,
     );
-    expect(screen.getByRole("button", { name: "Filter workers" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Filter chats" })).toBeNull();
+    expect(entries).toEqual([
+      "Show workers",
+      expect.stringMatching(/^Ordering/u),
+      expect.stringMatching(/^Show/u),
+      expect.stringMatching(/^Ownership/u),
+    ]);
+    expect(screen.getByTestId("epic-sidebar-agent-view-menu")).toBeTruthy();
   });
 
-  it("offers the ownership axis: All / Mine / Others", () => {
-    open(false);
+  it("counts the workers options and an ownership filter in the trigger's badge", () => {
+    useLeftPanelStore.getState().setChatOwnership(EPIC_ID, "mine");
+    render(<BotsFilter canArchive={false} workersCount={2} />);
+
+    const trigger = screen.getByRole("button", {
+      name: "Filter bots, 3 filters active",
+    });
+    expect(trigger.textContent).toBe("3");
+    expect(trigger.getAttribute("data-testid")).toBe("filter-trigger");
+  });
+
+  it("offers the ownership axis: All / Mine / Others, and saves the choice", () => {
+    render(<BotsFilter canArchive={false} workersCount={0} />);
+    openMenu("Filter bots");
     fireEvent.click(screen.getByText("Ownership"));
 
-    expect(
-      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(expect.arrayContaining(["All", "Mine", "Others"]));
+    expect(radioLabels()).toEqual(["All", "Mine", "Others"]);
 
     const others = screen
       .getAllByRole("menuitemradio")
@@ -75,102 +111,16 @@ describe("<ChatFilterMenu />", () => {
     ).toBe("others");
   });
 
-  // The view menu no longer expands a collapsed section before opening
-  // (deleted with L-157). The per-member collapse that returned for stacked
-  // panels (L-166) keeps a collapsed member's header, menu included, so the
-  // menu opens without expanding it.
-  it("keeps the view menu open across a remount of its header", () => {
-    const { rerender } = render(
-      <ChatFilterMenu
-        key="first"
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        canArchive={false}
-      />,
-    );
+  it("offers the three archive options and saves the per-task choice", () => {
+    render(<BotsFilter canArchive workersCount={0} />);
+    openMenu("Filter bots");
+    fireEvent.click(screen.getByText("Show", { selector: "span" }));
 
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter workers" }),
-      { button: 0 },
-    );
-    rerender(
-      <ChatFilterMenu
-        key="second"
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        canArchive={false}
-      />,
-    );
-
-    expect(screen.getByTestId("epic-sidebar-agent-view-menu")).toBeTruthy();
-  });
-
-  it("drills into details with Back when two menu columns do not fit", () => {
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      value: 400,
-    });
-    open(false);
-
-    const ownershipRow = screen
-      .getByText("Ownership")
-      .closest('[role="menuitem"]');
-    expect(ownershipRow?.className).toContain(
-      "grid-cols-[minmax(0,1fr)_auto_1rem]",
-    );
-    expect(
-      ownershipRow?.querySelector("span:nth-child(2)")?.className,
-    ).toContain("text-right");
-
-    fireEvent.click(screen.getByText("Ownership"));
-
-    expect(screen.getByText("Back")).toBeTruthy();
-    expect(screen.getByText("Ownership")).toBeTruthy();
-    expect(
-      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(expect.arrayContaining(["All", "Mine", "Others"]));
-  });
-
-  it("labels the group as the ownership axis", () => {
-    open(false);
-    expect(screen.getByText("Ownership")).toBeTruthy();
-    expect(screen.queryByText("Show")).toBeNull();
-  });
-
-  it("counts an ownership filter", () => {
-    const store = useLeftPanelStore.getState();
-    store.setChatOwnership(EPIC_ID, "mine");
-
-    render(
-      <ChatFilterMenu epicId={EPIC_ID} tabId={TAB_ID} canArchive={false} />,
-    );
-
-    expect(
-      screen.getByRole("button", {
-        name: "Filter workers, 1 filter active",
-      }).textContent,
-    ).toBe("1");
-  });
-
-  it("omits archive visibility when the host lacks archive support (B4)", () => {
-    open(false);
-    expect(screen.queryByTestId("epic-sidebar-archive-visibility")).toBeNull();
-    expect(screen.queryByText("Show")).toBeNull();
-  });
-
-  it("offers every archive visibility and persists the per-epic selection", () => {
-    open(true);
-    fireEvent.click(screen.getByText("Show"));
-
-    expect(
-      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(
-      expect.arrayContaining([
-        "Unarchived only",
-        "Archived only",
-        "All workers",
-      ]),
-    );
+    expect(radioLabels()).toEqual([
+      "Unarchived only",
+      "Archived only",
+      "All workers",
+    ]);
     expect(
       screen
         .getByTestId("epic-sidebar-archive-visibility-unarchived")
@@ -195,6 +145,53 @@ describe("<ChatFilterMenu />", () => {
     expect(
       useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
     ).toBeUndefined();
+  });
+
+  it("omits the archive options when the host lacks archive support", () => {
+    render(<BotsFilter canArchive={false} workersCount={0} />);
+    openMenu("Filter bots");
+
+    expect(screen.queryByTestId("epic-sidebar-archive-visibility")).toBeNull();
+    expect(screen.queryByText("Show", { selector: "span" })).toBeNull();
+  });
+
+  it("orders the workers by a field and a direction, saved per task", () => {
+    render(<BotsFilter canArchive workersCount={0} />);
+    openMenu("Filter bots");
+    fireEvent.click(screen.getByText("Ordering"));
+
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(useLeftPanelStore.getState().chatSortByEpicId[EPIC_ID]).toEqual({
+      field: "name",
+      direction: "desc",
+    });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Ascending" }));
+    expect(
+      useLeftPanelStore.getState().chatSortByEpicId[EPIC_ID].direction,
+    ).toBe("asc");
+  });
+
+  it("offers Reset view only once an option is set", () => {
+    render(<BotsFilter canArchive workersCount={0} />);
+    openMenu("Filter bots");
+
+    expect(screen.queryByText("Reset view")).toBeNull();
+  });
+
+  it("resets the ordering, the archive options and the ownership from one action", () => {
+    const store = useLeftPanelStore.getState();
+    store.setChatOwnership(EPIC_ID, "mine");
+    store.setChatArchiveVisibility(EPIC_ID, "all");
+    store.setChatSortField(EPIC_ID, "name");
+    render(<BotsFilter canArchive workersCount={0} />);
+
+    fireEvent.pointerDown(screen.getByTestId("filter-trigger"), { button: 0 });
+    fireEvent.click(screen.getByText("Reset view"));
+
+    const next = useLeftPanelStore.getState();
+    expect(next.chatFilterByEpicId[EPIC_ID]).toBeUndefined();
+    expect(next.chatArchiveVisibilityByEpicId[EPIC_ID]).toBeUndefined();
+    expect(next.chatSortByEpicId[EPIC_ID]).toBeUndefined();
   });
 });
 
@@ -227,10 +224,7 @@ describe("<ArtifactFilterMenu />", () => {
 
   it("keeps the filter axes in the root and opens each detail to the right", () => {
     renderMenu();
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter artifacts" }),
-      { button: 0 },
-    );
+    openMenu("Filter artifacts");
 
     expect(screen.getByText("Ordering")).toBeTruthy();
     expect(screen.getByText("Status")).toBeTruthy();
@@ -264,10 +258,7 @@ describe("<ArtifactFilterMenu />", () => {
   // but they share the same per-kind icons the artifact rows draw.
   it("uses the artifact icon language in the Type filter detail", () => {
     renderMenu();
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter artifacts" }),
-      { button: 0 },
-    );
+    openMenu("Filter artifacts");
     fireEvent.click(screen.getByText("Type"));
 
     const typeItems = screen.getAllByRole("menuitemcheckbox");
@@ -291,12 +282,7 @@ describe("<ArtifactFilterMenu />", () => {
     store.setArtifactSortField(EPIC_ID, "name");
     renderMenu();
 
-    fireEvent.pointerDown(
-      screen.getByRole("button", {
-        name: "Filter artifacts, 1 filter active, ordered by Name descending",
-      }),
-      { button: 0 },
-    );
+    openMenu("Filter artifacts, 1 filter active, ordered by Name descending");
     fireEvent.click(screen.getByText("Reset view"));
 
     const next = useLeftPanelStore.getState();

@@ -272,9 +272,9 @@ export function BrowserHostFilterChoices(props: {
 }
 
 /**
- * Search mode for the browsers panel - the same shape as the agent and
- * artifact panels (`ChatSearchHeaderInput`): one shared `PanelSearchField`
- * portaled into the header slot the panel traded its title row for.
+ * Search mode for the browsers panel - the same shape as the artifact
+ * panel's: one shared `PanelSearchField` portaled into the header slot the
+ * panel traded its title row for.
  */
 export function BrowserSearchHeaderInput(props: {
   readonly tabId: string;

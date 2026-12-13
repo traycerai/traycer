@@ -35,6 +35,14 @@ import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
 import { stackRailPanels } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import {
+  panelHeaderSearchSurfaceKey,
+  usePanelHeaderSearchStore,
+} from "@/stores/epics/panel-header-search-store";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
+import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   ArtifactProjection,
@@ -44,6 +52,42 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+
+// jsdom has no layout, so the worker rows are drawn by the stand-in virtualizer.
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
+// The worker rows ask for the task's hosts, reachability and cloud list; the
+// shared mocks answer for one reachable computer.
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
+  (await import("./chat-tree-host-mocks")).hostClientForHostIdMock(
+    importOriginal,
+  ),
+);
+vi.mock(
+  "@/hooks/epic/use-task-hosts-view",
+  async () => (await import("./chat-tree-host-mocks")).taskHostsViewMock,
+);
+vi.mock(
+  "@/hooks/pr/use-owner-pr-references",
+  async () => (await import("./chat-tree-host-mocks")).ownerPrReferencesMock,
+);
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
+      importOriginal,
+    ),
+);
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) =>
+  (await import("./chat-tree-host-mocks")).hostReachabilityMock(importOriginal),
+);
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
+  (await import("./chat-tree-host-mocks")).cloudChatQueriesMock(importOriginal),
+);
 
 // Starting a bot goes through the app's task list and the host; its own
 // suites (`start-thread.test.ts`) hold that. Here the add button's claim is
@@ -71,6 +115,15 @@ vi.mock(
     openBotWithDraft,
   }),
 );
+
+// "Agent office" opens its tile through the task's navigation, which the
+// router owns; the menu's claim is the tile it asks for.
+const tileNavigation = vi.hoisted(() => ({
+  openTile: vi.fn<(intent: unknown, origin: unknown) => void>(),
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => tileNavigation,
+}));
 
 // The Simulators panel's availability reads the computer's status, which the
 // column's other panels do not need for these lists.
@@ -255,6 +308,7 @@ function headerTitleRow(section: HTMLElement, title: string): string {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -267,6 +321,7 @@ beforeEach(() => {
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   startNewBot.mockReset();
+  tileNavigation.openTile.mockReset();
   teammateRows.value = [];
   openBotWithDraft.mockReset();
 });
@@ -276,6 +331,15 @@ afterEach(() => {
   coolAllEpics();
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useNewConversationModalOpenStore.getState().close();
+  usePanelHeaderSearchStore.setState(
+    usePanelHeaderSearchStore.getInitialState(),
+    true,
+  );
+  useEpicSidebarExpansionStore.setState({
+    userExpandedByScope: {},
+    userCollapsedByScope: {},
+  });
 });
 
 describe("the task column's Bots panel", () => {
@@ -370,6 +434,325 @@ describe("the task column's Bots panel", () => {
   });
 });
 
+describe("the task column's Bots panel selection", () => {
+  function worker(id: string) {
+    return chatProjection(id, {
+      title: `Worker ${id}`,
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "agent",
+      parentId: "bot-1",
+    });
+  }
+
+  beforeEach(() => {
+    putBots([bot("bot-1", "Release helper"), worker("w1"), worker("w2")]);
+    act(() => {
+      const { chats, artifacts } = handle.store.getState();
+      handle.store.setState({
+        permissionRole: "editor",
+        tree: projectTreeSlice(artifacts, chats),
+      });
+    });
+    useLeftPanelStore
+      .getState()
+      .setBotsWorkersView(EPIC_ID, { showWorkers: true, workingOnly: false });
+  });
+
+  it("swaps the filter for the selection actions while Select workers is on, and Cancel brings the filter back", async () => {
+    const user = userEvent.setup();
+    const section = renderColumnPanel("bots");
+
+    await user.click(within(section).getByTestId("epic-sidebar-more-chats"));
+    await user.click(
+      await screen.findByTestId("task-panel-bots-select-workers"),
+    );
+
+    expect(
+      within(section).getByTestId("epic-sidebar-artifact-selection-count")
+        .textContent,
+    ).toBe("0 selected");
+    expect(within(section).queryByTestId("task-panel-bots-filter")).toBeNull();
+    expect(within(section).queryByTestId("epic-sidebar-more-chats")).toBeNull();
+
+    await user.click(
+      within(section).getByRole("button", { name: "Cancel selection" }),
+    );
+
+    expect(within(section).getByTestId("task-panel-bots-filter")).toBeTruthy();
+    expect(within(section).queryByTestId("epic-sidebar-select-w1")).toBeNull();
+  });
+
+  it("selects every worker drawn with Select all, none of the bots, and names them workers on Delete", async () => {
+    const user = userEvent.setup();
+    const section = renderColumnPanel("bots");
+    await user.click(within(section).getByTestId("epic-sidebar-more-chats"));
+    await user.click(
+      await screen.findByTestId("task-panel-bots-select-workers"),
+    );
+
+    expect(
+      within(section).queryByTestId("epic-sidebar-select-bot-1"),
+    ).toBeNull();
+    await user.click(
+      within(section).getByRole("button", { name: "Select all" }),
+    );
+
+    expect(
+      within(section).getByTestId("epic-sidebar-artifact-selection-count")
+        .textContent,
+    ).toBe("2 selected");
+    expect(
+      within(section).getByRole("checkbox", { name: "Select Worker w1" }),
+    ).toHaveProperty("checked", true);
+    expect(
+      within(section).getByRole("button", {
+        name: "Delete 2 selected workers",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+describe("the task column's Bots panel bulk delete", () => {
+  it("refuses a selected row that is a bot with another bot under it, naming it, and keeps the dialog's Delete off", async () => {
+    // An untitled archived bot is a row of the tree, and a bot of the task.
+    putBots([
+      bot("bot-1", "Release helper"),
+      {
+        ...chatProjection("old-bot", {
+          title: "",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "bot",
+          archivedAt: 5,
+        }),
+      },
+      chatProjection("bot-2", {
+        title: "Inner helper",
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        chatKind: "bot",
+        parentId: "old-bot",
+      }),
+    ]);
+    act(() => {
+      const { chats, artifacts } = handle.store.getState();
+      handle.store.setState({
+        permissionRole: "editor",
+        tree: projectTreeSlice(artifacts, chats),
+      });
+    });
+    useLeftPanelStore
+      .getState()
+      .setBotsWorkersView(EPIC_ID, { showWorkers: true, workingOnly: false });
+    useLeftPanelStore.getState().setChatArchiveVisibility(EPIC_ID, "all");
+    const user = userEvent.setup();
+    const section = renderColumnPanel("bots");
+    await user.click(within(section).getByTestId("epic-sidebar-more-chats"));
+    await user.click(
+      await screen.findByTestId("task-panel-bots-select-workers"),
+    );
+    await user.click(
+      within(section).getByTestId("epic-sidebar-select-old-bot"),
+    );
+
+    await user.click(
+      within(section).getByRole("button", { name: "Delete 1 selected worker" }),
+    );
+
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    expect(dialog.textContent).toMatch(/has another bot under it\./);
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Delete" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+});
+
+describe("the task column's Bots panel ⋯ menu", () => {
+  function worker(id: string, parentId: string) {
+    return chatProjection(id, {
+      title: `Worker ${id}`,
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "agent",
+      parentId,
+    });
+  }
+
+  function putWorkers(showWorkers: boolean): void {
+    putBots([
+      bot("bot-1", "Release helper"),
+      worker("w1", "bot-1"),
+      worker("w1x", "w1"),
+    ]);
+    act(() => {
+      const { chats, artifacts } = handle.store.getState();
+      handle.store.setState({
+        permissionRole: "editor",
+        tree: projectTreeSlice(artifacts, chats),
+      });
+    });
+    useLeftPanelStore
+      .getState()
+      .setBotsWorkersView(EPIC_ID, { showWorkers, workingOnly: false });
+  }
+
+  async function openMenu(section: HTMLElement) {
+    const user = userEvent.setup();
+    await user.click(within(section).getByTestId("epic-sidebar-more-chats"));
+    return user;
+  }
+
+  it("sits beside the filter in the header, and lists its five items", async () => {
+    putWorkers(true);
+    const section = renderColumnPanel("bots");
+    const more = within(section).getByRole("button", {
+      name: "More worker actions",
+    });
+    expect(more.parentElement).toBe(
+      within(section).getByTestId("task-panel-bots-filter").parentElement,
+    );
+
+    await openMenu(section);
+
+    expect(
+      within(await screen.findByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Search workers",
+      "Add agent",
+      "Agent office",
+      "Collapse all",
+      "Select workers",
+    ]);
+  });
+
+  it("asks the Bots search for a search from Search workers, and the panel takes the request", async () => {
+    putWorkers(true);
+    const section = renderColumnPanel("bots");
+    const user = await openMenu(section);
+    const key = panelHeaderSearchSurfaceKey(tabId, "bots");
+    const asked: boolean[] = [];
+    const unsubscribe = usePanelHeaderSearchStore.subscribe((state) => {
+      asked.push(state.openBySurfaceKey[key] === true);
+    });
+
+    await user.click(await screen.findByText("Search workers"));
+    unsubscribe();
+
+    // The focus the box then takes is a browser's to hold: the
+    // bots-panel-workers browser spec checks it.
+    expect(asked).toContain(true);
+    expect(
+      usePanelHeaderSearchStore.getState().openBySurfaceKey[key],
+    ).toBeUndefined();
+  });
+
+  it("opens the New Conversation dialog under no bot from Add agent on the desktop", async () => {
+    putWorkers(true);
+    const section = renderColumnPanel("bots");
+    const user = await openMenu(section);
+
+    await user.click(await screen.findByTestId("epic-sidebar-add-chat-root"));
+
+    expect(useNewConversationModalOpenStore.getState().request).toEqual({
+      epicId: EPIC_ID,
+      tabId,
+      placement: null,
+      parentId: null,
+      hostId: null,
+    });
+  });
+
+  it("opens the agent office tile from Agent office", async () => {
+    putWorkers(true);
+    const section = renderColumnPanel("bots");
+    const user = await openMenu(section);
+
+    await user.click(
+      await screen.findByTestId("epic-sidebar-more-open-comm-graph"),
+    );
+
+    expect(tileNavigation.openTile).toHaveBeenCalledOnce();
+    const [intent, origin] = tileNavigation.openTile.mock.calls[0];
+    expect(intent).toMatchObject({
+      node: { type: "comm-graph" },
+      target: { epicId: EPIC_ID },
+    });
+    expect(origin).toBe("user");
+  });
+
+  it("folds every bot and every worker under one from Collapse all", async () => {
+    putWorkers(true);
+    const section = renderColumnPanel("bots");
+    expect(within(section).getByTestId("epic-sidebar-item-w1x")).toBeTruthy();
+    const user = await openMenu(section);
+
+    await user.click(await screen.findByText("Collapse all"));
+
+    expect(within(section).queryByTestId("epic-sidebar-item-w1")).toBeNull();
+    expect(within(section).queryByTestId("epic-sidebar-item-w1x")).toBeNull();
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("disables Select workers while no worker can be selected, and while the task is disconnected", async () => {
+    putWorkers(false);
+    const section = renderColumnPanel("bots");
+    const user = await openMenu(section);
+    expect(
+      (
+        await screen.findByTestId("task-panel-bots-select-workers")
+      ).getAttribute("aria-disabled"),
+    ).toBe("true");
+    await user.keyboard("{Escape}");
+
+    useLeftPanelStore
+      .getState()
+      .setBotsWorkersView(EPIC_ID, { showWorkers: true, workingOnly: false });
+    await openMenu(section);
+    expect(
+      (
+        await screen.findByTestId("task-panel-bots-select-workers")
+      ).getAttribute("aria-disabled"),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+
+    act(() => {
+      handle.store.setState({ connectionStatus: "closed" });
+    });
+    await openMenu(section);
+    expect(
+      (
+        await screen.findByTestId("task-panel-bots-select-workers")
+      ).getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByTestId("epic-sidebar-add-chat-root")
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("leaves Add agent and Select workers out for a person who cannot edit the task", async () => {
+    putWorkers(true);
+    act(() => {
+      handle.store.setState({ permissionRole: null });
+    });
+    const section = renderColumnPanel("bots");
+
+    await openMenu(section);
+
+    expect(
+      within(await screen.findByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Search workers", "Agent office", "Collapse all"]);
+  });
+});
+
 describe("the task column's Skills panel", () => {
   it("names the list once: the header holds the count and the ask button, and the body draws no heading", () => {
     putSkills(["greeter", "reviewer"]);
@@ -454,7 +837,7 @@ describe("the phone drawer's lists", () => {
     );
   }
 
-  it("keeps each list's own heading, with its count and add button", () => {
+  it("keeps each list's own heading, with its count and add button, and no Select workers while nothing holds a selection", async () => {
     putSkills(["greeter"]);
     render(<Lists />, { wrapper: Providers });
 
@@ -468,5 +851,15 @@ describe("the phone drawer's lists", () => {
     expect(
       screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
     ).toHaveLength(1);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-bots-filter"));
+    await screen.findByRole("menuitemcheckbox", { name: "Show workers" });
+    expect(screen.queryByTestId("task-panel-bots-select-workers")).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByTestId("epic-sidebar-more-chats"));
+    await screen.findByRole("menuitem", { name: "Collapse all" });
+    expect(screen.queryByTestId("task-panel-bots-select-workers")).toBeNull();
   });
 });

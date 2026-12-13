@@ -113,7 +113,6 @@ import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -3627,7 +3626,6 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       true,
     );
     useSurfaceHostSelectionStore.getState().resetForTests();
-    useChatTreeViewStore.setState({ viewByTabId: {} });
     useEpicLeftPanelStore.setState(
       useEpicLeftPanelStore.getInitialState(),
       true,
@@ -3823,9 +3821,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
-    expect(
-      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
-    ).toBe("bots");
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "bots",
+    );
   });
 
   function renderTabMenu(
@@ -3856,9 +3854,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     return screen.queryByRole("menuitem", { name: "Reveal in Sidebar" });
   }
 
-  it("reveals an archived chat's tab in the Agents tree on desktop, showing every bot with Working off", () => {
-    useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "bot-picked");
-    useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+  it("reveals an archived chat's tab among Bots' workers on desktop, showing every worker with Working only off", () => {
+    useEpicLeftPanelStore
+      .getState()
+      .setBotsWorkersView("epic-1", { showWorkers: false, workingOnly: true });
     renderArchivedChatTab();
 
     fireEvent.click(
@@ -3869,12 +3868,11 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
-      "chats",
+      "bots",
     );
-    expect(useChatTreeViewStore.getState().viewByTabId[VIEW_TAB_ID]).toEqual({
-      pick: { bot: null },
-      working: false,
-    });
+    expect(
+      useEpicLeftPanelStore.getState().botsWorkersViewByEpicId["epic-1"],
+    ).toEqual({ showWorkers: true, workingOnly: false });
   });
 
   it("offers no Reveal in Sidebar for an archived chat's tab on a phone", () => {
@@ -3913,24 +3911,23 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for an archived chat's tab while the Agents panel is switched off, and changes nothing", () => {
+  it("still reveals an archived chat's tab among Bots' workers when a stored layout hides Bots, since Bots is always shown", () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
-      overrides: { railAgents: { shown: "hidden" } },
+      overrides: { railBots: { shown: "hidden" } },
     });
-    useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "bot-picked");
-    useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
 
     renderArchivedChatTab();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    );
 
-    expect(revealItem()).toBeNull();
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toBeUndefined();
-    expect(useChatTreeViewStore.getState().viewByTabId[VIEW_TAB_ID]).toEqual({
-      pick: { bot: "bot-picked" },
-      working: true,
-    });
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "bots",
+    );
   });
 
   it("reveals the archived chat's own row while the task lists a teammate's chat with its id", () => {

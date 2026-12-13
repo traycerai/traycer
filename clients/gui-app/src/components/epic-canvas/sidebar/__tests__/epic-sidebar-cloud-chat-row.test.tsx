@@ -647,10 +647,9 @@ describe("EpicSidebarCloudChatRow on a mounting surface", () => {
     return {
       onRowActivated,
       revealRowControls: true,
-      searchQuery: null,
+      searchQuery: "",
       startNewChat: () => undefined,
       newChatUnavailable: false,
-      addBot: null,
     };
   }
 

@@ -102,8 +102,8 @@ function RevealRowInSidebarItem(props: {
     false,
   );
   const agentsShown = useTaskPanelViewReachable("agents");
-  // The desktop column's Agents tree has a row for every chat of the task,
-  // archived ones included.
+  // The desktop column's Bots panel has a row for every chat of the task,
+  // archived ones included, with its workers shown.
   const inAgents = !phone && !props.row.published && inTask && agentsShown;
   if (!hasRow && !inAgents) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;

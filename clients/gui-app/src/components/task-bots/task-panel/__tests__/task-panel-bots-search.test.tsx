@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -56,6 +56,10 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import { TaskPanelScrollerContext } from "../task-rail-context";
+import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
+import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -67,6 +71,60 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigateSpy,
 }));
+
+// jsdom has no layout, so the matching workers' rows are drawn by the stand-in
+// virtualizer, and the tree's host hooks answer for one reachable computer.
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+// A matching worker's row opens its tile through the task's navigation, which
+// the router owns; the row's claim is the tile it asks for.
+const tileNavigation = vi.hoisted(() => ({
+  openTile: vi.fn<(intent: unknown, origin: unknown) => void>(),
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => tileNavigation,
+}));
+// The Bots heading's ⋯ menu resolves where "Add agent" would start a chat,
+// which asks for a computer's client; none of this suite's claims go through one.
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).hostClientForHostIdMock(importOriginal),
+);
+vi.mock(
+  "@/hooks/epic/use-task-hosts-view",
+  async () =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).taskHostsViewMock,
+);
+vi.mock(
+  "@/hooks/pr/use-owner-pr-references",
+  async () =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).ownerPrReferencesMock,
+);
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).notificationIndicatorsMock(importOriginal),
+);
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).hostReachabilityMock(importOriginal),
+);
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).cloudChatQueriesMock(importOriginal),
+);
 
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -154,8 +212,25 @@ function warmTask(): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST_ID);
-  handle.store.setState({ snapshotLoaded: true });
+  const { chats, artifacts } = handle.store.getState();
+  handle.store.setState({
+    snapshotLoaded: true,
+    permissionRole: "editor",
+    tree: projectTreeSlice(artifacts, chats),
+  });
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+}
+
+/** The task panel's scroller, which the matching workers' rows are drawn in. */
+function ScrollerHolder(props: { readonly children: ReactNode }): ReactNode {
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={setScroller}>
+      <TaskPanelScrollerContext value={scroller}>
+        {props.children}
+      </TaskPanelScrollerContext>
+    </div>
+  );
 }
 
 function Panel(): ReactNode {
@@ -163,13 +238,15 @@ function Panel(): ReactNode {
   return (
     <TeammateTaskBotsContext value={teammates}>
       <TaskPanelDrawerContext value={inDrawer ? () => undefined : null}>
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={tabId}
-          sessionHostId={sessionHostId}
-          bots={bots}
-          frontBotId={null}
-        />
+        <ScrollerHolder>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={tabId}
+            sessionHostId={sessionHostId}
+            bots={bots}
+            frontBotId={null}
+          />
+        </ScrollerHolder>
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
   );
@@ -266,6 +343,8 @@ function sidePaneChatIds(): string[] {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
+  setCloudChats([]);
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -300,6 +379,7 @@ beforeEach(() => {
   tooltipsSuppressed = false;
   sessionHostId = HOST_ID;
   navigateSpy.mockReset();
+  tileNavigation.openTile.mockReset();
   setMessageMatches([]);
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
@@ -547,12 +627,20 @@ describe("TaskPanelBotsTab task search", () => {
     expect(sidePaneChatIds()).toEqual([THREAD_ID]);
   });
 
-  it("opens an agent result in the task's side pane", async () => {
+  it("opens a worker that matches by title, drawn as the tree's row, as a tile of the task", async () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), "Omega");
-    await user.click(resultNamed(/^Worker of Needle helper:\s*Omega runner$/));
-    expect(sidePaneChatIds()).toEqual([AGENT_ID]);
+    await user.click(
+      await screen.findByTestId(`epic-sidebar-item-${AGENT_ID}`),
+    );
+    expect(tileNavigation.openTile).toHaveBeenCalledOnce();
+    const [intent, origin] = tileNavigation.openTile.mock.calls[0];
+    expect(intent).toMatchObject({
+      node: { id: AGENT_ID, type: "chat" },
+      target: { tabId },
+    });
+    expect(origin).toBe("user");
   });
 
   it("parks the message jump of an other-chat result for the session host", async () => {
@@ -677,7 +765,7 @@ describe("TaskPanelBotsTab task search", () => {
     expect(
       await screen.findByRole("region", { name: "Other chats in this task" }),
     ).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+    expect(screen.queryByText("Results", { exact: true })).toBeNull();
     expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
   });
 
@@ -762,23 +850,22 @@ describe("TaskPanelBotsTab task search", () => {
       }),
     ).toBeTruthy();
     expect(
-      results.getByRole("button", {
-        name: /^Worker of Needle helper:\s*Omega runner$/,
-      }),
-    ).toBeTruthy();
+      results.getByTestId(`epic-sidebar-item-${AGENT_ID}`).textContent,
+    ).toContain("Omega runner");
   });
 
-  it("leads an agent result with the worker glyph and a thread result with the thread glyph", async () => {
+  it("leads a worker match, drawn as the tree's row, with the worker mark and a thread result with the thread glyph", async () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), "e");
     const results = within(
       await screen.findByRole("region", { name: "Results" }),
     );
-    const agent = results.getByRole("button", {
-      name: /^Worker of Needle helper:\s*Omega runner$/,
-    });
-    expect(agent.querySelector(".lucide-bot-message-square")).not.toBeNull();
+    expect(
+      within(results.getByTestId(`epic-sidebar-item-${AGENT_ID}`)).getByTestId(
+        "worker-mark",
+      ),
+    ).toBeTruthy();
     const thread = results.getByRole("button", {
       name: /^Thread of Needle helper:\s*Zeta review$/,
     });
@@ -1009,5 +1096,146 @@ describe("TaskPanelBotsTab a working bot's state line", () => {
   ] as const)("with %s workers, names the state link %s", (agents, name) => {
     render(<WorkingPanel agents={agents} />, { wrapper: Providers });
     expect(screen.getByRole("button", { name })).toBeTruthy();
+  });
+});
+
+describe("TaskPanelBotsTab search lists the matching workers as the tree's rows", () => {
+  const QUIET_BOT = "task-search-quiet-bot";
+  const QUIET_WORKER = "task-search-quiet-worker";
+  const CHILD_ID = "task-search-child";
+  const THREAD_WORKER_ID = "task-search-thread-worker";
+
+  /** Chats the task holds besides `warmTask`'s, with the tree they make. */
+  function addChats(
+    chats: ReadonlyArray<ReturnType<typeof chatProjection>>,
+  ): void {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const held = handle.store.getState().chats;
+    const next = {
+      allIds: [...held.allIds, ...chats.map((chat) => chat.id)],
+      byId: {
+        ...held.byId,
+        ...Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    };
+    handle.store.setState({
+      chats: next,
+      tree: projectTreeSlice(handle.store.getState().artifacts, next),
+    });
+  }
+
+  function worker(id: string, title: string, parentId: string) {
+    return chatProjection(id, {
+      title,
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "agent",
+      parentId,
+    });
+  }
+
+  async function searchFor(text: string): Promise<void> {
+    renderPanel();
+    await userEvent.setup().type(searchInput(), text);
+  }
+
+  function drawnIds(): string[] {
+    return Array.from(
+      screen
+        .getByTestId("task-panel-bots-search-results")
+        .querySelectorAll<HTMLElement>("[data-sidebar-node-id]"),
+      (element) => element.getAttribute("data-sidebar-node-id") ?? "",
+    );
+  }
+
+  it("draws a worker that matches by title in the tree under its bot, with no list result for it", async () => {
+    await searchFor("Omega");
+
+    await screen.findByTestId(`epic-sidebar-item-${AGENT_ID}`);
+    expect(drawnIds()).toEqual([BOT_ID, AGENT_ID]);
+    expect(screen.queryByTestId("task-panel-bots-search-result")).toBeNull();
+  });
+
+  it("lists only the bots that hold a match, each open", async () => {
+    addChats([
+      chatProjection(QUIET_BOT, {
+        title: "Quiet helper",
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        chatKind: "bot",
+      }),
+      worker(QUIET_WORKER, "Unrelated runner", QUIET_BOT),
+    ]);
+    await searchFor("Omega");
+
+    await screen.findByTestId(`epic-sidebar-item-${AGENT_ID}`);
+    expect(drawnIds()).toEqual([BOT_ID, AGENT_ID]);
+    expect(screen.queryByText("Quiet helper")).toBeNull();
+    expect(screen.queryByText("Unrelated runner")).toBeNull();
+  });
+
+  it("keeps the worker and thread ancestors above a match as its path", async () => {
+    addChats([
+      worker(CHILD_ID, "Sigma subtask", AGENT_ID),
+      worker(THREAD_WORKER_ID, "Sigma review step", THREAD_ID),
+    ]);
+    await searchFor("Sigma");
+
+    await screen.findByTestId(`epic-sidebar-item-${CHILD_ID}`);
+    expect(drawnIds()).toEqual([
+      BOT_ID,
+      AGENT_ID,
+      CHILD_ID,
+      THREAD_ID,
+      THREAD_WORKER_ID,
+    ]);
+  });
+
+  it("counts a tree match in the heading and the status line, and draws no empty state for it", async () => {
+    await searchFor("Omega");
+
+    await screen.findByTestId(`epic-sidebar-item-${AGENT_ID}`);
+    expect(
+      within(screen.getByRole("region", { name: "Results" })).getByText("1", {
+        selector: "span",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("1 result.");
+    expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+  });
+
+  it("gives a matching worker its row menu, so it can be acted on where it is found", async () => {
+    await searchFor("Omega");
+
+    const row = await screen.findByTestId(`epic-sidebar-item-${AGENT_ID}`);
+    expect(screen.getByTestId(`epic-sidebar-more-${AGENT_ID}`)).toBeTruthy();
+    expect(row.getAttribute("aria-roledescription")).toBe("draggable");
+  });
+
+  it("draws a teammate's cloud worker that matches by title under its bot", async () => {
+    const THEIR_BOT = teammateRow("their-bot", {
+      chatKind: "bot",
+      title: "Dana's bot",
+    });
+    const THEIR_WORKER = teammateRow("their-worker", {
+      chatKind: "agent",
+      parentChatId: "their-bot",
+      title: "Pelican fixer",
+    });
+    setCloudChats([THEIR_BOT, THEIR_WORKER]);
+    teammates = teammateTaskBots([THEIR_BOT, THEIR_WORKER], {
+      statesKinds: true,
+      artifactIds: [],
+    });
+    await searchFor("Pelican");
+
+    await screen.findByTestId("epic-sidebar-cloud-item-their-worker");
+    const results = screen.getByTestId("task-panel-bots-search-results");
+    expect(
+      within(results).getByTestId("task-panel-teammate-bot-row").textContent,
+    ).toContain("Dana's bot");
+    expect(within(results).queryByText("Without a bot")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("1 result.");
   });
 });

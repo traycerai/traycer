@@ -51,7 +51,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
-import { isLeftPanelId, type LeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -62,6 +62,7 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
 import type { TaskBotSummary } from "./task-bots-model";
+import { SidebarBulkSelectionScope } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { TaskPanelScrollerContext } from "./task-rail-context";
 import {
@@ -74,10 +75,7 @@ import { TaskPanelSection } from "./task-panel-sections";
 import { useAddFolderAction } from "./use-add-folder-action";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-import {
-  TaskPanelAgentsTreeTab,
-  TaskPanelArtifactsTreeTab,
-} from "./task-panel-tree-tabs";
+import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
@@ -147,7 +145,7 @@ function TaskPanelBody(props: {
   const panelId = shownCategory(categories, chosenPanelId);
   const select = useCallback(
     (value: string) => {
-      if (isLeftPanelId(value)) setActivePanelId(tabId, value);
+      if (isRailPanelId(value)) setActivePanelId(tabId, value);
     },
     [setActivePanelId, tabId],
   );
@@ -219,12 +217,12 @@ function TaskPanelBody(props: {
 }
 
 /** The bots-era lists, which scroll as a whole under the row. */
-function scrollsAsList(panelId: LeftPanelId): boolean {
+function scrollsAsList(panelId: RailPanelId): boolean {
   return panelId === "bots" || panelId === "threads" || panelId === "skills";
 }
 
 function TaskPanelPanelContent(props: {
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly children: ReactNode;
 }): ReactNode {
   // State, not a ref: a list drawn as a window of its rows needs the scroller
@@ -250,14 +248,14 @@ function TaskPanelPanelContent(props: {
 
 /**
  * One rail panel's body: the bots-era lists for Bots, Threads and Skills, the
- * desktop column's trees for Workers and Artifacts, the phone's own lists for
+ * desktop column's tree for Artifacts, the phone's own lists for
  * Browsers and Comments, and every other panel's desktop body under its
  * header.
  */
 function TaskPanelPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly sessionHostId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly frontBotId: string | null;
@@ -266,14 +264,18 @@ function TaskPanelPanelBody(props: {
   const close = useTaskPanelDrawerClose() ?? keepOpen;
   switch (panelId) {
     case "bots":
+      // The drawer draws Bots without the rail's section, so it holds the
+      // workers' bulk selection itself.
       return (
-        <TaskPanelBotsTab
-          epicId={epicId}
-          tabId={tabId}
-          sessionHostId={sessionHostId}
-          bots={bots}
-          frontBotId={frontBotId}
-        />
+        <SidebarBulkSelectionScope epicId={epicId} tabId={tabId} panelId="bots">
+          <TaskPanelBotsTab
+            epicId={epicId}
+            tabId={tabId}
+            sessionHostId={sessionHostId}
+            bots={bots}
+            frontBotId={frontBotId}
+          />
+        </SidebarBulkSelectionScope>
       );
     case "threads":
       return <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />;
@@ -286,8 +288,6 @@ function TaskPanelPanelBody(props: {
           frontBotId={frontBotId}
         />
       );
-    case "chats":
-      return <TaskPanelAgentsTreeTab epicId={epicId} tabId={tabId} />;
     case "artifacts":
       return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
     // The phone's own lists, as its tab switcher drew them: Browsers with its
@@ -546,7 +546,7 @@ function TaskPanelMoreMenuBody(props: {
 function TaskPanelFooter(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId | null;
+  readonly panelId: RailPanelId | null;
 }): ReactNode {
   const { panelId } = props;
   if (panelId !== "threads" && panelId !== "skills") return null;
@@ -577,7 +577,7 @@ function TaskPanelViewFooter(props: {
  */
 function useFocusFollowsPanel(
   tabRow: RefObject<HTMLDivElement | null>,
-  panelId: LeftPanelId | null,
+  panelId: RailPanelId | null,
 ): void {
   useEffect(() => {
     const row = tabRow.current;
@@ -602,8 +602,8 @@ function useFocusFollowsPanel(
  */
 function useShownTabInView(
   tabRow: RefObject<HTMLDivElement | null>,
-  panelId: LeftPanelId | null,
-  categories: SwitcherCategories,
+  panelId: RailPanelId | null,
+  categories: SwitcherCategories<RailPanelId>,
 ): void {
   useLayoutEffect(() => {
     const row = tabRow.current;

@@ -332,7 +332,7 @@ describe("the hover card's links to the task's column panels", () => {
   }
 
   function switchOff(
-    ...regions: ReadonlyArray<"railBots" | "railThreads" | "railAgents">
+    ...regions: ReadonlyArray<"railBots" | "railThreads">
   ) {
     for (const region of regions) {
       useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
@@ -350,7 +350,7 @@ describe("the hover card's links to the task's column panels", () => {
     expect(screen.getByText("Threads")).not.toBeNull();
   });
 
-  it("falls back to Agents for them: Bots off alone leaves every link", () => {
+  it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {
     openTaskWithMoreBotsAndAThread();
     switchOff("railBots");
     renderCard(OPEN_TASK);
@@ -361,24 +361,12 @@ describe("the hover card's links to the task's column panels", () => {
     expect(screen.getByText("1 more bot")).not.toBeNull();
   });
 
-  it("hides the full panel and the remaining bots when Bots and Agents are both off", () => {
+  it("keeps the Threads link while Threads is off, as Bots shows the threads then", () => {
     openTaskWithMoreBotsAndAThread();
-    switchOff("railBots", "railAgents");
+    switchOff("railThreads");
     renderCard(OPEN_TASK);
 
-    expect(
-      screen.queryByRole("button", { name: "Open the full panel" }),
-    ).toBeNull();
-    expect(screen.queryByText("1 more bot")).toBeNull();
     expect(screen.getByText("Threads")).not.toBeNull();
-  });
-
-  it("hides the Threads link when Threads and Agents are both off", () => {
-    openTaskWithMoreBotsAndAThread();
-    switchOff("railThreads", "railAgents");
-    renderCard(OPEN_TASK);
-
-    expect(screen.queryByText("Threads")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Open the full panel" }),
     ).not.toBeNull();

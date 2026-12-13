@@ -602,14 +602,15 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       });
       expect(state.arrangement.minimapSide, order).toBe("left");
       expect(state.arrangement.taskTabLayout, order).toBe("shrink");
+      // The group that held Comments with the Workers panel keeps Comments
+      // alone: the Workers panel is not on this build's rail.
       expect(everyRailPanelId(state.arrangement.rail), order).toEqual([
         "bots",
         "comments",
-        "chats",
-        "threads",
-        "skills",
         "artifacts",
         "terminals",
+        "threads",
+        "skills",
         "browsers",
         "simulators",
         "git-diff",
@@ -618,7 +619,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
         "sharing",
       ]);
       expect(railStacks(state.arrangement.rail), order).toEqual([
-        { kind: "stack", id: "stack:railComments+railAgents" },
         { kind: "stack", id: "stack:railArtifacts+railTerminals" },
       ]);
     }
@@ -636,11 +636,10 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     expect(state().arrangement.minimapSide).toBe("right");
   });
 
-  it("carries a legacy group of three panels as one stack naming all three (L-181)", async () => {
+  it("carries a legacy group of three panels as one stack naming all three, leaving out the Workers panel it also held (L-181)", async () => {
     writeLeftPanelRecord({
       panelGroups: [
-        { panelIds: ["chats", "artifacts", "terminals"] },
-        { panelIds: ["browsers"] },
+        { panelIds: ["chats", "artifacts", "terminals", "browsers"] },
         { panelIds: ["git-diff"] },
         { panelIds: ["pull-requests"] },
         { panelIds: ["file-tree"] },
@@ -653,13 +652,12 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
 
     expect(everyRailPanelId(state().arrangement.rail)).toEqual([
       "bots",
-      "chats",
       "artifacts",
       "terminals",
-      "threads",
-      "skills",
       "browsers",
       "simulators",
+      "threads",
+      "skills",
       "git-diff",
       "pull-requests",
       "file-tree",
@@ -667,7 +665,10 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       "comments",
     ]);
     expect(railStacks(state().arrangement.rail)).toEqual([
-      { kind: "stack", id: "stack:railAgents+railArtifacts+railTerminals" },
+      {
+        kind: "stack",
+        id: "stack:railArtifacts+railTerminals+railBrowsers",
+      },
     ]);
   });
 
@@ -915,11 +916,10 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       "browsers",
       "terminals",
       "simulators",
-      "chats",
-      "threads",
-      "skills",
       "artifacts",
       "git-diff",
+      "threads",
+      "skills",
       "pull-requests",
     ]);
     expect(railStacks(state.arrangement.rail)).toEqual([
@@ -1263,9 +1263,18 @@ describe("the defaults that changed for a new install only", () => {
   beforeEach(reset);
   afterEach(reset);
 
-  const EARLIER_INSTALL_RAIL: ReadonlyArray<RailEntry> = [
+  /**
+   * The rails earlier builds shipped, as they were stored: raw data naming the
+   * Workers panel's `railAgents`, which this build no longer has a region for.
+   */
+  interface StoredRailEntry {
+    readonly kind: "panel" | "stack" | "divider";
+    readonly id: string;
+  }
+
+  const EARLIER_INSTALL_RAIL: ReadonlyArray<StoredRailEntry> = [
     { kind: "panel", id: "railAgents" },
-    { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+    { kind: "stack", id: "stack:railAgents+railArtifacts" },
     { kind: "panel", id: "railArtifacts" },
     { kind: "panel", id: "railTerminals" },
     { kind: "panel", id: "railBrowsers" },
@@ -1280,9 +1289,9 @@ describe("the defaults that changed for a new install only", () => {
   const DESKTOP_V15_RAIL = EARLIER_INSTALL_RAIL.filter(
     (entry) => entry.id !== "railSimulators",
   );
-  const VERSION_9_RAIL: ReadonlyArray<RailEntry> = [
+  const VERSION_9_RAIL: ReadonlyArray<StoredRailEntry> = [
     { kind: "panel", id: "railAgents" },
-    { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+    { kind: "stack", id: "stack:railAgents+railArtifacts" },
     { kind: "panel", id: "railArtifacts" },
     { kind: "panel", id: "railTerminals" },
     { kind: "panel", id: "railBrowsers" },
@@ -1301,9 +1310,9 @@ describe("the defaults that changed for a new install only", () => {
 
   // The first rail version 9 shipped: Browsers and Simulators alone, with
   // Git Diff stacked on Pull Requests.
-  const VERSION_9_FIRST_RAIL: ReadonlyArray<RailEntry> = [
+  const VERSION_9_FIRST_RAIL: ReadonlyArray<StoredRailEntry> = [
     { kind: "panel", id: "railAgents" },
-    { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+    { kind: "stack", id: "stack:railAgents+railArtifacts" },
     { kind: "panel", id: "railArtifacts" },
     { kind: "panel", id: "railTerminals" },
     { kind: "panel", id: "railBrowsers" },
@@ -1345,11 +1354,11 @@ describe("the defaults that changed for a new install only", () => {
     },
   );
 
-  /** A rail someone arranged: Agents stacked with Terminals, and a divider. */
-  const ARRANGED_V10_RAIL: ReadonlyArray<RailEntry> = [
+  /** A rail someone arranged: Workers stacked with Terminals, and a divider. */
+  const ARRANGED_V10_RAIL: ReadonlyArray<StoredRailEntry> = [
     { kind: "panel", id: "railArtifacts" },
     { kind: "panel", id: "railAgents" },
-    { kind: "stack", id: railStackId(["railAgents", "railTerminals"]) },
+    { kind: "stack", id: "stack:railAgents+railTerminals" },
     { kind: "panel", id: "railTerminals" },
     { kind: "divider", id: "divider:1" },
     { kind: "panel", id: "railBrowsers" },
@@ -1361,7 +1370,7 @@ describe("the defaults that changed for a new install only", () => {
     { kind: "panel", id: "railComments" },
   ];
 
-  it("keeps an arranged version-10 rail and its hidden panel override while adding the new members", () => {
+  it("keeps an arranged version-10 rail and its hidden panel override while adding the new members, and drops the Workers panel and the stack that named it", () => {
     const migrated = migrateLayoutPersistedState(
       {
         basePreset: "default",
@@ -1375,14 +1384,9 @@ describe("the defaults that changed for a new install only", () => {
     expect(migrated.arrangement.rail).toEqual([
       { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railArtifacts" },
-      { kind: "panel", id: "railAgents" },
-      {
-        kind: "stack",
-        id: railStackId(["railAgents", "railTerminals"]),
-      },
-      { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railSkills" },
+      { kind: "panel", id: "railTerminals" },
       { kind: "divider", id: "divider:1" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -1393,6 +1397,41 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "panel", id: "railComments" },
     ]);
     expect(migrated.overrides.railSkills).toEqual({ shown: "hidden" });
+  });
+
+  it("drops the Workers panel from an arranged rail that had it alone, keeping the order of the rest", () => {
+    const migrated = migrateLayoutPersistedState(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: {
+          ...DEFAULT_ARRANGEMENT,
+          rail: [
+            { kind: "panel", id: "railComments" },
+            { kind: "panel", id: "railAgents" },
+            { kind: "panel", id: "railTerminals" },
+          ],
+        },
+      },
+      10,
+      { present: false, settings: {}, leftPanel: {} },
+    );
+
+    expect(everyRailPanelId(migrated.arrangement.rail)).toEqual([
+      "bots",
+      "artifacts",
+      "threads",
+      "skills",
+      "comments",
+      "terminals",
+      "browsers",
+      "simulators",
+      "git-diff",
+      "pull-requests",
+      "file-tree",
+      "sharing",
+    ]);
+    expect(railStacks(migrated.arrangement.rail)).toEqual([]);
   });
 
   it("migrates an arranged version-10 record once: a second launch reads the same state at version 11", async () => {
@@ -1728,7 +1767,7 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toEqual(DEFAULT_ARRANGEMENT);
   });
 
-  it("keeps a version-7 record's own picks: a vertical strip at the right listing its agents, the pair unstacked", async () => {
+  it("keeps a version-7 record's own picks: a vertical strip at the right, the panels in its own order and unstacked", async () => {
     writeLayoutRecordAtVersion(
       {
         basePreset: "default",
@@ -1736,9 +1775,11 @@ describe("the defaults that changed for a new install only", () => {
         arrangement: v15Arrangement({
           tabStripPlacement: "right",
           sideStripView: "activity",
-          rail: DEFAULT_ARRANGEMENT.rail.filter(
-            (entry) => entry.kind === "panel",
-          ),
+          // Reversed, so it is not the unstacked form of a rail a release
+          // shipped, which reads as the default and takes its stacks.
+          rail: DEFAULT_ARRANGEMENT.rail
+            .filter((entry) => entry.kind === "panel")
+            .reverse(),
         }),
       },
       7,
