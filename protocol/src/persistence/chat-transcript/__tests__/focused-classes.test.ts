@@ -102,7 +102,7 @@ describe("focusedRowClasses", () => {
     expect(byId.get("m-missing")).toBe("full");
   });
 
-  it("classes person steer, agent steer, steered request answer, and missing steer record", () => {
+  it("classes person steer, agent steer, and steered request answer when all records are present", () => {
     const personSteer = userMessage(
       "m-steer-person",
       PERSON_SENDER,
@@ -116,11 +116,6 @@ describe("focusedRowClasses", () => {
     const answerSteer = userMessage(
       "request-answer:q1",
       SYSTEM_AGENT_SENDER,
-      PLAIN_TEXT_CONTENT,
-    );
-    const missingSteer = userMessage(
-      "m-steer-missing",
-      PERSON_SENDER,
       PLAIN_TEXT_CONTENT,
     );
     const turn = assistantTurn(
@@ -141,34 +136,56 @@ describe("focusedRowClasses", () => {
           queueItemId: "q-3",
           messageId: "request-answer:q1",
         }),
-        steer({
-          blockId: "s-4",
-          queueItemId: "q-4",
-          messageId: "m-steer-missing",
-        }),
         sendToPerson({ blockId: "send-end" }),
       ],
       "t-steer",
     );
 
-    const allMessages = [
-      personSteer,
-      agentSteer,
-      answerSteer,
-      missingSteer,
-      turn,
-    ];
+    const allMessages = [personSteer, agentSteer, answerSteer, turn];
     const rows = projectTranscriptRows(chat(allMessages, []));
-    const byId = classesByRowId(
-      rows,
-      [personSteer, agentSteer, answerSteer, turn],
-      [],
-    );
+    const byId = classesByRowId(rows, allMessages, []);
 
     expect(byId.get("m-steer-person")).toBe("drawn");
     expect(byId.get("m-steer-agent")).toBe("none");
     expect(byId.get("request-answer:q1")).toBe("drawn");
-    expect(byId.get("m-steer-missing")).toBe("full");
+  });
+
+  it("classes every row of a turn as full when a steered record is missing", () => {
+    const personSteer = userMessage(
+      "m-steer-person",
+      PERSON_SENDER,
+      PLAIN_TEXT_CONTENT,
+    );
+    const missingSteer = userMessage(
+      "m-steer-missing",
+      PERSON_SENDER,
+      PLAIN_TEXT_CONTENT,
+    );
+    const turn = assistantTurn(
+      [
+        text({ blockId: "t-0" }),
+        steer({
+          blockId: "s-1",
+          queueItemId: "q-1",
+          messageId: "m-steer-person",
+        }),
+        steer({
+          blockId: "s-2",
+          queueItemId: "q-2",
+          messageId: "m-steer-missing",
+        }),
+        sendToPerson({ blockId: "send-end" }),
+      ],
+      "t-steer-missing",
+    );
+
+    const rows = projectTranscriptRows(
+      chat([personSteer, missingSteer, turn], []),
+    );
+    const { classes, turns } = focusedRowClasses(rows, [personSteer, turn], []);
+
+    expect(classes.every((cls) => cls === "full")).toBe(true);
+    expect(turns.get("t-steer-missing")).toBe("unknown");
   });
 
   it("classes orphaned steers by block sender and reaction content", () => {
@@ -315,7 +332,7 @@ describe("focusedRowClasses", () => {
 
     expect(rows.map((row) => row.rowId)).toEqual(["m-only-1", "m-only-2"]);
     expect(classes).toEqual(["drawn", "none"]);
-    expect(turns.size).toBe(0);
+    expect(turns.get("t-steers-only")).toEqual(new Map());
   });
 
   it("matches whole-chat and per-fold-unit classes and turn drawnIds on a mixed transcript", () => {
@@ -525,5 +542,224 @@ describe("focusedRowClasses", () => {
     expect(classify([started1])).toBe("none");
     expect(classify([started1, completed])).toBe("drawn");
     expect(classify([started1, completed, started2])).toBe("none");
+  });
+
+  describe("whole-turn validation before classifying any row", () => {
+    function homedBaseTurn(events: readonly OpenChatEvent[]) {
+      const agentSteer = userMessage(
+        "m-agent-steer",
+        AGENT_SENDER,
+        PLAIN_TEXT_CONTENT,
+      );
+      const turn = assistantTurn(
+        [
+          subagent({ blockId: "card" }),
+          steer({
+            blockId: "s-1",
+            queueItemId: "q-1",
+            messageId: "m-agent-steer",
+          }),
+          sendToPerson({ blockId: "send", parentBlockId: "card" }),
+        ],
+        "t-base",
+      );
+      const messages = [agentSteer, turn];
+      const rows = projectTranscriptRows(chat(messages, events));
+      return { agentSteer, turn, messages, rows };
+    }
+
+    it("classes every remaining row of T as full when part 1's descriptor is dropped", () => {
+      const { messages, rows } = homedBaseTurn([]);
+      const withoutPart1 = rows.filter(
+        (row) =>
+          !(
+            row.source.kind === "assistant-slice" && row.source.chunkIndex === 1
+          ),
+      );
+      const { classes, turns } = focusedRowClasses(withoutPart1, messages, []);
+      expect(classes).toEqual(["full", "full"]);
+      expect(turns.get("t-base")).toBe("unknown");
+    });
+
+    it("classes all of T's rows as full when part 1 is given empty blockIds", () => {
+      const { messages, rows } = homedBaseTurn([]);
+      const emptiedPart1 = rows.map((row) =>
+        row.source.kind === "assistant-slice" && row.source.chunkIndex === 1
+          ? { ...row, source: { ...row.source, blockIds: [] } }
+          : row,
+      );
+      const { classes, turns } = focusedRowClasses(emptiedPart1, messages, []);
+      expect(classes).toEqual(["full", "full", "full"]);
+      expect(turns.get("t-base")).toBe("unknown");
+    });
+
+    it("classes all of T's rows as full when blockIds of parts 0 and 1 are swapped", () => {
+      const { messages, rows } = homedBaseTurn([]);
+      const part0 = rows.find(
+        (row) =>
+          row.source.kind === "assistant-slice" && row.source.chunkIndex === 0,
+      );
+      const part1 = rows.find(
+        (row) =>
+          row.source.kind === "assistant-slice" && row.source.chunkIndex === 1,
+      );
+      if (
+        part0?.source.kind !== "assistant-slice" ||
+        part1?.source.kind !== "assistant-slice"
+      ) {
+        throw new Error("expected two assistant slices");
+      }
+      const p0Ids = part0.source.blockIds;
+      const p1Ids = part1.source.blockIds;
+      const swapped = rows.map((row) => {
+        if (row.source.kind !== "assistant-slice") return row;
+        return {
+          ...row,
+          source: {
+            ...row.source,
+            blockIds: row.source.chunkIndex === 0 ? p1Ids : p0Ids,
+          },
+        };
+      });
+      const { classes, turns } = focusedRowClasses(swapped, messages, []);
+      expect(classes).toEqual(["full", "full", "full"]);
+      expect(turns.get("t-base")).toBe("unknown");
+    });
+
+    it("classes all of T's rows as full when slice sources disagree on decoratingEventIds", () => {
+      const done = eventOf("turn.completed", {
+        eventId: "e-done",
+        turnId: "t-base",
+        timestamp: 20,
+      });
+      const { messages, rows } = homedBaseTurn([done]);
+      const disagreeing = rows.map((row) =>
+        row.source.kind === "assistant-slice" && row.source.chunkIndex === 0
+          ? {
+              ...row,
+              source: { ...row.source, decoratingEventIds: ["e-missing"] },
+            }
+          : row,
+      );
+      const { classes, turns } = focusedRowClasses(disagreeing, messages, [
+        done,
+      ]);
+      expect(classes).toEqual(["full", "full", "full"]);
+      expect(turns.get("t-base")).toBe("unknown");
+    });
+
+    it("classes all of T's rows as full when a steered messageId resolves to an assistant record", () => {
+      const { turn, rows } = homedBaseTurn([]);
+      const wrongRole = messageSchema.parse({
+        ...assistantTurn([text({ blockId: "other-b" })], "t-other"),
+        messageId: "m-agent-steer",
+      });
+      const { classes, turns } = focusedRowClasses(rows, [wrongRole, turn], []);
+      expect(classes).toEqual(["full", "full", "full"]);
+      expect(turns.get("t-base")).toBe("unknown");
+    });
+
+    it("classes a steers-only agent turn's steer row as full when its assistant record is missing", () => {
+      const agentSteer = userMessage(
+        "m-agent-only",
+        AGENT_SENDER,
+        PLAIN_TEXT_CONTENT,
+      );
+      const turn = assistantTurn(
+        [
+          steer({
+            blockId: "s-1",
+            queueItemId: "q-1",
+            messageId: "m-agent-only",
+          }),
+        ],
+        "t-agent-steers-only",
+      );
+      const rows = projectTranscriptRows(chat([agentSteer, turn], []));
+      const { classes, turns } = focusedRowClasses(rows, [agentSteer], []);
+      expect(classes).toEqual(["full"]);
+      expect(turns.get("t-agent-steers-only")).toBe("unknown");
+    });
+
+    it("classes a turn's rows as full when a record id is supplied twice in messages", () => {
+      const { agentSteer, turn, rows } = homedBaseTurn([]);
+      const { classes, turns } = focusedRowClasses(
+        rows,
+        [agentSteer, turn, turn],
+        [],
+      );
+      expect(classes).toEqual(["full", "full", "full"]);
+      expect(turns.get("t-base")).toBe("unknown");
+    });
+
+    it("keeps normal classes for full T, a stopped turn with a synthesized boundary row, and a steers-only person turn", () => {
+      const { messages, rows } = homedBaseTurn([]);
+      const fullT = classesByRowId(rows, messages, []);
+      expect(fullT.get("assistant:t-base:part:0")).toBe("drawn");
+      expect(fullT.get("m-agent-steer")).toBe("none");
+      expect(fullT.get("assistant:t-base:part:1")).toBe("none");
+
+      const personSteer = userMessage(
+        "m-stop-steer",
+        PERSON_SENDER,
+        PLAIN_TEXT_CONTENT,
+      );
+      const stoppedTurn = assistantTurn(
+        [
+          sendToPerson({ blockId: "send-before-stop" }),
+          steer({
+            blockId: "s-stop",
+            queueItemId: "q-stop",
+            messageId: "m-stop-steer",
+          }),
+        ],
+        "t-stopped-steer",
+      );
+      const stoppedEvent = eventOf("turn.stopped", {
+        eventId: "e-stop",
+        turnId: "t-stopped-steer",
+        timestamp: 20,
+      });
+      const stoppedRows = projectTranscriptRows(
+        chat([personSteer, stoppedTurn], [stoppedEvent]),
+      );
+      expect(stoppedRows.map((row) => row.rowId)).toEqual([
+        "assistant:t-stopped-steer:part:0",
+        "m-stop-steer",
+        "assistant:t-stopped-steer:part:1",
+      ]);
+      const stoppedClasses = focusedRowClasses(
+        stoppedRows,
+        [personSteer, stoppedTurn],
+        [stoppedEvent],
+      );
+      expect(stoppedClasses.classes).toEqual(["drawn", "drawn", "none"]);
+
+      const onlyPerson = userMessage(
+        "m-person-only",
+        PERSON_SENDER,
+        PLAIN_TEXT_CONTENT,
+      );
+      const steersOnlyPerson = assistantTurn(
+        [
+          steer({
+            blockId: "s-only",
+            queueItemId: "q-only",
+            messageId: "m-person-only",
+          }),
+        ],
+        "t-person-steers-only",
+      );
+      const onlyRows = projectTranscriptRows(
+        chat([onlyPerson, steersOnlyPerson], []),
+      );
+      const onlyResult = focusedRowClasses(
+        onlyRows,
+        [onlyPerson, steersOnlyPerson],
+        [],
+      );
+      expect(onlyResult.classes).toEqual(["drawn"]);
+      expect(onlyResult.turns.get("t-person-steers-only")).toEqual(new Map());
+    });
   });
 });
