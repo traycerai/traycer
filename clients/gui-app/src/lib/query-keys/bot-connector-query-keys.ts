@@ -98,6 +98,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  webhook: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "webhook",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
 };
 
 /**
@@ -119,4 +128,6 @@ export function isBotConnectorRead(
 export const botConnectorMutationKeys = {
   updateChannel: () => ["bot-connector-settings.updateChannel"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
+  createWebhook: () => ["bot-connector-settings.createWebhook"] as const,
+  removeWebhook: () => ["bot-connector-settings.removeWebhook"] as const,
 };

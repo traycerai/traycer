@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -94,6 +95,9 @@ export function BotTriggerService(props: {
           </Button>
         ) : null}
       </div>
+      {service.provider === "webhook" ? (
+        <BotWebhookEndpoint bot={props.bot} canEdit={controller.canEdit} />
+      ) : null}
       {showsStoredTriggers(service)
         ? rows.map((binding) => {
             const draft = controller.drafts.find(

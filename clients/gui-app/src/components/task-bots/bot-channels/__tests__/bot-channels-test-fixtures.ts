@@ -404,6 +404,15 @@ function answerRead(
   }
 }
 
+/** The bot has no webhook; these tests never create one. */
+function answerWebhook(
+  op: "webhook.get" | "webhook.create" | "webhook.remove",
+): BotConnectorSettingsResult {
+  return op === "webhook.get"
+    ? { kind: "ok", answer: { op, webhook: null } }
+    : { kind: "unavailable" };
+}
+
 /** The trigger descriptors the server lists, unless told to fail. */
 function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
   return (
@@ -587,6 +596,8 @@ export function createServer(init: Partial<ServerState>): Server {
         return answerPicture(request);
       case "descriptors.list":
         return answerDescriptors(state);
+      default:
+        return answerWebhook(request.op);
     }
   };
   const respond = async (
