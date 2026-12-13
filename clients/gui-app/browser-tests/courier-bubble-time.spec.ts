@@ -66,13 +66,6 @@ function settledRowHeights(page: Page): Promise<ReadonlyArray<number>> {
   });
 }
 
-/** A status written as visible text; the hidden live region is not counted. */
-function visibleStatus(page: Page): Locator {
-  return page
-    .getByText(/^(Sending|Setting up|Sent · waiting for)/u)
-    .and(page.locator(":not(.sr-only)"));
-}
-
 function rowHeights(page: Page): Promise<ReadonlyArray<number>> {
   return page
     .locator("[data-row-key]")
@@ -98,7 +91,7 @@ for (const { name, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);
 
-    test("every bubble has a stamp holding a <time datetime>, the sending one too, with a bar and no status", async ({
+    test("the last bubble shows Sending while earlier bubbles have timestamp elements", async ({
       page,
     }) => {
       await open(page, "");
@@ -111,15 +104,11 @@ for (const { name, use } of VIEWPORTS) {
       expect(bubbles).toBeGreaterThan(1);
       const stamps = page.getByTestId("courier-bubble-stamp");
       await expect(stamps).toHaveCount(bubbles);
-      await expect(stamps.locator("time")).toHaveCount(bubbles);
+      await expect(stamps.locator("time")).toHaveCount(bubbles - 1);
       for (const time of await stamps.locator("time").all()) {
         await expect(time).toHaveAttribute("datetime", /^\d{4}-\d\d-\d\dT/);
       }
-      // The last message is not accepted: its stamp reads its time like the
-      // others, and the bar marks it as on its way.
-      await expect(stamps.last().locator("time")).toHaveCount(1);
-      await expect(page.getByTestId("courier-sending-bar")).toHaveCount(1);
-      await expect(visibleStatus(page)).toHaveCount(0);
+      await expect(stamps.last()).toHaveText("Sending…");
     });
 
     test("a short bubble keeps its time on the text's line", async ({
@@ -234,19 +223,17 @@ for (const { name, use } of VIEWPORTS) {
         window.__bubbleTime?.accept();
       });
 
-      await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
       await expect(last.locator("time")).toHaveCount(1);
       await nextFrames(page, 3);
       expect((await boxOf(last)).height).toBe(before);
     });
 
-    test("?timestamps=hidden shows no time and no status, and still the bar", async ({
-      page,
-    }) => {
+    test("hiding timestamps keeps Sending visible", async ({ page }) => {
       await open(page, "?timestamps=hidden");
 
-      await expect(page.getByTestId("courier-sending-bar")).toHaveCount(1);
-      await expect(visibleStatus(page)).toHaveCount(0);
+      await expect(page.getByTestId("courier-bubble-stamp")).toHaveText(
+        "Sending…",
+      );
       await expect(page.locator("time")).toHaveCount(0);
     });
   });
@@ -316,8 +303,8 @@ function unsettledLengths(
           ),
         );
       const rows = document.querySelectorAll("[data-row-key]");
+      if (rows.length === 0) throw new Error("no row");
       const last = rows[rows.length - 1];
-      if (last === undefined) throw new Error("no row");
       const unsettled: Settling[] = [];
       for (let length = from; length <= to; length += 1) {
         window.__bubbleTime?.setLastText(
@@ -382,7 +369,7 @@ for (const { name, use, range } of CLAMP_BANDS) {
       await page.evaluate(() => {
         window.__bubbleTime?.accept();
       });
-      await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
+      await expect(page.getByText("Sending…", { exact: true })).toHaveCount(0);
 
       expect(await unsettledLengths(page, range)).toEqual([]);
     });
@@ -406,8 +393,8 @@ function lastRowHeights(
           });
         });
       const rows = document.querySelectorAll("[data-row-key]");
+      if (rows.length === 0) throw new Error("no row");
       const last = rows[rows.length - 1];
-      if (last === undefined) throw new Error("no row");
       const heights: number[] = [];
       const textOf = (length: number): string =>
         sentence
@@ -428,9 +415,7 @@ function lastRowHeights(
   );
 }
 
-// While the message is on its way its bubble holds its time and the bar, so a
-// message the host accepts does not change height, whatever its length wraps
-// to, whatever the state and whatever the clock's width.
+// Delivery labels share the same room as the final time across locales.
 const ACCEPT_CASES = [
   { name: "Sending", query: "", locale: "en-US" },
   {
@@ -456,14 +441,18 @@ for (const { name, query, locale } of ACCEPT_CASES) {
       page,
     }) => {
       await open(page, query);
-      await expect(page.getByTestId("courier-sending-bar")).toHaveCount(1);
+      const stamp = page.getByTestId("courier-bubble-stamp").last();
+      if (name !== "Setting up")
+        await expect(stamp).toHaveText(
+          name === "Waiting" ? "Waiting" : "Sending…",
+        );
       const range = { from: 10, to: 200 };
       const sending = await lastRowHeights(page, range);
 
       await page.evaluate(() => {
         window.__bubbleTime?.accept();
       });
-      await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
+      await expect(stamp.locator("time")).toHaveCount(1);
       const accepted = await lastRowHeights(page, range);
 
       const moved = sending.flatMap((before, index) =>
@@ -541,8 +530,7 @@ test.describe("phone 390 wide, times hidden", () => {
     await page.evaluate(() => {
       window.__bubbleTime?.accept();
     });
-    await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
-    // The row that carried the bar may be unmounted: a short window with
+    // A reader above the last message may have scrolled it out of the list.
     // nothing to await, in which a release that jumps what is read would show.
     await nextFrames(page, 5);
 
@@ -559,12 +547,12 @@ test.describe("phone 390 wide, times hidden", () => {
       window.__bubbleTime?.setLastText(text);
     }, SENTENCE.repeat(2).slice(0, 177).trimEnd());
     await nextFrames(page, 6);
-    await expect(page.getByTestId("courier-sending-bar")).toHaveCount(1);
+    await expect(page.getByText("Sending…", { exact: true })).toBeVisible();
 
     await page.evaluate(() => {
       window.__bubbleTime?.accept();
     });
-    await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
+    await expect(page.getByText("Sending…", { exact: true })).toHaveCount(0);
     await nextFrames(page, 10);
 
     const read = await page

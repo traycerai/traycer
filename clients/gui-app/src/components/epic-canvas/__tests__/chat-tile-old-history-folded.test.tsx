@@ -182,15 +182,10 @@ describe("her message sent while an old turn is still running", () => {
     const row = document.querySelector(herRow());
     if (row === null) throw new Error("expected her waiting row");
     expect(fold.contains(row)).toBe(false);
-    // Waiting for the bot reads as the bar on her bubble, not as text.
     expect(
-      within(row as HTMLElement).getAllByTestId("courier-sending-bar"),
-    ).toHaveLength(1);
-    expect(
-      within(row as HTMLElement)
-        .queryAllByText(/^Sent · waiting for /u)
-        .filter((line) => line.closest(".sr-only") === null),
-    ).toHaveLength(0);
+      within(row as HTMLElement).getByTestId("courier-bubble-stamp")
+        .textContent,
+    ).toBe("Waiting");
     expect(row.textContent).toContain("edited queue item");
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
@@ -228,7 +223,9 @@ describe("her message sent while an old turn is still running", () => {
     await settleLegendList();
 
     expect(document.querySelectorAll(herRow())).toHaveLength(1);
-    expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+    expect(
+      document.querySelector(herRow() + " [data-courier-bubble-stamp] time"),
+    ).not.toBeNull();
     expect(document.querySelector(herRow())?.textContent).toContain(
       "edited queue item",
     );

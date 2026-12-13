@@ -149,7 +149,6 @@ export function ChipFixture(): ReactNode {
               hostId: HOST_ID,
               botChatId: BOT_ID,
               botName: NAME,
-              botTitle: NAME,
               canCreateThread: true,
             }}
             anchorId={ANCHOR_ID}

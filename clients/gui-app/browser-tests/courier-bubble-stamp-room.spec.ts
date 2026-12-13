@@ -272,6 +272,8 @@ for (const { name, use } of VIEWPORTS) {
     }) => {
       const font = await holdFont(page);
       await openHeld(page, "?block");
+      await page.evaluate(() => window.__bubbleTime?.accept());
+      await expect(personBubble(page).locator("time")).toHaveCount(1);
       await expect.poll(() => font.requests()).toBeGreaterThan(0);
       await drawFrames(page, 10);
       const held = await personBubble(page).evaluate(measureOwnLine);
@@ -297,6 +299,8 @@ for (const { name, use } of VIEWPORTS) {
       page,
     }) => {
       await openLoaded(page, "?block");
+      await page.evaluate(() => window.__bubbleTime?.accept());
+      await expect(personBubble(page).locator("time")).toHaveCount(1);
       const at = (hours: number, minutes: number): Promise<void> =>
         page.evaluate(
           ([h, m]) => {

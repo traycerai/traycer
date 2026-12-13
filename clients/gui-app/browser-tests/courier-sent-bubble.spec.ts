@@ -2,13 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// In a bot's conversation the person's bubble shows its time in the corner
-// from the first paint and never a status, and a thin bar along its bottom
-// edge while the message is on its way. Whether the bubble keeps its box
-// through sending, setting up, waiting and taken, whether the bar takes any
-// room, and where the time sits next to a bot's, are claims about boxes and
-// pixels, so a real browser decides them. Screenshots, in the dark theme, are
-// saved beside each run's results for a person to look at.
+// The delivery label and the clock must share one stable corner.
 
 declare global {
   interface Window {
@@ -171,7 +165,9 @@ async function accept(page: Page): Promise<void> {
   await page.evaluate(() => {
     window.__bubbleTime?.accept();
   });
-  await expect(page.getByTestId("courier-sending-bar")).toHaveCount(0);
+  await expect(
+    personBubble(page).getByText(/^(Sending…|Waiting)$/u),
+  ).toHaveCount(0);
   await nextFrames(page, 4);
   await settle(page);
 }
@@ -186,9 +182,19 @@ function cardRow(page: Page): Locator {
     .filter({ hasText: "Running both suites now." });
 }
 
-function bar(page: Page): Locator {
-  return page.getByTestId("courier-sending-bar");
-}
+test("hovering over Waiting explains that the message arrived, and the explanation closes on pickup", async ({
+  page,
+}) => {
+  await open(page, "?status=Sent", SHORT_TEXT);
+  const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
+  await stamp.getByText("Waiting").hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "This message was sent. The bot hasn’t picked it up yet.",
+  );
+  await accept(page);
+  await expect(stamp.locator("time")).toHaveText(CLOCK);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+});
 
 for (const { name, shot, use } of VIEWPORTS) {
   test.describe(name, () => {
@@ -210,7 +216,14 @@ for (const { name, shot, use } of VIEWPORTS) {
 
         const sending = await sizeOf(personBubble(page));
         expect(sending).toEqual(first);
-        await expect(bar(page)).toHaveCount(1);
+        const expected = {
+          sending: "Sending…",
+          waiting: "Waiting",
+          "setting-up": CLOCK,
+        }[state.name];
+        await expect(
+          personBubble(page).getByTestId("courier-bubble-stamp"),
+        ).toHaveText(expected);
         await personBubble(page).scrollIntoViewIfNeeded();
         await page.screenshot({
           path: testInfo.outputPath(`state-${state.name}-${shot}.png`),
@@ -229,7 +242,9 @@ for (const { name, shot, use } of VIEWPORTS) {
         const longFirst = await firstPaint(page);
         const longSending = await sizeOf(personBubble(page));
         expect(longSending).toEqual(longFirst);
-        await expect(bar(page)).toHaveCount(1);
+        await expect(
+          personBubble(page).getByTestId("courier-bubble-stamp"),
+        ).toHaveText(expected);
         await accept(page);
         expect(await sizeOf(personBubble(page))).toEqual(longSending);
       });
@@ -248,67 +263,12 @@ for (const { name, shot, use } of VIEWPORTS) {
       for (const size of sizes) expect(size).toEqual(sizes[0]);
     });
 
-    test("the bar takes no room: the bubble's box is the same without it, and it is a 1px line at the bubble's bottom", async ({
-      page,
-    }) => {
-      await open(page, "", SHORT_TEXT);
-      const bubble = personBubble(page);
-      const withBar = await sizeOf(bubble);
-
-      const read = await bubble.evaluate((node) => {
-        const barNode = node.querySelector<HTMLElement>(
-          '[data-testid="courier-sending-bar"]',
-        );
-        if (barNode === null) throw new Error("no bar");
-        const computed = getComputedStyle(barNode);
-        const style = {
-          position: computed.position,
-          borderBottomWidth: computed.borderBottomWidth,
-          borderTopWidth: computed.borderTopWidth,
-          pointerEvents: computed.pointerEvents,
-        };
-        const bubbleBox = node.getBoundingClientRect();
-        const barBox = barNode.getBoundingClientRect();
-        const rowBefore = node
-          .closest("[data-row-key]")
-          ?.getBoundingClientRect().height;
-        barNode.remove();
-        const after = node.getBoundingClientRect();
-        return {
-          position: style.position,
-          bottomWidth: style.borderBottomWidth,
-          topWidth: style.borderTopWidth,
-          pointerEvents: style.pointerEvents,
-          ariaHidden: barNode.getAttribute("aria-hidden"),
-          barBottomGap: bubbleBox.bottom - barBox.bottom,
-          barTopGap: barBox.top - bubbleBox.top,
-          barLeftGap: barBox.left - bubbleBox.left,
-          barRightGap: bubbleBox.right - barBox.right,
-          afterSize: { width: after.width, height: after.height },
-          rowBefore,
-          rowAfter: node.closest("[data-row-key]")?.getBoundingClientRect()
-            .height,
-        };
-      });
-      expect(read.position).toBe("absolute");
-      expect(read.bottomWidth).toBe("1px");
-      expect(read.topWidth).toBe("0px");
-      expect(read.pointerEvents).toBe("none");
-      expect(read.ariaHidden).toBe("true");
-      // Inside the bubble's padding box, against its bottom edge.
-      expect(read.barBottomGap).toBeGreaterThanOrEqual(0);
-      expect(read.barBottomGap).toBeLessThanOrEqual(2);
-      expect(read.barLeftGap).toBeLessThanOrEqual(2);
-      expect(read.barRightGap).toBeLessThanOrEqual(2);
-      expect(read.afterSize).toEqual(withBar);
-      expect(read.rowAfter).toBe(read.rowBefore);
-    });
-
-    test("the person's time has a bot's time's type and sits in the corner the same way, from the first paint", async ({
+    test("the person's time has a bot's type and alignment after pickup", async ({
       page,
     }, testInfo) => {
       await recordFirstPaint(page);
       await open(page, "", SHORT_TEXT);
+      await accept(page);
 
       const corner = (bubble: Locator): Promise<unknown> =>
         bubble.evaluate((node) => {
@@ -350,7 +310,6 @@ for (const { name, shot, use } of VIEWPORTS) {
         insideBottom: true,
         variantNumeric: expect.stringContaining("tabular-nums"),
       });
-      // Drawn on the first frame the bubble exists, with the bubble's size.
       await expect(
         personBubble(page).getByTestId("courier-bubble-stamp").locator("time"),
       ).toHaveCount(1);
@@ -362,7 +321,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       });
     });
 
-    test("with times hidden the corner draws nothing and keeps no room, in every state, and the bar still shows", async ({
+    test("hiding times leaves only the active delivery label", async ({
       page,
     }) => {
       for (const state of STATES) {
@@ -372,17 +331,15 @@ for (const { name, shot, use } of VIEWPORTS) {
           SHORT_TEXT,
         );
         const bubble = personBubble(page);
-        await expect(bar(page)).toHaveCount(1);
-        await expect(bubble.getByTestId("courier-bubble-stamp")).toHaveCount(0);
         await expect(bubble.locator("time")).toHaveCount(0);
-        await expect(bubble.locator("[data-courier-stamp-frame]")).toHaveCount(
-          0,
-        );
-        expect(
-          await bubble.evaluate((node) =>
-            node.innerHTML.includes("--courier-stamp"),
-          ),
-        ).toBe(false);
+        const stamp = bubble.getByTestId("courier-bubble-stamp");
+        if (state.name === "setting-up") {
+          await expect(stamp).toHaveCount(0);
+        } else {
+          await expect(stamp).toHaveText(
+            state.name === "waiting" ? "Waiting" : "Sending…",
+          );
+        }
       }
       await accept(page);
       await expect(personBubble(page).locator("time")).toHaveCount(0);
@@ -396,7 +353,6 @@ for (const { name, shot, use } of VIEWPORTS) {
       const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
       await expect(stamp.locator("time")).toHaveCount(1);
       await expect(stamp.locator("time")).toHaveText(CLOCK);
-      await expect(bar(page)).toHaveCount(0);
     });
 
     test("a bot's run that ends on a card has its time under the card", async ({
@@ -444,7 +400,9 @@ for (const { name, shot, use } of VIEWPORTS) {
       }, CLOCK.source);
       expect(clocks).toBe(0);
       await expect(page.locator("time")).toHaveCount(0);
-      await expect(page.getByTestId("courier-bubble-stamp")).toHaveCount(0);
+      await expect(page.getByTestId("courier-bubble-stamp")).toHaveText(
+        "Sending…",
+      );
       await accept(page);
       await expect(page.locator("time")).toHaveCount(0);
       await page.screenshot({
@@ -454,36 +412,6 @@ for (const { name, shot, use } of VIEWPORTS) {
   });
 }
 
-// The bar's motion: a sweep by default, a still line for reduced motion.
-test.describe("the bar's motion", () => {
-  test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
-
-  test("sweeps by default: the mask moves between frames", async ({ page }) => {
-    await open(page, "", SHORT_TEXT);
-    await expect(bar(page)).toHaveAttribute("data-motion", "sweep");
-    const first = await bar(page).evaluate((node) => node.style.maskPosition);
-    expect(first).not.toBe("");
-    await expect
-      .poll(() => bar(page).evaluate((node) => node.style.maskPosition))
-      .not.toBe(first);
-  });
-
-  test.describe("with reduced motion", () => {
-    test.use({ reducedMotion: "reduce" });
-
-    test("is a still line, with no mask", async ({ page }) => {
-      await open(page, "", SHORT_TEXT);
-      await expect(bar(page)).toHaveAttribute("data-motion", "still");
-      expect(await bar(page).evaluate((node) => node.style.maskImage)).toBe("");
-      await nextFrames(page, 10);
-      expect(await bar(page).evaluate((node) => node.style.maskPosition)).toBe(
-        "",
-      );
-    });
-  });
-});
-
-// The 1px line, drawn at twice the pixels so it can be seen.
 for (const { name, shot, use } of VIEWPORTS) {
   test.describe(`${name}, zoomed`, () => {
     test.use({ ...use, deviceScaleFactor: 2 });

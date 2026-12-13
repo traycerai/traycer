@@ -34,9 +34,7 @@ import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
-import { resetStatusAnimationClockForTests } from "@/lib/animation/status-animation-clock";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
-import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
@@ -2916,7 +2914,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     hostId: TAB_HOST_ID,
     botChatId: "bot-1",
     botName: "Deploy bot",
-    botTitle: "Deploy bot",
     canCreateThread: false,
   };
 
@@ -2959,20 +2956,11 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   }
 
-  /**
-   * What on the screen reads one of a send's three statuses as visible text.
-   * The row's hidden live region (`.sr-only`) is the one place they are read
-   * in a bot's conversation, so it is left out.
-   */
   function visibleStatusTexts(): readonly string[] {
     return screen
-      .queryAllByText(/^(Sending|Setting up|Sent · waiting for)/u)
+      .queryAllByText(/^(Sending|Setting up|Waiting|Sent\b)/u)
       .filter((el) => el.closest(".sr-only") === null)
       .map((el) => el.textContent);
-  }
-
-  function sendingBar(): HTMLElement | null {
-    return screen.queryByTestId("courier-sending-bar");
   }
 
   it("offers Reply, Copy text, then Edit, and no Delete, on a message that can be changed", () => {
@@ -3062,7 +3050,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       ).toBeTruthy();
     });
 
-    it("keeps the same <time> in the corner as a send goes from unsent to taken, and never reads a status there", () => {
+    it("shows Sending, Waiting and the time in the same corner as the bot takes a message", () => {
       const sending = {
         ...plainUserMessage("Investigate this failure."),
         statusLabel: "Sending",
@@ -3071,9 +3059,8 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         <Stamped bubbles hidden={false} message={sending} />,
       );
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      const time = stamp.querySelector("time");
-      expect(time?.textContent).toBe(courierClockLabel(SENT_AT));
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(stamp.textContent).toBe("Sending…");
+      expect(stamp.querySelector("time")).toBeNull();
 
       rerender(
         <Stamped
@@ -3083,7 +3070,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(stamp.textContent).toBe("Waiting");
 
       rerender(
         <Stamped
@@ -3093,7 +3080,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.querySelector("time")).toBe(time);
       expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
     });
 
@@ -3135,30 +3121,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(atNoon).toBe(status);
     });
 
-    it("is hidden by the Layout timestamps setting in every state of a send, with no room kept for it", () => {
-      const text = plainUserMessage("Investigate this failure.");
-      const view = render(
-        <Stamped
-          bubbles
-          hidden
-          message={{ ...text, statusLabel: "Sending" }}
-        />,
-      );
-      for (const message of [
-        { ...text, statusLabel: "Sending" },
-        { ...text, statusLabel: "Sent" },
-        text,
-      ]) {
-        view.rerender(<Stamped bubbles hidden message={message} />);
-        expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
-        expect(document.querySelector("time")).toBeNull();
-        expect(
-          view.container.querySelector("[data-courier-stamp-frame]"),
-        ).toBeNull();
-        expect(view.container.innerHTML).not.toContain("--courier-stamp");
-      }
-    });
-
     it("keeps the room for its corner the same while the message is sent, stored and taken: the widest clock's, and at least 5.75em", () => {
       const roomOf = (message: ChatMessageModel) => {
         const { container } = render(
@@ -3188,7 +3150,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(taken.least).toBe("5.75em");
     });
 
-    it("reads a waiting message's time in full strength, and a send not yet acknowledged faded", () => {
+    it("draws a waiting message at full strength, and a send not yet acknowledged faded", () => {
       const text = plainUserMessage("Investigate this failure.");
       const view = render(
         <Stamped
@@ -3198,7 +3160,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(stamp.textContent).toBe("Waiting");
       expect(
         view.container.querySelector("[data-courier-stamp-body].opacity-55"),
       ).toBeNull();
@@ -3211,7 +3173,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(stamp.textContent).toBe("Sending…");
       expect(
         view.container.querySelector("[data-courier-stamp-body].opacity-55"),
       ).not.toBeNull();
@@ -3296,14 +3258,13 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    expect(visibleStatusTexts()).toEqual([]);
-    expect(sendingBar()).not.toBeNull();
+    expect(visibleStatusTexts()).toEqual(["Sending…"]);
     expectCopyTextButtonOnly();
   });
 
   // The label a local send carries is whatever the transcript's producer gives
   // it, so the row comes from `useRenderedMessages`, not from a literal here.
-  it("draws the product's own unaccepted local send with the bar and no status, fainter, with Copy only", () => {
+  it("draws the product's own unaccepted local send with Sending, fainter, with Copy only", () => {
     const send = unacceptedLocalSend({
       messageId: "message-sending",
       text: "Investigate this failure.",
@@ -3316,20 +3277,16 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    expect(visibleStatusTexts()).toEqual([]);
-    // The message is drawn fainter, the bar over the bubble is not part of it.
     const faded = document.querySelector(".opacity-55");
     expect(faded?.contains(screen.getByText("Investigate this failure."))).toBe(
       true,
     );
-    const bar = sendingBar();
-    expect(bar).not.toBeNull();
-    expect(faded?.contains(bar)).toBe(false);
+    expect(faded?.contains(screen.getByText("Sending…"))).toBe(false);
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expectCopyTextButtonOnly();
   });
 
-  it("draws a stored message the host is setting up with the bar and no status, not fainter, and keeps Reply", () => {
+  it("draws a stored message the host is setting up at full strength, and keeps Reply", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -3340,12 +3297,11 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     expect(visibleStatusTexts()).toEqual([]);
-    expect(sendingBar()).not.toBeNull();
     expect(document.querySelector(".opacity-55")).toBeNull();
     screen.getByRole("button", { name: "Reply" });
   });
 
-  it("draws a stored message the host has not started with the bar and no status, not fainter, and keeps Reply", () => {
+  it("draws a stored message the host has not started at full strength, and keeps Reply", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -3355,13 +3311,12 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    expect(visibleStatusTexts()).toEqual([]);
-    expect(sendingBar()).not.toBeNull();
+    expect(visibleStatusTexts()).toEqual(["Waiting"]);
     expect(document.querySelector(".opacity-55")).toBeNull();
     screen.getByRole("button", { name: "Reply" });
   });
 
-  it("draws a send the host has acknowledged with the bar and no status, not fainter, and Copy only", () => {
+  it("draws a send the host has acknowledged at full strength, and Copy only", () => {
     const send = acceptedLocalSend({
       messageId: "message-sent",
       text: "Investigate this failure.",
@@ -3374,60 +3329,10 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    expect(visibleStatusTexts()).toEqual([]);
-    expect(sendingBar()).not.toBeNull();
+    expect(visibleStatusTexts()).toEqual(["Waiting"]);
     expect(document.querySelector(".opacity-55")).toBeNull();
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expectCopyTextButtonOnly();
-  });
-
-  it("names the bot as the bot in the live region when the conversation has no scope", () => {
-    const send = acceptedLocalSend({
-      messageId: "message-sent",
-      text: "Investigate this failure.",
-      timestamp: 1,
-    });
-
-    const view = render(
-      <CourierSkinContext value>
-        <ChatMessage
-          message={send}
-          actions={null}
-          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
-          nextStepActions={null}
-        />
-      </CourierSkinContext>,
-    );
-
-    expect(
-      view.container.querySelector('.group\\/message > [role="status"]')
-        ?.textContent,
-    ).toBe("Sent · waiting for the bot");
-    expect(visibleStatusTexts()).toEqual([]);
-  });
-
-  it("draws a Setting up delivery phase and a pending one the same: the bar, and no status on the bubble", () => {
-    const view = render(
-      <Conversation bubbles>
-        <UserMessageBody
-          actions={deliveryUserActions("preparing")}
-          message={plainUserMessage("Investigate this failure.")}
-        />
-      </Conversation>,
-    );
-    expect(visibleStatusTexts()).toEqual([]);
-    expect(sendingBar()).not.toBeNull();
-
-    view.rerender(
-      <Conversation bubbles>
-        <UserMessageBody
-          actions={deliveryUserActions("pending")}
-          message={plainUserMessage("Investigate this failure.")}
-        />
-      </Conversation>,
-    );
-    expect(visibleStatusTexts()).toEqual([]);
-    expect(sendingBar()).not.toBeNull();
   });
 
   it("keeps Sending in a chat drawn without bubbles, for a send the host has acknowledged and for a pending phase", () => {
@@ -3463,7 +3368,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     expect(screen.queryByText(/waiting for/u)).toBeNull();
   });
 
-  it("announces a send's status once per change from the one live region: Sending, Sent · waiting for the bot, then none", () => {
+  it("announces the wait without naming the bot and clears it on pickup", () => {
     const input = {
       messageId: "message-sent",
       text: "Investigate this failure.",
@@ -3488,11 +3393,38 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
 
     view.rerender(mount(acceptedLocalSend(input)));
     expect(rowRegion()).toBe(region);
-    expect(region?.textContent).toBe("Sent · waiting for Deploy bot");
+    expect(region?.textContent).toBe(
+      "Waiting for the bot to pick up this message",
+    );
 
     view.rerender(mount(plainUserMessage(input.text)));
     expect(rowRegion()).toBe(region);
     expect(region?.textContent).toBe("");
+  });
+
+  it("announces a teammate's waiting message without naming the bot, and shows Waiting in its corner", () => {
+    const view = render(
+      <Conversation bubbles>
+        <ChatMessage
+          message={{
+            ...plainUserMessage("Can you also check staging?"),
+            senderUserId: "user-dana",
+            senderLabel: "Dana Okafor",
+          }}
+          actions={deliveryUserActions("pending")}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+
+    expect(
+      view.container.querySelector('.group\\/message > [role="status"]')
+        ?.textContent,
+    ).toBe("Waiting for the bot to pick up this message");
+    expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+      "Waiting",
+    );
   });
 
   it("draws an ordinary message with no status mark and not fainter", () => {
@@ -3572,7 +3504,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Reply" });
   });
 
-  describe("a message on its way: its time and a thin bar, no status", () => {
+  describe("the timestamp slot during delivery", () => {
     const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
     const MARKS: CourierThreadMarks = {
       dayBefore: new Map(),
@@ -3589,44 +3521,40 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     };
     const TEXT = "Investigate this failure.";
     const input = { messageId: "message-1", text: TEXT, timestamp: SENT_AT };
-    const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-    const nativeMatchMedia = window.matchMedia;
-
-    /** The three ways a send is on its way, and the one that is not. */
     const STATES: readonly {
       readonly name: string;
       readonly message: ChatMessageModel;
       readonly actions: ChatMessageUserActions | null;
-      readonly announced: string;
-      readonly onItsWay: boolean;
+      readonly detailedLabel: string;
+      readonly label: string | null;
     }[] = [
       {
         name: "sending",
+        label: "Sending…",
         message: unacceptedLocalSend(input),
         actions: null,
-        announced: "Sending",
-        onItsWay: true,
+        detailedLabel: "Sending",
       },
       {
         name: "setting up",
+        label: null,
         message: plainUserMessage(TEXT),
         actions: deliveryUserActions("preparing"),
-        announced: "Setting up",
-        onItsWay: true,
+        detailedLabel: "Setting up",
       },
       {
         name: "waiting",
+        label: "Waiting",
         message: acceptedLocalSend(input),
         actions: null,
-        announced: "Sent · waiting for Deploy bot",
-        onItsWay: true,
+        detailedLabel: "Sending",
       },
       {
         name: "taken",
+        label: null,
         message: plainUserMessage(TEXT),
         actions: null,
-        announced: "",
-        onItsWay: false,
+        detailedLabel: "",
       },
     ];
 
@@ -3657,152 +3585,49 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
     }
 
-    function stubReducedMotion(reduced: boolean): void {
-      // The shared clock keeps the media query it first read until reset.
-      resetStatusAnimationClockForTests();
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: query === REDUCED_MOTION_QUERY && reduced,
-        media: query,
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        dispatchEvent: () => false,
-      }));
-    }
-
-    beforeEach(() => {
-      resetStatusAnimationClockForTests();
-      useThemeLibraryStore.setState({ panelAnimations: true });
-    });
-
-    afterEach(() => {
-      resetStatusAnimationClockForTests();
-      vi.stubGlobal("matchMedia", nativeMatchMedia);
-      useThemeLibraryStore.setState({ panelAnimations: true });
-    });
-
     it.each(STATES)(
-      "$name: the corner shows the time, and no status is text on the bubble",
-      ({ message, actions }) => {
-        render(row(message, actions, {}));
-
+      "$name keeps delivery feedback independent of the timestamp preference",
+      ({ name, label, message, actions }) => {
+        const view = render(row(message, actions, {}));
         const stamp = screen.getByTestId("courier-bubble-stamp");
-        expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
-        expect(stamp.querySelector("time")?.getAttribute("datetime")).toBe(
-          new Date(SENT_AT).toISOString(),
-        );
-        expect(visibleStatusTexts()).toEqual([]);
-        const bubble = screen.getByText(TEXT).closest(".rounded-4xl");
-        expect(bubble?.textContent).toBe(
-          `${TEXT}${courierClockLabel(SENT_AT)}`,
-        );
-      },
-    );
-
-    it.each(STATES)(
-      "$name: the bar is drawn only while the message is on its way, and says nothing to a screen reader",
-      ({ message, actions, onItsWay }) => {
-        render(row(message, actions, {}));
-
-        const bar = sendingBar();
-        if (!onItsWay) {
-          expect(bar).toBeNull();
-          return;
+        if (name === "setting up") {
+          expect(
+            view.container.querySelector('.group\\/message > [role="status"]')
+              ?.textContent,
+          ).toBe("Setting up");
         }
-        expect(bar).not.toBeNull();
-        expect(bar?.getAttribute("aria-hidden")).toBe("true");
-        expect(bar?.textContent).toBe("");
-        // Over the bubble, not in the flow, so it takes no room.
-        expect(bar?.className).toContain("absolute");
-        expect(bar?.parentElement).toBe(
-          screen.getByText(TEXT).closest(".rounded-4xl"),
-        );
-      },
-    );
-
-    it("moves from one state to the next in one mounted row: the corner and the bar keep their elements, the bar goes once taken", () => {
-      const view = render(row(STATES[0].message, null, {}));
-      const stamp = screen.getByTestId("courier-bubble-stamp");
-      const bar = sendingBar();
-      expect(bar).not.toBeNull();
-
-      view.rerender(row(STATES[2].message, null, {}));
-      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(sendingBar()).toBe(bar);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
-
-      view.rerender(row(STATES[3].message, null, {}));
-      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
-      expect(sendingBar()).toBeNull();
-    });
-
-    it("keeps the live region's words changing with the state, as the one place the status is read", () => {
-      const view = render(row(STATES[0].message, null, {}));
-      const rowRegion = (): Element | null =>
-        view.container.querySelector('.group\\/message > [role="status"]');
-      const region = rowRegion();
-      expect(region?.classList.contains("sr-only")).toBe(true);
-
-      for (const state of [STATES[0], STATES[1], STATES[2], STATES[3]]) {
-        view.rerender(row(state.message, state.actions, {}));
-        expect(rowRegion()).toBe(region);
-        expect(region?.textContent).toBe(state.announced);
-        expect(visibleStatusTexts()).toEqual([]);
-      }
-    });
-
-    it("draws the bar as a sweep by default, still for reduced motion, and still with the app's panel animations off", () => {
-      stubReducedMotion(false);
-      const view = render(row(STATES[2].message, null, {}));
-      const sweeping = sendingBar();
-      expect(sweeping?.getAttribute("data-motion")).toBe("sweep");
-      expect(sweeping?.style.maskImage).not.toBe("");
-      view.unmount();
-
-      stubReducedMotion(true);
-      const reduced = render(row(STATES[2].message, null, {}));
-      const reducedBar = sendingBar();
-      expect(reducedBar?.getAttribute("data-motion")).toBe("still");
-      expect(reducedBar?.style.maskImage).toBe("");
-      reduced.unmount();
-
-      stubReducedMotion(false);
-      act(() => {
-        useThemeLibraryStore.setState({ panelAnimations: false });
-      });
-      render(row(STATES[2].message, null, {}));
-      const offBar = sendingBar();
-      expect(offBar?.getAttribute("data-motion")).toBe("still");
-      expect(offBar?.style.maskImage).toBe("");
-    });
-
-    it.each(STATES)(
-      "$name: with times hidden the corner draws nothing and keeps no room, and the bar is still drawn while on its way",
-      ({ message, actions, onItsWay }) => {
-        const view = render(row(message, actions, { hidden: true }));
-
-        expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+        if (label !== null) {
+          expect(
+            within(stamp).getByText(label).getAttribute("aria-hidden"),
+          ).toBe("true");
+        } else {
+          expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+          expect(stamp.querySelector("time")?.getAttribute("datetime")).toBe(
+            new Date(SENT_AT).toISOString(),
+          );
+        }
+        view.rerender(row(message, actions, { hidden: true }));
         expect(view.container.querySelector("time")).toBeNull();
-        expect(
-          view.container.querySelector("[data-courier-stamp-frame]"),
-        ).toBeNull();
-        expect(view.container.innerHTML).not.toContain("--courier-stamp");
-        expect(visibleStatusTexts()).toEqual([]);
-        expect(sendingBar() !== null).toBe(onItsWay);
+        if (label !== null) {
+          expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+            label,
+          );
+        } else {
+          expect(
+            view.container.querySelector("[data-courier-stamp-frame]"),
+          ).toBeNull();
+          expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+        }
       },
     );
 
     it.each(STATES.slice(0, 3))(
-      "$name: the Detailed view keeps its sender line status, with no bar and no corner time",
-      ({ message, actions, announced }) => {
+      "$name: the Detailed view keeps its sender line status, with no corner time",
+      ({ message, actions, detailedLabel }) => {
         render(row(message, actions, { bubbles: false }));
 
-        expect(sendingBar()).toBeNull();
         expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
-        // A waiting row still reads "Sending" there, with no bot named.
-        const line = announced === "Setting up" ? "Setting up" : "Sending";
-        screen.getByText(`You - ${line}`);
+        screen.getByText(`You - ${detailedLabel}`);
       },
     );
 
