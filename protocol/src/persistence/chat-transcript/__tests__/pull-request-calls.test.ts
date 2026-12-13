@@ -154,6 +154,26 @@ describe("pullRequestCallOf", () => {
       ).toEqual({ repository: null });
     });
 
+    it("removes backslash-newline line continuations unquoted and inside double quotes", () => {
+      const continuedBody = pullRequestCallOfCommand(
+        'gh pr create --body \\\n  "--repo=PRIVATE-X/local.txt" --fill',
+      );
+      expect(continuedBody).toEqual({ repository: null });
+      expect(JSON.stringify(continuedBody).toLowerCase()).not.toContain(
+        "private-x",
+      );
+
+      expect(
+        pullRequestCallOfCommand("gh pr create -R \\\n  Acme/A --fill"),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand("gh pr create --repo \\\n Acme/A"),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand('gh pr create --title "a\\\nb" --repo Acme/A'),
+      ).toEqual({ repository: "acme/a" });
+    });
+
     it("fails closed on pipes, ||, expansions, here-docs, printf tricks, echo, other binaries/subcommands, and unbalanced quotes", () => {
       expect(
         pullRequestCallOfCommand("git push | gh pr create --repo Acme/A"),
