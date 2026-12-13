@@ -34,11 +34,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import {
-  persistKey,
-  recordMapStoragePrefix,
-  STORE_KEYS,
-} from "@/lib/persist/keys";
+import { reloadStagedSandboxStore } from "@/stores/composer/__tests__/reload-staged-sandbox-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -254,18 +250,9 @@ function installSetupDraft(input: {
 
 async function simulateWindowReload(draftId: string): Promise<void> {
   const saved = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
-  const prefix = recordMapStoragePrefix(
-    persistKey(STORE_KEYS.stagedSandboxSend),
-  );
-  const stages = Object.keys(localStorage)
-    .filter((key) => key.startsWith(prefix))
-    .map((key) => [key, localStorage.getItem(key)] as const);
-  useStagedSandboxStore.setState({ bySurface: {} });
+  await reloadStagedSandboxStore();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   if (saved !== null) localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
-  for (const [key, value] of stages)
-    if (value !== null) localStorage.setItem(key, value);
-  await useStagedSandboxStore.persist.rehydrate();
   await useLandingDraftStore.persist.rehydrate();
   expect(
     useLandingDraftStore

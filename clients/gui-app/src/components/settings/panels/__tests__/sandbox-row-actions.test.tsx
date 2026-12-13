@@ -39,6 +39,7 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { toast } from "sonner";
+import { reloadStagedSandboxStore } from "@/stores/composer/__tests__/reload-staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   composerSurfaceKey,
@@ -174,7 +175,9 @@ vi.mock(
   }),
 );
 // The run is the network boundary: it creates or wakes the sandbox.
-const runStagedSandbox = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const runStagedSandbox = vi.hoisted(() =>
+  vi.fn((_surfaceKey: string, _fresh: boolean) => Promise.resolve()),
+);
 vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/sandboxes/staged-sandbox-run")
@@ -726,6 +729,64 @@ describe("<SandboxRowActions />", () => {
       expect(draftNotices() - noticesBefore).toBe(1);
     },
   );
+
+  it("re-sends the saved create key when Open terminal is pressed again after a restart", async () => {
+    // The run's first act is the store's begin, which saves the key.
+    onTestFinished(() => {
+      runStagedSandbox.mockReset();
+    });
+    runStagedSandbox.mockImplementation((surfaceKey, fresh) => {
+      useStagedSandboxStore
+        .getState()
+        .begin(surfaceKey, fresh, Date.now(), false);
+      return Promise.resolve();
+    });
+    const summary = sandboxSummaryFixture({
+      id: "sbx-build",
+      hostId: "host-build",
+      state: "suspended",
+      burst: false,
+      frozen: false,
+    });
+    const pressOpenTerminal = async (): Promise<void> => {
+      await userEvent.click(
+        screen.getByRole("button", { name: /^More actions for/ }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Open terminal" }),
+      );
+    };
+    renderRow(
+      <SandboxRowActions
+        summary={summary}
+        configuration={{ kind: "personal" }}
+        credits={{ kind: "personal" }}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        settingsFailed={false}
+      />,
+    );
+    await pressOpenTerminal();
+    const firstKey = readStagedSandbox(SURFACE)?.clientRequestId;
+    expect(firstKey).toBeTruthy();
+
+    cleanup();
+    await reloadStagedSandboxStore();
+    renderRow(
+      <SandboxRowActions
+        summary={summary}
+        configuration={{ kind: "personal" }}
+        credits={{ kind: "personal" }}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        settingsFailed={false}
+      />,
+    );
+    await pressOpenTerminal();
+
+    expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(firstKey);
+    expect(runStagedSandbox).toHaveBeenCalledTimes(2);
+  });
 
   it("asks a send's wake of this sandbox on its way for the terminal too, keeping the send and starting no second wake", async () => {
     const store = useStagedSandboxStore.getState();

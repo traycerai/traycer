@@ -77,12 +77,17 @@ import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
   stagedSandboxPinSurfaceKey,
+  landingDraftIdOfOwnSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
   handoffOwnerLive,
   holdHandoffOwner,
   markStagedSandboxInUse,
+  savedComposerCreate,
+  openPressReady,
+  selectedTerminalStage,
+  sameSavedPick,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
@@ -246,15 +251,22 @@ export function startStagedTerminal(
   surfaceKey: string,
   start: (fresh: boolean) => void,
 ): StagedTerminalAsk {
-  const current = stageTakingTerminal(readStagedSandbox(surfaceKey));
-  if (current === null) {
-    return { kind: "not-taken" };
-  }
+  const shown = stageTakingTerminal(selectedTerminalStage(surfaceKey));
+  if (shown === null) return { kind: "not-taken" };
+  if (!openPressReady(shown.target)) return { kind: "refused" };
+  const current = stageTakingTerminal(selectedTerminalStage(surfaceKey));
+  if (current === null) return { kind: "not-taken" };
   if (current.failure?.kind === "settings" && current.createdHostId !== null) {
+    if (current.openTerminal)
+      useStagedSandboxStore
+        .getState()
+        .report(surfaceKey, { openTerminal: false });
     return { kind: "awake", hostId: current.createdHostId };
   }
   const draftId =
-    current.ownerId ?? useLandingDraftStore.getState().activeDraftId;
+    current.ownerId ??
+    landingDraftIdOfOwnSurfaceKey(surfaceKey) ??
+    useLandingDraftStore.getState().activeDraftId;
   const fresh = stagedCreateNeedsFreshKey(current);
   if (
     !saveLandingComposerDraft(draftId) ||
@@ -298,9 +310,20 @@ export function startPickedTerminal(
   target: StagedSandboxTarget,
   start: (fresh: boolean) => void,
 ): StagedTerminalAsk {
-  if (!takeComposerStage(surfaceKey, target, true, { openTerminal: true }))
+  if (!openPressReady(target)) return { kind: "refused" };
+  const saved =
+    readStagedSandbox(surfaceKey) === null
+      ? savedComposerCreate(surfaceKey, null)
+      : null;
+  const resume =
+    saved?.openTerminal === true && sameSavedPick(saved.target, target);
+  if (
+    !takeComposerStage(surfaceKey, resume ? saved : target, !resume, {
+      openTerminal: true,
+    })
+  )
     return { kind: "refused" };
-  start(true);
+  start(!resume);
   return { kind: "taken" };
 }
 

@@ -1,0 +1,433 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import {
+  openLandingStagedTerminal,
+  type StagedSandboxRunner,
+} from "@/components/composer/use-staged-sandbox-send";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import {
+  composerSurfaceKey,
+  newConversationSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
+import {
+  persistKey,
+  recordMapStoragePrefix,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
+import { reloadStagedSandboxStore } from "@/stores/composer/__tests__/reload-staged-sandbox-store";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
+import { act, renderHook } from "@testing-library/react";
+import {
+  PERSONAL_NEW,
+  created,
+  harness,
+  type RunHarness,
+} from "./staged-sandbox-run-harness";
+
+const SURFACE = composerSurfaceKey("window-1");
+const OTHER_WINDOW = composerSurfaceKey("window-2");
+const OTHER_HOST: StagedSandboxTarget = {
+  kind: "existing",
+  hostId: "host-other",
+  sandboxId: "sbx-other",
+  name: "other-box",
+  configuration: { kind: "personal" },
+  verb: "resume",
+};
+
+let run: RunHarness;
+let runs: Promise<void>[];
+
+/** The first create's answer never arrives; every later one is accepted. */
+function newRun(): RunHarness {
+  let answers = 0;
+  return harness(
+    {
+      createSandbox: () => {
+        answers += 1;
+        return answers === 1
+          ? Promise.reject(new Error("connection lost"))
+          : created;
+      },
+    },
+    true,
+    Date.now(),
+  );
+}
+
+const runner: StagedSandboxRunner = (surfaceKey, fresh, request) => {
+  runs.push(runStagedSandbox(surfaceKey, fresh, request, run.deps));
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  useStagedSandboxStore.setState({ bySurface: {} });
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useLandingPanelStore.getState().resetForTests();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "u1", username: "ada" },
+  });
+  run = newRun();
+  runs = [];
+});
+
+afterEach(() => {
+  run.directory.dispose();
+});
+
+/** The Open terminal press on the start page's staged sandbox. */
+function pressOpenTerminal(): string {
+  return openLandingStagedTerminal(SURFACE, SURFACE, runner).kind;
+}
+
+async function finished(): Promise<void> {
+  await Promise.all(runs);
+}
+
+function createKeys(): Array<string | null> {
+  return run.auth.requests.map((request) => request.clientRequestId);
+}
+
+describe("an Open terminal pressed on a staged New sandbox", () => {
+  it.each([true, false])(
+    "keeps a lost Open through an unrelated terminal, and reuses the key on the same pick in a new window only for a draft (draft owned %s)",
+    async (draftOwned) => {
+      if (draftOwned) {
+        const draftId = useLandingDraftStore.getState().createDraft(null);
+        useLandingDraftStore.setState({ activeDraftId: draftId });
+      }
+      useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+      expect(pressOpenTerminal()).toBe("taken");
+      await finished();
+      const [first] = createKeys();
+      expect(first).toBeTruthy();
+
+      await reloadStagedSandboxStore();
+      expect(pressOpenTerminal()).toBe("not-taken");
+      expect(createKeys()).toEqual([first]);
+      const task = newConversationSurfaceKey("epic-1");
+      useStagedSandboxStore.getState().stage(task, PERSONAL_NEW);
+      expect(readStagedSandbox(task)?.clientRequestId).toBeNull();
+      useStagedSandboxStore.getState().clear(task);
+      useStagedSandboxStore.getState().stage(OTHER_WINDOW, PERSONAL_NEW);
+      expect(
+        openLandingStagedTerminal(OTHER_WINDOW, OTHER_WINDOW, runner).kind,
+      ).toBe("taken");
+      await finished();
+
+      if (draftOwned) {
+        expect(createKeys()).toEqual([first, first]);
+      } else {
+        expect(createKeys()).toHaveLength(2);
+        expect(createKeys()[1]).not.toBe(first);
+        useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+        expect(pressOpenTerminal()).toBe("taken");
+        await finished();
+        expect(createKeys()[2]).toBe(first);
+      }
+    },
+  );
+
+  it.each(["pick again", "press +"] as const)(
+    "rejoins the draft's Open when another draft selected the same pick before switching back (%s)",
+    async (action) => {
+      const drafts = useLandingDraftStore.getState();
+      const owner = drafts.createDraft(null);
+      const other = drafts.createDraft(null);
+      useLandingDraftStore.setState({ activeDraftId: owner });
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, PERSONAL_NEW);
+      expect(pressOpenTerminal()).toBe("taken");
+      await finished();
+      const [key] = createKeys();
+      expect(key).toBeTruthy();
+
+      await reloadStagedSandboxStore();
+      useLandingDraftStore.setState({ activeDraftId: other });
+      store.stage(SURFACE, PERSONAL_NEW);
+      expect(readStagedSandbox(SURFACE)?.clientRequestId).toBeNull();
+      useLandingDraftStore.setState({ activeDraftId: owner });
+      if (action === "pick again") {
+        store.stage(SURFACE, PERSONAL_NEW);
+        expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(key);
+      }
+      expect(pressOpenTerminal()).toBe("taken");
+      await finished();
+      expect(createKeys()).toEqual([key, key]);
+    },
+  );
+
+  it.each([
+    { outcome: "completed", rehydrated: true },
+    { outcome: "completed", rehydrated: false },
+    { outcome: "cancelled", rehydrated: false },
+  ])(
+    "starts a fresh Open when another tab $outcome the recovered one (storage event arrived $rehydrated)",
+    async ({ outcome, rehydrated }) => {
+      const draftId = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.setState({ activeDraftId: draftId });
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, PERSONAL_NEW);
+      expect(pressOpenTerminal()).toBe("taken");
+      await finished();
+      const [key] = createKeys();
+      expect(key).toBeTruthy();
+      await reloadStagedSandboxStore();
+
+      store.stage(OTHER_WINDOW, PERSONAL_NEW);
+      expect(readStagedSandbox(OTHER_WINDOW)?.clientRequestId).toBe(key);
+      const otherTab = useStagedSandboxStore.getState().bySurface;
+      store.stage(SURFACE, PERSONAL_NEW);
+      if (outcome === "cancelled") {
+        store.cancel(SURFACE);
+      } else {
+        expect(pressOpenTerminal()).toBe("taken");
+        await finished();
+        expect(useLandingPanelStore.getState().terminalRequest).not.toBeNull();
+        expect(createKeys()).toEqual([key, key]);
+        useLandingPanelStore.getState().clearTerminalRequest();
+      }
+      const before = createKeys().length;
+      // Resume the other tab's snapshot before or after its storage event.
+      useStagedSandboxStore.setState({ bySurface: otherTab });
+      if (rehydrated) await useStagedSandboxStore.persist.rehydrate();
+
+      expect(
+        openLandingStagedTerminal(OTHER_WINDOW, OTHER_WINDOW, runner).kind,
+      ).toBe("taken");
+      await finished();
+      expect(createKeys()).toHaveLength(before + 1);
+      expect(createKeys()[before]).not.toBe(key);
+    },
+  );
+
+  it("refuses a silently dropped repeat and keeps the saved key for the next press", async () => {
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    pressOpenTerminal();
+    await finished();
+    const [first] = createKeys();
+    await reloadStagedSandboxStore();
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    const selected = readStagedSandbox(SURFACE);
+    const before = toast.getHistory().length;
+    const writes = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => undefined);
+    try {
+      expect(pressOpenTerminal()).toBe("refused");
+    } finally {
+      writes.mockRestore();
+    }
+    expect(toast.getHistory().slice(before)).toMatchObject([
+      {
+        title: "Couldn't save your draft.",
+        description: "Copy your message before closing this window.",
+      },
+    ]);
+    expect(createKeys()).toEqual([first]);
+    expect(readStagedSandbox(SURFACE)).toBe(selected);
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+    expect(createKeys()).toEqual([first, first]);
+  });
+
+  it("never brings back an Open that was cancelled, after a restart", async () => {
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    pressOpenTerminal();
+    await finished();
+    useStagedSandboxStore.getState().cancel(SURFACE);
+
+    await reloadStagedSandboxStore();
+
+    expect(pressOpenTerminal()).toBe("not-taken");
+    expect(createKeys()).toHaveLength(1);
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+    expect(createKeys()).toHaveLength(2);
+    expect(createKeys()[1]).not.toBe(createKeys()[0]);
+  });
+
+  it.each([false, true])(
+    "never brings back an Open once the surface picks another host (relaunch before picking %s)",
+    async (relaunch) => {
+      if (relaunch) {
+        const draftId = useLandingDraftStore.getState().createDraft(null);
+        useLandingDraftStore.setState({ activeDraftId: draftId });
+      }
+      useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+      pressOpenTerminal();
+      await finished();
+      if (relaunch) await reloadStagedSandboxStore();
+      await useStagedSandboxStore.getState().pick(SURFACE, OTHER_HOST, null);
+
+      await reloadStagedSandboxStore();
+
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+      expect(pressOpenTerminal()).toBe("not-taken");
+      expect(createKeys()).toHaveLength(1);
+      useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+      expect(pressOpenTerminal()).toBe("taken");
+      await finished();
+      expect(createKeys()).toHaveLength(2);
+      expect(createKeys()[1]).not.toBe(createKeys()[0]);
+    },
+  );
+
+  it("starts a deliberate second Open fresh once the first has opened its terminal", async () => {
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    pressOpenTerminal();
+    await finished();
+    // The first answer was lost; the retry is accepted and opens the terminal.
+    pressOpenTerminal();
+    await finished();
+    expect(useLandingPanelStore.getState().terminalRequest).not.toBeNull();
+    useLandingPanelStore.getState().clearTerminalRequest();
+    await reloadStagedSandboxStore();
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+
+    pressOpenTerminal();
+    await finished();
+
+    const [first, retry, second] = createKeys();
+    expect(retry).toBe(first);
+    expect(createKeys()).toHaveLength(3);
+    expect(second).not.toBe(first);
+  });
+});
+
+describe("an Open terminal pressed before the stages could load", () => {
+  it("refuses while the saved Open cannot be migrated, then rejoins its key", async () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.setState({ activeDraftId: draftId });
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+    const [first] = createKeys();
+
+    // An earlier build's single map holds the Open; migrating it needs room.
+    const name = persistKey(STORE_KEYS.stagedSandboxSend);
+    const prefix = recordMapStoragePrefix(name);
+    const header: unknown = JSON.parse(localStorage.getItem(name) ?? "null");
+    const records = Object.fromEntries(
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith(prefix))
+        .flatMap((key): Array<[string, unknown]> => {
+          const value = localStorage.getItem(key);
+          return value === null || value === "null"
+            ? []
+            : [
+                [
+                  decodeURIComponent(key.slice(prefix.length)),
+                  JSON.parse(value),
+                ],
+              ];
+        }),
+    );
+    useStagedSandboxStore.setState({ bySurface: {} });
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    for (const key of Object.keys(localStorage))
+      if (key.startsWith(prefix)) localStorage.removeItem(key);
+    localStorage.setItem(
+      name,
+      JSON.stringify({
+        state: { bySurface: records },
+        version:
+          typeof header === "object" && header !== null && "version" in header
+            ? header.version
+            : 0,
+      }),
+    );
+    const real = localStorage.setItem.bind(localStorage);
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key.startsWith(prefix))
+          throw new DOMException("full", "QuotaExceededError");
+        real(key, value);
+      });
+    try {
+      await useStagedSandboxStore.persist.rehydrate();
+      expect(useStagedSandboxStore.persist.hasHydrated()).toBe(false);
+      const notices = toast.getHistory().length;
+      expect(pressOpenTerminal()).toBe("refused");
+      expect(toast.getHistory().slice(notices)).toMatchObject([
+        { title: "Couldn't save your draft." },
+      ]);
+    } finally {
+      full.mockRestore();
+    }
+
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+    expect(createKeys()).toEqual([first, first]);
+  });
+});
+
+describe("a draft's saved Open after a restart, with another draft's pick on the window", () => {
+  /** B's Open sends create K, its answer is lost, and the app restarts. */
+  async function savedOpenOfB(): Promise<{
+    readonly a: string;
+    readonly b: string;
+    readonly first: string | null;
+  }> {
+    const drafts = useLandingDraftStore.getState();
+    const a = drafts.createDraft(null);
+    const b = drafts.createDraft(null);
+    useLandingDraftStore.setState({ activeDraftId: b });
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+    const [first] = createKeys();
+    await reloadStagedSandboxStore();
+    return { a, b, first: first ?? null };
+  }
+
+  it("keeps B's Open when A's restored pick is released after switching to B", async () => {
+    const { a, b, first } = await savedOpenOfB();
+    useLandingDraftStore.getState().setDraftReturnedSandbox(a, {
+      target: OTHER_HOST,
+      clientRequestId: null,
+    });
+    useLandingDraftStore.setState({ activeDraftId: a });
+    const view = renderHook(
+      ({ draftId }: { readonly draftId: string }) =>
+        useLandingReturnedSandbox(SURFACE, draftId, true),
+      { initialProps: { draftId: a } },
+    );
+    expect(readStagedSandbox(SURFACE)?.target).toEqual(OTHER_HOST);
+
+    // A's cleanup runs once B is already the active draft.
+    act(() => {
+      useLandingDraftStore.setState({ activeDraftId: b });
+    });
+    view.rerender({ draftId: b });
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+    view.unmount();
+
+    expect(createKeys()).toEqual([first, first]);
+  });
+
+  it("keeps B's Open when another pick is staged on the window without the person choosing it", async () => {
+    const { first } = await savedOpenOfB();
+
+    useStagedSandboxStore.getState().stage(SURFACE, OTHER_HOST);
+    useStagedSandboxStore.getState().clear(SURFACE);
+    useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+    expect(pressOpenTerminal()).toBe("taken");
+    await finished();
+
+    expect(createKeys()).toEqual([first, first]);
+  });
+});

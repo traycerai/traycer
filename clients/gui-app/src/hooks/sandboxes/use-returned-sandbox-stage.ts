@@ -6,7 +6,6 @@ import {
   returnedSandboxFor,
   sameReturnedSandbox,
   sameStoredReturnedSandbox,
-  stagedTargetToJson,
   stageIsReturnedSandbox,
   takeReturnedSandboxRestored,
   type StoredReturnedSandbox,
@@ -16,6 +15,7 @@ import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-sta
 import {
   readStagedSandbox,
   savedComposerCreate,
+  sameSavedPick,
   useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -189,24 +189,9 @@ function recoverableCreate(
   if (saved === null) return null;
   const matches =
     expected === null
-      ? draftId !== null
+      ? draftId !== null && !saved.openTerminal
       : sameSavedPick(saved.target, expected);
   return matches ? saved : null;
-}
-
-/** A blank setup name is resolved once when the draft first creates. */
-function sameSavedPick(
-  saved: StagedSandboxTarget,
-  expected: StagedSandboxTarget,
-): boolean {
-  const target =
-    expected.kind === "new" && expected.name.trim() === ""
-      ? { ...expected, name: saved.name }
-      : expected;
-  return (
-    JSON.stringify(stagedTargetToJson(target)) ===
-    JSON.stringify(stagedTargetToJson(saved))
-  );
 }
 
 function untouchedSetup(

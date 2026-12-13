@@ -485,6 +485,8 @@ vi.mock("@/components/epic-canvas/renderers/xterm-host-registry", () => ({
     mocks.reconcileXtermHostAfterLayoutTransition,
 }));
 
+import { reloadStagedSandboxStore } from "@/stores/composer/__tests__/reload-staged-sandbox-store";
+import { startStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import { LandingTerminalPanel } from "@/components/home/terminal-panel/landing-terminal-panel";
 import {
   LandingTerminalHost,
@@ -512,6 +514,27 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 const TEST_LANDING_PAGE_ID = "test-landing-page";
 /** The window's landing composer surface, which stages a sandbox. */
 const COMPOSER_SURFACE = "landing:window-test";
+
+const RESTING_SANDBOX = {
+  kind: "existing",
+  hostId: "host-sbx",
+  sandboxId: "sbx-1",
+  name: "build-box",
+  configuration: { kind: "personal" },
+  verb: "resume",
+} as const;
+
+async function restartWithPendingOpen(): Promise<string> {
+  const store = useStagedSandboxStore.getState();
+  store.stage(COMPOSER_SURFACE, RESTING_SANDBOX);
+  startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+    store.begin(COMPOSER_SURFACE, fresh, Date.now(), false);
+  });
+  const key = readStagedSandbox(COMPOSER_SURFACE)?.clientRequestId;
+  if (!key) throw new Error("Expected the Open to begin");
+  await reloadStagedSandboxStore();
+  return key;
+}
 
 function testLayout() {
   return landingPanelLayoutFor(
@@ -2092,14 +2115,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.primaryWorkspacePath = null;
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = emptyList("/Users/dev");
-    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
-      kind: "existing",
-      hostId: "host-sbx",
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, RESTING_SANDBOX);
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
@@ -2129,14 +2145,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.primaryWorkspacePath = null;
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = emptyList("/Users/dev");
-    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
-      kind: "existing",
-      hostId: "host-sbx",
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, RESTING_SANDBOX);
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
     const terminalCard = await screen.findByTestId(
@@ -2193,14 +2202,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.placementHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
-    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
-      kind: "existing",
-      hostId: "host-sbx",
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, RESTING_SANDBOX);
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
@@ -2245,14 +2247,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.activeHostId = "host-a";
     mocks.placementHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
-    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
-      kind: "existing",
-      hostId: "host-sbx",
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, RESTING_SANDBOX);
     seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
     render(panelUi());
 
@@ -2274,7 +2269,49 @@ describe("<LandingTerminalPanel />", () => {
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
   });
 
-  it("keeps the landing terminal plus disabled on the pool when no stage or computer can take it", () => {
+  it.each(["plus", "chord"] as const)(
+    "opens a terminal on the selected computer with the %s after a restart and still rejoins the saved sandbox when selected again",
+    async (control) => {
+      const original = await restartWithPendingOpen();
+      mocks.activeHostId = "host-a";
+      mocks.clientActiveHostId = "host-a";
+      mocks.primaryWorkspacePath = "/workspace/project";
+      mocks.probeData = emptyList("/Users/dev");
+      mocks.freshProbeData = emptyList("/Users/dev");
+      seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
+      useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
+      render(panelUi());
+      if (control === "plus") {
+        fireEvent.click(screen.getByTestId("landing-terminal-new-tab"));
+        await pickTerminalFromChooser();
+      } else {
+        act(() => {
+          dispatchAction("app.terminal.new", fakeKeybindingRouter());
+        });
+      }
+      await waitFor(() => {
+        expect(
+          landingTerminalTabs(useLandingPanelStore.getState().tabs)[0]?.hostId,
+        ).toBe("host-a");
+      });
+      expect(runStagedSandbox).not.toHaveBeenCalled();
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .stage(COMPOSER_SURFACE, RESTING_SANDBOX);
+      });
+      fireEvent.click(screen.getByTestId("landing-terminal-new-tab"));
+      await pickTerminalFromChooser();
+      expect(runStagedSandbox).toHaveBeenCalledTimes(1);
+      expect(readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
+        clientRequestId: original,
+        openTerminal: true,
+      });
+    },
+  );
+
+  it("keeps the landing terminal plus disabled on the pool when the only stage is a hidden Open for a different computer", async () => {
+    await restartWithPendingOpen();
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -2365,14 +2402,7 @@ describe("<LandingTerminalPanel />", () => {
       namedHostId: "host-a",
       durability: "in-memory",
     });
-    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
-      kind: "existing",
-      hostId: "host-sbx",
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, RESTING_SANDBOX);
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
@@ -2395,14 +2425,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = emptyList("/Users/dev");
     const staged = useStagedSandboxStore.getState();
-    staged.stage(COMPOSER_SURFACE, {
-      kind: "existing",
-      hostId: "host-sbx",
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
+    staged.stage(COMPOSER_SURFACE, RESTING_SANDBOX);
     staged.begin(COMPOSER_SURFACE, false, 1_000, false);
     staged.report(COMPOSER_SURFACE, {
       createdSandboxId: "sbx-1",
