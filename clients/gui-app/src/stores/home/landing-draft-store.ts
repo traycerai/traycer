@@ -1,3 +1,4 @@
+import { accountOwnerKey } from "@traycer-clients/shared/account-owner-key";
 import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
@@ -259,7 +260,7 @@ export interface LandingDraftTab {
    * person's draft is hidden, and kept, until they are back
    * (`landingDraftShownNow`). Stamped by the desktop's main process.
    */
-  readonly ownerAccountId?: string;
+  readonly ownerAccountHash?: string;
 }
 
 export type LandingDraftAdoption =
@@ -300,11 +301,12 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
 /**
  * Whether the signed-in account is shown `draft` at all: a draft another
  * account started, or its New task or New factory draft, is hidden, and kept,
- * until that account is back.
+ * until that account is back. While nobody is signed in, no one's draft is
+ * shown; a draft no one has claimed yet still is.
  */
 export function landingDraftShownNow(draft: {
   readonly intro?: LandingDraftIntro;
-  readonly ownerAccountId?: string;
+  readonly ownerAccountHash?: string;
 }): boolean {
   return landingDraftShownTo(
     draft,
@@ -315,16 +317,26 @@ export function landingDraftShownNow(draft: {
 function landingDraftShownTo(
   draft: {
     readonly intro?: LandingDraftIntro;
-    readonly ownerAccountId?: string;
+    readonly ownerAccountHash?: string;
   },
   signedInUserId: string | null,
 ): boolean {
   return (
     landingDraftIntroShown(draft.intro, signedInUserId) &&
-    (draft.ownerAccountId === undefined ||
-      signedInUserId === null ||
-      draft.ownerAccountId === signedInUserId)
+    (draft.ownerAccountHash === undefined ||
+      (signedInUserId !== null &&
+        draft.ownerAccountHash === ownerKeyOf(signedInUserId)))
   );
+}
+
+let lastOwnerKey: { readonly userId: string; readonly key: string } | null =
+  null;
+
+/** The signed-in person's owner key, hashed once per person. */
+function ownerKeyOf(userId: string): string {
+  if (lastOwnerKey?.userId !== userId)
+    lastOwnerKey = { userId, key: accountOwnerKey(userId) };
+  return lastOwnerKey.key;
 }
 
 /** The localStorage tier trims only empty synced mirrors beyond this count. */
@@ -1236,7 +1248,7 @@ function readProjectedDrafts(
         ...(draft.content === null && deviceOnly !== null
           ? parseIntroField(deviceOnly.intro)
           : {}),
-        ...ownerAccountField(draft.ownerAccountId),
+        ...ownerAccountField(draft.ownerAccountHash),
         ...parseSetupOriginField(draft.sandboxSetupOrigin),
         ...parseSetupStageField(draft.sandboxSetupStage),
       },
@@ -1353,9 +1365,9 @@ function parsePersistedLandingDrafts(
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
           ...parseIntroField(raw.intro),
           ...ownerAccountField(
-            typeof raw.ownerAccountId === "string" &&
-              raw.ownerAccountId.length > 0
-              ? raw.ownerAccountId
+            typeof raw.ownerAccountHash === "string" &&
+              raw.ownerAccountHash.length > 0
+              ? raw.ownerAccountHash
               : undefined,
           ),
           ...parseSetupOriginField(raw.sandboxSetupOrigin),
@@ -1384,11 +1396,11 @@ function parseSetupFixFileField(
   return result.success ? { sandboxSetupFixFile: result.data } : {};
 }
 
-/** `ownerAccountId` as an optional field: absent unless main stamped one. */
+/** `ownerAccountHash` as an optional field: absent unless main stamped one. */
 function ownerAccountField(
-  ownerAccountId: string | undefined,
-): Pick<LandingDraftTab, "ownerAccountId"> {
-  return ownerAccountId === undefined ? {} : { ownerAccountId };
+  ownerAccountHash: string | undefined,
+): Pick<LandingDraftTab, "ownerAccountHash"> {
+  return ownerAccountHash === undefined ? {} : { ownerAccountHash };
 }
 
 function parseSetupOriginField(
@@ -2838,11 +2850,12 @@ function stampBrowserDraftOwners(): void {
   const userId = useAuthStore.getState().profile?.userId ?? null;
   if (userId === null) return;
   const { drafts } = useLandingDraftStore.getState();
-  if (drafts.every((draft) => draft.ownerAccountId !== undefined)) return;
+  if (drafts.every((draft) => draft.ownerAccountHash !== undefined)) return;
+  const ownerAccountHash = ownerKeyOf(userId);
   useLandingDraftStore.setState({
     drafts: drafts.map((draft) =>
-      draft.ownerAccountId === undefined
-        ? { ...draft, ownerAccountId: userId }
+      draft.ownerAccountHash === undefined
+        ? { ...draft, ownerAccountHash }
         : draft,
     ),
   });
@@ -3025,7 +3038,7 @@ function projectLandingDraftForDesktop(
       ? { accountFollowsDefault: true }
       : {}),
     ...(draft.namedHostId === null ? {} : { namedHostId: draft.namedHostId }),
-    ...ownerAccountField(draft.ownerAccountId),
+    ...ownerAccountField(draft.ownerAccountHash),
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),

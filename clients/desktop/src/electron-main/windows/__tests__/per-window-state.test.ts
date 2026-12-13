@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { accountOwnerKey } from "@traycer-clients/shared/account-owner-key";
 import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
 import { DesktopStateStore } from "../desktop-state-store";
 import { EpicWindowOwnership } from "../epic-window-ownership";
@@ -693,7 +695,7 @@ describe("PerWindowState account switch", () => {
     const served = state.get("w");
     expect(served.epicTabs).toEqual([]);
     expect(served.landingDrafts).toMatchObject([
-      { id: "late", ownerAccountId: "user-a" },
+      { id: "late", ownerAccountHash: credentialAccountHash("user-a") },
     ]);
   });
 
@@ -704,24 +706,29 @@ describe("PerWindowState account switch", () => {
       landingDrafts: [draft("d")],
       accountEpoch: state.get("w").accountEpoch ?? 0,
     });
-    expect(state.get("w").landingDrafts[0]?.ownerAccountId).toBe("user-a");
+    // The key a renderer derives for the same person, so it shows them theirs.
+    expect(state.get("w").landingDrafts[0]?.ownerAccountHash).toBe(
+      accountOwnerKey("user-a"),
+    );
 
     state.switchAccount("user-b");
 
     expect(state.get("w").landingDrafts).toMatchObject([
-      { id: "d", ownerAccountId: "user-a" },
+      { id: "d", ownerAccountHash: credentialAccountHash("user-a") },
     ]);
   });
 
   it("keeps the tabs of a file from before owners for the first person and stamps its drafts", async () => {
     const state = new PerWindowState(null);
     await state.update("w", { epicTabs: TABS_A, landingDrafts: [draft("d")] });
-    expect(state.get("w").landingDrafts[0]?.ownerAccountId).toBeUndefined();
+    expect(state.get("w").landingDrafts[0]?.ownerAccountHash).toBeUndefined();
 
     state.switchAccount("user-a");
 
     expect(state.get("w").epicTabs).toEqual(TABS_A);
-    expect(state.get("w").landingDrafts[0]?.ownerAccountId).toBe("user-a");
+    expect(state.get("w").landingDrafts[0]?.ownerAccountHash).toBe(
+      credentialAccountHash("user-a"),
+    );
   });
 
   it("serves no tabs while signed out and gives them back to the person who signs in again", async () => {
@@ -732,6 +739,40 @@ describe("PerWindowState account switch", () => {
     expect(state.get("w").epicTabs).toEqual([]);
     state.switchAccount("user-a");
 
+    expect(state.get("w").epicTabs).toEqual(TABS_A);
+  });
+
+  it("serves no tabs and takes none until the session names someone, then gives the file's tabs to their person", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+    state.holdTabsUntilAccount();
+    const changes: PerWindowStateChange[] = [];
+    state.on("change", (change) => changes.push(change));
+
+    expect(state.get("w").epicTabs).toEqual([]);
+    expect(JSON.stringify(state.get("w"))).not.toContain("Alpha");
+    await writeTabs(state, TABS_B, "beta");
+    const held = state.get("w").accountEpoch ?? 0;
+
+    state.switchAccount("user-a");
+
+    expect(state.get("w")).toMatchObject({
+      epicTabs: TABS_A,
+      activeRoute: "/alpha",
+    });
+    expect(state.get("w").accountEpoch).toBeGreaterThan(held);
+    expect(changes.map((change) => change.origin)).toContain("account-switch");
+  });
+
+  it("gives a held window none of the file's tabs when someone else's session is restored", async () => {
+    const state = new PerWindowState(null);
+    await signedInAs(state, "user-a");
+    state.holdTabsUntilAccount();
+
+    state.switchAccount("user-b");
+
+    expect(state.get("w").epicTabs).toEqual([]);
+    state.switchAccount("user-a");
     expect(state.get("w").epicTabs).toEqual(TABS_A);
   });
 

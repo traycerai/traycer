@@ -774,7 +774,15 @@ export class DesktopStateStore {
       windowsAccount: account,
       parkedWindows,
     };
-    return this.setWindowSnapshots(entries, [], null);
+    return this.setWindowSnapshots(entries, [], null).catch((err: unknown) => {
+      // Main already serves the switched windows; only the file is behind, and
+      // the next write carries the switch. Said here, or a launch that serves
+      // the earlier person's tabs again has no trace of why.
+      this.logger.warn(
+        "[desktop-state] could not save the windows' switch to another person",
+        { file: basename(this.filePath), err: loggableError(err) },
+      );
+    });
   }
 
   /** A Clear of local app state leaves no one's parked tabs behind. */

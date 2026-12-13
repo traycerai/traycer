@@ -57,10 +57,17 @@ describe("bindWindowsAccount", () => {
   it("serves the windows the person the session holds, ignoring the launch's signed-out and a sign-in in progress", () => {
     const session = new DrivenSession();
     const switched: Array<string | null> = [];
+    let held = false;
     const stop = bindWindowsAccount(
-      { switchAccount: (accountId) => switched.push(accountId) },
+      {
+        switchAccount: (accountId) => switched.push(accountId),
+        holdTabsUntilAccount: () => {
+          held = true;
+        },
+      },
       session,
     );
+    expect(held).toBe(true);
     expect(switched).toEqual([]);
 
     session.announce({ ...SIGNED_OUT, status: "signing-in" });

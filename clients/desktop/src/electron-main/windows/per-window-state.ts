@@ -166,8 +166,14 @@ export class PerWindowState {
    * previous person's and are not taken.
    */
   private accountEpoch = 0;
-  /** The person each epoch served, for stamping drafts written under it. */
+  /** The account hash each epoch served, for stamping drafts written under it. */
   private readonly epochAccounts = new Map<number, string | null>([[0, null]]);
+  /**
+   * Until the session says who is signed in, no window is served the file's
+   * tabs nor writes them: they may be another person's than the one whose
+   * session is about to be restored.
+   */
+  private holdingTabs = false;
   /** Whose tabs the windows hold, when there is no store to say. */
   private memoryWindowsAccount: string | null | undefined = undefined;
   /** A switch asked for while the window file could not be read. */
@@ -287,18 +293,21 @@ export class PerWindowState {
       this.store === null
         ? this.memoryWindowsAccount
         : this.store.getWindowsAccount();
-    if (owner === hash) {
-      this.epochAccounts.set(this.accountEpoch, accountId);
+    const released = this.holdingTabs;
+    this.holdingTabs = false;
+    if (owner === hash || (owner === undefined && hash === null)) {
+      this.epochAccounts.set(this.accountEpoch, hash);
+      // A window served held tabs takes the file's tabs whole, as a switch.
+      if (released) this.publishAccountEpoch(hash);
       return;
     }
-    if (owner === undefined && hash === null) return;
     this.accountEpoch += 1;
-    this.epochAccounts.set(this.accountEpoch, accountId);
+    this.epochAccounts.set(this.accountEpoch, hash);
     const outgoing: Record<string, ParkedWindowTabs> = {};
     const incoming = hash === null ? undefined : this.parkedFor(hash);
     const entries: Record<string, PerWindowSnapshot> = {};
     for (const [windowId, snapshot] of this.snapshots) {
-      const landingDrafts = stampDraftOwners(snapshot.landingDrafts, accountId);
+      const landingDrafts = stampDraftOwners(snapshot.landingDrafts, hash);
       const active = landingDrafts.find(
         ({ id }) => id === snapshot.activeLandingDraftId,
       );
@@ -308,8 +317,8 @@ export class PerWindowState {
         // The previous person's open draft is not the next person's.
         activeLandingDraftId:
           active === undefined ||
-          (active.ownerAccountId !== undefined &&
-            active.ownerAccountId !== accountId)
+          (active.ownerAccountHash !== undefined &&
+            active.ownerAccountHash !== hash)
             ? null
             : snapshot.activeLandingDraftId,
       };
@@ -350,6 +359,27 @@ export class PerWindowState {
       });
   }
 
+  /** Serves every window its tabs again under a new epoch, after a hold. */
+  private publishAccountEpoch(hash: string | null): void {
+    this.accountEpoch += 1;
+    this.epochAccounts.set(this.accountEpoch, hash);
+    for (const windowId of this.snapshots.keys())
+      this.events.emit("change", {
+        windowId,
+        snapshot: this.landingProjection(windowId),
+        origin: "account-switch",
+      });
+  }
+
+  /**
+   * Serves no window the file's tabs, and takes none from a window, until
+   * the first `switchAccount`: at launch the session is restored after the
+   * windows load, and the file's tabs may be another person's.
+   */
+  holdTabsUntilAccount(): void {
+    this.holdingTabs = true;
+  }
+
   private parkedFor(
     hash: string,
   ): Readonly<Record<string, ParkedWindowTabs>> | undefined {
@@ -377,10 +407,13 @@ export class PerWindowState {
   get(windowId: string): PerWindowSnapshot {
     const served = this.servedLandingSnapshot(windowId);
     // Absent until the first switch: a renderer reads no epoch as 0.
+    const held = this.holdingTabs
+      ? { ...served, ...emptyWindowTabs(), activeLandingDraftId: null }
+      : served;
     const snapshot =
       this.accountEpoch === 0
-        ? served
-        : { ...served, accountEpoch: this.accountEpoch };
+        ? held
+        : { ...held, accountEpoch: this.accountEpoch };
     if (this.store === null) return snapshot;
     this.projectedOrganizationWindows.add(windowId);
     return this.store.projectOrganizationLayout(snapshot);
@@ -608,7 +641,9 @@ export class PerWindowState {
     // is the current person's.
     const epoch = offered.accountEpoch ?? this.accountEpoch;
     const patch =
-      epoch === this.accountEpoch ? offered : withoutTabFields(offered);
+      epoch === this.accountEpoch && !this.holdingTabs
+        ? offered
+        : withoutTabFields(offered);
     const draftAccount =
       this.epochAccounts.get(epoch) ??
       this.epochAccounts.get(this.accountEpoch) ??
@@ -1676,16 +1711,16 @@ function emptyWindowTabs(): ParkedWindowTabs {
   };
 }
 
-/** Each draft without a person gets `accountId`'s; none while signed out. */
+/** Each draft without a person gets `hash`'s; none while signed out. */
 function stampDraftOwners(
   drafts: readonly PerWindowLandingDraft[],
-  accountId: string | null,
+  hash: string | null,
 ): readonly PerWindowLandingDraft[] {
-  if (accountId === null || drafts.every((d) => d.ownerAccountId !== undefined))
+  if (hash === null || drafts.every((d) => d.ownerAccountHash !== undefined))
     return drafts;
   return drafts.map((draft) =>
-    draft.ownerAccountId === undefined
-      ? { ...draft, ownerAccountId: accountId }
+    draft.ownerAccountHash === undefined
+      ? { ...draft, ownerAccountHash: hash }
       : draft,
   );
 }

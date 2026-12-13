@@ -1,3 +1,4 @@
+import { accountOwnerKey } from "@traycer-clients/shared/account-owner-key";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -2618,11 +2619,13 @@ describe("a draft another signed-in person started", () => {
 
   function ownedBy(id: string, owner: string | undefined): LandingDraftTab {
     useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.map(({ ownerAccountId: _previous, ...draft }) =>
+      drafts: state.drafts.map(({ ownerAccountHash: _previous, ...draft }) =>
         draft.id === id
           ? {
               ...draft,
-              ...(owner === undefined ? {} : { ownerAccountId: owner }),
+              ...(owner === undefined
+                ? {}
+                : { ownerAccountHash: accountOwnerKey(owner) }),
             }
           : draft,
       ),
@@ -2663,5 +2666,9 @@ describe("a draft another signed-in person started", () => {
 
     signedInAs("user-a");
     expect(landingDraftShownNow(ownedBy(id, "user-a"))).toBe(true);
+
+    useAuthStore.setState({ profile: null });
+    expect(landingDraftShownNow(ownedBy(id, "user-a"))).toBe(false);
+    expect(landingDraftShownNow(ownedBy(id, undefined))).toBe(true);
   });
 });
