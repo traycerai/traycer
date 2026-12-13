@@ -400,9 +400,7 @@ describe("the appearance a thread names", () => {
     const app = await bootReading(7);
     const session = app.acquireSession(BOT_ID);
     session.load([holder("rec-1", ["b-1"])]);
-    session.holdLiveAssistant(
-      holder("transient-live-assistant:turn-2", ["b-1"]),
-    );
+    session.holdLiveAssistant("turn-2", 2, holder("live-2", ["b-1"]));
 
     app.startThreadFrom("b-1", "hello", { kind: "block" });
 

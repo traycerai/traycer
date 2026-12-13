@@ -71,6 +71,8 @@ interface ChatSessionFixture {
   readonly loadWindowed: (messages: Chat["messages"]) => void;
   /** The session's running turn holds `record`'s blocks in its live row. */
   readonly holdLiveAssistant: (
+    turnId: string,
+    at: number,
     record: Extract<Chat["messages"][number], { role: "assistant" }>,
   ) => void;
   /** The messages the session's store shows, as a thread reads them. */
@@ -622,18 +624,18 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
         },
         load: loadMessages,
         loadWindowed,
-        holdLiveAssistant: (record) => {
+        holdLiveAssistant: (turnId, at, record) => {
           act(() => {
             handle.store.setState({
               liveAssistantMessage: {
-                turnId: record.turnId,
+                turnId,
                 sender: record.sender,
                 blocks: record.blocks,
-                startedAt: record.startedAt,
+                startedAt: at,
                 blocksVersion: 1,
                 imageResolutions: [],
                 imageResolutionsVersion: 0,
-                timestamp: record.timestamp,
+                timestamp: at,
                 reasoningEffort: null,
                 serviceTier: null,
               },
