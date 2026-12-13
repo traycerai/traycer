@@ -1,7 +1,10 @@
 import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
-import { useCourierActionLine } from "@/components/courier/use-courier-touch-line";
+import {
+  useCourierActionLine,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -63,7 +66,9 @@ export function CourierMessageDetailsButton(props: {
   const buttonRef = useRef<HTMLButtonElement>(null);
   // Whether the pointer opened the card: closing it then hands no focus back
   // to the button, so nothing keeps the actions showing once the pointer has
-  // gone. A card a key opened gives the button its focus back, as before.
+  // gone. A card a key opened gives the button its focus back, as before, and
+  // so does one a finger opened, whose actions focus holds open (`touch`).
+  const touch = useCourierTouchLine();
   const openedByPointer = useRef(false);
   // A person's bubble sits at the right edge and a phone is narrow, so the
   // card is shifted to fit: it keeps a gutter there rather than touching it.
@@ -128,7 +133,7 @@ export function CourierMessageDetailsButton(props: {
         aria-label={LABEL}
         data-testid="courier-message-details"
         onCloseAutoFocus={(event) => {
-          if (openedByPointer.current) event.preventDefault();
+          if (openedByPointer.current && !touch) event.preventDefault();
           openedByPointer.current = false;
         }}
       >
