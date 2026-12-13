@@ -304,7 +304,9 @@ describe("sendRecordIdOf", () => {
       persistentMessageId: "record-9",
     };
 
-    expect(sendRecordIdOf(row, "block-1")).toBe("record-9");
+    expect(
+      sendRecordIdOf(row.persistentMessageId, row.sendRecordIds, "block-1"),
+    ).toBe("record-9");
   });
 
   it("is the mapped record for a send in an earlier record of a folded turn", () => {
@@ -317,8 +319,12 @@ describe("sendRecordIdOf", () => {
       ]),
     };
 
-    expect(sendRecordIdOf(row, "block-1")).toBe("record-first");
-    expect(sendRecordIdOf(row, "block-2")).toBe("record-last");
+    expect(
+      sendRecordIdOf(row.persistentMessageId, row.sendRecordIds, "block-1"),
+    ).toBe("record-first");
+    expect(
+      sendRecordIdOf(row.persistentMessageId, row.sendRecordIds, "block-2"),
+    ).toBe("record-last");
   });
 
   it("falls back to the last record for a block the map does not name", () => {
@@ -328,7 +334,9 @@ describe("sendRecordIdOf", () => {
       sendRecordIds: new Map([["block-1", "record-first"]]),
     };
 
-    expect(sendRecordIdOf(row, "block-other")).toBe("record-last");
+    expect(
+      sendRecordIdOf(row.persistentMessageId, row.sendRecordIds, "block-other"),
+    ).toBe("record-last");
   });
 
   it("is null for the live turn's transient row, whatever its map holds", () => {
@@ -338,16 +346,13 @@ describe("sendRecordIdOf", () => {
       sendRecordIds: new Map([["block-1", "record-first"]]),
     };
 
-    expect(sendRecordIdOf(row, "block-1")).toBeNull();
+    expect(
+      sendRecordIdOf(row.persistentMessageId, row.sendRecordIds, "block-1"),
+    ).toBeNull();
   });
 
   it("is null for a row with no persistent message id", () => {
-    expect(
-      sendRecordIdOf(
-        { ...makeMessage(1, "assistant"), persistentMessageId: null },
-        "block-1",
-      ),
-    ).toBeNull();
+    expect(sendRecordIdOf(null, undefined, "block-1")).toBeNull();
   });
 });
 
@@ -850,5 +855,209 @@ describe("pairCourierReactions: after the host cuts the transcript at an edited 
     expect(pairCourierReactions(trimmedAtEdit(rows))).toBe(
       NO_COURIER_REACTIONS,
     );
+  });
+});
+
+describe("pairCourierReactions: a send the person received", () => {
+  const SEND_INPUT = {
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    agentMessageSend: {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message: "Hello",
+      responseId: null,
+      expectReply: false,
+    },
+  } as const;
+
+  function rowOf(...sends: ReadonlyArray<ToolSegment>): ChatMessage {
+    return {
+      ...makeMessage(1, "assistant"),
+      persistentMessageId: "record-1",
+      segments: sends,
+    };
+  }
+
+  function reactionTo(blockId: string, index: number): ChatMessage {
+    return personReacts(
+      index,
+      { onMessageId: "record-1", onBlockId: blockId, emoji: "👍" },
+      "ada",
+    );
+  }
+
+  it.each([
+    ["refused: errored, with no error text", { status: "errored" as const }],
+    [
+      "refused: completed, with an error",
+      { status: "completed" as const, error: "not delivered" },
+    ],
+    ["still running", { status: "streaming" as const, isStreaming: true }],
+  ])("takes no reaction on a send that was %s", (_what, state) => {
+    const reactions = pairCourierReactions([
+      rowOf(toolSegment("block-1", { ...SEND_INPUT, ...state })),
+      reactionTo("block-1", 2),
+    ]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("takes a reaction on the retry that reached the person, not on the refused send before it", () => {
+    const reactions = pairCourierReactions([
+      rowOf(
+        toolSegment("refused", { ...SEND_INPUT, status: "errored" }),
+        toolSegment("retry", SEND_INPUT),
+      ),
+      reactionTo("refused", 2),
+      reactionTo("retry", 3),
+    ]);
+
+    expect([...reactions.personReactionsBySend.keys()]).toEqual([
+      courierSendKey("record-1", "retry"),
+    ]);
+  });
+});
+
+describe("pairCourierReactions: the bot's calls inside a subagent's card", () => {
+  function card(...children: ReadonlyArray<ToolSegment>): SubagentSegment {
+    return {
+      id: "card-1",
+      kind: "subagent",
+      toolImageResults: [],
+      name: null,
+      agentType: null,
+      task: null,
+      progressUpdates: [],
+      result: null,
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      startedAt: 1,
+      durationMs: null,
+      spawnToolCallId: null,
+      parentId: null,
+      workflowMeta: null,
+      children,
+    };
+  }
+
+  function stamp(
+    id: string,
+    startedAt: number,
+    emoji: PersonReactionEmoji | null,
+  ): ToolSegment {
+    return toolSegment(id, {
+      startedAt,
+      personReaction: { messageId: "person-1", emoji },
+    });
+  }
+
+  function row(...segments: ChatMessage["segments"]): ChatMessage {
+    return { ...makeMessage(1, "assistant"), segments };
+  }
+
+  it("draws the bot's mark for a stamped call nested in the card, and a later nested clear removes it", () => {
+    const reacted = pairCourierReactions([
+      row(card(stamp("nested-react", 10, "👍"))),
+    ]);
+    const cleared = pairCourierReactions([
+      row(
+        card(stamp("nested-react", 10, "👍"), stamp("nested-clear", 20, null)),
+      ),
+    ]);
+
+    expect(reacted.botReactionByMessageId.get("person-1")).toBe("👍");
+    expect(cleared).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("lets the call that started later win, whether it is nested or top-level", () => {
+    const nestedLater = pairCourierReactions([
+      row(card(stamp("nested", 20, "👍")), stamp("top", 10, "✅")),
+    ]);
+    const topLater = pairCourierReactions([
+      row(card(stamp("nested", 10, "👍")), stamp("top", 20, "✅")),
+    ]);
+
+    expect(nestedLater.botReactionByMessageId.get("person-1")).toBe("👍");
+    expect(topLater.botReactionByMessageId.get("person-1")).toBe("✅");
+  });
+});
+
+describe("pairCourierReactions: what it costs", () => {
+  /** A row whose listed fields count their reads. */
+  function counted<K extends keyof ChatMessage>(
+    row: ChatMessage,
+    fields: ReadonlyArray<K>,
+  ): { readonly row: ChatMessage; readonly reads: (field: K) => number } {
+    const reads = new Map<K, number>();
+    const copy: ChatMessage = { ...row };
+    for (const field of fields) {
+      Object.defineProperty(copy, field, {
+        enumerable: true,
+        get: () => {
+          reads.set(field, (reads.get(field) ?? 0) + 1);
+          return row[field];
+        },
+      });
+    }
+    return { row: copy, reads: (field) => reads.get(field) ?? 0 };
+  }
+
+  it("reads each row's segments once for a chat with no reaction, and stops there", () => {
+    const sender = counted(
+      { ...makeMessage(1, "user"), senderUserId: "ada", senderLabel: "Ada" },
+      ["senderUserId", "senderLabel"],
+    );
+    const bot = counted(botSends(2, "record-1", ["block-1"]), ["segments"]);
+
+    const reactions = pairCourierReactions([sender.row, bot.row]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+    expect(bot.reads("segments")).toBe(1);
+    expect(sender.reads("senderUserId")).toBe(0);
+    expect(sender.reads("senderLabel")).toBe(0);
+  });
+
+  it("walks no row again for a second pairing over the same row objects", () => {
+    const bot = counted(botSends(1, "record-1", ["block-1"]), ["segments"]);
+    const stamped = counted(botReacts(2, [["person-1", "👍"]]), ["segments"]);
+    const reaction = counted(
+      personReacts(3, { ...ON_SEND, emoji: "❤️" }, "ada"),
+      ["structuredContent"],
+    );
+    const rows = [bot.row, stamped.row, reaction.row];
+
+    const first = pairCourierReactions(rows);
+    const readsAfterFirst = [
+      bot.reads("segments"),
+      stamped.reads("segments"),
+      reaction.reads("structuredContent"),
+    ];
+    const second = pairCourierReactions(rows);
+
+    expect(courierReactionsEqual(first, second)).toBe(true);
+    expect(first.personReactionsBySend.size).toBe(1);
+    expect([
+      bot.reads("segments"),
+      stamped.reads("segments"),
+      reaction.reads("structuredContent"),
+    ]).toEqual(readsAfterFirst);
+  });
+
+  it("walks only the row that changed when a streamed token replaces one row", () => {
+    const bot = counted(botSends(1, "record-1", ["block-1"]), ["segments"]);
+    const streaming = counted(
+      { ...makeMessage(2, "assistant"), segments: [toolSegment("plain", {})] },
+      ["segments"],
+    );
+    pairCourierReactions([bot.row, streaming.row]);
+    const next = counted(
+      { ...makeMessage(2, "assistant"), segments: [toolSegment("plain", {})] },
+      ["segments"],
+    );
+
+    pairCourierReactions([bot.row, next.row]);
+
+    expect(bot.reads("segments")).toBe(1);
+    expect(next.reads("segments")).toBe(1);
   });
 });

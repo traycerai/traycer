@@ -8653,4 +8653,63 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       undefined,
     ]);
   });
+
+  it("maps every send of a turn of four records, each with several, to the record that held it", () => {
+    const records = ["a", "b", "c", "d"].map((letter, index) =>
+      record(`record-${letter}`, 2000 + index * 100, [
+        toolBlock(`send-${letter}1`, 2001 + index * 100, {
+          to: COURIER_PERSON_RECIPIENT,
+        }),
+        toolBlock(`other-${letter}`, 2002 + index * 100, { to: "agent-2" }),
+        toolBlock(`send-${letter}2`, 2003 + index * 100, {
+          to: COURIER_PERSON_RECIPIENT,
+        }),
+      ]),
+    );
+
+    const { result } = renderRenderedMessages({ messages: records });
+
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]?.persistentMessageId).toBe("record-d");
+    // The last record's sends are the row's own record, so only the earlier
+    // records' are mapped, each to its own.
+    expect([...(result.current[0]?.sendRecordIds ?? [])]).toEqual([
+      ["send-a1", "record-a"],
+      ["send-a2", "record-a"],
+      ["send-b1", "record-b"],
+      ["send-b2", "record-b"],
+      ["send-c1", "record-c"],
+      ["send-c2", "record-c"],
+    ]);
+  });
+
+  it("reads an early record's sends no more often for a turn of more records", () => {
+    function readsOfFirstSend(records: number): number {
+      let reads = 0;
+      const first = toolBlock("send-first", 2001, {
+        to: COURIER_PERSON_RECIPIENT,
+      });
+      const counted = Object.defineProperty({ ...first }, "agentMessageSend", {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return first.type === "tool_call" ? first.agentMessageSend : null;
+        },
+      });
+      const messages = [
+        record("record-0", 2000, [counted]),
+        ...Array.from({ length: records - 1 }, (_unused, index) =>
+          record(`record-${String(index + 1)}`, 2100 + index * 100, [
+            toolBlock(`send-${String(index + 1)}`, 2101 + index * 100, {
+              to: COURIER_PERSON_RECIPIENT,
+            }),
+          ]),
+        ),
+      ];
+      renderRenderedMessages({ messages });
+      return reads;
+    }
+
+    expect(readsOfFirstSend(8)).toBe(readsOfFirstSend(3));
+  });
 });
