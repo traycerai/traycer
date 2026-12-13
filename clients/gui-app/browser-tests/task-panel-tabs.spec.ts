@@ -277,7 +277,7 @@ test.describe("phone drawer pictures, 390 wide, dark theme", () => {
     deviceScaleFactor: 2,
   });
 
-  test("picture: drawer with a rearranged rail, Artifacts first and Bots later", async ({
+  test("picture: drawer with a rearranged rail, Artifacts first, opens on Bots", async ({
     page,
   }, testInfo) => {
     await openDrawer(page, "&rail=artifacts-first&theme=dark");
@@ -286,11 +286,9 @@ test.describe("phone drawer pictures, 390 wide, dark theme", () => {
     const order = await rowOrder(page);
     expect(order[0]).toBe("artifacts");
     expect(order.indexOf("bots")).toBeGreaterThan(order.indexOf("artifacts"));
-    // No panel is chosen, so the drawer opens on the rail's first.
-    await expect(tab(page, "artifacts")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // No panel is chosen, so the drawer opens on the default, Bots, whatever
+    // the rail's order.
+    await expect(tab(page, "bots")).toHaveAttribute("aria-selected", "true");
     await picture(page, testInfo, "drawer-rearranged-rail-dark-390");
   });
 
