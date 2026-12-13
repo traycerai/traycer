@@ -145,7 +145,7 @@ const NO_TITLES: ReadonlyMap<string, string> = new Map();
 
 /** The options of a search that has no message answers and no named threads. */
 function titlesOnly(showArchived: boolean) {
-  return { showArchived, ownWords: [], allText: [], threadTitles: NO_TITLES };
+  return { showArchived, ownWords: [], threadTitles: NO_TITLES };
 }
 
 function setup(
@@ -166,7 +166,6 @@ function setup(
     options: {
       showArchived: boolean;
       ownWords: ChatSearchMessageMatch[];
-      allText: ChatSearchMessageMatch[];
       threadTitles: ReadonlyMap<string, string>;
     },
   ) =>
@@ -180,7 +179,6 @@ function setup(
       showArchived: options.showArchived,
       threadTitles: options.threadTitles,
       ownWords: options.ownWords,
-      allText: options.allText,
     });
 }
 
@@ -247,7 +245,6 @@ describe("taskSearchResults", () => {
     const result = search("unmatched-title", {
       ...titlesOnly(false),
       ownWords: messages("user", "archived-bot", "archived-thread"),
-      allText: messages("assistant", "artifact-chat", "unknown"),
     });
 
     expect(result.inBots).toEqual([]);
@@ -260,26 +257,6 @@ describe("taskSearchResults", () => {
       ["archived-bot", "bot"],
       ["archived-thread", "thread"],
     ]);
-  });
-
-  it("ignores all-text hits on an archived bot and an archived thread", () => {
-    const result = setup(
-      [
-        bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
-        bot("bot", { title: "Builder" }),
-        thread("archived-thread", "bot", {
-          title: "Old review",
-          archivedAt: 5,
-        }),
-      ],
-      [],
-      [],
-    )("nomatch", {
-      ...titlesOnly(false),
-      allText: messages("assistant", "archived-bot", "archived-thread"),
-    });
-
-    expect(result).toEqual({ inBots: [], other: [] });
   });
 
   it("includes archived titles only when requested and omits an empty thread title", () => {
@@ -368,26 +345,7 @@ describe("taskSearchResults", () => {
     ).toEqual([]);
   });
 
-  it("ignores an assistant-tier all-text hit on a bot and keeps its own-words hit", () => {
-    const search = setup([bot("bot", { title: "Builder" })], [], []);
-
-    const ignored = search("nomatch", {
-      ...titlesOnly(false),
-      allText: messages("assistant", "bot"),
-    });
-    const kept = search("nomatch", {
-      ...titlesOnly(false),
-      ownWords: messages("user", "bot"),
-      allText: messages("assistant", "bot"),
-    });
-
-    expect(ignored).toEqual({ inBots: [], other: [] });
-    expect(kept.inBots.map(({ message }) => message?.source)).toEqual([
-      "own-words",
-    ]);
-  });
-
-  it("returns no worker, artifact chat or unknown chat, by message or by title, from either answer", () => {
+  it("returns no worker, artifact chat or unknown chat, by message or by title", () => {
     const search = setup(
       [
         bot("bot", { title: "Builder" }),
@@ -406,18 +364,12 @@ describe("taskSearchResults", () => {
       ...titlesOnly(true),
       ownWords: messages("user", ...everyChat),
     });
-    const fromAllText = search("nomatch", {
-      ...titlesOnly(true),
-      ownWords: messages("user", ...everyChat),
-      allText: messages("assistant", ...everyChat),
-    });
     const byTitleKeys = ["runner", "notes", "old runner"].flatMap((query) => {
       const found = search(query, titlesOnly(true));
       return [...found.inBots, ...found.other].map(({ key }) => key);
     });
 
     expect(ownOnly).toEqual({ inBots: [], other: [] });
-    expect(fromAllText).toEqual({ inBots: [], other: [] });
     expect(byTitleKeys).not.toContain("agent");
     expect(byTitleKeys).not.toContain("artifact-chat");
     expect(byTitleKeys).not.toContain("old-agent");
@@ -437,7 +389,6 @@ describe("taskSearchResults", () => {
     const result = search("runner", {
       ...titlesOnly(false),
       ownWords: messages("user", "bot", "thread"),
-      allText: messages("assistant", "agent"),
     });
 
     expect(
