@@ -1414,7 +1414,7 @@ function invalidatedTranscriptListRows(
     window,
     (rowId) => staleSeatedRowIds.has(rowId) || tailRowIds.has(rowId),
   );
-  const greetingEndRowId = courierGreetingEndRowId(window.skeleton);
+  const greetingEndRowId = courierGreetingEndRowId(window);
   const rows: TranscriptListRow[] = [];
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = staleByOrdinal.get(ordinal);
@@ -1435,7 +1435,12 @@ function invalidatedTranscriptListRows(
     if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
     rows.push(placeholderAt(ordinal));
   }
-  appendRowsWithoutOrdinals(rows, displaced, live, rendered);
+  appendRowsWithoutOrdinals(
+    window,
+    rows,
+    { displaced, unplaced: live },
+    rendered,
+  );
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1727,7 +1732,7 @@ function unfoldedTranscriptListRows(
   );
 
   const rows: TranscriptListRow[] = [];
-  const greetingEndRowId = courierGreetingEndRowId(window.skeleton);
+  const greetingEndRowId = courierGreetingEndRowId(window);
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = modelByOrdinal.get(ordinal);
     if (model !== undefined) {
@@ -1748,7 +1753,7 @@ function unfoldedTranscriptListRows(
     if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
     rows.push(placeholderAt(ordinal));
   }
-  appendUnplacedRenderedRows(tail, rows, rendered);
+  appendUnplacedRenderedRows(window, tail, rows, rendered);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1887,6 +1892,7 @@ function unplacedRenderedRows(input: {
  * unit at its anchor, then the live tail after every ordinal.
  */
 function appendUnplacedRenderedRows(
+  window: TranscriptWindow,
   tail: UnplacedRenderedRows,
   rows: TranscriptListRow[],
   rendered: readonly ChatMessageModel[],
@@ -1929,13 +1935,13 @@ function appendUnplacedRenderedRows(
       mergedIndex += 1;
     }
   }
-  appendRowsWithoutOrdinals(rows, tail.displaced, tail.unplaced, rendered);
+  appendRowsWithoutOrdinals(window, rows, tail, rendered);
 }
 
 function appendRowsWithoutOrdinals(
+  window: TranscriptWindow,
   rows: TranscriptListRow[],
-  displaced: readonly ChatMessageModel[],
-  live: readonly ChatMessageModel[],
+  { displaced, unplaced }: Pick<UnplacedRenderedRows, "displaced" | "unplaced">,
   rendered: readonly ChatMessageModel[],
 ): void {
   const appendWithoutOrdinal = (model: ChatMessageModel): void => {
@@ -1955,27 +1961,57 @@ function appendRowsWithoutOrdinals(
     const order = new Map(rendered.map((model, index) => [model.id, index]));
     const precedes = (
       send: ChatMessageModel,
-      seated: ChatMessageModel,
-    ): boolean =>
-      send.createdAt === seated.createdAt
-        ? (order.get(send.id) ?? Infinity) < (order.get(seated.id) ?? Infinity)
-        : send.createdAt < seated.createdAt;
+      row: TranscriptListRow,
+    ): boolean => {
+      if (row.kind !== "placeholder" && row.kind !== "hydrated") return false;
+      const time =
+        row.kind === "placeholder" ? row.entry?.createdAt : row.model.createdAt;
+      if (time !== undefined && send.createdAt !== time)
+        return send.createdAt < time;
+      const ordinal = carriedSendOrdinal(window, send);
+      // Only split rows share an ordering from the turn projection.
+      // Equal-time ordinary sends can change storage order when a body
+      // arrives, so use the same insertion point for both forms of a row.
+      if (send.role === "assistant" || send.steerBadge?.status === "steered") {
+        const split = splitSendPrecedes(window, order, send, row);
+        if (split !== null) return split;
+      }
+      return (
+        ordinal !== undefined && row.ordinal !== null && ordinal <= row.ordinal
+      );
+    };
     const seated = rows.splice(0);
     let next = 0;
     for (const row of seated) {
-      if (row.kind === "hydrated") {
-        while (
-          next < displaced.length &&
-          precedes(displaced[next], row.model)
-        ) {
-          appendWithoutOrdinal(displaced[next++]);
-        }
+      while (next < displaced.length && precedes(displaced[next], row)) {
+        appendWithoutOrdinal(displaced[next++]);
       }
       rows.push(row);
     }
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
-  for (const model of live) appendWithoutOrdinal(model);
+  for (const model of unplaced) appendWithoutOrdinal(model);
+}
+
+// Two seats in the same outgoing index order a sibling the same way whether
+// it is still a placeholder or its body has arrived. An interrupted seat can
+// come from an older index, so only the carried skeleton is compared. Null
+// leaves a placeholder sibling to the ordinal rule.
+function splitSendPrecedes(
+  window: TranscriptWindow,
+  order: ReadonlyMap<string, number>,
+  send: ChatMessageModel,
+  row: Extract<TranscriptListRow, { kind: "placeholder" | "hydrated" }>,
+): boolean | null {
+  const seats = skeletonOrdinalByRowId(window.carriedSkeleton);
+  const sendSeat = seats.get(send.id);
+  const rowSeat = seats.get(row.key);
+  // The same guard as carriedSendOrdinal: a complete index carries no seats.
+  const carried = !window.skeletonComplete && window.rowCount > 0;
+  if (carried && sendSeat !== undefined && rowSeat !== undefined)
+    return sendSeat < rowSeat;
+  if (row.kind !== "hydrated") return null;
+  return (order.get(send.id) ?? Infinity) < (order.get(row.key) ?? Infinity);
 }
 
 /**

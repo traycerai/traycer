@@ -1488,6 +1488,15 @@ describe("range response for a projected oversized split turn", () => {
     ]);
   });
 
+  it("repairs a persisted steer row only while the active turn is deferred", () => {
+    const { steer } = fixture();
+    expect(steer.rowIds).toEqual(["steered"]);
+    expect(activeTurnOrdinalsOf(steer, "turn-1", true)).toEqual([
+      steer.fromOrdinal,
+    ]);
+    expect(activeTurnOrdinalsOf(steer, "turn-1", false)).toEqual([]);
+  });
+
   it("does not infer siblings from a steer without the decorating event", () => {
     const { window, steer, turnFrom } = fixture();
     expect(steer.events).toEqual([]);

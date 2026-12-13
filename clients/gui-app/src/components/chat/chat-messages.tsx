@@ -514,9 +514,7 @@ function courierRowView({
   }
   // The row that ends the greeting turn decides how the rows after it are
   // drawn, so it loads even when it is a message the bot view hides.
-  const greetingEndRowId = courierGreetingEndRowId(
-    transcript?.skeleton ?? EMPTY_ROW_SKELETON,
-  );
+  const greetingEndRowId = courierGreetingEndRowId(transcript);
   // A complete index can otherwise make restore declare a saved row gone
   // before its body arrives. A saved part needs its owner too.
   const holdsSavedPlace = (entry: RowSkeletonEntry | null): boolean => {
@@ -1546,8 +1544,7 @@ function settleChatTimelineNavigation(input: {
  *  `landScrollRequestRow` returns before it registers anything - so a restore
  *  stays the owner, and a hide that read pending-ness would leave it running.
  *
- *  Only `"request"` is tested; `"restore"` and `"navigation"` are kept apart so
- *  each registration states what it is, not what it is not. */
+ *  A phone jump waiting for its own row cancels only a saved restore. */
 interface ActiveNavigationSettleCleanup {
   readonly owner: "restore" | "request" | "navigation";
   readonly cancel: () => void;
@@ -5396,10 +5393,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // atomic frozen-target predicate (which performs the
         // pending-id/registry/gate clear as a side effect when it resolves)
         // never runs at all, leaving all three pieces armed after a
-        // pointer-driven reach-the-edge. Callers whose own predicate never
-        // has a resolving side effect (`() => false`, the hydration-retry
-        // and visibility-replay callers) are unaffected by the reorder -
-        // `false || X` and `X || false` are equivalent there.
+        // pointer-driven reach-the-edge.
         isAborted: () =>
           isAborted() ||
           readerPositionGenerationRef.current !== generationAtIssue,
@@ -6618,22 +6612,62 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     settleScrollRequest,
   ]);
 
+  // The placeholder placement has no retry loop. It can still be queued by
+  // the list when a phone jump arrives, just like a measured restore.
+  const placeColdRestore = useCallback(
+    (index: number): void => {
+      const list = chatTimelineRef.current;
+      if (list === null) return;
+      if (phoneRestore) {
+        const active = activeNavigationSettleCleanupRef.current;
+        if (active !== null && active.owner !== "restore") return;
+        active?.cancel();
+      }
+      noteRestoreIssued();
+      const command = list.scrollToIndex({
+        index,
+        animated: false,
+        viewPosition: 0,
+        viewOffset: 0,
+      });
+      if (!phoneRestore) return;
+      // The single command is also the final one. Keep the gesture
+      // handler's claim until that command settles or is superseded.
+      const releaseWhenSettled = claimNavigationSettle(() => command);
+      releaseWhenSettled();
+      const placement: ActiveNavigationSettleCleanup = {
+        owner: "restore",
+        cancel: () => followLatchRef.current?.noteRestoreEnded(),
+      };
+      activeNavigationSettleCleanupRef.current = placement;
+      const release = (): void => {
+        if (activeNavigationSettleCleanupRef.current === placement)
+          activeNavigationSettleCleanupRef.current = null;
+      };
+      void command.then(release, release);
+    },
+    [claimNavigationSettle, phoneRestore, noteRestoreIssued],
+  );
+
   // A jump can be waiting for a cold row of its own before there is a
   // scroll command. Do not leave that request behind a saved-row retry.
   useLayoutEffect(() => {
-    if (!transcriptJumpPending || !phoneRestore || !initialParkAtEnd) return;
+    if (!transcriptJumpPending || !phoneRestore) return;
     if (pendingHydrationRestoreAnchorIdRef.current === null) return;
     releaseParkedRow();
     pendingHydrationRestoreAnchorIdRef.current = null;
+    pendingMeasuredFreeRestoreRef.current = null;
+    resolvePendingRestoreEndLandingRef.current = null;
     forgetPendingHydrationRestore(identity);
     restorePersistencePendingRef.current = false;
-  }, [
-    identity,
-    initialParkAtEnd,
-    phoneRestore,
-    releaseParkedRow,
-    transcriptJumpPending,
-  ]);
+    // The saved body can have arrived while its placement still waits on
+    // layout. Retire the retry before releasing that command's promise.
+    const active = activeNavigationSettleCleanupRef.current;
+    if (active?.owner !== "restore") return;
+    activeNavigationSettleCleanupRef.current = null;
+    active.cancel();
+    chatTimelineRef.current?.cancelPendingScroll();
+  }, [identity, phoneRestore, releaseParkedRow, transcriptJumpPending]);
 
   // A hold writes to the same store that renders this list. Keep it across
   // redraws of the same cold row, including while a newer tail is arriving.
@@ -6712,7 +6746,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         split.state.offset,
         {
           reading: null,
-          isAborted: () => false,
+          isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
           onValidated: () => {
             pendingHydrationRestoreAnchorIdRef.current = null;
             forgetPendingHydrationRestore(identity);
@@ -6737,7 +6771,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (revealRowInSlice(key, () => undefined, null) !== "unchanged") return;
       restorePersistedTimelineLocation(key, neighbor.offset, {
         reading: null,
-        isAborted: () => false,
+        isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
         onValidated: () => {
           pendingHydrationRestoreAnchorIdRef.current = null;
           forgetPendingHydrationRestore(identity);
@@ -6853,13 +6887,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         fromOrdinal: row.ordinal,
         toOrdinal: row.ordinal + 1,
       });
-      noteRestoreIssued();
-      void chatTimelineRef.current?.scrollToIndex({
-        index: rowIndex,
-        animated: false,
-        viewPosition: 0,
-        viewOffset: 0,
-      });
+      placeColdRestore(rowIndex);
     };
     const index = rowIndexByKeyRef.current.get(anchorId);
     if (index === undefined) {
@@ -6914,7 +6942,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     restoreSavedPosition(anchorId, rawSavedTabState, {
-      isAborted: () => false,
+      isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
       onValidated: () => {
         pendingHydrationRestoreAnchorIdRef.current = null;
         forgetPendingHydrationRestore(identity);
@@ -6933,7 +6961,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     hydrationSequence,
     landOnFold,
     listRows,
-    noteRestoreIssued,
+    placeColdRestore,
     onVisibleOrdinalRangeChange,
     rawSavedTabState,
     restoreSavedPosition,

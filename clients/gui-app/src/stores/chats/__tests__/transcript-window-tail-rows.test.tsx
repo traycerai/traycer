@@ -414,6 +414,65 @@ describe("the bots view during a void", () => {
     expect(holdsEveryRecordFrom(shorter, "accepted")).toBe(false);
   });
 
+  it.each([
+    { time: 1500, before: false },
+    { time: 2000, before: true },
+    { time: 3000, before: true },
+  ])(
+    "keeps a displaced send in order as its old seat loads at $time",
+    ({ time, before }) => {
+      const replacing = applyWindowedSnapshot(
+        reindexedAt(chatWithLiveTail(), 2, 4),
+        {
+          epoch: 2,
+          rowCount: 4,
+          indexRevision: null,
+          tail: { fromOrdinal: 4, rowIds: [], messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const cold = applySkeletonChunk(replacing, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries: [
+          skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
+          skelAgent("a-old", 1100, 400),
+          skelUser("replacement", time, "Another message", 128),
+        ],
+        isFinal: false,
+      });
+      const positions = (win: TranscriptWindow) =>
+        botsRows(win, true)
+          .filter((row) => row.key === "u-new" || row.key === "replacement")
+          .map((row) => [row.key, row.kind, row.ordinal]);
+      const expected = (kind: "placeholder" | "hydrated") => {
+        const send = ["u-new", "hydrated", null];
+        const replacement = ["replacement", kind, 2];
+        return before ? [send, replacement] : [replacement, send];
+      };
+      expect(positions(cold)).toEqual(expected("placeholder"));
+      const warm = applyRangeResponse(
+        cold,
+        {
+          requestId: "replacement",
+          incompleteRowIds: [],
+          epoch: 2,
+          fromOrdinal: 2,
+          rowIds: ["replacement"],
+          messages: [personMsg("replacement", "Another message", time)],
+          events: [],
+          rowContext: {},
+          reachedStart: false,
+          reachedEnd: false,
+        },
+        null,
+        null,
+      );
+      expect(positions(warm)).toEqual(expected("hydrated"));
+    },
+  );
+
   it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
     const voided = reindexedAt(chatWithLiveTail(), 2, 2);
     const oldSend = (win: TranscriptWindow) =>
@@ -465,7 +524,11 @@ describe("the bots view during a void", () => {
   });
 
   it("keeps an unseated steer between its equal-time siblings", () => {
-    const steer = (id: string): ChatMessage => ({ ...model(id), role: "user" });
+    const steer = (id: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      steerBadge: { status: "steered", mode: "safe_point" },
+    });
     const rows = transcriptListRows({
       window: windowOf({
         rowCount: 2,
@@ -479,7 +542,7 @@ describe("the bots view during a void", () => {
         skeleton: [],
         skeletonComplete: false,
         invalidated: false,
-        carriedSkeleton: ["first", "middle", "last"].map((id) =>
+        carriedSkeleton: ["removed", "first", "middle", "last"].map((id) =>
           skelUser(id, 1000, id, 128),
         ),
       }),
@@ -491,6 +554,80 @@ describe("the bots view during a void", () => {
       "hydrated:first",
       "hydrated:middle",
       "hydrated:last",
+    ]);
+  });
+
+  it("keeps an unseated steer before an equal-time sibling that is still loading", () => {
+    const steer = (id: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      steerBadge: { status: "steered", mode: "safe_point" },
+    });
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: 2,
+        spans: [
+          {
+            fromOrdinal: 0,
+            rowIds: ["first"],
+            messages: [personMsg("middle", "Steered", 1000)],
+          },
+        ],
+        skeleton: ["first", "last"].map((id) => skelUser(id, 1000, id, 128)),
+        skeletonComplete: false,
+        invalidated: false,
+        carriedSkeleton: ["removed", "first", "middle", "last"].map((id) =>
+          skelUser(id, 1000, id, 128),
+        ),
+      }),
+      rendered: ["first", "middle"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows)).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
+      "placeholder:last",
+    ]);
+  });
+
+  it("does not order an unseated steer by a seat from an older index", () => {
+    const steer = (id: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      steerBadge: { status: "steered", mode: "safe_point" },
+    });
+    // The carry is a newer partial index that shifted `first` to seat 2;
+    // the steer's seat 1 survives from the index before it.
+    const rows = transcriptListRows({
+      window: {
+        ...windowOf({
+          rowCount: 1,
+          spans: [
+            {
+              fromOrdinal: 0,
+              rowIds: ["first"],
+              messages: [personMsg("middle", "Steered", 1000)],
+            },
+          ],
+          skeleton: [],
+          skeletonComplete: false,
+          invalidated: false,
+          carriedSkeleton: ["h0", "h1", "first"].map((id) =>
+            skelUser(id, 1000, id, 128),
+          ),
+        }),
+        interruptedSendOrdinals: new Map([
+          ["middle", { ordinal: 1, createdAt: 1000 }],
+        ]),
+      },
+      rendered: ["first", "middle"].map(steer),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(plan(rows).filter((key) => key.startsWith("hydrated:"))).toEqual([
+      "hydrated:first",
+      "hydrated:middle",
     ]);
   });
 
