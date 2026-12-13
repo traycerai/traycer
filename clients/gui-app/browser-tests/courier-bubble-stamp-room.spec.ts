@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture } from "./support/fixtures.ts";
 
 // The room a person's bubble keeps for its time is the same before and after
 // the app's typeface arrives, and the same when the minute changes. Both are
@@ -67,6 +67,22 @@ const VIEWPORTS = [
     },
   },
 ] as const;
+
+/**
+ * Frames drawn, without waiting for the fonts as `nextFrames` does: the font
+ * is held, and `document.fonts.ready` would wait for it.
+ */
+function drawFrames(page: Page, count: number): Promise<void> {
+  return page.evaluate(async (wanted) => {
+    for (let drawn = 0; drawn < wanted; drawn += 1) {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+    }
+  }, count);
+}
 
 /** Measured in the page: it is passed to `evaluate` and to the frame recorder. */
 function measureInlineRoom(node: Element): InlineRoom {
@@ -147,7 +163,7 @@ async function openHeld(page: Page, query: string): Promise<void> {
 async function openLoaded(page: Page, query: string): Promise<void> {
   await openHeld(page, query);
   await page.evaluate(() => document.fonts.ready);
-  await nextFrames(page, 4);
+  await drawFrames(page, 4);
 }
 
 /** The person's last bubble: the one the host has not accepted. */
@@ -168,7 +184,7 @@ async function arrive(
   await expect
     .poll(() => page.evaluate(() => document.fonts.status))
     .toBe("loaded");
-  await nextFrames(page, 10);
+  await drawFrames(page, 10);
 }
 
 async function sizeOf(target: Locator): Promise<Size> {
@@ -217,13 +233,13 @@ for (const { name, use } of VIEWPORTS) {
       const font = await holdFont(page);
       await openHeld(page, "");
       await expect.poll(() => font.requests()).toBeGreaterThan(0);
-      await nextFrames(page, 10);
+      await drawFrames(page, 10);
       const held = await personBubble(page).evaluate(measureInlineRoom);
       expect(await page.evaluate(() => document.fonts.status)).toBe("loading");
 
       await arrive(page, font);
       const drawn = await personBubble(page).evaluate(measureInlineRoom);
-      const frames = await page.evaluate(() => window.__roomFrames ?? []);
+      const recorded = await page.evaluate(() => window.__roomFrames ?? []);
 
       // The face really changed the text, so the room staying put says something.
       expect(Math.abs(drawn.text - held.text)).toBeGreaterThan(0.5);
@@ -232,20 +248,20 @@ for (const { name, use } of VIEWPORTS) {
       expect(held.room).toBeGreaterThan(0);
       expect(drawn.room).toBeCloseTo(held.room, 1);
       // And on every frame between, from the first the bubble was drawn.
-      expect(frames.length).toBeGreaterThan(10);
+      expect(recorded.length).toBeGreaterThan(10);
       testInfo.annotations.push({
         type: "frames",
         description: JSON.stringify({
-          count: frames.length,
-          first: frames[0],
+          count: recorded.length,
+          first: recorded[0],
           held,
           drawn,
         }),
       });
-      const rooms = new Set(frames.map((frame) => frame.room.toFixed(1)));
+      const rooms = new Set(recorded.map((frame) => frame.room.toFixed(1)));
       expect([...rooms]).toHaveLength(1);
-      expect(frames.some((frame) => frame.fonts === "loading")).toBe(true);
-      expect(frames.some((frame) => frame.fonts === "loaded")).toBe(true);
+      expect(recorded.some((frame) => frame.fonts === "loading")).toBe(true);
+      expect(recorded.some((frame) => frame.fonts === "loaded")).toBe(true);
     });
 
     test("a bubble that ends on a block keeps the room for its time on a line of its own across the font swap", async ({
@@ -254,7 +270,7 @@ for (const { name, use } of VIEWPORTS) {
       const font = await holdFont(page);
       await openHeld(page, "?block");
       await expect.poll(() => font.requests()).toBeGreaterThan(0);
-      await nextFrames(page, 10);
+      await drawFrames(page, 10);
       const held = await personBubble(page).evaluate(measureOwnLine);
 
       await arrive(page, font);
@@ -288,11 +304,11 @@ for (const { name, use } of VIEWPORTS) {
 
       await at(9, 59);
       await expect(personBubble(page).locator("time")).toHaveText("9:59 AM");
-      await nextFrames(page, 6);
+      await drawFrames(page, 6);
       const before = await personBubble(page).evaluate(measureOwnLine);
       await at(10, 0);
       await expect(personBubble(page).locator("time")).toHaveText("10:00 AM");
-      await nextFrames(page, 6);
+      await drawFrames(page, 6);
       const after = await personBubble(page).evaluate(measureOwnLine);
 
       expect(after.bubbleWidth).toBeCloseTo(before.bubbleWidth, 1);
@@ -324,7 +340,7 @@ test.describe("phone 390, a message that wraps near its column", () => {
       `?text=${encodeURIComponent(REVIEW_TEXT)}`,
     );
     await expect.poll(() => font.requests()).toBeGreaterThan(0);
-    await nextFrames(page, 10);
+    await drawFrames(page, 10);
     const bubble = personBubble(page);
     const held = await sizeOf(bubble);
     const heldRoom = await bubble.evaluate(measureInlineRoom);
