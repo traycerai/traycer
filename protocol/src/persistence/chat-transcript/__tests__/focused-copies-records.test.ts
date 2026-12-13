@@ -1,3 +1,31 @@
+/**
+ * Field spec — what each bots-view card reads, and what each record copy keeps:
+ *
+ * - Person row (`personRecordCopy`):
+ *   - `sender`: user `{ type, userId }`; agent keeps `type`, `harnessId`, and
+ *     `agentId`, with `displayName: null`, `reply: { expectsReply: false }`,
+ *     and `inReplyTo: null`.
+ *   - `message`:
+ *     - user: rebuilt `content` nodes and attrs, plus filtered browser/canvas
+ *       annotations.
+ *     - slack: rebuilt `content`, `author`, and omitted file names; `ts` `"-"`,
+ *       `trigger` `"mention"`, `followUp` `false`, and each omission's `reason`
+ *       `"not_retrieved"`.
+ *     - agent: empty `content` of the same kind, with neutral reply routing.
+ *   - `sessionAnchor` is `null`; `spoken`, `conversationRequest`,
+ *     `questionAnswers`, and `repliesTo` are `undefined`.
+ * - Request answer (`requestAnswerRecordCopy`):
+ *   same as `personRecordCopy` with a neutral payload of the record's own kind.
+ * - Assistant envelope (`assistantEnvelopeCopy`):
+ *   - `sender`: keeps `type`, `harnessId`, `agentId`, and `displayName`;
+ *     `reply` is `{ expectsReply: false }` and `inReplyTo` is `null`.
+ *   - `blocksVersion` is `undefined`; `imageResolutions` is `[]`.
+ *   - `usage`: keeps only `costUsd`; `inputTokens`, `outputTokens`, and
+ *     `totalTokens` are `0`, and optional token counts are `undefined`.
+ *   - `turnProfile` rebuilt by value; `envCredentialVar` kept only when it
+ *     matches the bare variable name pattern.
+ */
+
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   assistantEnvelopeCopy,
@@ -39,7 +67,7 @@ beforeEach(() => {
 });
 
 describe("focused-copies records", () => {
-  it("drops private fields on personRecordCopy and neutralizes requestAnswerRecordCopy preserving agent kind", () => {
+  it("drops private fields and spoken on personRecordCopy, and strips agent sender displayName/inReplyTo/reply on requestAnswerRecordCopy", () => {
     const person = userMessageWith(
       "m-person",
       PERSON_SENDER,
@@ -50,6 +78,7 @@ describe("focused-copies records", () => {
         ],
       },
       {
+        spoken: true,
         sessionAnchor: sessionAnchor({
           sessionId: "PRIVATE-MARKER-5",
           sessionWorkspaceSnapshot: {
@@ -77,7 +106,10 @@ describe("focused-copies records", () => {
         repliesTo: "PRIVATE-MARKER-10",
       },
     );
-    const personJson = JSON.stringify(personRecordCopy(person));
+    const personCopy = personRecordCopy(person);
+    expect(personCopy.spoken).toBeUndefined();
+    const personJson = JSON.stringify(personCopy);
+    expect(personJson).not.toContain("spoken");
     for (let i = 5; i <= 10; i += 1) {
       expect(personJson).not.toContain(`PRIVATE-MARKER-${i}`);
     }
@@ -86,6 +118,8 @@ describe("focused-copies records", () => {
       "request-answer:q1",
       {
         ...SYSTEM_AGENT_SENDER,
+        displayName: "MARKER-ANSWER-DISPLAY",
+        inReplyTo: "MARKER-ANSWER-IN-REPLY",
         reply: { expectsReply: true, responseId: "MARKER-ANSWER-RESP" },
       },
       {
@@ -97,9 +131,10 @@ describe("focused-copies records", () => {
           },
         ],
       },
-      {},
+      { spoken: true },
     );
     const answerCopy = requestAnswerRecordCopy(answer);
+    expect(answerCopy.spoken).toBeUndefined();
     expect(answerCopy.message).toEqual({
       kind: "agent",
       content: { type: "doc" },
@@ -108,10 +143,20 @@ describe("focused-copies records", () => {
       senderHarnessId: null,
       reply: { expectsReply: false },
     });
-    expect(answerCopy.sender).toEqual(SYSTEM_AGENT_SENDER);
+    expect(answerCopy.sender).toEqual({
+      type: "agent",
+      harnessId: "claude",
+      agentId: "traycer:system",
+      displayName: null,
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    });
     const answerJson = JSON.stringify(answerCopy);
     expect(answerJson).not.toContain("PRIVATE-MARKER-11");
+    expect(answerJson).not.toContain("MARKER-ANSWER-DISPLAY");
+    expect(answerJson).not.toContain("MARKER-ANSWER-IN-REPLY");
     expect(answerJson).not.toContain("MARKER-ANSWER-RESP");
+    expect(answerJson).not.toContain("spoken");
   });
 
   it("rebuilds personRecordCopy sender, message, content nodes, and node attrs by value", () => {
@@ -328,7 +373,7 @@ describe("focused-copies records", () => {
     expect(json).not.toContain("MARKER-CANVAS-IMG");
   });
 
-  it("rebuilds Slack message author and omitted files by value, and empties agent-kind person rows", () => {
+  it("neutralizes Slack ts/trigger/followUp/omission reason while rebuilding author and omitted file names, and empties agent-kind person rows", () => {
     const slack = userMessageWith(
       "m-slack",
       PERSON_SENDER,
@@ -347,9 +392,9 @@ describe("focused-copies records", () => {
             slackUserId: "U123",
             traycerUserId: "u-ada",
           },
-          ts: "1700000000.000100",
-          trigger: "mention",
-          followUp: false,
+          ts: "1700000000.999999",
+          trigger: "dm",
+          followUp: true,
           omitted: [{ fileName: "spec.pdf", reason: "unsupported_type" }],
         },
       },
@@ -360,16 +405,27 @@ describe("focused-copies records", () => {
     }
     expect(slackCopy.message.author).toEqual(slack.message.author);
     expect(slackCopy.message.author).not.toBe(slack.message.author);
-    expect(slackCopy.message.omitted).toEqual(slack.message.omitted);
+    expect(slackCopy.message.ts).toBe("-");
+    expect(slackCopy.message.trigger).toBe("mention");
+    expect(slackCopy.message.followUp).toBe(false);
+    expect(slackCopy.message.omitted).toEqual([
+      { fileName: "spec.pdf", reason: "not_retrieved" },
+    ]);
     expect(slackCopy.message.omitted).not.toBe(slack.message.omitted);
     expect(slackCopy.message.omitted[0]).not.toBe(slack.message.omitted[0]);
     slack.message.omitted.push({ fileName: "extra.bin", reason: "too_large" });
     expect(slackCopy.message.omitted).toHaveLength(1);
+    const slackJson = JSON.stringify(slackCopy);
+    expect(slackJson).not.toContain("1700000000.999999");
+    expect(slackJson).not.toContain('"dm"');
+    expect(slackJson).not.toContain("unsupported_type");
 
     const agentRow = userMessageWith(
       "m-agent-row",
       {
         ...AGENT_SENDER,
+        displayName: "MARKER-ROW-DISPLAY",
+        inReplyTo: "MARKER-ROW-IN-REPLY",
         reply: { expectsReply: true, responseId: "MARKER-AGENT-ROW-RESP" },
       },
       {
@@ -386,12 +442,22 @@ describe("focused-copies records", () => {
     const agentRowCopy = personRecordCopy(agentRow);
     expect(agentRowCopy.message.kind).toBe("agent");
     expect(agentRowCopy.message.content).toEqual({ type: "doc" });
+    expect(agentRowCopy.sender).toEqual({
+      type: "agent",
+      harnessId: "claude",
+      agentId: "agent-1",
+      displayName: null,
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    });
     const agentRowJson = JSON.stringify(agentRowCopy);
+    expect(agentRowJson).not.toContain("MARKER-ROW-DISPLAY");
+    expect(agentRowJson).not.toContain("MARKER-ROW-IN-REPLY");
     expect(agentRowJson).not.toContain("MARKER-AGENT-ROW-TEXT");
     expect(agentRowJson).not.toContain("MARKER-AGENT-ROW-RESP");
   });
 
-  it("validates envCredentialVar, strips sender reply routing, rebuilds usage and turnProfile, and drops private fields on assistantEnvelopeCopy", () => {
+  it("keeps costUsd only on usage, drops sender inReplyTo and blocksVersion, validates envCredentialVar, and strips private fields on assistantEnvelopeCopy", () => {
     const valid = assistantTurnWith([], "t-valid", {
       envCredentialVar: "MY_API_KEY_1",
     });
@@ -410,20 +476,23 @@ describe("focused-copies records", () => {
     expect(assistantEnvelopeCopy(tooLong, []).envCredentialVar).toBeNull();
 
     const rich = assistantTurnWith([sendToPerson({ blockId: "s-1" })], "t-1", {
+      blocksVersion: 777,
       sender: {
         ...AGENT_SENDER,
+        displayName: "Claude Opus",
+        inReplyTo: "MARKER-ENV-IN-REPLY",
         reply: { expectsReply: true, responseId: "MARKER-ENV-REPLY-RESP" },
       },
       usage: {
-        inputTokens: 10,
-        outputTokens: 20,
-        totalTokens: 30,
-        cacheReadInputTokens: 1,
-        cacheCreationInputTokens: 2,
-        contextTokens: 15,
-        contextWindow: 1000,
-        contextBaselineTokens: 5,
-        costUsd: 0.01,
+        inputTokens: 11111,
+        outputTokens: 22222,
+        totalTokens: 33333,
+        cacheReadInputTokens: 44444,
+        cacheCreationInputTokens: 55555,
+        contextTokens: 66666,
+        contextWindow: 77777,
+        contextBaselineTokens: 88888,
+        costUsd: 0.42,
       },
       turnProfile: {
         profileId: "prof-1",
@@ -476,16 +545,24 @@ describe("focused-copies records", () => {
       },
     });
     const envCopy = assistantEnvelopeCopy(rich, []);
+    expect(envCopy.blocksVersion).toBeUndefined();
     expect(envCopy.sender).not.toBe(rich.sender);
+    expect(envCopy.sender.displayName).toBe("Claude Opus");
+    expect(envCopy.sender.inReplyTo).toBeNull();
     expect(envCopy.sender.reply).toEqual({ expectsReply: false });
-    expect(envCopy.usage).toEqual(rich.usage);
+    expect(envCopy.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      cacheReadInputTokens: undefined,
+      cacheCreationInputTokens: undefined,
+      contextTokens: undefined,
+      contextWindow: undefined,
+      contextBaselineTokens: undefined,
+      costUsd: 0.42,
+    });
     expect(envCopy.usage).not.toBe(rich.usage);
     expect(sortedJsonKeys(envCopy.usage)).toEqual([
-      "cacheCreationInputTokens",
-      "cacheReadInputTokens",
-      "contextBaselineTokens",
-      "contextTokens",
-      "contextWindow",
       "costUsd",
       "inputTokens",
       "outputTokens",
@@ -499,7 +576,21 @@ describe("focused-copies records", () => {
     ]);
 
     const envJson = JSON.stringify(envCopy);
+    expect(envJson).not.toContain("MARKER-ENV-IN-REPLY");
     expect(envJson).not.toContain("MARKER-ENV-REPLY-RESP");
+    expect(envJson).not.toContain("blocksVersion");
+    for (const tokenCount of [
+      "11111",
+      "22222",
+      "33333",
+      "44444",
+      "55555",
+      "66666",
+      "77777",
+      "88888",
+    ]) {
+      expect(envJson).not.toContain(tokenCount);
+    }
     for (let i = 12; i <= 18; i += 1) {
       expect(envJson).not.toContain(`PRIVATE-MARKER-${i}`);
     }
