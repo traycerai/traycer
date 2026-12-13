@@ -2090,6 +2090,7 @@ describe("formatAgentListPage renderRowId", () => {
         formatAgentListPage(small, {
           detail,
           page: null,
+          rowDescription: undefined,
           renderRowId: (row) => row.id,
         }),
       ).toBe(plain);
@@ -2107,6 +2108,7 @@ describe("formatAgentListPage renderRowId", () => {
     const printed = formatAgentListPage(small, {
       detail: "full",
       page: null,
+      rowDescription: undefined,
       renderRowId: alias,
     });
 
@@ -2130,6 +2132,7 @@ describe("formatAgentListPage renderRowId", () => {
     const printed = formatAgentListPage(listing, {
       detail: "full",
       page,
+      rowDescription: undefined,
       renderRowId: (row) => {
         asked.push(row.id);
         return alias(row);
@@ -2164,6 +2167,7 @@ describe("formatAgentListPage renderRowId", () => {
       formatAgentListPage(small, {
         detail: "full",
         page: null,
+        rowDescription: undefined,
         renderRowId: render,
       }),
     ).toBe(plain);
@@ -2173,6 +2177,7 @@ describe("formatAgentListPage renderRowId", () => {
     const printed = formatAgentListPage(small, {
       detail: "compact",
       page: null,
+      rowDescription: undefined,
       renderRowId: (row) => {
         if (row.id === "kid") throw new Error("no alias");
         return alias(row);
