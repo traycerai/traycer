@@ -75,7 +75,9 @@ test("each card opener keeps its name and is described by the state its row show
 
   await page.evaluate('window.__sideTabStripProbe.activate("fixture-delta")');
   await expect(delta).toHaveAttribute("aria-selected", "true");
-  await expect(delta.getByTestId("side-tab-failed-chip")).toBeVisible();
+  // The selected row has its panel toggle beside the marks, so its Failed
+  // label folds to the failure icon, which keeps the word for the opener.
+  await expect(delta.getByTestId("task-row-failed-glyph")).toBeVisible();
   await nextFrames(page, 2);
 
   const selected = await openersAsAnnounced(page);
