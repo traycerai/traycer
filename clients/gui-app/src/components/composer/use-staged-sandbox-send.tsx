@@ -1080,10 +1080,11 @@ export function useStagedSandboxHandoff(input: {
       }
       if (resolvedHostId !== handoffHostId) return;
     }
-    const launchScope = retryAuthority ?? (current.chatLaunch == null
+    const chatLaunch = current.chatLaunch ?? null;
+    const launchScope = retryAuthority ?? (chatLaunch === null
       ? null
-      : (readLaunchScope?.(current.chatLaunch) ?? null));
-    if (hasLandingAdmission && current.chatLaunch != null && launchScope === null) {
+      : (readLaunchScope?.(chatLaunch) ?? null));
+    if (hasLandingAdmission && chatLaunch !== null && launchScope === null) {
       resubmitsInFlight.set(lineage, "blocked");
       return;
     }
@@ -1110,12 +1111,13 @@ export function useStagedSandboxHandoff(input: {
       return;
     }
     if (retryAuthority === null && (handedOffRef.current === lineage || !canSubmit)) return;
+    const pressedSignIn = launchScope === null && auth !== null ? pressSignIn(auth) : null;
     const invocation: ResubmitInvocation = {
       kind: "send",
       retry: retryAuthority !== null,
       ownerId,
       auth: launchScope === null ? auth : launchScope.auth,
-      signIn: launchScope === null ? (auth === null ? null : pressSignIn(auth)) : launchScope.signIn,
+      signIn: launchScope === null ? pressedSignIn : launchScope.signIn,
       accountId: launchScope === null ? signedInUserId() : launchScope.accountId,
       lifetime: launchScope === null ? captureStagedHandoffLifetime() : launchScope.lifetime,
       removal: launchScope === null ? (auth?.captureLocalCredentialRemoval() ?? null) : launchScope.removal,
@@ -1167,7 +1169,10 @@ export function useStagedSandboxHandoff(input: {
     }
     if (outcome instanceof Promise) {
       void outcome.then(
-        (accepted) => settle(accepted === "stale" ? "stale" : accepted ? true : "not-sent"),
+        (accepted) => {
+          if (accepted === "stale") settle("stale");
+          else settle(accepted ? true : "not-sent");
+        },
         () => {
           if (hasLandingAdmission) retireResubmit(surfaceKey, lineage, invocation);
           else settle("not-sent");
