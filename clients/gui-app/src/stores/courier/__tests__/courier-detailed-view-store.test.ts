@@ -341,4 +341,31 @@ describe("courier detailed view store: a view pick storage refused", () => {
     expect(viewOf(store, "chat-a")).toBe(false);
     expect(viewOf(store, "chat-c")).toBe(true);
   });
+
+  it("keeps another window's later choice for the chat through an unrelated new bot, though this window's own pick for it was never saved", async () => {
+    const store = await loadAt(1_000);
+    const allowWrites = refuseEveryWrite();
+    try {
+      store.setCourierDetailedView("chat-x", true);
+    } finally {
+      allowWrites();
+    }
+    expect(stored()?.detailedChatIds ?? {}).toEqual({});
+
+    // The other window saves Detailed for the chat, then Focused; both
+    // records reach this window.
+    await anotherWindowWrote({
+      detailedChatIds: { "chat-x": true },
+      botsSince: 1_000,
+    });
+    await anotherWindowWrote({
+      conversationChatIds: { "chat-x": true },
+      botsSince: 1_000,
+    });
+    store.startNewBotInView("chat-y", true);
+
+    expect(stored()?.conversationChatIds).toEqual({ "chat-x": true });
+    expect(viewOf(store, "chat-x")).toBe(false);
+    expect(viewOf(store, "chat-y")).toBe(true);
+  });
 });
