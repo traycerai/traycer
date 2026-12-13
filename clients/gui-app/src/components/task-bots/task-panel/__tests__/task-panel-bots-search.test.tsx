@@ -101,11 +101,12 @@ let sessionHostId = HOST_ID;
 let requests: Array<{
   readonly query: string;
   readonly tiers: ReadonlyArray<string> | null;
+  readonly roleFilter: string;
 }> = [];
 
 function messageMatch(
   chatId: string,
-  tier: "user" | "assistant",
+  tier: "user" | "assistant" | "reply",
   text: string,
 ): ChatSearchMessageMatch {
   return {
@@ -272,7 +273,11 @@ beforeEach(() => {
   warmTask();
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "chat.search": (params) => {
-      requests.push({ query: params.query, tiers: params.tiers });
+      requests.push({
+        query: params.query,
+        tiers: params.tiers,
+        roleFilter: params.roleFilter,
+      });
       return searchHandler(params);
     },
   };
@@ -425,6 +430,84 @@ describe("TaskPanelBotsTab task search", () => {
     ).toEqual({ kind: "message", messageId: `${BOT_ID}-message` });
   });
 
+  it("opens a bot's reply hit on a 1.1 host and stores its transcript jump to the bot's message", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "reply", "the release shipped")],
+      [],
+    );
+    renderPanel();
+    await user.type(searchInput(), "shipped");
+    const line = await screen.findByTestId("task-panel-bots-search-message");
+    expect(line.getAttribute("aria-label")).toBe(
+      "From the bot: the release shipped",
+    );
+    await user.click(line);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, BOT_ID)
+      ]?.target,
+    ).toEqual({
+      kind: "person-reply",
+      messageId: `${BOT_ID}-message`,
+      snippet: "the release shipped",
+      at: 0,
+    });
+  });
+
+  it("labels every line of an expanded bot result by who wrote it, and opens the reply line as a person-reply jump", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const reply = messageMatch(BOT_ID, "reply", "the release shipped").best;
+    const typed = {
+      ...messageMatch(BOT_ID, "user", "did the release go out").best,
+      messageId: `${BOT_ID}-typed`,
+    };
+    searchHandler = (params) => {
+      const match = messageMatch(BOT_ID, "reply", "the release shipped");
+      if (params.tiers === null) return answer([]);
+      return answer([
+        {
+          ...match,
+          matchCount: 2,
+          messages: params.scope.kind === "chat" ? [reply, typed] : [],
+        },
+      ]);
+    };
+    renderPanel();
+    await user.type(searchInput(), "release");
+    await user.click(
+      await screen.findByRole("button", { expanded: false, name: /2/ }),
+    );
+    const lines = await screen.findAllByRole("button", {
+      name: /^(From the bot|You),/,
+    });
+    expect(lines.map((line) => line.textContent)).toEqual([
+      expect.stringMatching(/^Bot/),
+      expect.stringMatching(/^You/),
+    ]);
+    for (const line of lines) {
+      expect(line.textContent).not.toContain("Needle helper");
+    }
+
+    await user.click(lines[0]);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, BOT_ID)
+      ]?.target,
+    ).toEqual({
+      kind: "person-reply",
+      messageId: `${BOT_ID}-message`,
+      snippet: "the release shipped",
+      at: 0,
+    });
+  });
+
   it("shows the loading row while the host handler is pending", async () => {
     const user = userEvent.setup();
     searchHandler = () => new Promise<ChatSearchResponse>(() => undefined);
@@ -482,7 +565,7 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("Needle helper");
   });
 
-  it("asks once for the person's own words and once for all text", async () => {
+  it("asks a 1.0 host once for the person's own words and once for all text", async () => {
     const user = userEvent.setup();
     setMessageMatchesByTiers(
       [messageMatch(BOT_ID, "user", "the matching passage")],
@@ -492,7 +575,33 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByTestId("task-panel-bots-search-message");
     await answered(2);
-    expect(requests.map((request) => request.tiers)).toEqual([["user"], null]);
+    expect(
+      requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
+    ).toEqual([
+      [["user"], "any"],
+      [null, "any"],
+    ]);
+  });
+
+  it("asks a 1.1 host for the person's conversation, replies included, and all text for the rest", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "user", "the matching passage")],
+      [],
+    );
+    renderPanel();
+    await enterQuery(user, "passage");
+    await screen.findByTestId("task-panel-bots-search-message");
+    await answered(2);
+    expect(
+      requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
+    ).toEqual([
+      [["user", "reply"], "person"],
+      [null, "any"],
+    ]);
   });
 
   it("shows no message line for a bot whose only hit is assistant text", async () => {
@@ -571,6 +680,60 @@ describe("TaskPanelBotsTab task search", () => {
         chatTranscriptJumpKey(HOST_ID, STRAY_ID)
       ]?.target,
     ).toEqual({ kind: "message", messageId: `${STRAY_ID}-message` });
+  });
+
+  it("lands a reply hit on an archived thread under Other chats on its send, as an open one does", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const LONE = "task-search-lone-reply-thread";
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    const lone = chatProjection(LONE, {
+      title: "Lone reply thread",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "thread",
+      threadOf: BOT_ID,
+      archivedAt: 9,
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: { ...chats.byId, [LONE]: lone },
+          allIds: [...chats.allIds, LONE],
+        },
+      });
+    });
+    setMessageMatchesByTiers(
+      [
+        {
+          ...messageMatch(LONE, "reply", "the release shipped"),
+          title: lone.title,
+        },
+      ],
+      [],
+    );
+    renderPanel();
+    await user.type(searchInput(), "shipped");
+    const region = await screen.findByRole("region", {
+      name: "Other chats in this task",
+    });
+    await user.click(
+      within(region).getByRole("button", { name: /Lone reply thread/ }),
+    );
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, LONE)
+      ]?.target,
+    ).toEqual({
+      kind: "person-reply",
+      messageId: `${LONE}-message`,
+      snippet: "the release shipped",
+      at: 0,
+    });
   });
 
   it("does not open a set-aside bot's result", async () => {

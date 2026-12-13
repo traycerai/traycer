@@ -413,10 +413,11 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             epicId={match.epicId}
             chatId={match.chatId}
             count={1}
-            onOpenMessage={(messageId) =>
+            onOpenMessage={({ messageId }) =>
               onOpen({ epicId: match.epicId, chatId: match.chatId, messageId })
             }
             variant={variant}
+            lead="chat"
             disabled={false}
           />
         </LazyExpansion>
@@ -458,6 +459,12 @@ function useDisclosureKeys(
 const ROW_BUTTON_CLASS =
   "relative flex w-full min-w-0 flex-col items-start gap-1 rounded-md px-2.5 py-1.5 text-left text-ui-sm outline-none transition-colors duration-120 hover:bg-foreground/5 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
+/**
+ * What a hit line leads with: the chat it is in (a list of many chats), or who
+ * wrote it (a list where the row above already names the chat).
+ */
+export type ChatSearchRowLead = "chat" | "role";
+
 /** One real message, shared by the collapsed best hit and fetched snippets. */
 export function ChatSearchMessageRow(props: {
   readonly chatTitle: string;
@@ -466,11 +473,12 @@ export function ChatSearchMessageRow(props: {
   readonly chatId: string;
   readonly hit: ChatSearchMessageHit;
   readonly count: number;
-  readonly onOpenMessage: (messageId: string) => void;
+  readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
   readonly variant: ChatSearchRowVariant;
+  readonly lead: ChatSearchRowLead;
   readonly disabled: boolean;
 }) {
-  const { hit, count, onOpenMessage, variant, disabled } = props;
+  const { hit, count, onOpenMessage, variant, lead, disabled } = props;
   const navProps = useChatSearchNavProps();
   const role = chatSearchRoleLabels(hit);
   const chatTitle = displayChatTitle(
@@ -492,23 +500,27 @@ export function ChatSearchMessageRow(props: {
       tabIndex={navProps.onKeyDown === undefined ? 0 : -1}
       disabled={disabled}
       aria-label={`${role.full}, ${date}${repeated}: ${hit.snippet.text}`}
-      onClick={() => onOpenMessage(hit.messageId)}
+      onClick={() => onOpenMessage(hit)}
       className="relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-foreground/6 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
-      <TooltipWrapper
-        label={`In ${chatTitle} · ${role.full}`}
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <Badge
-          variant="secondary"
-          size="xs"
-          className={variant === "compact" ? "max-w-1/3" : "max-w-2/5"}
+      {lead === "role" ? (
+        <span className="shrink-0 text-muted-foreground">{role.short}</span>
+      ) : (
+        <TooltipWrapper
+          label={`In ${chatTitle} · ${role.full}`}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <span className="truncate">{chatTitle}</span>
-        </Badge>
-      </TooltipWrapper>
+          <Badge
+            variant="secondary"
+            size="xs"
+            className={variant === "compact" ? "max-w-1/3" : "max-w-2/5"}
+          >
+            <span className="truncate">{chatTitle}</span>
+          </Badge>
+        </TooltipWrapper>
+      )}
       <ChatSearchCenteredSnippet hit={hit} />
       {count > 1 ? (
         <span
