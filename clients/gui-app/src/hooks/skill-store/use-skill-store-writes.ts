@@ -18,6 +18,7 @@ import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
+  type SkillWidening,
   type SkillWithCopy,
   type SkillWritten,
   type WaitingChange,
@@ -199,8 +200,8 @@ export interface ChangeableSkill {
 }
 
 /**
- * The skill as Remove and Restore this version take it, or null where neither
- * is offered. The reviewer acts directly, on the shared version. Anyone else
+ * The skill as Remove, Restore this version and Widen take it, or null when
+ * those controls are unavailable. The reviewer acts on shared. Anyone else
  * starts from the version their environment holds, which is the copy in use
  * there. On a frozen skill that copy is the shared one, so an environment
  * holding its own version with the same content is answered as stale, and
@@ -342,4 +343,57 @@ function settledResult(
   if (settlement.choice === "accept")
     return { version: settlement.change.version };
   return skill.shared === null ? { gone: true } : { version: skill.shared };
+}
+
+/** The reason a widening from the Skills page records, which History shows. */
+const WIDENED_REASON = "Widened";
+
+/**
+ * One widening as it is sent: the destination and the base, both taken when
+ * the person chose it, so a newer base read meanwhile answers stale rather
+ * than being widened unseen.
+ */
+export interface SkillWidenWrite {
+  readonly to: SkillWidening;
+  readonly base: string;
+}
+
+/** Widen: the skill applies at `to`, which replaces the narrower places it covers. */
+export function useSkillWiden(
+  environmentId: string,
+  skill: { readonly skillId: string; readonly name: string },
+): UseMutationResult<SkillWriteResult, Error, SkillWidenWrite> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "widen"),
+    ({ to, base }: SkillWidenWrite) => ({
+      operation: {
+        kind: "place",
+        skillId: skill.skillId,
+        base,
+        to:
+          to.kind === "factory"
+            ? { kind: "factory", taskId: to.taskId }
+            : { kind: to.kind },
+        reason: WIDENED_REASON,
+      },
+      failure: `Couldn't widen ${skill.name}.`,
+      notice: widenedNotice,
+    }),
+  );
+}
+
+/** A widening that waits for the reviewer anywhere was sent for approval. */
+function widenedNotice(answer: SkillWritten): string | null {
+  switch (answer.outcome) {
+    case "live":
+      return "Widened";
+    case "live_here":
+    case "waiting":
+      return "Sent for approval";
+    case "frozen":
+    case "unfrozen":
+      return null;
+  }
 }

@@ -108,6 +108,16 @@ export type VersionAnswer = {
   readonly gone: boolean;
   readonly places: readonly Place[];
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
+  /** Absent when the server offers no widening. An empty list offers none either. */
+  readonly wider?: readonly (
+    | {
+        readonly kind: "factory";
+        readonly taskId: string;
+        readonly name: string;
+      }
+    | { readonly kind: "environment" }
+    | { readonly kind: "all_users" }
+  )[];
 };
 
 export const ENVIRONMENT_ID = "env-a";
