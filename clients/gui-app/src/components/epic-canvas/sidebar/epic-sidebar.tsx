@@ -10,9 +10,6 @@ import {
   BotsRailAdd,
   BotsRailBody,
   BotsRailCount,
-  SkillsRailAdd,
-  SkillsRailBody,
-  SkillsRailCount,
   ThreadsRailBody,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
@@ -551,7 +548,7 @@ const emptyLoadingSlots = (
 });
 
 /**
- * Bots, Threads and Skills draw the task's bots lists, which read what the
+ * Bots and Threads draw the task's bots lists, which read what the
  * column computes for them once (`TaskRailBotsContext`). Their header carries
  * the list's count and add control, so the list draws no heading of its own.
  * Before the session opens they load like any panel.
@@ -579,12 +576,6 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
     Body: ThreadsRailBody,
     Count: null,
     Add: null,
-    Actions: null,
-  }),
-  skills: botsRailSlots({
-    Body: SkillsRailBody,
-    Count: SkillsRailCount,
-    Add: SkillsRailAdd,
     Actions: null,
   }),
   terminals: {

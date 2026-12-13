@@ -134,13 +134,13 @@ function hidePanel(railRegion: "railBrowsers"): void {
 }
 
 describe("the sample sidebar's icon rail", () => {
-  it("draws the Bots stack first, with Threads and Skills as tiles", () => {
+  it("draws the Bots stack first, with Threads as a tile", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     render(<SampleWorkspaceSidebar />);
 
     const nodes = railEntries();
     // Each visible shipped stack draws as one group icon, and File Tree is off.
-    expect(nodes).toHaveLength(7);
+    expect(nodes).toHaveLength(6);
     const stacks = screen.getAllByTestId("epic-rail-stack");
     expect(stacks).toHaveLength(3);
     expect(
@@ -149,13 +149,10 @@ describe("the sample sidebar's icon rail", () => {
     expect(nodes.map((node) => node.getAttribute("aria-label"))).toContain(
       "Threads",
     );
-    expect(nodes.map((node) => node.getAttribute("aria-label"))).toContain(
-      "Skills",
-    );
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(7);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 

@@ -3,12 +3,10 @@ import {
   act,
   cleanup,
   fireEvent,
-  render as renderWithoutQueries,
+  render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import {
   hostScopeFixture,
@@ -218,16 +216,6 @@ vi.mock("@/lib/safe-area-insets", async (importOriginal) => ({
 
 import { OnboardingPage } from "@/components/onboarding/onboarding-page";
 
-/** The tour reads the memory act's host state through TanStack Query. */
-function render(ui: ReactElement) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return renderWithoutQueries(
-    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
-  );
-}
-
 function tourScope(selection: HostScopeSelection): HostScope {
   const hosts = hostsMock.ids.map((hostId) =>
     hostsMock.sandboxIds.includes(hostId)
@@ -323,8 +311,8 @@ function currentStepId(): string | null {
 
 async function advanceToStep(stepId: string): Promise<void> {
   const stepIds = capabilityMock.available
-    ? ["task-tabs", "providers", "agent-memories", "session-import"]
-    : ["task-tabs", "providers", "agent-memories"];
+    ? ["task-tabs", "providers", "session-import"]
+    : ["task-tabs", "providers"];
   const target = stepIds.indexOf(stepId);
   for (
     let index = stepIds.indexOf(currentStepId() ?? "");
@@ -455,7 +443,7 @@ describe("OnboardingPage", () => {
     setMobileApp(false);
   });
 
-  it("shows the fixed four-step desktop flow and advances by step id", async () => {
+  it("shows the fixed three-step desktop flow and advances by step id", async () => {
     renderPage();
 
     expect(currentStepId()).toBe("task-tabs");
@@ -469,9 +457,6 @@ describe("OnboardingPage", () => {
     await advanceToStep("providers");
     expect(screen.getByTestId("detected-agents-stub")).toBeTruthy();
     expect(screen.queryByTestId("provider-prefetch")).toBeNull();
-
-    await advanceToStep("agent-memories");
-    expect(screen.getByTestId("onboarding-memory-stage")).toBeTruthy();
 
     await advanceToStep("session-import");
     expect(screen.getByTestId("onboarding-session-import-stage")).toBeTruthy();
@@ -496,7 +481,7 @@ describe("OnboardingPage", () => {
     const { container } = renderPage();
 
     expect(container.querySelector(".onboarding-eyebrow")?.textContent).toBe(
-      "Workspace · 1 of 4",
+      "Workspace · 1 of 3",
     );
     expect(container.querySelector(".onboarding-wordmark")).not.toBeNull();
     expect(screen.getByTestId("onboarding-skip").textContent).toBe(
@@ -609,12 +594,10 @@ describe("OnboardingPage", () => {
     capabilityMock.available = false;
     renderPage();
 
-    await advanceToStep("agent-memories");
+    await advanceToStep("providers");
     expect(screen.queryByTestId("onboarding-session-import-stage")).toBeNull();
     expect(scanMock.activeCalls.at(-1)).toBe(false);
 
-    // The memory act is the last one without import, so its primary ends the
-    // tour.
     fireEvent.click(screen.getByTestId("onboarding-advance"));
 
     expect(useOnboardingStore.getState().completedAt).toEqual(
@@ -825,7 +808,7 @@ describe("OnboardingPage", () => {
     expect(screen.getByTestId("onboarding-step")).toBe(currentStep);
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    await waitFor(() => expect(currentStepId()).toBe("agent-memories"));
+    await waitFor(() => expect(currentStepId()).toBe("session-import"));
   });
 });
 
@@ -1107,7 +1090,7 @@ describe("OnboardingPage phone layout", () => {
       { clientX: 280, clientY: 300 },
       { clientX: 160, clientY: 306 },
     );
-    await waitFor(() => expect(currentStepId()).toBe("agent-memories"));
+    await waitFor(() => expect(currentStepId()).toBe("session-import"));
 
     drag(
       surface,

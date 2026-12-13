@@ -396,7 +396,6 @@ describe("<EpicLeftPanelRail />", () => {
     expect(screen.getByTestId("epic-rail-terminals")).not.toBeNull();
     expect(screen.queryByTestId("epic-rail-browsers")).toBeNull();
     expect(screen.getByTestId("epic-rail-threads")).not.toBeNull();
-    expect(screen.getByTestId("epic-rail-skills")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-git-diff")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-pull-requests")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-file-tree")).not.toBeNull();
@@ -441,7 +440,6 @@ describe("<EpicLeftPanelRail />", () => {
     ).toEqual([
       "epic-rail-stack",
       "epic-rail-threads",
-      "epic-rail-skills",
       "epic-rail-stack",
       "epic-rail-stack",
       "epic-rail-sharing",
@@ -743,7 +741,6 @@ describe("<EpicLeftPanelRail />", () => {
     ).toEqual([
       "epic-rail-stack",
       "epic-rail-threads",
-      "epic-rail-skills",
       "epic-rail-stack",
       "epic-rail-panel-drop-line",
       "epic-rail-git-diff",
@@ -1297,7 +1294,6 @@ describe("<EpicLeftPanelRail />", () => {
         "Bots",
         "Artifacts",
         "Threads",
-        "Skills",
         "Terminals",
         "Browsers",
         "Mobile simulators",
@@ -1477,7 +1473,6 @@ describe("<EpicLeftPanelRail />", () => {
         "browsers",
         "artifacts",
         "threads",
-        "skills",
         "git-diff",
         "pull-requests",
         "file-tree",
@@ -1523,7 +1518,6 @@ describe("<EpicLeftPanelRail />", () => {
         "browsers",
         "artifacts",
         "threads",
-        "skills",
         "git-diff",
         "file-tree",
         "sharing",
@@ -2082,9 +2076,6 @@ describe("Browsers panel registration", () => {
     );
     expect(railIds.indexOf("epic-rail-stack")).toBe(0);
     expect(railIds.indexOf("epic-rail-threads")).toBeLessThan(
-      railIds.indexOf("epic-rail-skills"),
-    );
-    expect(railIds.indexOf("epic-rail-skills")).toBeLessThan(
       railIds.indexOf("epic-rail-terminals"),
     );
     expect(railIds.indexOf("epic-rail-terminals")).toBeLessThan(

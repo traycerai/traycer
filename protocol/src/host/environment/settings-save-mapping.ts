@@ -4,7 +4,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import type {
-  ConfigAgentMemoriesSetRequest,
   ConfigBrowserSetRequest,
   ConfigEnvDeleteRequest,
   ConfigEnvSetRequest,
@@ -69,10 +68,6 @@ export type SettingsSave =
   | {
       readonly method: "config.browser.set";
       readonly request: ConfigBrowserSetRequest;
-    }
-  | {
-      readonly method: "config.agentMemories.set";
-      readonly request: ConfigAgentMemoriesSetRequest;
     }
   | {
       readonly method: "providers.setEnvOverride";
@@ -375,7 +370,6 @@ export function settingsSaveBaseAddress(
     case "providers.setPackPolicy":
       return { kind: "pack_policy", key: save.request.packId };
     case "config.browser.set":
-    case "config.agentMemories.set":
     case "providers.fallbackPolicy.set":
     case "environment.setup.put":
       return null;
@@ -621,10 +615,6 @@ function itemEditOf(
     case "config.browser.set":
       return put({ kind: "browser_agent_access", key: "browser" }, null, {
         enabled: save.request.agentAccess,
-      });
-    case "config.agentMemories.set":
-      return put({ kind: "agent_memory", key: "memory" }, null, {
-        enabled: save.request.enabled,
       });
     case "providers.setEnabled":
       return profileEdit(save.request, base);

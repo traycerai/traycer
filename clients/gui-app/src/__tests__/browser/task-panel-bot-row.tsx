@@ -564,8 +564,7 @@ useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 /**
  * `?settings-dialog` also mounts the bot settings dialog the gear opens, on a
- * host that supports the writes it makes and the Memory methods a bot no
- * longer uses.
+ * host that supports the writes it makes.
  */
 const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
