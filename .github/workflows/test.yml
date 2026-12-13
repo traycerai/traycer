@@ -1033,9 +1033,9 @@ jobs:
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
-            /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|content-blocks|foundation|images)\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|connector-proposal|content-blocks|foundation|images)\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
-            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-connector-minors|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
