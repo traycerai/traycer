@@ -28,6 +28,7 @@ import { type LeftPanelDefinition } from "@/components/epic-canvas/sidebar/epic-
 import { type LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { useCallback, useMemo, useRef, type ComponentType } from "react";
 import { cn } from "@/lib/utils";
+import { SectionHeaderTitle } from "@/components/layout/section-header-title";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeSidebarBulkSelection } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import {
@@ -106,29 +107,23 @@ function LeftPanelSectionTitle(props: {
   readonly Count: ComponentType<LeftPanelSlotProps> | null;
   readonly Subtitle: ComponentType<LeftPanelSlotProps> | null;
 }) {
-  const { icon: Icon, Count, Subtitle } = props;
-  const title = (
-    <p className="truncate text-ui-xs font-normal uppercase tracking-wide text-muted-foreground">
-      {props.title}
-    </p>
-  );
+  const { Count, Subtitle } = props;
   return (
-    <>
-      <Icon className="size-4 shrink-0 text-muted-foreground/80 @max-[14rem]:hidden" />
-      <div className="min-w-0">
-        {Count === null ? (
-          title
-        ) : (
-          <div className="flex min-w-0 items-center gap-1.5">
-            {title}
-            <Count epicId={props.epicId} tabId={props.tabId} />
-          </div>
-        )}
-        {Subtitle === null ? null : (
+    <SectionHeaderTitle
+      icon={props.icon}
+      title={props.title}
+      count={
+        Count === null ? null : (
+          <Count epicId={props.epicId} tabId={props.tabId} />
+        )
+      }
+      subtitle={
+        Subtitle === null ? null : (
           <Subtitle epicId={props.epicId} tabId={props.tabId} />
-        )}
-      </div>
-    </>
+        )
+      }
+      iconGivesWay
+    />
   );
 }
 

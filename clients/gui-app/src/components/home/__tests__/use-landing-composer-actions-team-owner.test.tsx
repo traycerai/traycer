@@ -36,6 +36,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { introDraftOwnerNow } from "@/components/task-bots/intro-drafts";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -1603,3 +1604,196 @@ function jsonContentForPrompt(prompt: string): JsonContent {
     ],
   };
 }
+
+describe("the owner a marked draft sends, by the environment it was started in", () => {
+  const environments = {
+    personal: {
+      id: "personal",
+      bucket: "personal",
+      ownerId: null,
+      hostId: null,
+    },
+    team: { id: "env-t1", bucket: "team", ownerId: "t1", hostId: null },
+    computer: {
+      id: `local:${TEST_HOST_ID}`,
+      bucket: "local",
+      ownerId: null,
+      hostId: TEST_HOST_ID,
+    },
+    thisComputer: {
+      id: "local",
+      bucket: "local",
+      ownerId: null,
+      hostId: null,
+    },
+  } as const;
+
+  beforeEach(() => {
+    __resetTabNavigationControllerForTesting();
+    draftRuntimeRegistry.resetForTesting();
+    window.localStorage.clear();
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-landing", userName: "U", email: "u@example.com" },
+        { userId: "user-landing", username: "U" },
+        [],
+      );
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "t1", slug: "acme", avatarUrl: null }],
+    });
+    landingMocks.request.mockReset();
+    landingMocks.request.mockResolvedValue({ roomInfo: null });
+    landingMocks.navigate.mockReset();
+    landingMocks.getActiveHostId.mockReset();
+    landingMocks.getActiveHostId.mockReturnValue(TEST_HOST_ID);
+    landingMocks.getLocalHostId.mockReset();
+    landingMocks.getLocalHostId.mockReturnValue(TEST_HOST_ID);
+    landingMocks.getHostBinding.mockReset();
+    imageStoreMocks.sessionImageBytes.mockReset();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockReset();
+    imageStoreMocks.getImageBytes.mockResolvedValue(undefined);
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 3 },
+    });
+  });
+
+  afterEach(() => {
+    __resetTabNavigationControllerForTesting();
+    draftRuntimeRegistry.resetForTesting();
+    cleanup();
+    vi.restoreAllMocks();
+    resetHostConnectionRegistryForTest();
+    useAuthStore.getState().setSignedOut();
+    resetNegotiatedManifests();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  /**
+   * Sends a new task marked for `environment` from a computer owned by
+   * `hostOwner`, as the composer does: the admission first, then the create
+   * with the owner the draft names. `refusal` is the admission's message,
+   * with nothing sent.
+   */
+  async function send(
+    environment: LandingDraftIntro["environment"],
+    hostOwner: HostOwnerPrincipal,
+  ): Promise<{ readonly refusal: string | null }> {
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-owner", null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftId, jsonContentForPrompt(SUBMITTED_PROMPT), null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      environment,
+      badgeColor: null,
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    });
+    const ownership = createPendingLocalOwnership();
+    landingMocks.getHostBinding.mockReturnValue({
+      auth: ownership.auth,
+      directory: ownership.directory,
+    });
+    installOwnerDirectoryEntry(localOwnerDirectoryEntry());
+    const queryClient = newQueryClient();
+    const { result } = renderHook(() => useActionsWithResolvedOwner(), {
+      wrapper: queryClientWrapper(queryClient),
+    });
+    await waitFor(() => expect(ownership.reads).toHaveLength(1));
+    ownership.resolve(hostOwner);
+    await waitFor(() =>
+      expect(result.current.actions.ownerReadPending).toBe(false),
+    );
+
+    const refusal = await result.current.actions.admitIntroDraft(draftId, null);
+    if (refusal !== null) {
+      await flushPending();
+      queryClient.clear();
+      return { refusal: refusal.message };
+    }
+    act(() => {
+      result.current.actions.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: introDraftOwnerNow(draftId, result.current.owner),
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
+    queryClient.clear();
+    return { refusal: null };
+  }
+
+  it("sends owner null for a Personal task started on the person's own computer", async () => {
+    const sent = await send(environments.personal, {
+      kind: "user",
+      id: "user-landing",
+    });
+
+    expect(sent.refusal).toBeNull();
+    expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
+  });
+
+  it("sends the team as owner for a team's task started on that team's computer", async () => {
+    const sent = await send(environments.team, {
+      kind: "team",
+      id: "t1",
+      name: "Acme",
+    });
+
+    expect(sent.refusal).toBeNull();
+    expect(ownerFromCreatePayload(epicCreatePayload())).toEqual({
+      kind: "team",
+      teamId: "t1",
+    });
+  });
+
+  it("sends owner null for a task kept on the person's own computer", async () => {
+    const sent = await send(environments.computer, {
+      kind: "user",
+      id: "user-landing",
+    });
+
+    expect(sent.refusal).toBeNull();
+    expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
+  });
+
+  it.each([
+    { name: "a named computer's group", environment: environments.computer },
+    { name: "this computer's group", environment: environments.thisComputer },
+  ])(
+    "refuses a task kept on a team's computer from $name, sending nothing, and says to start it under the team",
+    async ({ environment }) => {
+      const sent = await send(environment, {
+        kind: "team",
+        id: "t1",
+        name: "Acme",
+      });
+
+      expect(sent.refusal).toMatch(
+        /belongs to Acme\. Start this task under Acme instead\.$/,
+      );
+      expect(hasEpicCreateRequest()).toBe(false);
+    },
+  );
+
+  it("names this computer in that refusal when the group has no computer recorded", async () => {
+    const sent = await send(environments.thisComputer, {
+      kind: "team",
+      id: "t1",
+      name: "Acme",
+    });
+
+    expect(sent.refusal).toBe(
+      "This computer belongs to Acme. Start this task under Acme instead.",
+    );
+  });
+});

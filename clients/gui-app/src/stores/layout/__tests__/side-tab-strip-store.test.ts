@@ -28,6 +28,7 @@ beforeEach(() => {
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
+    foldedSectionKeys: [],
   });
 });
 
@@ -37,6 +38,7 @@ afterEach(() => {
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
+    foldedSectionKeys: [],
   });
 });
 
@@ -134,6 +136,44 @@ describe("rehydrate", () => {
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
     });
+  });
+
+  it("keeps the folded sections it saved, and ignores the folds an older build saved for its Factories and Tasks headings", async () => {
+    writeRecord({
+      widthPx: 280,
+      collapsed: false,
+      foldedSectionKeys: ["personal", "shared"],
+      factoriesFolded: true,
+      tasksFolded: true,
+    });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
+      "personal",
+      "shared",
+    ]);
+
+    writeRecord({ widthPx: 280, collapsed: false, tasksFolded: true });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([]);
+  });
+
+  it("saves a section's fold under its key, once, and opens it again", () => {
+    const { setSectionFolded } = useSideTabStripStore.getState();
+    setSectionFolded("personal", true);
+    setSectionFolded("personal", true);
+    setSectionFolded("env-acme", true);
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
+      "personal",
+      "env-acme",
+    ]);
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { foldedSectionKeys: ["personal", "env-acme"] },
+    });
+
+    setSectionFolded("personal", false);
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
+      "env-acme",
+    ]);
   });
 
   it("picks up another window's write from a storage event", async () => {

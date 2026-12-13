@@ -128,13 +128,16 @@ function sectionKeysOfOpenTask(
     tickedIds: new Set(environments.map((environment) => environment.id)),
     openTaskId: TASK_ID,
   });
-  return model.categories
-    .flatMap((category) => category.sections)
-    .filter((section) => section.rows.some((row) => row.id === TASK_ID))
+  return model.sections
+    .filter((section) =>
+      [...section.factories, ...section.tasks].some(
+        (row) => row.id === TASK_ID,
+      ),
+    )
     .map((section) => section.key);
 }
 
-const PERSONAL_SECTION = `task:${TASK_LIST_PERSONAL_ID}`;
+const PERSONAL_SECTION = TASK_LIST_PERSONAL_ID;
 
 beforeEach(() => {
   listPage.tasks = [];
@@ -161,7 +164,7 @@ afterEach(() => {
 describe("an open task whose serving computer has not answered about it", () => {
   it("is under that computer's group, not Personal, when it is served by a computer other than the list's", () => {
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      `task:${localEnvironmentId(OTHER_HOST)}`,
+      localEnvironmentId(OTHER_HOST),
     ]);
   });
 

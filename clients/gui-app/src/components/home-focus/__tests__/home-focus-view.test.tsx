@@ -2596,7 +2596,10 @@ describe("<HomeFocusView /> empty state", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     fireEvent.click(screen.getByTestId("home-focus-empty-new-task"));
-    expect(newTaskMock.startNewTask).toHaveBeenCalledWith({ replace: false });
+    expect(newTaskMock.startNewTask).toHaveBeenCalledWith({
+      replace: false,
+      environmentId: null,
+    });
     expect(tabNavigationMock.navigateToTabIntent).not.toHaveBeenCalled();
   });
 

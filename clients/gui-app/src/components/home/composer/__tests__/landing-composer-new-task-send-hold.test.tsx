@@ -87,6 +87,7 @@ function publish(environment: IntroDraftEnvironment, answered: boolean): void {
   unregisters.push(
     registerNewTaskTarget({
       spec: taskSpec(environment),
+      environments: [],
       navigate: vi.fn(),
       answered,
     }),

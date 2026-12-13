@@ -1,6 +1,9 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
-import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import type {
+  TaskListBadgeColor,
+  TaskListEnvironmentOption,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -13,6 +16,7 @@ import {
   confirmProvisionalNewTasks,
   type IntroDraftSpec,
 } from "./intro-drafts";
+import { newTaskSpecIn } from "./intro-draft-list";
 
 /**
  * What only the task list can do: start a factory under the environments
@@ -23,7 +27,8 @@ import {
  * (`startNewTask`).
  */
 export interface TaskListActions {
-  readonly startNewFactory: () => void;
+  /** Under `environmentId`, or with `null` where the list's ticks say. */
+  readonly startNewFactory: (environmentId: string | null) => void;
   /** Bring `taskId` forward, opening it if it is not open. */
   readonly openTask: (taskId: string) => void;
   /** The colour a new factory in an environment takes, from the list as drawn. */
@@ -56,6 +61,8 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
  */
 interface NewTaskTarget {
   readonly spec: IntroDraftSpec;
+  /** The task list's environments, where a new task can be asked to start. */
+  readonly environments: readonly TaskListEnvironmentOption[];
   readonly navigate: UseNavigateResult<string>;
   /**
    * Whether `spec` is read from the answered environment directory. A new
@@ -147,22 +154,45 @@ export function __resetNewTaskActionsForTesting(): void {
   useNewTaskTargetStore.setState({ current: null });
 }
 
-/** `replace`: the new task takes the place of the entry being left. */
+/**
+ * `replace`: the new task takes the place of the entry being left.
+ * `environmentId`: the task list environment it starts in, or `null` for the
+ * list's first ticked one.
+ */
 export interface NewTaskOptions {
   readonly replace: boolean;
+  readonly environmentId: string | null;
 }
 
 function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
-  openIntroDraft(target.navigate, target.spec, options, !target.answered);
-  // A folded category draws only its selected task, so the draft's row needs it open.
-  useSideTabStripStore.getState().setCategoryFolded("tasks", false);
+  let spec = target.spec;
+  if (options.environmentId !== null) {
+    const named = target.environments.find(
+      (environment) => environment.id === options.environmentId,
+    );
+    // A place the person picked that the list no longer has opens nothing,
+    // rather than somewhere they did not pick.
+    if (named === undefined) return;
+    spec = newTaskSpecIn(named);
+  }
+  // Only the window's default is a guess before the directory answers; a
+  // place the person picked stays theirs.
+  const provisional = options.environmentId === null && !target.answered;
+  openIntroDraft(
+    target.navigate,
+    spec,
+    { replace: options.replace },
+    provisional,
+  );
+  // A folded section draws only its selected task, so the draft's row needs it open.
+  useSideTabStripStore.getState().setSectionFolded(spec.environment.id, false);
 }
 
 /**
  * Open the person's new task: a draft whose bot speaks first, under the
- * task list's first ticked environment. It opens at once, so what is typed
- * straight after reaches it; asked for before the app shell has published
- * where it starts, it opens as soon as it has.
+ * environment asked for, else the task list's first ticked one. It opens at
+ * once, so what is typed straight after reaches it; asked for before the app
+ * shell has published where it starts, it opens as soon as it has.
  */
 export function startNewTask(options: NewTaskOptions): void {
   const target = useNewTaskTargetStore.getState().current;
@@ -190,9 +220,13 @@ export function markNewDraftAsNewTask(draftId: string): void {
 // A window landing on a new draft from outside these controls is a new task.
 onNewDraftOpened(markNewDraftAsNewTask);
 
-/** Open the person's new factory: a draft whose bot asks what it should keep doing. */
-export function startNewFactory(): void {
-  currentActions()?.startNewFactory();
+/**
+ * Open the person's new factory: a draft whose bot asks what it should keep
+ * doing, under `environmentId`, or with `null` where the task list's ticks
+ * say.
+ */
+export function startNewFactory(environmentId: string | null): void {
+  currentActions()?.startNewFactory(environmentId);
 }
 
 /**

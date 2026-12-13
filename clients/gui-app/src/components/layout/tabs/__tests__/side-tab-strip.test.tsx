@@ -114,10 +114,7 @@ import {
   listTaskLightSchema,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  TASK_LIST_ENVIRONMENT_ROWS_CLASS,
-  TASK_LIST_FLUSH_ROWS_CLASS,
-} from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { TASK_LIST_SECTION_ROWS_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -525,6 +522,17 @@ function NewTaskTarget(): null {
           },
           badgeColor: null,
         },
+        // The list's Personal, which its + asks for by id.
+        environments: [
+          {
+            id: "personal",
+            directoryId: null,
+            ownerId: null,
+            bucket: "personal",
+            label: "Personal",
+            hostId: null,
+          },
+        ],
         navigate,
         answered: true,
       }),
@@ -3888,7 +3896,10 @@ describe("<SideTabStrip />", () => {
 
     afterEach(() => {
       drawer.value = false;
-      useSideTabStripStore.setState({ tasksFolded: false, collapsed: false });
+      useSideTabStripStore.setState({
+        foldedSectionKeys: [],
+        collapsed: false,
+      });
       quiet();
     });
 
@@ -3998,15 +4009,17 @@ describe("<SideTabStrip />", () => {
       expect(name.match(/needs? you/gi)).toHaveLength(1);
     });
 
-    it("describes the folded Tasks toggle by the mark it shows, after its count", async () => {
+    it("describes a folded section's toggle by the mark its hidden rows show", async () => {
       openEpicTabs(["Alpha", "Beta", "Gamma"]);
       markTasks(false);
-      useSideTabStripStore.setState({ tasksFolded: true });
+      useSideTabStripStore.setState({ foldedSectionKeys: ["shared"] });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", { name: "Show tasks" });
-      // Its count first, as before, then the mark.
-      expect(descriptionOf("button", toggle)).toBe("3 open tasks Needs you");
+      const toggle = screen.getByRole("button", {
+        name: "Shared with me, 3 open",
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
 
     /** The card opener in `id`'s drawer row: its name and description. */
@@ -4583,21 +4596,25 @@ describe("<SideTabStrip />", () => {
         ).toBe(true);
       });
 
-      it("draws rows without an indent while every task is in one group, whatever empty groups the switcher holds", async () => {
+      it("draws a section for every group with its heading, even while every task is in one group", async () => {
         const strip = await renderPersonalAlpha();
 
         const tablist = within(strip).getByRole("tablist", {
           name: "Open tabs",
         });
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
-        expect(within(tablist).queryByText("Personal")).toBeNull();
+        expect(
+          within(tablist).getByRole("button", {
+            name: "Personal, 2 open",
+          }),
+        ).toBeTruthy();
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
           .closest("[data-strip-section]");
-        expect(rows?.className).toBe(TASK_LIST_FLUSH_ROWS_CLASS);
+        expect(rows?.className).toBe(TASK_LIST_SECTION_ROWS_CLASS);
       });
 
-      it("names each group and indents its rows once tasks sit in a second group", async () => {
+      it("adds a Shared with me section, after every environment, once a task sits in it", async () => {
         const strip = await renderPersonalAlpha();
         setListing(betaShared);
 
@@ -4605,15 +4622,16 @@ describe("<SideTabStrip />", () => {
           name: "Open tabs",
         });
         expect(await within(tablist).findByText("Shared with me")).toBeTruthy();
-        expect(within(tablist).getByText("Personal")).toBeTruthy();
+        expect(
+          Array.from(tablist.querySelectorAll("[data-task-list-section]")).map(
+            (section) => section.getAttribute("data-task-list-section"),
+          ),
+        ).toEqual(["personal", "local:host-empty", "shared"]);
         expect(
           Array.from(tablist.querySelectorAll("[data-strip-section]")).map(
             (rows) => rows.className,
           ),
-        ).toEqual([
-          TASK_LIST_ENVIRONMENT_ROWS_CLASS,
-          TASK_LIST_ENVIRONMENT_ROWS_CLASS,
-        ]);
+        ).toEqual([TASK_LIST_SECTION_ROWS_CLASS, TASK_LIST_SECTION_ROWS_CLASS]);
       });
 
       it("keeps a focused row, and its node, as a second group comes and goes", async () => {
@@ -4664,14 +4682,19 @@ describe("<SideTabStrip />", () => {
       });
     });
 
-    it("starts a new task from the task list's New task row, as every New task control does", async () => {
+    it("starts a new task from a section's + menu, as every New task control does", async () => {
       openEpicTabs(["Alpha"]);
       const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
       render(<RouterProvider router={router} />);
       await screen.findByTestId("side-tab-strip");
-      const row = await screen.findByRole("button", { name: "New task" });
+      const plus = await screen.findByRole("button", {
+        name: "New in Personal",
+      });
 
-      fireEvent.click(row);
+      fireEvent.keyDown(plus, { key: "Enter" });
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "New task" }),
+      );
       await flushNav();
 
       expect(router.state.location.pathname).toMatch(/^\/draft\//);

@@ -81,9 +81,16 @@ function openNewTask(environment: IntroDraftEnvironment): string {
 }
 
 function pickedHost(hostId: string): IntroAdmissionHost {
+  return hostOwnedBy(hostId, { kind: "user", id: "user-1" });
+}
+
+function hostOwnedBy(
+  hostId: string,
+  owner: IntroAdmissionHost["owner"],
+): IntroAdmissionHost {
   return {
     hostId,
-    owner: { kind: "unknown" },
+    owner,
     isThisComputer: hostId === HOST_B,
     makesFactories: null,
   };
@@ -452,6 +459,46 @@ describe("a new task started in a computer's own group", () => {
     expect(
       introDraftAdmission({ draftId, host: pickedHost(HOST_B), sandbox: null }),
     ).toBe("This task is kept on the host. Pick the host.");
+  });
+
+  it("is refused on a team's computer, which makes every task it creates the team's, naming the computer and the team", () => {
+    const draftId = openNewTask(localGroup(HOST_A));
+    const team = hostOwnedBy(HOST_A, { kind: "team", id: "t1", name: "Acme" });
+
+    expect(introDraftAdmission({ draftId, host: team, sandbox: null })).toBe(
+      "Ada's Mac belongs to Acme. Start this task under Acme instead.",
+    );
+  });
+
+  it("says this computer, not a name, when the group has no computer recorded", () => {
+    const draftId = openNewTask({
+      id: "local",
+      bucket: "local",
+      ownerId: null,
+      hostId: null,
+    });
+    const team = {
+      ...hostOwnedBy(HOST_B, { kind: "team", id: "t1", name: "Acme" }),
+      isThisComputer: true,
+    };
+
+    expect(introDraftAdmission({ draftId, host: team, sandbox: null })).toBe(
+      "This computer belongs to Acme. Start this task under Acme instead.",
+    );
+  });
+
+  it("waits for the computer's owner to be read rather than guess it", () => {
+    const draftId = openNewTask(localGroup(HOST_A));
+
+    expect(
+      introDraftAdmission({
+        draftId,
+        host: hostOwnedBy(HOST_A, { kind: "unknown" }),
+        sandbox: null,
+      }),
+    ).toBe(
+      "Couldn't check who this computer belongs to. Try again in a moment.",
+    );
   });
 
   it("waits for a computer to be picked before saying anything about one", () => {

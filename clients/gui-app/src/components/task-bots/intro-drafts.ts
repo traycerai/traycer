@@ -29,6 +29,7 @@ import {
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { landFactory, whenSandboxFirstChat } from "./factory-landing";
 import { introChoiceSent } from "./intro-scripts";
@@ -135,7 +136,12 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 /**
  * Open the person's new task or factory: the open draft of that kind when
  * there is one, else a fresh draft marked with `spec`: `provisional` when
- * `spec` was read before the environment directory answered.
+ * `spec` is the window's default read before the environment directory
+ * answered. An open draft moves to `spec`'s environment only while it is
+ * untouched: nothing in it, stored or still being written, and nothing on
+ * its way into it (an upload, a dictation, a send). Otherwise it keeps its
+ * environment and opens as it is. One picked for its environment stays there,
+ * however the directory answers.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
@@ -145,6 +151,18 @@ export function openIntroDraft(
 ): void {
   const existing = openIntroDraftId(spec.kind);
   if (existing !== null) {
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => candidate.id === existing);
+    const intro = draft?.intro;
+    if (draft !== undefined && intro !== undefined) {
+      if (intro.environment.id !== spec.environment.id) {
+        markUntouchedDraft(existing, spec, provisional);
+      } else if (intro.provisional === true && !provisional) {
+        const { provisional: _provisional, ...picked } = intro;
+        useLandingDraftStore.getState().setDraftIntro(existing, picked);
+      }
+    }
     navigateToTabIntent(navigate, draftTabIntent(existing), options);
     return;
   }
@@ -248,7 +266,9 @@ function factoryAdmission(
 /**
  * A computer-only draft's task is kept on its group's computer, `groupHostId`,
  * so it is created there and never on a sandbox. That computer is named as its
- * group names it. A group with no computer recorded is this computer's.
+ * group names it. A group with no computer recorded is this computer's. A
+ * team's computer makes every task it creates the team's, so a computer-only
+ * task can't be kept there; the person is sent to the team instead.
  */
 function localAdmission(
   groupHostId: string | null,
@@ -268,7 +288,13 @@ function localAdmission(
   if (host === null) return null;
   const elsewhere =
     groupHostId === null ? !host.isThisComputer : host.hostId !== groupHostId;
-  return elsewhere ? `This task is kept on ${keeper}. Pick ${keeper}.` : null;
+  if (elsewhere) return `This task is kept on ${keeper}. Pick ${keeper}.`;
+  if (host.owner.kind === "unknown") return COMPUTER_OWNER_UNKNOWN;
+  if (host.owner.kind === "team") {
+    const subject = groupHostId === null ? "This computer" : keeper;
+    return `${subject} belongs to ${host.owner.name}. Start this task under ${host.owner.name} instead.`;
+  }
+  return null;
 }
 
 /** A Personal draft's task runs on the person's own computers and sandboxes. */
@@ -313,18 +339,19 @@ function teamAdmission(
 
 /**
  * Whether a marked draft's owner was fixed when it opened, so the create
- * sends it as it is rather than asking the computer for one. A Local draft
- * leaves the owner to the computer, as the Start Page does.
+ * sends it as it is rather than asking the computer for one. Every marked
+ * draft's is: its environment names it.
  */
 export function introDraftPinsOwner(draftId: string | null): boolean {
-  const intro = introDraftNow(draftId);
-  return intro !== null && intro.environment.bucket !== "local";
+  return introDraftNow(draftId) !== null;
 }
 
 /**
- * The owner a marked draft's create sends: Personal for a Personal draft, the
- * environment's team for a team draft. A Local draft keeps the composer's own
- * owner; a team the person has left is refused before it is sent.
+ * The owner a marked draft's create sends, the one place it is decided from
+ * the draft's environment: the person's for a Personal draft and for a
+ * computer-only one (whose computer is checked to be no team's before it is
+ * sent), the environment's team for a team draft. A team the person has
+ * left is refused before it is sent.
  */
 export function useIntroDraftOwner(
   draftId: string | null,
@@ -358,8 +385,9 @@ function introDraftOwner(
 ): LandingOwnerTeam | null {
   if (intro === null) return composerOwner;
   const environment = intro.environment;
-  if (environment.bucket === "personal") return null;
-  if (environment.bucket === "local") return composerOwner;
+  if (environment.bucket === "personal" || environment.bucket === "local") {
+    return null;
+  }
   const team = teams.find(
     (candidate) => candidate.teamId === environment.ownerId,
   );
@@ -506,14 +534,34 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
 }
 
 /**
- * Mark draft `draftId` as a new task or factory under `spec`, in one write,
- * with the account signed in and the composer's host now.
+ * Whether a draft has nothing of the person's in it or on its way: its
+ * stored row is empty and its editor has nothing waiting to be written there
+ * (`workInFlight`, which also holds an upload, a dictation and a send).
  */
-export function markIntroDraft(
+function untouched(draft: LandingDraftTab): boolean {
+  return (
+    isLandingDraftEmpty(draft) && !draftRuntimeRegistry.workInFlight(draft.id)
+  );
+}
+
+/**
+ * The only way a draft is made a new task or factory, or moved to another
+ * environment or kind, a draft just opened as well: only while it is
+ * untouched, so nothing the person wrote or is adding goes somewhere they did
+ * not put it. A draft just minted holds nothing and passes; one restored with
+ * something in it does not. Marks in one write, with the account signed in
+ * and the composer's host now. Returns whether it was marked; a draft that
+ * was not is left exactly as it is.
+ */
+function markUntouchedDraft(
   draftId: string,
   spec: IntroDraftSpec,
   provisional: boolean,
-): void {
+): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  if (draft === undefined || !untouched(draft)) return false;
   useLandingDraftStore.getState().setDraftIntro(draftId, {
     kind: spec.kind,
     environment: spec.environment,
@@ -523,12 +571,14 @@ export function markIntroDraft(
     hostId: readComposerHostIdSnapshot(),
     ...(provisional ? { provisional: true as const } : {}),
   });
+  return true;
 }
 
 /**
  * Mark draft `draftId`, just opened as a new draft, as a new task under
- * `spec`: only while it is still empty and unmarked, so a draft resumed with
- * text (the installed mobile app resumes its one draft) is left as it is.
+ * `spec`: only while it is unmarked and untouched, so a draft resumed with
+ * something in it (the installed mobile app resumes its one draft) is left as
+ * it is.
  */
 export function markOpenedDraftAsNewTask(
   draftId: string,
@@ -538,15 +588,8 @@ export function markOpenedDraftAsNewTask(
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
-  if (
-    draft === undefined ||
-    draft.intro !== undefined ||
-    !isLandingDraftEmpty(draft)
-  ) {
-    return false;
-  }
-  markIntroDraft(draftId, spec, provisional);
-  return true;
+  if (draft === undefined || draft.intro !== undefined) return false;
+  return markUntouchedDraft(draftId, spec, provisional);
 }
 
 /**
@@ -575,21 +618,21 @@ export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
 }
 
 /**
- * Mark the draft the new-draft navigation opened, in one write, with the
- * account signed in and the composer's host now. The draft is created when
- * the navigation commits, which may be after this returns.
+ * Mark the draft the new-draft navigation opened, only while it is untouched
+ * (`markUntouchedDraft`): one minted for it, or the one the installed mobile
+ * app resumed, which may hold the person's work, restored or not. The draft is
+ * created when the navigation commits, which may be after this returns. The
+ * first draft it opens ends the claim, marked or not, so no later draft is
+ * taken for it.
  */
 function claimOpenedDraft(
   before: ReadonlySet<string>,
   spec: IntroDraftSpec,
   provisional: boolean,
 ): void {
-  const mark = (draftId: string): void => {
-    markIntroDraft(draftId, spec, provisional);
-  };
   const opened = openedDraftId(before);
   if (opened !== null) {
-    mark(opened);
+    markUntouchedDraft(opened, spec, provisional);
     return;
   }
   let unsubscribe: () => void = () => undefined;
@@ -600,17 +643,17 @@ function claimOpenedDraft(
   };
   // Stops before it marks: the mark is itself a change of the drafts.
   unsubscribe = useLandingDraftStore.subscribe(() => {
-    const draftId = openedDraftId(before);
-    if (draftId === null) return;
+    const later = openedDraftId(before);
+    if (later === null) return;
     stop();
-    mark(draftId);
+    markUntouchedDraft(later, spec, provisional);
   });
   timer = window.setTimeout(stop, DRAFT_CLAIM_WAIT_MS);
 }
 
 /**
  * The draft a new-draft navigation made active. The installed mobile app
- * resumes its one draft instead of minting, so there an existing empty draft
+ * resumes its one draft instead of minting, so there the draft already open
  * counts.
  */
 function openedDraftId(before: ReadonlySet<string>): string | null {
@@ -619,6 +662,5 @@ function openedDraftId(before: ReadonlySet<string>): string | null {
   if (active === null) return null;
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
-  if (!before.has(active)) return active;
-  return isMobileApp() && isLandingDraftEmpty(draft) ? active : null;
+  return !before.has(active) || isMobileApp() ? active : null;
 }

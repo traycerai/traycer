@@ -246,7 +246,7 @@ for (const { width, reserve } of ZOOMED_WINDOWS_CASES) {
 // With the tabs at a side, the open tasks are the task list's rows and the
 // header holds no tabs.
 for (const width of [1400, 1100, 900, 800, 768]) {
-  test(`with 12 open tasks at ${String(width)}px the window does not scroll sideways and the task list's New task takes the pointer`, async ({
+  test(`with 12 open tasks at ${String(width)}px the window does not scroll sideways and the task list's section + takes the pointer`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
@@ -261,7 +261,8 @@ for (const width of [1400, 1100, 900, 800, 768]) {
     await expectTakesThePointer(
       page
         .getByTestId("side-tab-strip")
-        .getByRole("button", { name: "New task" }),
+        .getByRole("button", { name: /^New (task )?in / })
+        .first(),
     );
     expect(await page.evaluate(() => window.__appColumnTopErrors)).toEqual([]);
   });
