@@ -231,7 +231,11 @@ export interface StartPageWallpaper {
 }
 export interface SettingsState {
   startPageWallpaper: StartPageWallpaper | null;
+  showGreeting: boolean;
+  showRecentHistory: boolean;
   setStartPageWallpaper: (wallpaper: StartPageWallpaper | null) => void;
+  setShowGreeting: (visible: boolean) => void;
+  setShowRecentHistory: (visible: boolean) => void;
   theme: ThemeMode;
   themePreset: ThemePreset;
   defaultSelection: HarnessModelSelection;
@@ -460,6 +464,8 @@ export interface SettingsState {
 type PersistedSettingsState = Pick<
   SettingsState,
   | "startPageWallpaper"
+  | "showGreeting"
+  | "showRecentHistory"
   | "theme"
   | "themePreset"
   | "defaultSelection"
@@ -549,6 +555,8 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
   return {
     ...retainLegacyLayoutFields("settings"),
     startPageWallpaper: state.startPageWallpaper,
+    showGreeting: state.showGreeting,
+    showRecentHistory: state.showRecentHistory,
     theme: state.theme,
     themePreset: state.themePreset,
     defaultSelection: state.defaultSelection,
@@ -601,7 +609,11 @@ export const useSettingsStore = create<SettingsState>()(
   persistRouted(
     (set) => ({
       startPageWallpaper: null,
+      showGreeting: true,
+      showRecentHistory: true,
       setStartPageWallpaper: makeSetter(set, "startPageWallpaper"),
+      setShowGreeting: makeSetter(set, "showGreeting"),
+      setShowRecentHistory: makeSetter(set, "showRecentHistory"),
       theme: "system",
       themePreset: DEFAULT_THEME_PRESET,
       defaultSelection: DEFAULT_SELECTION,
@@ -888,6 +900,14 @@ export const useSettingsStore = create<SettingsState>()(
           artifactIconColors: normalizeEpicNodeIconColors(
             persisted.artifactIconColors,
           ),
+          showGreeting:
+            typeof persisted.showGreeting === "boolean"
+              ? persisted.showGreeting
+              : true,
+          showRecentHistory:
+            typeof persisted.showRecentHistory === "boolean"
+              ? persisted.showRecentHistory
+              : true,
           worktreeBranchPrefix:
             typeof merged.worktreeBranchPrefix === "string" &&
             worktreeBranchPrefixError(merged.worktreeBranchPrefix) === null

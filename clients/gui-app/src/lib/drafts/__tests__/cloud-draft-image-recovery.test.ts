@@ -221,7 +221,7 @@ describe("cloud-draft-image-recovery", () => {
       client,
       hashes: [hash],
     });
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
 
     expect(result).toEqual(bytes);
     expect(await getImageBytes(hash)).toEqual(bytes);
@@ -254,7 +254,7 @@ describe("cloud-draft-image-recovery", () => {
     });
     imageGcMocks.scheduleLandingImageReconcile.mockClear();
 
-    expect(await readCloudDraftImageBytes(hash)).toEqual(bytes);
+    expect(await readCloudDraftImageBytes(hash, undefined)).toEqual(bytes);
     expect(imageGcMocks.scheduleLandingImageReconcile).toHaveBeenCalled();
   });
 
@@ -270,7 +270,7 @@ describe("cloud-draft-image-recovery", () => {
     });
     unreadableRoots.on = true;
 
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
 
     expect(result).toEqual(bytes);
     expect(await getImageBytes(hash)).toBeUndefined();
@@ -326,7 +326,7 @@ describe("cloud-draft-image-recovery", () => {
     // Readable again, and rooted: the oldest address was not evicted unread.
     unreadableRoots.on = false;
     rootLandingImages(oldest);
-    expect(await readCloudDraftImageBytes(oldest)).toEqual(bytes);
+    expect(await readCloudDraftImageBytes(oldest, undefined)).toEqual(bytes);
   });
 
   it("a full resident budget returns verified bytes ephemerally: no IDB/session entry afterward", async () => {
@@ -349,7 +349,7 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
 
     expect(result).toEqual(bytes);
     expect(await getImageBytes(hash)).toBeUndefined();
@@ -413,7 +413,7 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
 
     expect(corrupt.calls).toHaveLength(1);
     expect(valid.calls).toHaveLength(1);
@@ -442,7 +442,7 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [wrongHash],
     });
 
-    const mismatchResult = await readCloudDraftImageBytes(wrongHash);
+    const mismatchResult = await readCloudDraftImageBytes(wrongHash, undefined);
     expect(mismatchResult).toBeNull();
     expect(await getImageBytes(wrongHash)).toBeUndefined();
 
@@ -462,7 +462,7 @@ describe("cloud-draft-image-recovery", () => {
       client: matchClient,
       hashes: [goodHash],
     });
-    const goodResult = await readCloudDraftImageBytes(goodHash);
+    const goodResult = await readCloudDraftImageBytes(goodHash, undefined);
     expect(goodResult).toEqual(goodBytes);
     expect(await getImageBytes(goodHash)).toEqual(goodBytes);
   });
@@ -515,7 +515,7 @@ describe("cloud-draft-image-recovery", () => {
       client,
       hashes: [hash],
     });
-    await expect(readCloudDraftImageBytes(hash)).resolves.toBeNull();
+    await expect(readCloudDraftImageBytes(hash, undefined)).resolves.toBeNull();
 
     resetCloudDraftImageRecoveryForTests();
     await expect(
@@ -534,7 +534,10 @@ describe("cloud-draft-image-recovery", () => {
     const recordedHash = await sha256HexOf(bytes);
     const { client, calls } = okClient(toBase64(bytes), bytes.byteLength);
 
-    const unrecordedResult = await readCloudDraftImageBytes(unrecordedHash);
+    const unrecordedResult = await readCloudDraftImageBytes(
+      unrecordedHash,
+      undefined,
+    );
     expect(unrecordedResult).toBeNull();
     expect(calls).toHaveLength(0);
 
@@ -544,7 +547,10 @@ describe("cloud-draft-image-recovery", () => {
       client,
       hashes: [recordedHash],
     });
-    const recordedResult = await readCloudDraftImageBytes(recordedHash);
+    const recordedResult = await readCloudDraftImageBytes(
+      recordedHash,
+      undefined,
+    );
     expect(recordedResult).toEqual(bytes);
     expect(calls).toHaveLength(1);
   });
@@ -574,7 +580,7 @@ describe("cloud-draft-image-recovery", () => {
       client: unsupportedClient,
       hashes: [hashOne],
     });
-    const first = await readCloudDraftImageBytes(hashOne);
+    const first = await readCloudDraftImageBytes(hashOne, undefined);
     expect(first).toBeNull();
     expect(unsupportedCalls).toHaveLength(1);
 
@@ -585,7 +591,7 @@ describe("cloud-draft-image-recovery", () => {
       client: unsupportedClient,
       hashes: [hashTwo],
     });
-    const second = await readCloudDraftImageBytes(hashTwo);
+    const second = await readCloudDraftImageBytes(hashTwo, undefined);
     expect(second).toBeNull();
     expect(unsupportedCalls).toHaveLength(1);
 
@@ -601,7 +607,7 @@ describe("cloud-draft-image-recovery", () => {
       client: otherHostClient,
       hashes: [hashTwo],
     });
-    const third = await readCloudDraftImageBytes(hashTwo);
+    const third = await readCloudDraftImageBytes(hashTwo, undefined);
     expect(third).toEqual(bytesTwo);
     expect(otherHostCalls).toHaveLength(1);
   });
@@ -630,8 +636,8 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    const first = readCloudDraftImageBytes(hash);
-    const second = readCloudDraftImageBytes(hash);
+    const first = readCloudDraftImageBytes(hash, undefined);
+    const second = readCloudDraftImageBytes(hash, undefined);
     expect(calls).toHaveLength(1);
     resolveRequest?.();
     const [firstResult, secondResult] = await Promise.all([first, second]);
@@ -653,7 +659,7 @@ describe("cloud-draft-image-recovery", () => {
     });
 
     useAuthStore.setState({ status: "signed-out" });
-    const signedOutResult = await readCloudDraftImageBytes(hash);
+    const signedOutResult = await readCloudDraftImageBytes(hash, undefined);
     expect(signedOutResult).toBeNull();
     expect(calls).toHaveLength(0);
 
@@ -661,7 +667,7 @@ describe("cloud-draft-image-recovery", () => {
       status: "signed-in",
       contextMetadata: { userId: OWNER, username: OWNER },
     });
-    const signedInResult = await readCloudDraftImageBytes(hash);
+    const signedInResult = await readCloudDraftImageBytes(hash, undefined);
     expect(signedInResult).toEqual(bytes);
     expect(calls).toHaveLength(1);
   });
@@ -685,7 +691,9 @@ describe("cloud-draft-image-recovery", () => {
       client: seedClient,
       hashes: [localHash],
     });
-    expect(await readCloudDraftImageBytes(localHash)).toEqual(localBytes);
+    expect(await readCloudDraftImageBytes(localHash, undefined)).toEqual(
+      localBytes,
+    );
 
     const { client, calls } = recordingClient((_method, params) => {
       const { ref } = params as { ref: { sha256: string } };
@@ -792,7 +800,7 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
 
     expect(result).toEqual(bytes);
     expect(await getImageBytes(hash)).toEqual(bytes);
@@ -834,7 +842,7 @@ describe("cloud-draft-image-recovery", () => {
       });
     }
 
-    expect(await readCloudDraftImageBytes(hash)).toEqual(bytes);
+    expect(await readCloudDraftImageBytes(hash, undefined)).toEqual(bytes);
   });
   it("a payload refusal from a retired capability epoch does not re-mark an upgraded host (DRIVE RED)", async () => {
     // `epic.readCloudChatPayload` is not cancellable, so a request started
@@ -866,7 +874,7 @@ describe("cloud-draft-image-recovery", () => {
       client: refusing.client,
       hashes: [hash],
     });
-    const refusedRead = readCloudDraftImageBytes(hash);
+    const refusedRead = readCloudDraftImageBytes(hash, undefined);
     // The mirror re-bootstraps while that refusal is still on the wire.
     forgetCloudDraftPayloadUnsupportedHost("host-upgrading");
     releaseRefusal();
@@ -887,7 +895,7 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    expect(await readCloudDraftImageBytes(hash)).toEqual(bytes);
+    expect(await readCloudDraftImageBytes(hash, undefined)).toEqual(bytes);
     expect(serving.calls).toHaveLength(1);
   });
   it("tries a source recorded WHILE a transfer is already running (DRIVE RED)", async () => {
@@ -920,7 +928,7 @@ describe("cloud-draft-image-recovery", () => {
       client: swept.client,
       hashes: [hash],
     });
-    const reading = readCloudDraftImageBytes(hash);
+    const reading = readCloudDraftImageBytes(hash, undefined);
 
     // A second draft names the same digest while that request is in flight.
     recordCloudDraftImageSources({
@@ -979,7 +987,7 @@ describe("cloud-draft-image-recovery", () => {
       });
     }
 
-    expect(await readCloudDraftImageBytes(hash)).toEqual(bytes);
+    expect(await readCloudDraftImageBytes(hash, undefined)).toEqual(bytes);
     expect(theirs.calls).toHaveLength(1);
     expect(stale.calls).toHaveLength(0);
   });
@@ -1018,7 +1026,7 @@ describe("cloud-draft-image-recovery", () => {
       client: swept.client,
       hashes: [hash],
     });
-    const reading = readCloudDraftImageBytes(hash);
+    const reading = readCloudDraftImageBytes(hash, undefined);
 
     useAuthStore.setState({
       status: "signed-in",
@@ -1075,7 +1083,7 @@ describe("cloud-draft-image-recovery", () => {
       client: stale.client,
       hashes: [hash],
     });
-    const reading = readCloudDraftImageBytes(hash);
+    const reading = readCloudDraftImageBytes(hash, undefined);
 
     // The SAME draft is re-ingested on a remounted mirror: identical
     // `CloudChatIdentity`, brand new requester.
@@ -1130,7 +1138,7 @@ describe("cloud-draft-image-recovery", () => {
       client: swept.client,
       hashes: [hash],
     });
-    const reading = readCloudDraftImageBytes(hash);
+    const reading = readCloudDraftImageBytes(hash, undefined);
 
     // A sibling ingest re-records the SAME head with the SAME requester while
     // the request is in flight. Nothing about the address changed.
@@ -1183,7 +1191,7 @@ describe("cloud-draft-image-recovery", () => {
       },
     );
 
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
 
     // Nothing is handed back, and the SESSION root - the synchronous half of
     // the retirement - is gone immediately.
@@ -1230,7 +1238,7 @@ describe("cloud-draft-image-recovery", () => {
       },
     );
 
-    expect(await readCloudDraftImageBytes(hash)).toBeNull();
+    expect(await readCloudDraftImageBytes(hash, undefined)).toBeNull();
     expect(sessionImageBytes(hash)).toBeNull();
     await reconcile();
     expect(await getImageBytes(hash)).toBeUndefined();

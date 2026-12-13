@@ -20,5 +20,5 @@ export function openNewEpicIntent() {
 
 /** A new task, opened as the task list's New task opens it: with its bot's greeting. */
 export function openNewEpic(): void {
-  startNewTask({ replace: false });
+  startNewTask({ replace: false, environmentId: null });
 }

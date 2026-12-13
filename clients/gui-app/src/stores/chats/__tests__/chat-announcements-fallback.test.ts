@@ -290,7 +290,7 @@ describe("fallbackTraversalAnnouncement", () => {
     });
     expect(result).not.toBeNull();
     const text = result?.text ?? "";
-    expect(text).toContain(`The agent will switch to ${TARGET_IDENTITY}.`);
+    expect(text).toContain(`The worker will switch to ${TARGET_IDENTITY}.`);
     // The card's count clause, as a sentence - and not the fresh-session
     // helper, which the card no longer shows (clutter cuts).
     expect(text).toContain("2 queued messages move with it.");
@@ -325,7 +325,7 @@ describe("fallbackTraversalAnnouncement", () => {
       chatKind: "agent",
     })?.text;
     expect(resumeText).toContain(
-      `The agent will resume on ${FAILED_IDENTITY}.`,
+      `The worker will resume on ${FAILED_IDENTITY}.`,
     );
     expect(resumeText).not.toContain(FRESH_SESSION_HELPER);
 
@@ -350,7 +350,7 @@ describe("fallbackTraversalAnnouncement", () => {
     })?.text;
     // Wait-plan hold text names the FAILED provider and the real resume time.
     expect(waitText).toContain(
-      `The agent will wait for ${FAILED_IDENTITY} and resume at ${formatClockTime(NOW + 3_600_000)}.`,
+      `The worker will wait for ${FAILED_IDENTITY} and resume at ${formatClockTime(NOW + 3_600_000)}.`,
     );
     expect(waitText).not.toContain(FRESH_SESSION_HELPER);
   });
@@ -376,7 +376,7 @@ describe("fallbackTraversalAnnouncement", () => {
       chatKind: "agent",
     })?.text;
     expect(text).toContain(
-      "There's nowhere to route this agent. It will stop and keep the error visible.",
+      "There's nowhere to route this worker. It will stop and keep the error visible.",
     );
     // Falsification: drop the `seconds === 0` branch in `cancelOpportunityText`
     // and this becomes "You have 0 seconds to cancel." instead.
@@ -538,10 +538,10 @@ describe("fallbackTraversalAnnouncement", () => {
     }
     // And each still names its own rung's subject, unchanged by this fix.
     expect(dueNowFor("resume", null)).toContain(
-      `The agent will resume on ${FAILED_IDENTITY}.`,
+      `The worker will resume on ${FAILED_IDENTITY}.`,
     );
     expect(dueNowFor("wait", NOW + 3_600_000)).toContain(
-      `The agent will wait for ${FAILED_IDENTITY}`,
+      `The worker will wait for ${FAILED_IDENTITY}`,
     );
   });
 
@@ -563,7 +563,7 @@ describe("fallbackTraversalAnnouncement", () => {
       chatKind: "agent",
     })?.text;
     expect(exhausted).toContain(
-      "There's nowhere to route this agent. It will stop and keep the error visible.",
+      "There's nowhere to route this worker. It will stop and keep the error visible.",
     );
     // Falsification: revert `fallbackPlanText(null)` to "The host is
     // checking the next fallback action." - an exhausted traversal would
@@ -591,7 +591,7 @@ describe("fallbackTraversalAnnouncement", () => {
       now: NOW,
       chatKind: "agent",
     })?.text;
-    expect(stillResolving).toContain("Working out where to route this agent…");
+    expect(stillResolving).toContain("Working out where to route this worker…");
 
     // And a RESOLVED switch plan whose destination is not yet chosen is a
     // third, separate sentence - none of these three may collide.
@@ -642,7 +642,7 @@ describe("fallbackTraversalAnnouncement", () => {
       now: NOW,
       chatKind: "agent",
     })?.text;
-    expect(withTarget).toBe(`Switching this agent to ${TARGET_IDENTITY}.`);
+    expect(withTarget).toBe(`Switching this worker to ${TARGET_IDENTITY}.`);
 
     const planOnly = fallbackTraversalAnnouncement({
       pending: pendingFallback({
@@ -663,7 +663,7 @@ describe("fallbackTraversalAnnouncement", () => {
       now: NOW,
       chatKind: "agent",
     })?.text;
-    expect(planOnly).toBe(`Switching this agent to ${TARGET_IDENTITY}.`);
+    expect(planOnly).toBe(`Switching this worker to ${TARGET_IDENTITY}.`);
 
     // A destination-less `switching` frame with no plan at all announces
     // nothing (see the destination-less table below) - it no longer falls
@@ -722,8 +722,8 @@ describe("fallbackTraversalAnnouncement", () => {
       now: NOW,
       chatKind: "agent",
     })?.text;
-    expect(text).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
-    expect(text).not.toMatch(/Switching this agent/);
+    expect(text).toBe(`Resuming this worker on ${FAILED_IDENTITY}.`);
+    expect(text).not.toMatch(/Switching this worker/);
   });
 
   // A destination-less `switching` frame is NEVER a resolved plan in
@@ -874,7 +874,7 @@ describe("fallbackTraversalAnnouncement", () => {
     })?.text;
     const resumesAtLabel = formatResetDateTime(farResumesAt);
     expect(text).toContain(`and resume at ${resumesAtLabel}.`);
-    expect(text).toContain(`The agent will wait for ${FAILED_IDENTITY}`);
+    expect(text).toContain(`The worker will wait for ${FAILED_IDENTITY}`);
   });
 
   it("semanticKey: differs by state and by planId, but is identical across two calls with the same state/plan even if `now` moves", () => {
@@ -977,7 +977,7 @@ describe("fallbackTraversalAnnouncement", () => {
       now: NOW,
       chatKind: "agent",
     });
-    expect(first?.text).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
+    expect(first?.text).toBe(`Resuming this worker on ${FAILED_IDENTITY}.`);
     expect(nextRung?.text).toBe(first?.text);
     // Falsification: key `switching` on the plan id and the unchanged
     // sentence is said a second time, after "Resumed on …".
@@ -1220,8 +1220,8 @@ describe("fallbackTraversalAnnouncement", () => {
       // This is the original catalogue-correction: without the destination
       // in the key, the resolved name deduplicates against the slug one.
       expect(label.semanticKey).not.toBe(slug.semanticKey);
-      expect(slug.text).toBe(`Switching this agent to ${SLUG_TARGET}.`);
-      expect(label.text).toBe(`Switching this agent to ${LABEL_TARGET}.`);
+      expect(slug.text).toBe(`Switching this worker to ${SLUG_TARGET}.`);
+      expect(label.text).toBe(`Switching this worker to ${LABEL_TARGET}.`);
     });
 
     it("switching (resume on the failed tuple): failedIdentity moves the key, targetIdentity does not", () => {
@@ -1255,7 +1255,7 @@ describe("fallbackTraversalAnnouncement", () => {
         targetTuple: FAILED_TUPLE,
         revision: 4,
       });
-      expect(base.text).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
+      expect(base.text).toBe(`Resuming this worker on ${FAILED_IDENTITY}.`);
       expect(failedMoved.semanticKey).not.toBe(base.semanticKey);
       expect(targetMoved.semanticKey).toBe(base.semanticKey);
     });
@@ -1323,7 +1323,7 @@ describe("fallbackAnnouncementPlan: the announcer reads the frame the card reads
     });
   }
 
-  const RESUME_SENTENCE = `The agent will resume on ${FAILED_IDENTITY}.`;
+  const RESUME_SENTENCE = `The worker will resume on ${FAILED_IDENTITY}.`;
 
   // The live frame: a profile rung whose target is the account that
   // failed. The card said "Resuming in 12s"; the announcer said "The chat will
@@ -1364,7 +1364,7 @@ describe("fallbackAnnouncementPlan: the announcer reads the frame the card reads
       FAILED_IDENTITY,
       NOW,
     )?.text;
-    expect(switching).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
+    expect(switching).toBe(`Resuming this worker on ${FAILED_IDENTITY}.`);
     for (const text of [hold, switching]) {
       expect(text).not.toMatch(/switch(ing)?( this chat)? to/i);
     }
@@ -1398,7 +1398,7 @@ describe("fallbackAnnouncementPlan: the announcer reads the frame the card reads
       FAILED_IDENTITY,
       NOW,
     )?.text;
-    expect(switching).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
+    expect(switching).toBe(`Resuming this worker on ${FAILED_IDENTITY}.`);
   });
 
   it("a real profile switch still announces a switch, with the card's count clauses as sentences", () => {
@@ -1418,7 +1418,7 @@ describe("fallbackAnnouncementPlan: the announcer reads the frame the card reads
     });
     const hold = announceFrame(holdFrame, TARGET_IDENTITY, NOW)?.text;
     expect(hold).toBe(
-      `The agent will switch to ${TARGET_IDENTITY}. ` +
+      `The worker will switch to ${TARGET_IDENTITY}. ` +
         "2 queued messages move with it. " +
         "1 other agent in this task is also switching. " +
         `You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
@@ -1444,7 +1444,7 @@ describe("fallbackAnnouncementPlan: the announcer reads the frame the card reads
       TARGET_IDENTITY,
       NOW,
     )?.text;
-    expect(switching).toBe(`Switching this agent to ${TARGET_IDENTITY}.`);
+    expect(switching).toBe(`Switching this worker to ${TARGET_IDENTITY}.`);
   });
 
   it("a wait's queue waits with it rather than moving", () => {
@@ -2343,7 +2343,9 @@ describe("createFallbackAnnouncementObserver", () => {
       }),
     );
     expect(slug).toHaveLength(1);
-    expect(slug[0]?.text).toBe("Switching this agent to claude-fable-5-1[1m].");
+    expect(slug[0]?.text).toBe(
+      "Switching this worker to claude-fable-5-1[1m].",
+    );
 
     const labelled = observer.observe(
       input({
@@ -2352,7 +2354,7 @@ describe("createFallbackAnnouncementObserver", () => {
       }),
     );
     expect(labelled).toHaveLength(1);
-    expect(labelled[0]?.text).toBe("Switching this agent to Claude Fable.");
+    expect(labelled[0]?.text).toBe("Switching this worker to Claude Fable.");
   });
 
   it("ignores a lower-revision replay outright, without disturbing the current generation's own dedupe", () => {
@@ -2730,7 +2732,7 @@ describe("createFallbackAnnouncementObserver", () => {
       const observer = createFallbackAnnouncementObserver();
       const outcome: FallbackAnnouncement = {
         key: "unattended:seq-baseline",
-        text: "This agent already resumed.",
+        text: "This worker already resumed.",
       };
 
       // First observation ever: absorbed regardless of what's in it.
@@ -2748,7 +2750,7 @@ describe("createFallbackAnnouncementObserver", () => {
 
       const notReady: FallbackAnnouncement = {
         key: "unattended:seq-not-ready",
-        text: "Couldn't switch this agent.",
+        text: "Couldn't switch this worker.",
       };
       // Not-yet-ready: absorbed even though the key is genuinely new.
       expect(
@@ -2787,11 +2789,11 @@ describe("createFallbackAnnouncementObserver", () => {
 
       const manual: FallbackAnnouncement = {
         key: "manual:seq-both-1",
-        text: "Switched this agent to Astra Mini Codex (acct-south).",
+        text: "Switched this worker to Astra Mini Codex (acct-south).",
       };
       const unattended: FallbackAnnouncement = {
         key: "unattended:seq-both-1",
-        text: "That's already been decided for this agent.",
+        text: "That's already been decided for this worker.",
       };
       // Falsification: route unattendedOutcome through the manualOutcome slot
       // (reuse `outcome`/`seenManualOutcomes` for both) - one of the two would
@@ -3378,8 +3380,8 @@ describe("the fallback hold lifecycle across host frames", () => {
     spoken.push(...feed(reopened(4, 1), d2 - 2_000));
 
     expect(spoken).toEqual([
-      `The agent will switch to ${A_IDENTITY}. You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
-      `The agent will switch to ${B_IDENTITY}. You have 5 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
+      `The worker will switch to ${A_IDENTITY}. You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
+      `The worker will switch to ${B_IDENTITY}. You have 5 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
     ]);
   });
 
@@ -3399,10 +3401,10 @@ describe("the fallback hold lifecycle across host frames", () => {
       });
 
     expect(feed(holdA(NOW + 12_000, 1), NOW)).toEqual([
-      `The agent will switch to ${A_IDENTITY}. You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
+      `The worker will switch to ${A_IDENTITY}. You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
     ]);
     expect(feed(switching(2, null), NOW + 12_000)).toEqual([
-      `Switching this agent to ${A_IDENTITY}.`,
+      `Switching this worker to ${A_IDENTITY}.`,
     ]);
     expect(feed(switching(3, TARGET_TUPLE), NOW + 12_500)).toEqual([]);
   });
@@ -3429,7 +3431,7 @@ describe("the fallback hold lifecycle across host frames", () => {
     const second = feed(reopened, NOW + 15_000);
     expect(second).toHaveLength(1);
     expect(second[0]).toContain(
-      `The agent will wait for ${FAILED_IDENTITY} and resume at ${formatClockTime(resumesAt)}.`,
+      `The worker will wait for ${FAILED_IDENTITY} and resume at ${formatClockTime(resumesAt)}.`,
     );
     expect(second[0]).toContain(`Select ${DONT_WAIT_LABEL} to cancel.`);
   });
@@ -3469,7 +3471,7 @@ describe("the fallback hold lifecycle across host frames", () => {
         }),
         NOW + 12_500,
       ),
-    ).toEqual([`Switching this agent to ${B_IDENTITY}.`]);
+    ).toEqual([`Switching this worker to ${B_IDENTITY}.`]);
   });
 
   it("a second change commits with no hold frame", () => {
@@ -3518,9 +3520,9 @@ describe("the fallback hold lifecycle across host frames", () => {
     );
 
     expect(spoken).toEqual([
-      `The agent will switch to ${A_IDENTITY}. You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
-      `The agent will switch to ${B_IDENTITY}. You have 5 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
-      `Switching this agent to ${C_IDENTITY}.`,
+      `The worker will switch to ${A_IDENTITY}. You have 12 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
+      `The worker will switch to ${B_IDENTITY}. You have 5 seconds to cancel. Select ${DONT_SWITCH_LABEL} to cancel.`,
+      `Switching this worker to ${C_IDENTITY}.`,
     ]);
     expect(
       spoken.some(

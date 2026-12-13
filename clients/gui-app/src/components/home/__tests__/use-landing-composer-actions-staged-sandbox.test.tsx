@@ -7,6 +7,10 @@
  * person asked for is ready there. The action, the stores and the navigation
  * seam are the real ones; `epic.create` is the host's.
  */
+import {
+  setNewBotsDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
@@ -81,6 +85,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import {
+  pendingSandboxSendChatId,
   returnPendingSandboxSend,
   returnPendingSandboxSendToSandbox,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -853,6 +858,36 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       queryClient.clear();
     },
   );
+
+  it("gives the first agent the view shown at the press, under the id the sandbox create will use, whatever the default becomes after", async () => {
+    setNewBotsDetailedView(true);
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.startTaskOnStagedSandbox({
+        draftId: null,
+        owner: null,
+        sandboxTeamId: null,
+        text: SUBMITTED_PROMPT,
+        hand,
+      });
+    });
+    await waitFor(() => {
+      expect(hasEpicCreateRequest()).toBe(true);
+    });
+    setNewBotsDetailedView(false);
+
+    const chatId = pendingSandboxSendChatId(onlyPendingSend().id);
+    expect(
+      renderHook(() => useCourierDetailedView(chatId)).result.current,
+    ).toBe(true);
+    queryClient.clear();
+  });
 
   it("invokes the origin callback with the exact task id only after its create succeeds", async () => {
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);

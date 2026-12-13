@@ -563,6 +563,7 @@ const WORDS: UnsyncedEditsSnapshotEntry = {
   title: "Words no server has confirmed",
   queueSize: 3,
   isDirty: true,
+  workRevision: "words-1",
   unsyncable: false,
 };
 
@@ -960,7 +961,7 @@ describe("a renderer that acknowledges the close question and then wedges", () =
 });
 
 describe("words that appear after the last unsynced check", () => {
-  it("a quit is not decided on a stale answer when a window acquires words while the host question is open", async () => {
+  it("a quit is not decided on a stale answer when a window acquires words while the host question is open: the one system box shows and Cancel keeps the app open", async () => {
     const { a, b } = await bootTwoWindows([], []);
     b.answer = "userCancelled";
     shell.quitMode = "ask";
@@ -980,15 +981,23 @@ describe("words that appear after the last unsynced check", () => {
     // The person approves the host question: keep the host running and quit.
     shell.pendingDialogs[0].resolve({ response: 0 });
 
+    // The last check finds words nobody was asked about, so the attempt shows
+    // the one system box instead of quitting on the earlier clean answer.
     await vi.waitFor(
       () => {
-        expect(
-          b.quitQuestions.length + shell.quitCompleted + shell.quitStayedOpen,
-        ).toBeGreaterThan(0);
+        expect(shell.pendingDialogs).toHaveLength(2);
       },
       { timeout: 3_000 },
     );
+    expect(shell.dialogCalls.at(-1)).toMatchObject({
+      type: "warning",
+      message: "Traycer could not check for unsaved changes.",
+      buttons: ["Quit anyway", "Cancel"],
+    });
     expect(shell.quitCompleted).toBe(0);
+    shell.pendingDialogs[1].resolve({ response: 1 });
+
+    expect(await quitOutcome()).toBe("app stayed open");
     expect(a.quitQuestions).toHaveLength(0);
   });
 

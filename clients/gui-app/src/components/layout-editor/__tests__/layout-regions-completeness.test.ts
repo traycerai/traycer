@@ -117,7 +117,6 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   // hidden.
   mic: { shown: "hidden" },
   railBots: { shown: "hidden" },
-  railAgents: { shown: "hidden" },
   railThreads: { shown: "hidden" },
   railTerminals: { shown: "hidden" },
   railBrowsers: { shown: "hidden" },
@@ -235,7 +234,7 @@ describe("the region registry covers every region", () => {
   });
 
   it("names the rail panels after the sidebar's own titles", () => {
-    expect(regionFacts("railAgents").name).toBe("Agents");
+    expect(regionFacts("railBots").name).toBe("Bots");
     expect(regionFacts("railPullRequests").name).toBe("Pull Requests");
     expect(regionFacts("railGitDiff").name).toBe("Git Diff");
   });
@@ -247,7 +246,7 @@ describe("the region registry covers every region", () => {
     expect(regionFacts("railComments").hint).toBe(
       "Auto: appears after you open or start a comment on the active artifact.",
     );
-    for (const id of ["railAgents", "railTerminals", "railFileTree"] as const) {
+    for (const id of ["railBots", "railTerminals", "railFileTree"] as const) {
       expect(regionFacts(id).hint, id).toBeNull();
     }
   });
@@ -311,10 +310,20 @@ describe("state words", () => {
     for (const id of LAYOUT_REGION_IDS) {
       // Access and Model have no Shown - never reads Hidden.
       if (!("shown" in SHIPPED_DEFAULT_VALUES[id])) continue;
+      // Bots always stays shown: a saved Hidden reads Shown (see below).
+      if (id === "railBots") continue;
       expect(regionStateWord(id, hidden, DEFAULT_ARRANGEMENT, FACTS), id).toBe(
         "Hidden",
       );
     }
+  });
+
+  it("says Shown for Bots even when it is switched off", () => {
+    const hidden = effectiveLayoutValues("default", EVERY_REGION_HIDDEN);
+
+    expect(
+      regionStateWord("railBots", hidden, DEFAULT_ARRANGEMENT, FACTS),
+    ).toBe("Shown");
   });
 
   it("reads the position out of the arrangement, not out of the values", () => {

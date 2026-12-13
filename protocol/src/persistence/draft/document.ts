@@ -202,13 +202,18 @@ function encodeWorkspace(workspace: DraftWorkspaceSnapshot): JsonObject {
 }
 
 function encodeHostLocal(hostLocal: DraftHostLocal): JsonObject {
-  return {
+  const encoded: JsonObject = {
     hostId: hostLocal.hostId,
     workspace:
       hostLocal.workspace === null
         ? null
         : encodeWorkspace(hostLocal.workspace),
   };
+  // Omitted when absent, so every head published without it keeps its bytes.
+  if (hostLocal.handsBackPoolEdits === true) {
+    encoded.handsBackPoolEdits = true;
+  }
+  return encoded;
 }
 
 function encodePortable(record: DraftHeadRecord): JsonObject {

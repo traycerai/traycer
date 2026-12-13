@@ -48,7 +48,7 @@ const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
   "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
 
 const DONE: ChatMigrationResult = {

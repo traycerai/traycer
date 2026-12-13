@@ -56,7 +56,8 @@ function TeammateBotList(props: {
   ));
 }
 
-function TeammateBotRow(props: {
+/** A teammate's bot, as the Bots list draws it. */
+export function TeammateBotRow(props: {
   readonly epicId: string;
   readonly bot: TeammateTaskBot;
   readonly open: (
@@ -100,7 +101,7 @@ function TeammateBotRow(props: {
 
 /**
  * A teammate's threads under "All threads", grouped by their bot after the
- * person's own groups. Not among "My threads": the person follows none of
+ * person's own groups. Not among "My threads": the person started none of
  * them.
  */
 export function TeammateThreadGroups(props: {
@@ -122,6 +123,13 @@ function TeammateThreadList(props: {
   return props.bots.map((bot) => (
     <div key={bot.key} className="flex flex-col">
       <PanelGroupHeading
+        lead={
+          <BotMascot
+            chatId={bot.chat.identity.chatId}
+            appearance={null}
+            size="xs"
+          />
+        }
         label={displayTitle(bot.chat.title ?? "", "bot")}
         count={bot.threads.length}
         add={null}
@@ -231,7 +239,7 @@ export function useNotUpdatedWords(
   if (older) {
     return {
       line: CHAT_POWERS_ROW_LINE.older,
-      notice: olderComputerNotice(computerName, "agent"),
+      notice: olderComputerNotice(computerName, "chat"),
     };
   }
   return {

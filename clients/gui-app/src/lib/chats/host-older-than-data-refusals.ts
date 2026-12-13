@@ -1,3 +1,5 @@
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+
 /**
  * Which (host, epic) pairs a REACHABLE host has refused to serve because the
  * epic's chat store was written by a newer build than the one running there.
@@ -28,7 +30,7 @@
  * after the host had already been fixed, with nothing left to disprove it
  * (a copy never dials the store). So an entry remembers the host version the
  * directory reported when the refusal was observed, and the predicate answers
- * `false` - and evicts - as soon as the directory reports a different one.
+ * `false` as soon as the directory reports a different one.
  * The same shape `use-attachment-blob-src.ts` uses for its per-build
  * "predates `epic.fetchArtifactAttachment`" verdict.
  *
@@ -53,6 +55,17 @@ interface HostOlderThanDataRefusal {
   /** The directory's `version` for the host when the refusal was observed. */
   readonly hostVersion: string | null;
   readonly recordedAt: number;
+  readonly fatalClose: FatalErrorDetails | undefined;
+}
+
+interface RefusalAddress {
+  readonly hostId: string;
+  readonly epicId: string;
+}
+
+interface RefusalObservation extends RefusalAddress {
+  readonly hostVersion: string | null;
+  readonly now: number;
 }
 
 const refusalsByHostId = new Map<
@@ -60,6 +73,30 @@ const refusalsByHostId = new Map<
   Map<string, HostOlderThanDataRefusal>
 >();
 const listenersByKey = new Map<string, Set<() => void>>();
+const refusalVersions = new WeakMap<FatalErrorDetails, string | null>();
+
+/** Capture the named owner's build while its stream is receiving the close. */
+export function stampHostOlderThanDataRefusal(
+  input: RefusalObservation & {
+    readonly fatalClose: FatalErrorDetails;
+  },
+): void {
+  refusalVersions.set(input.fatalClose, input.hostVersion);
+  setRefusal(input, input.fatalClose);
+}
+
+/** The exact close a later read can disprove, including on an unknown build. */
+export function readHostOlderThanDataRefusalClose(
+  address: RefusalAddress,
+): FatalErrorDetails | undefined {
+  return refusalsByHostId.get(address.hostId)?.get(address.epicId)?.fatalClose;
+}
+
+export function readHostOlderThanDataRefusalVersion(
+  fatalClose: FatalErrorDetails,
+): string | null | undefined {
+  return refusalVersions.get(fatalClose);
+}
 
 /**
  * The (host, epic) key the registry, its subscriptions and the recorder share.
@@ -92,14 +129,23 @@ function notify(hostId: string, epicId: string): void {
  * written by a newer build. Idempotent per build: re-recording the same
  * verdict for the same build notifies nobody.
  */
-export function recordHostOlderThanDataRefusal(input: {
-  readonly hostId: string;
-  readonly epicId: string;
-  readonly hostVersion: string | null;
-  readonly now: number;
-}): void {
+export function recordHostOlderThanDataRefusal(
+  input: RefusalObservation,
+): void {
   const existing = refusalsByHostId.get(input.hostId)?.get(input.epicId);
-  if (existing !== undefined && existing.hostVersion === input.hostVersion) {
+  if (existing?.fatalClose !== undefined) return;
+  setRefusal(input, undefined);
+}
+
+function setRefusal(
+  input: RefusalObservation,
+  fatalClose: FatalErrorDetails | undefined,
+): void {
+  const existing = refusalsByHostId.get(input.hostId)?.get(input.epicId);
+  if (
+    existing?.hostVersion === input.hostVersion &&
+    existing.fatalClose === fatalClose
+  ) {
     return;
   }
   const epics =
@@ -108,22 +154,30 @@ export function recordHostOlderThanDataRefusal(input: {
   epics.set(input.epicId, {
     hostVersion: input.hostVersion,
     recordedAt: input.now,
+    fatalClose,
   });
   refusalsByHostId.set(input.hostId, epics);
-  notify(input.hostId, input.epicId);
+  if (existing?.hostVersion !== input.hostVersion) {
+    notify(input.hostId, input.epicId);
+  }
 }
 
 /**
- * Forget a refusal because the host has proven it reads the store - a live
- * `chat.subscribe` on that epic delivered a snapshot. A no-op when nothing was
- * recorded, so callers may report every landed snapshot without checking.
+ * Clear the refusal that preceded a successful read. Legacy observations can
+ * be cleared without a close token. A stamped close requires the exact token
+ * so a cached baseline or a read already in flight cannot erase newer proof.
  */
-export function clearHostOlderThanDataRefusal(input: {
-  readonly hostId: string;
-  readonly epicId: string;
-}): void {
+export function clearHostOlderThanDataRefusal(
+  input: RefusalAddress & {
+    readonly fatalClose?: FatalErrorDetails;
+  },
+): void {
   const epics = refusalsByHostId.get(input.hostId);
-  if (epics === undefined || !epics.delete(input.epicId)) return;
+  if (epics === undefined) return;
+  const existing = epics.get(input.epicId);
+  if (existing === undefined || existing.fatalClose !== input.fatalClose)
+    return;
+  epics.delete(input.epicId);
   if (epics.size === 0) refusalsByHostId.delete(input.hostId);
   notify(input.hostId, input.epicId);
 }

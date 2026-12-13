@@ -1,4 +1,9 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+} from "react";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
   STATUS_ANIMATION_PULSE_CADENCE_MS,
@@ -618,6 +623,12 @@ export interface AgentSpinningDotsProps {
    * to express the default it already gets.
    */
   readonly tone?: "inherit" | "muted";
+  /**
+   * The `typing` dots' faintest opacity, at the bottom of their pulse and as
+   * they stand when motion is reduced (0.3 and 0.6 otherwise). For a line
+   * whose dots must keep a contrast floor; ignored by the other variants.
+   */
+  readonly restOpacity?: number;
 }
 
 const SPINNER_TONE: Record<"inherit" | "muted", string> = {
@@ -655,11 +666,13 @@ function dotLift(elapsedMs: number, index: number): number {
  * animation).
  */
 function WorkingDots(props: {
+  readonly restOpacity: number | undefined;
   readonly animationOrigin?: number;
   readonly className: string | undefined;
   readonly testId: string | undefined;
   readonly tone: "inherit" | "muted";
 }) {
+  const rest = props.restOpacity ?? WORKING_DOTS_REST_OPACITY;
   const write = useCallback(
     (element: HTMLSpanElement, elapsedMs: number) => {
       const elapsed =
@@ -671,13 +684,11 @@ function WorkingDots(props: {
         const dot = dots[index];
         if (!(dot instanceof HTMLElement)) continue;
         const lift = dotLift(elapsed, index);
-        dot.style.opacity = String(
-          WORKING_DOTS_REST_OPACITY + (1 - WORKING_DOTS_REST_OPACITY) * lift,
-        );
+        dot.style.opacity = String(rest + (1 - rest) * lift);
         dot.style.transform = `translateY(${(-lift).toFixed(3)}px)`;
       }
     },
-    [props.animationOrigin],
+    [props.animationOrigin, rest],
   );
   const clear = useCallback((element: HTMLSpanElement) => {
     for (const dot of element.children) {
@@ -697,6 +708,14 @@ function WorkingDots(props: {
       className={cn("working-dots", SPINNER_TONE[props.tone], props.className)}
       aria-hidden="true"
       data-testid={props.testId}
+      // The floor the stylesheet's resting and reduced-motion dots take too.
+      style={
+        props.restOpacity === undefined
+          ? undefined
+          : ({
+              "--working-dots-rest": String(props.restOpacity),
+            } as CSSProperties)
+      }
     >
       <span />
       <span />
@@ -801,6 +820,7 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
   if (preset === null) {
     return (
       <WorkingDots
+        restOpacity={props.restOpacity}
         animationOrigin={props.animationOrigin}
         className={props.className}
         testId={props.testId}

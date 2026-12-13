@@ -1,11 +1,11 @@
 import { getLeftPanelDefinition } from "./left-panel-registry";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import { cn } from "@/lib/utils";
 export function LeftPanelRailIcon({
   panelId,
   hidden,
 }: {
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly hidden: boolean;
 }) {
   const Icon = getLeftPanelDefinition(panelId).icon;

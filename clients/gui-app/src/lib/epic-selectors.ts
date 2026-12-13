@@ -1564,12 +1564,14 @@ export interface RegisteredEpicAgentRef {
 /**
  * What an epic's live projection knows about one agent: its title (`null`
  * while untitled), its recorded host (`null` for a legacy chat that predates
- * the field) and its owning user.
+ * the field), its owning user, and the kind it is named by, read from the
+ * same record as its host.
  */
 export interface RegisteredEpicLiveAgent {
   readonly title: string | null;
   readonly hostId: string | null;
   readonly userId: string | null;
+  readonly titleKind: ChatTitleKind;
 }
 
 /**
@@ -1706,7 +1708,9 @@ function registeredAgentsSnapshot(
   return JSON.stringify(
     refs.map((ref) => {
       const agent = liveAgentFromHandle(registry.peek(ref.epicId), ref.agentId);
-      return agent === null ? null : [agent.title, agent.hostId, agent.userId];
+      return agent === null
+        ? null
+        : [agent.title, agent.hostId, agent.userId, agent.titleKind];
     }),
   );
 }
@@ -1721,10 +1725,12 @@ function decodeRegisteredAgents(
     const title: unknown = entry[0];
     const hostId: unknown = entry[1];
     const userId: unknown = entry[2];
+    const titleKind: unknown = entry[3];
     return {
       title: typeof title === "string" ? title : null,
       hostId: typeof hostId === "string" ? hostId : null,
       userId: typeof userId === "string" ? userId : null,
+      titleKind: isChatTitleKind(titleKind) ? titleKind : "chat",
     };
   });
 }
@@ -1741,9 +1747,19 @@ function liveAgentFromHandle(
       title: chat.title.length > 0 ? chat.title : null,
       hostId: chat.hostId,
       userId: chat.userId,
+      titleKind: chatTitleKindIn(state, agentId),
     };
   }
   return null;
+}
+
+function isChatTitleKind(value: unknown): value is ChatTitleKind {
+  return (
+    value === "bot" ||
+    value === "thread" ||
+    value === "agent" ||
+    value === "chat"
+  );
 }
 
 function liveArtifactTitleFromHandle(
@@ -2119,6 +2135,7 @@ function untitledChatTabName(
 function isUntitledChatName(name: string): boolean {
   return (
     name === displayTitle("", "agent") ||
+    name === displayTitle("", "chat") ||
     name === displayTitle("", "bot") ||
     name === displayTitle("", "thread") ||
     // The fallback older clients saved.

@@ -1,0 +1,258 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  CourierRowEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
+import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
+import {
+  hasThreadHeader,
+  type TileChatOwner,
+} from "@/components/courier/use-courier-chat";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
+/**
+ * A thread's header row holds the bot's name and the thread's title, with no
+ * bell, no menu and no eye, where the tile's owner is the thread record's
+ * owner. The thread's view eye is in its composer's footer row.
+ */
+
+vi.mock("@/components/layout/header/use-mobile-header-active", () => ({
+  useMobileHeaderActive: () => true,
+}));
+
+const EPIC_ID = "epic-thread-eye";
+const HOST = "host-a";
+const USER = "user-a";
+const BOT = "thread-eye-bot";
+const THREAD = "thread-eye-thread";
+
+const OWNER: TileChatOwner = { hostId: HOST, userId: USER };
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+  setCourierDetailedView(BOT, false);
+  setCourierDetailedView(THREAD, false);
+});
+
+function warm(oldHistory: ChatOldHistory | undefined): OpenEpicStoreHandle {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    chatProjection(THREAD, {
+      hostId: HOST,
+      userId: USER,
+      chatKind: "thread",
+      threadOf: BOT,
+      createdAt: 2,
+      oldHistory,
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST);
+  return handle;
+}
+
+function inSession(
+  children: ReactNode,
+  oldHistory: ChatOldHistory | undefined,
+): ReactNode {
+  return (
+    <EpicSessionContext value={warm(oldHistory)}>{children}</EpicSessionContext>
+  );
+}
+
+function header(owner: TileChatOwner): ReactNode {
+  return (
+    <CourierThreadHeader
+      taskId={EPIC_ID}
+      chatId={THREAD}
+      sessionHostId={HOST}
+      owner={owner}
+    />
+  );
+}
+
+function eye(): HTMLElement | null {
+  return screen.queryByTestId("courier-detailed-view-toggle");
+}
+
+describe("a thread's header", () => {
+  it("has no bell and no menu", () => {
+    render(inSession(header(OWNER), undefined));
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Follow(ing)? this thread/ }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.queryByTestId("courier-thread-follow")).toBeNull();
+    expect(screen.queryByTestId("courier-thread-more")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "holds no eye, in Detailed view %s, on a phone or not",
+    (detailed) => {
+      setCourierDetailedView(THREAD, detailed);
+      render(
+        inSession(
+          <MobileHeaderChatContext value={THREAD}>
+            {header(OWNER)}
+          </MobileHeaderChatContext>,
+          undefined,
+        ),
+      );
+      expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+      expect(eye()).toBeNull();
+    },
+  );
+
+  it("is drawn for the owner of the thread's record, and for a tile that does not know its owner", () => {
+    render(inSession(header({ hostId: null, userId: null }), undefined));
+    expect(screen.queryByTestId("courier-thread-header")).not.toBeNull();
+  });
+
+  it("is not drawn over another computer's or another person's chat of the same id", () => {
+    render(inSession(header({ hostId: "host-b", userId: USER }), undefined));
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    cleanup();
+    coolAllEpics();
+
+    render(inSession(header({ hostId: HOST, userId: "user-b" }), undefined));
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
+});
+
+describe("a thread's view eye", () => {
+  function inFooter(hasMessages: boolean): ReactNode {
+    return (
+      <>
+        {header(OWNER)}
+        <CourierViewEyeScope chatId={THREAD} loaded hasMessages={hasMessages}>
+          <footer data-testid="footer-row">
+            <CourierRowEye />
+          </footer>
+        </CourierViewEyeScope>
+      </>
+    );
+  }
+
+  it("is in the footer row and nowhere else, in both views", () => {
+    for (const detailed of [false, true]) {
+      setCourierDetailedView(THREAD, detailed);
+      render(inSession(inFooter(true), undefined));
+      expect(
+        screen.getAllByTestId("courier-detailed-view-toggle"),
+      ).toHaveLength(1);
+      expect(
+        within(screen.getByTestId("footer-row"))
+          .getByTestId("courier-detailed-view-toggle")
+          .getAttribute("aria-pressed"),
+      ).toBe(String(detailed));
+      cleanup();
+      coolAllEpics();
+    }
+  });
+
+  it("is not drawn for an empty thread, and is once it is in Detailed view", () => {
+    render(inSession(inFooter(false), undefined));
+    expect(eye()).toBeNull();
+    cleanup();
+    coolAllEpics();
+
+    setCourierDetailedView(THREAD, true);
+    render(inSession(inFooter(false), undefined));
+    expect(eye()?.getAttribute("aria-label")).toBe("Leave detailed view");
+  });
+
+  it("is not drawn for an old thread nothing has been sent in since the update", () => {
+    render(inSession(inFooter(true), { version: 1, state: "unfolded" }));
+    expect(eye()).toBeNull();
+  });
+});
+
+describe("hasThreadHeader", () => {
+  const thread = (overrides: {
+    hostId: string | null;
+    userId: string | null;
+  }) => ({
+    chats: {
+      allIds: [THREAD],
+      byId: {
+        [THREAD]: chatProjection(THREAD, {
+          chatKind: "thread",
+          threadOf: BOT,
+          ...overrides,
+        }),
+      },
+    },
+  });
+
+  it("holds for the same computer and the same person", () => {
+    expect(hasThreadHeader(thread(OWNER), THREAD, OWNER)).toBe(true);
+  });
+
+  it("does not hold for another computer's or another person's record of the same id", () => {
+    expect(
+      hasThreadHeader(thread(OWNER), THREAD, {
+        hostId: "host-b",
+        userId: USER,
+      }),
+    ).toBe(false);
+    expect(
+      hasThreadHeader(thread(OWNER), THREAD, {
+        hostId: HOST,
+        userId: "user-b",
+      }),
+    ).toBe(false);
+  });
+
+  it("holds where either side does not know the computer or the person", () => {
+    expect(
+      hasThreadHeader(thread(OWNER), THREAD, { hostId: null, userId: USER }),
+    ).toBe(true);
+    expect(
+      hasThreadHeader(thread(OWNER), THREAD, { hostId: HOST, userId: null }),
+    ).toBe(true);
+    expect(
+      hasThreadHeader(thread({ hostId: null, userId: USER }), THREAD, {
+        hostId: "host-b",
+        userId: USER,
+      }),
+    ).toBe(true);
+    expect(
+      hasThreadHeader(thread({ hostId: HOST, userId: null }), THREAD, {
+        hostId: HOST,
+        userId: "user-b",
+      }),
+    ).toBe(true);
+  });
+
+  it("does not hold for a chat that is no thread, or one the task does not hold", () => {
+    const bot = {
+      chats: {
+        allIds: [BOT],
+        byId: {
+          [BOT]: chatProjection(BOT, { chatKind: "bot", hostId: HOST }),
+        },
+      },
+    };
+    expect(hasThreadHeader(bot, BOT, OWNER)).toBe(false);
+    expect(hasThreadHeader(bot, THREAD, OWNER)).toBe(false);
+  });
+});

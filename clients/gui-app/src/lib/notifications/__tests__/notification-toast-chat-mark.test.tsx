@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { NotificationForegroundDisplay } from "@traycer-clients/shared/platform/runner-host";
@@ -12,10 +12,12 @@ import { NOTIFICATION_BATCH_REPLACE_KEY } from "@traycer-clients/shared/notifica
 import { buildNotificationActivationEnvelope } from "@/lib/notifications/notification-activation-envelope";
 import {
   displayForwardedForegroundNotification,
+  displayHostChannelEmission,
   displayNotificationRows,
   resetNotificationFeedDisplayReceiptsForTests,
   type NotificationDisplayTarget,
 } from "@/lib/notifications/notification-display";
+import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 
@@ -61,7 +63,16 @@ const relayTarget = {
   notifies: target.notifies,
 };
 
-function forwarded(chatId: string): NotificationForegroundDisplay {
+const BOT_SENDER: HostNotificationChatSender = {
+  chatKind: "bot",
+  hostId: "host-a",
+  bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+};
+
+function forwarded(
+  chatId: string,
+  sender: HostNotificationChatSender | null,
+): NotificationForegroundDisplay {
   return {
     title: "Relayed bot",
     body: "Agent • Done",
@@ -70,11 +81,34 @@ function forwarded(chatId: string): NotificationForegroundDisplay {
       feed: { source: "cloud", id: "entry-1" },
       chimeEventType: "done",
       originHostId: "origin-host-1",
+      sender,
     }),
     replaceKey: `relay:${chatId}`,
     deliveryKey: null,
     feedSource: "cloud",
     foregroundAppLocal: null,
+  };
+}
+
+/** A relayed display of a browser request raised by chat "bot". */
+function forwardedBrowserRequest(
+  sender: HostNotificationChatSender | null,
+): NotificationForegroundDisplay {
+  return {
+    ...forwarded("bot", null),
+    payload: buildNotificationActivationEnvelope({
+      route: {
+        kind: "browserSession",
+        epicId: EPIC_ID,
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestingChatId: "bot",
+      },
+      feed: { source: "cloud", id: "entry-browser" },
+      chimeEventType: "needs_action",
+      originHostId: "origin-host-1",
+      sender,
+    }),
   };
 }
 
@@ -161,6 +195,26 @@ describe("toast chat mark", () => {
       expect(await toastIcon("Closed task")).toBeNull();
     });
 
+    it("shows the sender's mascot for a chat whose task is not open", async () => {
+      act(() => {
+        displayNotificationRows(
+          [
+            {
+              ...buildRow("n-6", "bot", "Sender bot done"),
+              chatSender: BOT_SENDER,
+            },
+          ],
+          target,
+          null,
+        );
+      });
+
+      const icon = await requiredToastIcon("Sender bot done");
+      expect(
+        icon.querySelector('[data-testid="bot-mascot-docs-bot"]'),
+      ).not.toBeNull();
+    });
+
     it("has no icon for a batch of two", async () => {
       openTask();
       act(() => {
@@ -182,7 +236,10 @@ describe("toast chat mark", () => {
     it("shows an open bot's mascot as the toast's icon", async () => {
       openTask();
       act(() => {
-        displayForwardedForegroundNotification(forwarded("bot"), relayTarget);
+        displayForwardedForegroundNotification(
+          forwarded("bot", null),
+          relayTarget,
+        );
       });
 
       const icon = await requiredToastIcon("Relayed bot");
@@ -191,11 +248,25 @@ describe("toast chat mark", () => {
       ).not.toBeNull();
     });
 
-    it("has no icon for a relay that names no occurrences and carries the batch key", async () => {
+    it("shows the sender's mascot for a browser request, from the chat that asked", async () => {
+      act(() => {
+        displayForwardedForegroundNotification(
+          forwardedBrowserRequest(BOT_SENDER),
+          relayTarget,
+        );
+      });
+
+      const icon = await requiredToastIcon("Relayed bot");
+      expect(
+        icon.querySelector('[data-testid="bot-mascot-docs-bot"]'),
+      ).not.toBeNull();
+    });
+
+    it("has no icon for a browser request that carries no sender, even where an open task holds a same-id chat", async () => {
       openTask();
       act(() => {
         displayForwardedForegroundNotification(
-          { ...forwarded("bot"), replaceKey: NOTIFICATION_BATCH_REPLACE_KEY },
+          forwardedBrowserRequest(null),
           relayTarget,
         );
       });
@@ -203,9 +274,124 @@ describe("toast chat mark", () => {
       expect(await toastIcon("Relayed bot")).toBeNull();
     });
 
+    it("draws the sender's own look from an occurrence a host emission produced", async () => {
+      const shown: NotificationForegroundDisplay[] = [];
+      const recording: NotificationDisplayTarget = {
+        ...target,
+        showNotification: (request) => {
+          shown.push({
+            title: request.title,
+            body: request.body,
+            payload: request.payload,
+            replaceKey: request.replaceKey,
+            deliveryKey: request.deliveryKey,
+            feedSource: request.feedSource,
+            foregroundAppLocal: request.foregroundAppLocal,
+            feedOccurrences: request.feedOccurrences,
+          });
+          return Promise.resolve<NotificationShowOutcome>("presented");
+        },
+      };
+      await displayHostChannelEmission(
+        [
+          {
+            id: "n-emitted",
+            updatedAt: 10,
+            readAt: null,
+            kind: "agent.stopped",
+            sourceRef: "n-emitted",
+            severity: "done",
+            outcome: "completed",
+            epicId: EPIC_ID,
+            chatId: "bot",
+            payload: {
+              kind: "chat",
+              epicId: EPIC_ID,
+              chatId: "bot",
+              agentName: "Docs bot",
+              taskTitle: "Emitted task",
+              outcome: "completed",
+              sender: {
+                chatKind: "bot",
+                hostId: "host-a",
+                bot: {
+                  chatId: "docs-bot",
+                  title: "Docs bot",
+                  appearance: { mark: null, color: "#2563eb" },
+                },
+              },
+            },
+          },
+        ],
+        recording,
+        "origin-host-1",
+      );
+      expect(shown).toHaveLength(1);
+      expect(shown[0].feedOccurrences).toHaveLength(1);
+      // The emitting window's own toast goes; the relay reaches another
+      // window, whose receipts are its own.
+      toast.dismiss();
+      await waitFor(() =>
+        expect(screen.queryByText(shown[0].title)).toBeNull(),
+      );
+      resetNotificationFeedDisplayReceiptsForTests();
+
+      act(() => {
+        displayForwardedForegroundNotification(shown[0], relayTarget);
+      });
+
+      const icon = await requiredToastIcon(shown[0].title);
+      const custom = icon.querySelector('[data-testid="bot-mascot-docs-bot"]');
+      expect(custom).not.toBeNull();
+
+      toast.dismiss();
+      act(() => {
+        displayForwardedForegroundNotification(
+          { ...forwarded("bot", BOT_SENDER), title: "Relayed default look" },
+          relayTarget,
+        );
+      });
+      const plain = (
+        await requiredToastIcon("Relayed default look")
+      ).querySelector('[data-testid="bot-mascot-docs-bot"]');
+      expect(custom?.outerHTML).not.toBe(plain?.outerHTML);
+    });
+
+    it("has no icon for a relay that names no occurrences and carries the batch key", async () => {
+      openTask();
+      act(() => {
+        displayForwardedForegroundNotification(
+          {
+            ...forwarded("bot", null),
+            replaceKey: NOTIFICATION_BATCH_REPLACE_KEY,
+          },
+          relayTarget,
+        );
+      });
+
+      expect(await toastIcon("Relayed bot")).toBeNull();
+    });
+
+    it("shows the envelope's sender mascot for a chat whose task is not open", async () => {
+      act(() => {
+        displayForwardedForegroundNotification(
+          forwarded("bot", BOT_SENDER),
+          relayTarget,
+        );
+      });
+
+      const icon = await requiredToastIcon("Relayed bot");
+      expect(
+        icon.querySelector('[data-testid="bot-mascot-docs-bot"]'),
+      ).not.toBeNull();
+    });
+
     it("has no icon when the chat's task is not open", async () => {
       act(() => {
-        displayForwardedForegroundNotification(forwarded("bot"), relayTarget);
+        displayForwardedForegroundNotification(
+          forwarded("bot", null),
+          relayTarget,
+        );
       });
 
       expect(await toastIcon("Relayed bot")).toBeNull();

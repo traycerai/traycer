@@ -41,6 +41,7 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
+  chatSearchHitJumpTarget,
   chatSearchRoleLabels,
   formatMatchCount,
 } from "@/lib/chat-search/chat-search-results";
@@ -154,15 +155,18 @@ export function TaskBotsSearchResults(props: {
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const openCloud = useOpenCloudTaskChat(epicId);
   const closeDrawer = useTaskPanelDrawerClose();
-  const open = (subject: TaskSearchSubject, messageId: string | null) => {
-    openSubject(subject, messageId);
+  const open = (
+    subject: TaskSearchSubject,
+    hit: ChatSearchMessageHit | null,
+  ) => {
+    openSubject(subject, hit);
     // On a phone the result shows under the drawer, the bot already in front
     // included, so the drawer goes whatever the canvas does.
     if (closeDrawer !== null) closeDrawer();
   };
   const openSubject = (
     subject: TaskSearchSubject,
-    messageId: string | null,
+    hit: ChatSearchMessageHit | null,
   ) => {
     switch (subject.kind) {
       case "bot":
@@ -181,10 +185,26 @@ export function TaskBotsSearchResults(props: {
         openCloud(subject.chat, titleOf(subject), "side");
         return;
       case "other":
-        openHit({ epicId, chatId: subject.chatId, messageId });
+        openHit({
+          epicId,
+          chatId: subject.chatId,
+          messageId: hit === null ? null : hit.messageId,
+        });
+        // The route parks a plain `message` jump for the hit, on the session
+        // host and synchronously; a bot's reply replaces it with its own, so
+        // an archived bot or thread lands on the send as an open one does.
+        if (hit !== null && hit.tier === "reply") {
+          useChatTranscriptJumpStore
+            .getState()
+            .requestJump(
+              sessionHostId,
+              subject.chatId,
+              chatSearchHitJumpTarget(hit),
+            );
+        }
         return;
     }
-    if (messageId === null) return;
+    if (hit === null) return;
     // Parked under the host the chat's tile reads its jumps under: its owner's
     // for a live tile, the session host's for a published copy.
     const tileHostId = taskChatTileRef({
@@ -197,10 +217,7 @@ export function TaskBotsSearchResults(props: {
     }).hostId;
     useChatTranscriptJumpStore
       .getState()
-      .requestJump(tileHostId, subject.chat.id, {
-        kind: "message",
-        messageId,
-      });
+      .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
   };
   const total = inBots.length + other.length;
   const groups = [
@@ -361,7 +378,7 @@ interface RowProps {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onOpen: (
     subject: TaskSearchSubject,
-    messageId: string | null,
+    hit: ChatSearchMessageHit | null,
   ) => void;
 }
 
@@ -499,7 +516,7 @@ function ownLead(
 const KIND_LABEL: Readonly<Record<ChatTitleKind, string>> = {
   bot: "Bot",
   thread: "Thread",
-  agent: "Agent",
+  agent: "Worker",
   chat: "Chat",
 };
 
@@ -516,7 +533,7 @@ function ownKindLine(
     case "thread":
       return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
-      return `Agent · ${displayTitle(subject.bot.title, "bot")}`;
+      return `Worker · ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
@@ -532,7 +549,7 @@ function ownKindLabel(
     case "thread":
       return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
-      return `Agent of ${displayTitle(subject.bot.title, "bot")}`;
+      return `Worker of ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
@@ -641,7 +658,7 @@ function ResultRowView(
           disabled={!openable}
           className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           onClick={() => {
-            onOpen(subject, match === null ? null : match.best.messageId);
+            onOpen(subject, match === null ? null : match.best);
           }}
         >
           {props.lead === null ? null : (
@@ -677,8 +694,8 @@ function ResultRowView(
           client={props.client}
           onOpenMessage={
             openable
-              ? (messageId) => {
-                  onOpen(subject, messageId);
+              ? (hit) => {
+                  onOpen(subject, hit);
                 }
               : null
           }
@@ -699,7 +716,7 @@ function ResultMessages(props: {
   readonly expansionBase: ChatSearchBaseRequest | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   /** `null` while the chat does not open. */
-  readonly onOpenMessage: ((messageId: string) => void) | null;
+  readonly onOpenMessage: ((hit: ChatSearchMessageHit) => void) | null;
 }): ReactNode {
   const { match, expansionBase, onOpenMessage } = props;
   const [expanded, setExpanded] = useState(false);
@@ -718,6 +735,7 @@ function ResultMessages(props: {
           matchCount={match.matchCount}
           expanded
           variant="compact"
+          lead="role"
           onOpenMessage={onOpenMessage}
         />
       ) : (
@@ -727,7 +745,7 @@ function ResultMessages(props: {
             onOpenMessage === null
               ? null
               : () => {
-                  onOpenMessage(match.best.messageId);
+                  onOpenMessage(match.best);
                 }
           }
         />

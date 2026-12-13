@@ -394,6 +394,9 @@ function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
 function buildGlobalClient(): HostClient<HostRpcRegistry> {
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    // A warm owner still reads its directory row after the tile unmounts.
+    findHostById: (hostId) =>
+      hostEntryRef.value?.hostId === hostId ? hostEntryRef.value : null,
     invalidator: { invalidateHostScope: () => undefined },
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
@@ -2599,7 +2602,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     expect(result.current.otherInstance).toBeNull();
   });
 
-  it("follows the binding from the pool to the proven owner: the owner session's close is read, and the warm pool slot's old close is not", async () => {
+  it("keeps the pool address when the returning owner refuses the store before proving its transcript", async () => {
     const opened = servePoolAndOwner();
     openTile(INSTANCE);
     const { result, rerender } = mountTile(INSTANCE, OWNER_USER_ID, "offline");
@@ -2608,18 +2611,19 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     expect(result.current.address).toEqual(OWN);
     expect(result.current.fatalClose?.code).toBe("CHAT_INDEX_UNAVAILABLE");
 
-    // The owner comes up and refuses the store: proven, so the binding moves.
+    // The owner comes up and refuses the store. Its close cannot prove a
+    // transcript, so the tab still reads its pool binding and copy evidence.
     rerender({ state: "ready" });
     await waitFor(() => expect(on(opened, OWNER_HOST_ID)).toBeDefined());
     fatal(on(opened, OWNER_HOST_ID), "HOST_OLDER_THAN_DATA");
 
-    await waitFor(() => expect(result.current.address).toBe(CHAT_ID));
-    expect(result.current.fatalClose?.code).toBe("HOST_OLDER_THAN_DATA");
-    // The released pool slot still holds its old close, and is not read.
-    const warm = getChatSessionRegistry().peek(EPIC_ID, OWN, OWNER_HOST_ID);
-    expect(warm?.store.getState().fatalClose?.code).toBe(
-      "CHAT_INDEX_UNAVAILABLE",
-    );
+    expect(result.current.address).toEqual(OWN);
+    expect(result.current.fatalClose?.code).toBe("CHAT_INDEX_UNAVAILABLE");
+    expect(
+      getChatSessionRegistry()
+        .peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID)
+        ?.store.getState().fatalClose?.code,
+    ).toBe("HOST_OLDER_THAN_DATA");
   });
 
   describe("a pool-selected tile's refusal", () => {

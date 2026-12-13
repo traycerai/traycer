@@ -79,7 +79,10 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   },
 }));
 
-vi.mock("@/stores/home/landing-draft-store", () => ({
+vi.mock("@/stores/home/landing-draft-store", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/home/landing-draft-store")
+  >()),
   useLandingDraftStore: {
     getState: vi.fn(() => ({ drafts: mocks.landingDrafts })),
   },

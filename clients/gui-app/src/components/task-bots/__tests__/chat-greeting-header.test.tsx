@@ -4,10 +4,16 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
-import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import {
+  readChatGreeting,
+  recordChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
+import type { TranscriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { DrawnGreetingAtContext } from "../drawn-greeting-context";
 import { ChatGreetingHeader } from "../intro-conversation";
 
 const CHAT_ID = "chat-greeting-header";
+const TASK_ID = "task-greeting-header";
 /** Earlier today, so the greeting's day reads "Today" at any hour of the run. */
 const GREETED_AT = new Date().setHours(0, 1, 0, 0);
 
@@ -15,19 +21,28 @@ function TimelineHeader(): ReactNode {
   return use(ChatTimelineHeaderContext);
 }
 
-function renderGreeting(hidden: boolean): void {
+function recordGreeting(
+  script: "task" | "bot",
+  mode: "fixed" | "none",
+  taskId = TASK_ID,
+): void {
   recordChatGreeting({
     chatId: CHAT_ID,
-    taskId: "task-greeting-header",
-    script: "task",
+    taskId,
+    script,
+    mode,
     at: GREETED_AT,
     opensInTabId: null,
   });
+}
+
+function renderGreeting(hidden: boolean): void {
+  recordGreeting("task", "fixed");
   render(
     <LayoutOverrideContext
       value={hidden ? { values: { timestamps: { shown: "hidden" } } } : {}}
     >
-      <ChatGreetingHeader chatId={CHAT_ID} hasMessages>
+      <ChatGreetingHeader taskId={TASK_ID} chatId={CHAT_ID} opening="other">
         <TimelineHeader />
       </ChatGreetingHeader>
     </LayoutOverrideContext>,
@@ -52,5 +67,73 @@ describe("the greeting above a bot's first message", () => {
     const intro = screen.getByTestId("chat-greeting-intro");
     expect(intro.textContent).toContain("Today");
     expect(intro.textContent).not.toContain(courierClockLabel(GREETED_AT));
+  });
+});
+
+function DrawnAt(): ReactNode {
+  return (
+    <output data-testid="drawn-at">
+      {String(use(DrawnGreetingAtContext))}
+    </output>
+  );
+}
+
+describe("the greeting of a bot added to a task", () => {
+  afterEach(cleanup);
+
+  function renderBot(opening: TranscriptOpening, taskId = TASK_ID): void {
+    render(
+      <ChatGreetingHeader taskId={taskId} chatId={CHAT_ID} opening={opening}>
+        <TimelineHeader />
+        <DrawnAt />
+      </ChatGreetingHeader>,
+    );
+  }
+
+  it("is drawn above the first message of a chat that opens with an ordinary row, and says when it was sent", () => {
+    recordGreeting("bot", "fixed");
+
+    renderBot("other");
+
+    expect(screen.getByTestId("chat-greeting-intro")).toBeTruthy();
+    expect(screen.getByTestId("drawn-at").textContent).toBe(String(GREETED_AT));
+  });
+
+  it.each(["empty", "greeting", "unknown"] as const)(
+    "is not drawn over a transcript that opens as %s, and no day is taken from it",
+    (opening) => {
+      recordGreeting("bot", "fixed");
+
+      renderBot(opening);
+
+      expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
+      expect(screen.getByTestId("drawn-at").textContent).toBe("null");
+    },
+  );
+
+  it("is not drawn for a record of another task under the same chat id", () => {
+    recordGreeting("bot", "fixed", "another-task");
+
+    renderBot("other");
+
+    expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
+    expect(screen.getByTestId("drawn-at").textContent).toBe("null");
+  });
+
+  it("is not drawn for a bot recorded as greeting with nothing", () => {
+    recordGreeting("bot", "none");
+
+    renderBot("other");
+
+    expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
+    expect(screen.getByTestId("drawn-at").textContent).toBe("null");
+  });
+
+  it("writes nothing to the record it reads, even over an empty transcript", () => {
+    recordGreeting("bot", "fixed");
+
+    renderBot("empty");
+
+    expect(readChatGreeting(CHAT_ID)?.mode).toBe("fixed");
   });
 });

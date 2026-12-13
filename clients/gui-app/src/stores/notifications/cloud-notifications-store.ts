@@ -1,7 +1,7 @@
 import { create } from "zustand";
-import type {
-  IStreamSession,
-  StreamCloseReason,
+import {
+  isMethodIncompatibleClose,
+  type IStreamSession,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -224,6 +224,8 @@ export interface CloudNotificationsState {
     Partial<Record<string, CloudEntityReadRetry>>
   >;
   readonly connectionState: CloudNotificationsConnectionState;
+  /** Only an INCOMPATIBLE close ends negotiation. Reset and startup also look unavailable. */
+  readonly refusedFeedClientId: string | null;
   readonly mutationOverlay: CloudMutationOverlay;
   /**
    * Read marks an activation owes entries it ran without holding (a push
@@ -1222,6 +1224,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     version: null,
     copyVersion: null,
     connectionState: "unavailable",
+    refusedFeedClientId: null,
     mutationOverlay: emptyMutationOverlay(null),
     hasSnapshot: false,
     paintedFrom: "none",
@@ -1904,6 +1907,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         version: null,
         connectionState: "reconnecting",
+        refusedFeedClientId: null,
         hasSnapshot: false,
         sessionEpoch: state.sessionEpoch + 1,
         // Drop entity-read claims queued for the departing driver so unsent
@@ -1925,6 +1929,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         version: null,
         copyVersion: null,
         connectionState: "unavailable",
+        refusedFeedClientId: null,
         hasSnapshot: false,
         paintedFrom: "none",
         sessionEpoch: state.sessionEpoch + 1,
@@ -2064,9 +2069,10 @@ export function openCloudNotificationsStream(
   function openSession(): void {
     if (disposed) return;
     const cloudState = useCloudNotificationsStore.getState();
-    cloudState.setConnectionState(
-      cloudState.hasSnapshot ? "reconnecting" : "connecting",
-    );
+    useCloudNotificationsStore.setState({
+      connectionState: cloudState.hasSnapshot ? "reconnecting" : "connecting",
+      refusedFeedClientId: null,
+    });
     const session = wsStreamClient.subscribe(
       "host.notifications.cloudFeed.subscribe",
       {},
@@ -2132,7 +2138,11 @@ export function openCloudNotificationsStream(
       }
     });
     session.onStatusChange((status, reason, _retryCause, continuity) => {
-      if (currentSession !== session) return;
+      if (
+        currentSession !== session ||
+        useCloudNotificationsStore.getState().sessionEpoch !== sessionEpoch
+      )
+        return;
       if (continuity === "held") {
         heldConnectionState ??=
           useCloudNotificationsStore.getState().connectionState;
@@ -2145,9 +2155,11 @@ export function openCloudNotificationsStream(
         heldConnectionState = null;
       }
       if (status === "closed") {
-        useCloudNotificationsStore
-          .getState()
-          .setConnectionState(cloudCloseState(reason));
+        const refused = isMethodIncompatibleClose(reason);
+        useCloudNotificationsStore.setState({
+          connectionState: refused ? "unavailable" : "reconnecting",
+          refusedFeedClientId: refused ? wsStreamClient.instanceId : null,
+        });
         reopenScheduler.scheduleAfterClose(reason);
       } else if (status !== "open") {
         const currentState = useCloudNotificationsStore.getState();
@@ -2170,14 +2182,12 @@ export function openCloudNotificationsStream(
     reopenScheduler.dispose();
     currentSession?.close();
     currentSession = null;
+    const state = useCloudNotificationsStore.getState();
+    if (
+      state.sessionEpoch === sessionEpoch &&
+      state.refusedFeedClientId === wsStreamClient.instanceId
+    ) {
+      useCloudNotificationsStore.setState({ refusedFeedClientId: null });
+    }
   };
-}
-
-function cloudCloseState(
-  reason: StreamCloseReason | null,
-): CloudNotificationsConnectionState {
-  if (reason?.kind === "fatalError" && reason.details.code === "INCOMPATIBLE") {
-    return "unavailable";
-  }
-  return "reconnecting";
 }

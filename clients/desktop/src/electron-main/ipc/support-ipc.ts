@@ -1,10 +1,13 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { app, shell, systemPreferences } from "electron";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import { log } from "../app/logger";
 import {
   showNativeFeedNotification,
   showNativeNotification,
 } from "../notifications";
+import { notificationPicture } from "../notification-picture/notification-picture";
 import { safelyOpenExternal } from "../app/security";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import {
@@ -181,6 +184,7 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
       feedSource: unknown,
       foregroundAppLocal: unknown,
       feedOccurrences: unknown,
+      senderMark: unknown,
     ) => {
       assertString(title, "notifications.show");
       assertString(body, "notifications.show");
@@ -230,9 +234,11 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
         feedSource: parsedFeedSource,
         foregroundAppLocal: parsedForegroundAppLocal,
       };
+      const appLocalMark = parseNotificationSenderMark(senderMark);
       return showNativeNotification({
         title,
         body,
+        icon: appLocalMark === null ? null : notificationPicture(appLocalMark),
         replaceKey,
         deliveryKey,
         inboxOnly: parsedForegroundAppLocal?.inboxOnly === true,
@@ -397,6 +403,9 @@ function parseNotificationFeedOccurrences(
     ) {
       throw new Error("notifications.show requires valid feed occurrences");
     }
+    const senderMark = parseNotificationSenderMark(
+      "senderMark" in entry ? entry.senderMark : null,
+    );
     return {
       key: entry.key,
       userId: entry.userId,
@@ -409,8 +418,51 @@ function parseNotificationFeedOccurrences(
       originHostId: entry.originHostId,
       epicId: entry.epicId,
       chatId: entry.chatId,
+      senderMark,
     };
   });
+}
+
+/**
+ * The longest bot chat id a picture is drawn for. Chat ids are UUIDs; a
+ * longer one is not a chat's, and keeps the notification plain.
+ */
+const MAX_SENDER_MARK_CHAT_ID_LENGTH = 128;
+
+/**
+ * A notification's chat mark, or `null` for none. The mark only adds a
+ * picture, so one that is missing (a renderer from before marks) or does not
+ * parse reads as none: the notification still shows, as it did without one.
+ */
+function parseNotificationSenderMark(
+  value: unknown,
+): NotificationSenderMark | null {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return null;
+  }
+  switch (value.kind) {
+    case "thread":
+      return { kind: "thread" };
+    case "agent":
+      return { kind: "agent" };
+    case "bot": {
+      const botChatId = "botChatId" in value ? value.botChatId : undefined;
+      const appearance = chatAppearanceSchema
+        .nullable()
+        .safeParse("appearance" in value ? value.appearance : undefined);
+      if (
+        typeof botChatId !== "string" ||
+        botChatId.length === 0 ||
+        botChatId.length > MAX_SENDER_MARK_CHAT_ID_LENGTH ||
+        !appearance.success
+      ) {
+        return null;
+      }
+      return { kind: "bot", botChatId, appearance: appearance.data };
+    }
+    default:
+      return null;
+  }
 }
 
 function parseNotificationFeedSource(

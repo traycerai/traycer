@@ -20,7 +20,13 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { deliveringUserMessageActionsFor } from "@/components/epic-canvas/renderers/use-chat-message-actions";
-import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import type {
+  ApprovalSegment,
+  ChatMessage,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -43,7 +49,11 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * has not accepted yet. `?timestamps=hidden` is the Layout setting that hides
  * message times. `window.__bubbleTime.accept()` is the host accepting the last
  * message, and `setLastText` gives that message another text, for a sweep
- * over lengths; `browser-tests/courier-bubble-time.spec.ts` drives it.
+ * over lengths; `?status=Sent` or `?status=Setting%20up` is the last message in
+ * those states, `?text=` is the message's text from the first paint, `?block` makes that message a structured one that ends
+ * directly on a short code block (`setLastAt` then gives it another send time,
+ * for a new minute), and `?cardRun` puts a bot run that ends on a card before it,
+ * whose time is drawn under the card; `browser-tests/courier-bubble-time.spec.ts` drives it.
  */
 
 interface BubbleTimeProbe {
@@ -51,6 +61,8 @@ interface BubbleTimeProbe {
   readonly accept: () => void;
   /** Replaces the text of the person's last message, sent or not. */
   readonly setLastText: (text: string) => void;
+  /** Replaces the send time of the person's last message, in ms. */
+  readonly setLastAt: (at: number) => void;
 }
 
 declare global {
@@ -167,11 +179,64 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
   ),
 ];
 
+const CARD_RUN = PARAMS.has("cardRun");
+const BLOCK_ENDING = PARAMS.has("block");
+
+const COMMAND_CARD: ApprovalSegment = {
+  id: "card-run-approval",
+  kind: "approval",
+  toolName: "bash",
+  description: "bun run test",
+  inputSummary: "bun run test",
+  inputDetail: deriveToolInputDetail("bash", { command: "bun run test" }),
+  decision: { approved: true, reason: null },
+};
+
+/** A bot turn that says one thing, then ends on a decided approval card. */
+const CARD_RUN_ROWS: ReadonlyArray<ChatMessage> = CARD_RUN
+  ? [
+      {
+        ...bot(8, START + 10 * MINUTE + 10_000, [
+          ["card-lead", "Running both suites now."],
+        ]),
+        segments: [
+          bubbleSend(
+            "card-lead",
+            "Running both suites now.",
+            START + 10 * MINUTE + 10_000,
+          ),
+          COMMAND_CARD,
+        ],
+      },
+    ]
+  : [];
+
 const LAST_ROW_ID = person(6, START + 11 * MINUTE, "").id;
 
+/** A structured message that ends directly on a short code block. */
+const BLOCK_CONTENT: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "codeBlock",
+      attrs: { language: "" },
+      content: [{ type: "text", text: "x" }],
+    },
+  ],
+};
+
 /** The person's last message, before or after the host accepts it. */
-function lastRow(text: string, accepted: boolean): ChatMessage {
-  const row = person(6, START + 11 * MINUTE, text);
+function lastRow(
+  text: string,
+  accepted: boolean,
+  at: number | null,
+): ChatMessage {
+  const base = person(6, START + 11 * MINUTE, text);
+  const row = {
+    ...base,
+    ...(at === null ? {} : { sentAt: at }),
+    ...(BLOCK_ENDING ? { structuredContent: BLOCK_CONTENT } : {}),
+  };
   if (accepted) return row;
   return { ...row, statusLabel: SETTING_UP ? null : STATUS };
 }
@@ -231,7 +296,6 @@ const SCOPE: CourierChatScope = {
   hostId: HOST_ID,
   botChatId: CHAT_ID,
   botName: "A bot",
-  botTitle: "A bot",
   canCreateThread: false,
 };
 
@@ -241,10 +305,17 @@ const LAYOUT = TIMESTAMPS_HIDDEN
 
 function Transcript(): ReactNode {
   const [accepted, setAccepted] = useState(false);
-  const [lastText, setLastText] = useState("A short note");
+  const [lastText, setLastText] = useState(
+    PARAMS.get("text") ?? "A short note",
+  );
+  const [lastAt, setLastAt] = useState<number | null>(null);
   const messages = useMemo(
-    () => [...SETTLED_ROWS, lastRow(lastText, accepted)],
-    [accepted, lastText],
+    () => [
+      ...SETTLED_ROWS,
+      ...CARD_RUN_ROWS,
+      lastRow(lastText, accepted, lastAt),
+    ],
+    [accepted, lastText, lastAt],
   );
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
@@ -255,6 +326,7 @@ function Transcript(): ReactNode {
         setAccepted(true);
       },
       setLastText,
+      setLastAt,
     };
     return () => {
       window.__bubbleTime = undefined;

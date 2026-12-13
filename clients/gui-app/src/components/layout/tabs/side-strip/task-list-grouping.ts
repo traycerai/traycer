@@ -38,8 +38,8 @@ export function computerGroupName(
 }
 
 const SHARED_HEADING = "Shared with me";
-/** The shared group's id among the groups the list draws; no environment's id. */
-const SHARED_GROUP_ID = "shared";
+/** The key of the "Shared with me" section; no environment's id. */
+export const TASK_LIST_SHARED_KEY = "shared";
 
 export type TaskListBucket = "personal" | "team" | "local";
 
@@ -93,6 +93,8 @@ export interface TaskListGroupInput {
   /** None when the row names no colour the app draws. Not drawn by the list itself. */
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
+  /** Display destination of a new task until its first cloud sync. */
+  readonly syncingEnvironmentId?: string;
   readonly accessType: AccessType | undefined;
   readonly permissionUserId: string | undefined;
   readonly organizationId: string | undefined;
@@ -107,45 +109,28 @@ export interface TaskListGroupInput {
   readonly localHostId: string | null;
 }
 
+/**
+ * One environment's open tabs, or "Shared with me"'s: its factories first,
+ * then its tasks, each in the strip's own order. Factories and tasks are
+ * kept apart because each is a drag lane of its own.
+ */
 export interface TaskListSection<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
+  /** The environment's switcher id, or {@link TASK_LIST_SHARED_KEY}. */
   readonly key: string;
-  /** `null` when the list shows no environment headings. */
-  readonly heading: string | null;
+  readonly heading: string;
+  readonly bucket: TaskListBucket | "shared";
   /** The computer of a group of computer-only tasks; `null` for any other. */
   readonly hostId: string | null;
-  readonly rows: readonly Row[];
-}
-
-export interface TaskListCategory<
-  Row extends TaskListGroupInput = TaskListGroupInput,
-> {
-  readonly kind: "factory" | "task";
-  readonly count: number;
-  readonly sections: readonly TaskListSection<Row>[];
+  readonly factories: readonly Row[];
+  readonly tasks: readonly Row[];
 }
 
 export interface TaskListModel<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
-  /**
-   * Environment sub-headings. Hidden only while every listed task is in one
-   * group (Factories and Tasks together, "Shared with me" a group of its own,
-   * under Personal) that the switcher has ticked, so the switcher already
-   * says whose tasks these are. A group drawn only for the open task, from an
-   * environment the switcher has not ticked, keeps its name. A computer's
-   * group alone keeps its heading, which names the computer and says when it
-   * cannot answer, unless the switcher ticks that computer alone.
-   */
-  readonly showEnvironmentHeadings: boolean;
-  readonly categories: readonly TaskListCategory<Row>[];
-}
-
-/** A group the list draws a section for: the environment it is in, and its computer. */
-interface DrawnGroup {
-  readonly environmentId: string;
-  readonly hostId: string | null;
+  readonly sections: readonly TaskListSection<Row>[];
 }
 
 interface Placement {
@@ -232,21 +217,21 @@ export function environmentSwitchLabel(
  * Group the rows under the ticked environments.
  *
  * A row with an owner environment goes there. Otherwise an organization
- * permission goes to the team whose owner id is that organization, a local
- * home goes to the computer's own group, and a direct permission for the
+ * permission goes to the team whose owner id is that organization. A new
+ * task stays in the environment it was sent to during its first sync.
+ * Other local homes go to the computer's group, and a direct permission for the
  * viewer, or no permission on a task the viewer created, goes to Personal.
  * Anything else is under "Shared with me", after every environment.
  *
  * An owner id that is not in the directory falls through, so the row is not
  * dropped on a directory the client has not read yet.
  *
- * The open task stays listed when its environment is unticked: that
- * environment then shows as if ticked, holding just that row.
+ * Every ticked environment has a section, with no rows as well, so the
+ * place to start one there is always drawn. The open task stays listed when
+ * its environment is unticked: that environment then has a section holding
+ * just that row. "Shared with me" has one only while it holds a row.
  *
- * Each section keeps the rows in the order they came in.
- *
- * A list whose tasks are all in one ticked group names no group: an
- * environment ticked with no tasks draws nothing, so it does not count.
+ * Each section keeps its rows in the order they came in.
  */
 export function groupTaskList<Row extends TaskListGroupInput>(input: {
   readonly rows: readonly Row[];
@@ -256,50 +241,63 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
   readonly openTaskId: string | null;
 }): TaskListModel<Row> {
   const { rows, environments, viewerId, tickedIds, openTaskId } = input;
-  const factoryRows: Row[] = [];
-  const taskRows: Row[] = [];
+  const own = new Map<string, Row[]>();
+  const shared: Row[] = [];
   for (const row of rows) {
     const placement = placementOf(row, environments, viewerId);
     if (!tickedIds.has(placement.environmentId) && row.id !== openTaskId) {
       continue;
     }
-    if (row.kind === "factory") factoryRows.push(row);
-    else taskRows.push(row);
+    if (placement.shared) {
+      shared.push(row);
+      continue;
+    }
+    const placed = own.get(placement.environmentId);
+    if (placed === undefined) own.set(placement.environmentId, [row]);
+    else placed.push(row);
   }
-  const groups = new Map<string, DrawnGroup>();
-  const categories = [
-    categoryOf({
-      kind: "factory",
-      rows: factoryRows,
-      environments,
-      viewerId,
-      groups,
-    }),
-    categoryOf({
-      kind: "task",
-      rows: taskRows,
-      environments,
-      viewerId,
-      groups,
-    }),
-  ];
-  const showEnvironmentHeadings =
-    groups.size > 1 ||
-    [...groups.values()].some(
-      (group) =>
-        !tickedIds.has(group.environmentId) ||
-        (group.hostId !== null && tickedIds.size > 1),
+  const sections: TaskListSection<Row>[] = [];
+  for (const environment of environments) {
+    const placed = own.get(environment.id) ?? [];
+    if (placed.length === 0 && !tickedIds.has(environment.id)) continue;
+    sections.push(
+      sectionOf({
+        key: environment.id,
+        heading: environment.label,
+        bucket: environment.bucket,
+        hostId: environment.hostId,
+        rows: placed,
+      }),
     );
-  if (showEnvironmentHeadings) return { showEnvironmentHeadings, categories };
+  }
+  if (shared.length > 0) {
+    sections.push(
+      sectionOf({
+        key: TASK_LIST_SHARED_KEY,
+        heading: SHARED_HEADING,
+        bucket: "shared",
+        hostId: null,
+        rows: shared,
+      }),
+    );
+  }
+  return { sections };
+}
+
+function sectionOf<Row extends TaskListGroupInput>(input: {
+  readonly key: string;
+  readonly heading: string;
+  readonly bucket: TaskListSection["bucket"];
+  readonly hostId: string | null;
+  readonly rows: readonly Row[];
+}): TaskListSection<Row> {
   return {
-    showEnvironmentHeadings,
-    categories: categories.map((category) => ({
-      ...category,
-      sections: category.sections.map((section) => ({
-        ...section,
-        heading: null,
-      })),
-    })),
+    key: input.key,
+    heading: input.heading,
+    bucket: input.bucket,
+    hostId: input.hostId,
+    factories: input.rows.filter((row) => row.kind === "factory"),
+    tasks: input.rows.filter((row) => row.kind !== "factory"),
   };
 }
 
@@ -373,51 +371,16 @@ function accessTypeIn(bucket: TaskListBucket): AccessType | undefined {
   return undefined;
 }
 
-function categoryOf<Row extends TaskListGroupInput>(input: {
-  readonly kind: "factory" | "task";
-  readonly rows: readonly Row[];
-  readonly environments: readonly TaskListEnvironmentOption[];
-  readonly viewerId: string | null;
-  /** Each group a section is drawn for, by id; filled here. */
-  readonly groups: Map<string, DrawnGroup>;
-}): TaskListCategory<Row> {
-  const { kind, rows, environments, viewerId, groups } = input;
-  const sections: TaskListSection<Row>[] = [];
-  const shared: Row[] = [];
-  for (const environment of environments) {
-    const own: Row[] = [];
-    for (const row of rows) {
-      const placement = placementOf(row, environments, viewerId);
-      if (placement.environmentId !== environment.id) continue;
-      if (placement.shared) shared.push(row);
-      else own.push(row);
-    }
-    if (own.length > 0) {
-      groups.set(environment.id, {
-        environmentId: environment.id,
-        hostId: environment.hostId,
-      });
-      sections.push({
-        key: `${kind}:${environment.id}`,
-        heading: environment.label,
-        hostId: environment.hostId,
-        rows: own,
-      });
-    }
-  }
-  if (shared.length > 0) {
-    groups.set(SHARED_GROUP_ID, {
-      environmentId: TASK_LIST_PERSONAL_ID,
-      hostId: null,
-    });
-    sections.push({
-      key: `${kind}:shared`,
-      heading: SHARED_HEADING,
-      hostId: null,
-      rows: shared,
-    });
-  }
-  return { kind, count: rows.length, sections };
+/** The list group for a task owner. A null team means Personal. */
+export function taskOwnerEnvironmentId(
+  environments: readonly TaskListEnvironmentOption[],
+  teamId: string | null,
+): string | undefined {
+  if (teamId === null) return TASK_LIST_PERSONAL_ID;
+  return environments.find(
+    (environment) =>
+      environment.bucket === "team" && environment.ownerId === teamId,
+  )?.id;
 }
 
 function placementOf(
@@ -434,12 +397,14 @@ function placementOf(
     }
   }
   if (row.accessType === "organization" && row.organizationId !== undefined) {
-    const team = environments.find(
-      (environment) =>
-        environment.bucket === "team" &&
-        environment.ownerId === row.organizationId,
+    const environmentId = taskOwnerEnvironmentId(
+      environments,
+      row.organizationId,
     );
-    if (team !== undefined) return { environmentId: team.id, shared: false };
+    if (environmentId !== undefined) return { environmentId, shared: false };
+  }
+  if (row.syncingEnvironmentId !== undefined) {
+    return { environmentId: row.syncingEnvironmentId, shared: false };
   }
   if (row.homeLocal && row.localHostId !== null) {
     return {

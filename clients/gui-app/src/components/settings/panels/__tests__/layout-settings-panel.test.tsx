@@ -638,7 +638,7 @@ describe("Settings - Layout", () => {
       ).toEqual([]);
 
       await user.click(
-        within(row("railAgents")).getByRole("radio", { name: "Hidden" }),
+        within(row("railTerminals")).getByRole("radio", { name: "Hidden" }),
       );
       await user.click(row("railPullRequests"));
 
@@ -1035,7 +1035,7 @@ describe("Settings - Layout", () => {
   });
 
   describe("the surface placement rows", () => {
-    it("labels the Tabs tab, and opens it with Placement", async () => {
+    it("labels the Tabs tab, and opens it with Placement then Tab overflow", async () => {
       const user = userEvent.setup();
       renderPanel();
       await goToSurfaceTab(user, "topBar");
@@ -1044,14 +1044,25 @@ describe("Settings - Layout", () => {
       const position = tabs.querySelector(
         "[data-settings-anchor='layout-tab-strip-placement']",
       );
-      if (position === null) throw new Error("missing the Placement row");
+      const taskTabLayout = tabs.querySelector(
+        "[data-settings-anchor='layout-task-tab-layout']",
+      );
+      if (position === null || taskTabLayout === null) {
+        throw new Error("missing a Tabs surface row");
+      }
       expect(position.textContent).toContain("Placement");
+      expect(
+        position.compareDocumentPosition(taskTabLayout) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
       expect(
         within(tabs).getByRole("radiogroup", { name: "Tab placement" }),
       ).toBeTruthy();
     });
 
-    it("draws no Tab overflow row at any placement, keeping its stored value", async () => {
+    it("disables Tab overflow with its reason while the tabs are vertical, keeping its value", async () => {
+      // From the top, where overflow is live, on a non-default value so a
+      // reset to the default on leaving the top would show.
       useLayoutStore.setState({
         ...DEFAULT_LAYOUT_SNAPSHOT,
         arrangement: {
@@ -1063,11 +1074,16 @@ describe("Settings - Layout", () => {
       const user = userEvent.setup();
       renderPanel();
       await goToSurfaceTab(user, "topBar");
-      const overflowRow = (): Element | null =>
-        within(surface("topBar")).queryByRole("radiogroup", {
-          name: "Tab overflow",
-        });
-      expect(overflowRow()).toBeNull();
+      const taskTabLayout = within(surface("topBar")).getByRole("radiogroup", {
+        name: "Tab overflow",
+      });
+      // Off by the row's own disabled group, which `:disabled` reads and the
+      // button's `disabled` attribute does not.
+      const disabledStates = (): ReadonlyArray<boolean> =>
+        within(taskTabLayout)
+          .getAllByRole<HTMLButtonElement>("radio")
+          .map((radio) => radio.matches(":disabled"));
+      expect(disabledStates()).toEqual([false, false]);
 
       await user.click(
         within(
@@ -1078,10 +1094,27 @@ describe("Settings - Layout", () => {
       expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe(
         "left",
       );
-      expect(overflowRow()).toBeNull();
-      expect(useLayoutStore.getState().arrangement.taskTabLayout).toBe(
-        "shrink",
+      expect(disabledStates()).toEqual([true, true]);
+      const reason = within(surface("topBar")).getByText(
+        "Set Placement to Top to use this.",
       );
+      expect(reason.getAttribute("data-row-availability")).toBe("disabled");
+      expect(
+        taskTabLayout.closest("fieldset")?.getAttribute("aria-describedby"),
+      ).toBe(reason.id);
+      const shrink = within(taskTabLayout).getByRole("radio", {
+        name: "Shrink to fit",
+      });
+      expect(shrink.getAttribute("aria-checked")).toBe("true");
+
+      await user.click(
+        within(
+          screen.getByRole("radiogroup", { name: "Tab placement" }),
+        ).getByRole("radio", { name: "Top" }),
+      );
+
+      expect(disabledStates()).toEqual([false, false]);
+      expect(shrink.getAttribute("aria-checked")).toBe("true");
     });
 
     it("opens the Tabs tab with Side tab view, disabled at the top and writable once vertical (D8)", async () => {
@@ -1176,6 +1209,10 @@ describe("Settings - Layout", () => {
       ).toBeNull();
       expect(
         screen.queryByRole("radiogroup", { name: "Side tab view" }),
+      ).toBeNull();
+      // No tab strip on the phone, so nothing for overflow to fit.
+      expect(
+        screen.queryByRole("radiogroup", { name: "Tab overflow" }),
       ).toBeNull();
       // No window there is ever wide enough, so neither the button nor the
       // "needs a wider window" line that stands in for it.

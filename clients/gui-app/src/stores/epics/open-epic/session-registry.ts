@@ -1059,6 +1059,11 @@ export class OpenEpicSessionRegistry {
    * that the world it was retaining into is gone.
    */
   private disposalGeneration: number = 0;
+
+  /** Moves each time `disposeAll` ends the world its caller was reading. */
+  getDisposalGeneration(): number {
+    return this.disposalGeneration;
+  }
   /**
    * The per-epic twin, bumped by `disposeRetainedForEpic` — tab close and the
    * user's explicit discard.
@@ -3550,6 +3555,28 @@ export class OpenEpicSessionRegistry {
   /** Ordinary Quit asks before leaving work only stored on this device. */
   getUnsyncedQuitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
     return this.collectUnsyncedRows(true, true);
+  }
+
+  /**
+   * Quit counts edits saved on this device that still need to sync, whether
+   * queued or sent. A partial acknowledgement reduces the count even when
+   * the task row stays the same. A pending restore still needs local work,
+   * so it disables the timeout across all tasks.
+   */
+  countJournaledCutsAwaitingSync(): number {
+    const journal = this.heldBodyJournal;
+    if (!journal || this.retainedCount > 0) return 0;
+    for (const state of this.heldBodyRestores.values())
+      if (state.pending.size > 0) return 0;
+    let count = 0;
+    for (const rooms of this.bodyProgress.values()) {
+      for (const room of rooms.values()) {
+        if (room.carrySources.size || room.refusedInstall) continue;
+        for (const cut of room.driver.cuts())
+          if (journal.isStored(cut)) count++;
+      }
+    }
+    return count;
   }
 
   /** Wait for the device copies being read before reviewing Quit. */

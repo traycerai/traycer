@@ -341,7 +341,7 @@ describe("what a row claims as its own (R1-02)", () => {
     // Remove button, which used to sit INSIDE the `role="button"` line. The
     // shipped rail carries none of its own (L-155), so this seeds one.
     seedRailDivider();
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
 
     const decorated = rows(document).filter(
       (node) => node.querySelectorAll(INTERACTIVE).length > 1,
@@ -421,7 +421,10 @@ describe("a region row's one line in the dock host (L-64)", () => {
  */
 describe("the page's row anatomy (L-120, L-121, L-122, R2-08)", () => {
   /** One plain rail panel and one that carries a presence rule and a revert. */
-  const ROW_IDS: ReadonlyArray<RegionId> = ["railAgents", "railPullRequests"];
+  const ROW_IDS: ReadonlyArray<RegionId> = [
+    "railTerminals",
+    "railPullRequests",
+  ];
   const CHANGED: RegionId = "railPullRequests";
 
   function PageRowList(props: {
@@ -468,7 +471,7 @@ describe("the page's row anatomy (L-120, L-121, L-122, R2-08)", () => {
 
     // No empty box is left behind on the row that has not changed.
     expect(
-      within(row("railAgents", document)).queryByRole("button", {
+      within(row("railTerminals", document)).queryByRole("button", {
         name: /^Revert /,
       }),
     ).toBeNull();
@@ -493,7 +496,7 @@ describe("the page's row anatomy (L-120, L-121, L-122, R2-08)", () => {
     }
     expect(
       screen.getByRole("radiogroup", {
-        name: `${regionFacts("railAgents").name} display`,
+        name: `${regionFacts("railTerminals").name} display`,
       }),
     ).toBeDefined();
   });
@@ -559,7 +562,7 @@ describe("the page's row anatomy (L-120, L-121, L-122, R2-08)", () => {
 
   it("draws the registry icon for a rail row, now that the rail carries no glyph of its own (L-120)", () => {
     render(<PageRowList openIds={[]} />);
-    const rail = row("railAgents", document);
+    const rail = row("railTerminals", document);
 
     expect(rail.querySelector("[data-row-icon]")).not.toBeNull();
     // The rail's real button used to sit here instead; only a provider row
@@ -663,7 +666,7 @@ describe("the list header, in both hosts (R3-11)", () => {
   });
 
   it("names the rail list 'Panels'", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
 
     expect(
       screen.getByRole("heading", { name: "Panels", level: 3 }),
@@ -689,7 +692,7 @@ describe("the rail's dividers as items (L-25)", () => {
   }
 
   it("adds a boundary before the last panel, as one entry (L-159)", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const before = railIds();
 
     fireEvent.click(screen.getByRole("button", { name: "Add divider" }));
@@ -710,7 +713,7 @@ describe("the rail's dividers as items (L-25)", () => {
 
   it("removes one from its own row", () => {
     seedRailDivider();
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const before = railIds();
     const dividerId = before.find((id) => id.startsWith("divider:")) ?? "";
 
@@ -725,7 +728,7 @@ describe("the rail's dividers as items (L-25)", () => {
 
   it("draws a rule on a divider row, which is the whole of what it is", () => {
     seedRailDivider();
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const dividerId = railIds().find((id) => id.startsWith("divider:")) ?? "";
     const dividerRow = row(dividerId, document);
 
@@ -741,13 +744,13 @@ describe("the rail's dividers as items (L-25)", () => {
 
   it("gives every row kind the same two 14px slots before its label (grip/spacer + icon/spacer)", () => {
     seedRailDivider();
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const dividerId = railIds().find((id) => id.startsWith("divider:")) ?? "";
     const stackId = railIds().find((id) => id.startsWith("stack:")) ?? "";
 
     // A movable panel, a divider and the unmovable stack link: three
     // different builders, the same two leading slots on every one of them.
-    for (const id of ["railAgents", dividerId, stackId]) {
+    for (const id of ["railBots", dividerId, stackId]) {
       const [grip, icon] = [...grabOf(row(id, document)).children];
       expect(grip.getAttribute("class")).toContain("size-3.5");
       expect(icon.getAttribute("class")).toContain("size-3.5");
@@ -756,7 +759,7 @@ describe("the rail's dividers as items (L-25)", () => {
 
   it("moves a divider like any other item", () => {
     seedRailDivider();
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const before = railIds();
     const dividerId = before.find((id) => id.startsWith("divider:")) ?? "";
     const grabbed = row(dividerId, document);
@@ -867,10 +870,10 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     expect(announcement()).toBe("");
   });
 
-  it("moves Agents past Threads through the rail list without splitting stacks", () => {
-    render(section("railAgents", vi.fn()));
+  it("moves Threads past the Terminals stack through the rail list", () => {
+    render(section("railBots", vi.fn()));
 
-    fireEvent.keyDown(row("railAgents", document), {
+    fireEvent.keyDown(row("railThreads", document), {
       key: "ArrowDown",
       altKey: true,
     });
@@ -881,12 +884,11 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
       "railBots",
       "stack:railBots+railArtifacts",
       "railArtifacts",
-      "railThreads",
-      "railAgents",
       "railTerminals",
       "stack:railTerminals+railBrowsers+railSimulators",
       "railBrowsers",
       "railSimulators",
+      "railThreads",
       "railGitDiff",
       "stack:railGitDiff+railPullRequests",
       "railPullRequests",
@@ -911,7 +913,6 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
       "railArtifacts",
       "stack:railArtifacts+railBots",
       "railBots",
-      "railAgents",
       "railThreads",
       "railTerminals",
       "stack:railTerminals+railBrowsers+railSimulators",

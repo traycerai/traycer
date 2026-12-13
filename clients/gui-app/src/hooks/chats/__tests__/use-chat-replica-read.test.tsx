@@ -40,6 +40,41 @@ describe("useChatReplicaRead degrade path", () => {
     useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
 
+  it("retries the replica independently of a stalled read on the same host", async () => {
+    const first = Promise.withResolvers<ChatReplicaReadResponse>();
+    const fixture = createFixture(() =>
+      fixture.requestCount.value === 1
+        ? first.promise
+        : Promise.resolve({ outcome: { status: "absent" } }),
+    );
+    fixture.client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    const client = fixture.client.createRequester(mockLocalHostEntry);
+    const read = (retryId: string | undefined) =>
+      renderHook(
+        () =>
+          useChatReplicaRead({
+            client,
+            epicId: "epic-1",
+            chatId: "chat-1",
+            enabled: true,
+            retryId,
+          }),
+        { wrapper: fixture.Wrapper },
+      );
+    const sibling = read(undefined);
+    await waitFor(() => expect(fixture.requestCount.value).toBe(1));
+    const retry = read("second");
+    await waitFor(() =>
+      expect(retry.result.current.data?.outcome.status).toBe("absent"),
+    );
+    expect(sibling.result.current.isFetching).toBe(true);
+    first.resolve({ outcome: { status: "absent" } });
+    await waitFor(() => expect(sibling.result.current.isSuccess).toBe(true));
+    expect(fixture.requestCount.value).toBe(2);
+  });
+
   it("never serves one account's cached replica to another (viewer rides the cache key)", async () => {
     // Deliberately NOT the shared fixture: this cache-separation proof needs
     // a SUCCESS entry that outlives the first mount, so gcTime stays at its

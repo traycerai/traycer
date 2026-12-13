@@ -124,7 +124,7 @@ describe("NewTaskActionHost", () => {
     useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
     render(<NewTaskActionHost />);
 
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
 
     expect(world.open).toHaveBeenCalledTimes(1);
     expect(world.open.mock.calls[0][0]).toBe(world.navigate);
@@ -142,7 +142,7 @@ describe("NewTaskActionHost", () => {
   it("opens under Personal when every environment is ticked", () => {
     render(<NewTaskActionHost />);
 
-    startNewTask({ replace: true });
+    startNewTask({ replace: true, environmentId: null });
 
     expect(world.open.mock.calls[0][2]).toEqual({ replace: true });
     expect(openedIntro()?.environment.id).toBe("personal");
@@ -150,7 +150,7 @@ describe("NewTaskActionHost", () => {
 
   it("follows the ticks: unticking the first environment moves where a new task starts", () => {
     render(<NewTaskActionHost />);
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
     expect(openedIntro()?.environment.id).toBe("personal");
     for (const draft of useLandingDraftStore.getState().drafts) {
       useLandingDraftStore.getState().deleteDraft(draft.id);
@@ -161,7 +161,7 @@ describe("NewTaskActionHost", () => {
         excludedEnvironmentIds: ["personal", "env-acme"],
       });
     });
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
 
     expect(openedIntro()).toMatchObject({
       kind: "task",
@@ -172,7 +172,7 @@ describe("NewTaskActionHost", () => {
   it("follows the environments: Personal appearing in the list moves where a new task starts", () => {
     world.environments = [TEAM];
     const view = render(<NewTaskActionHost />);
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
     expect(openedIntro()?.environment.id).toBe("env-acme");
     for (const draft of useLandingDraftStore.getState().drafts) {
       useLandingDraftStore.getState().deleteDraft(draft.id);
@@ -180,13 +180,13 @@ describe("NewTaskActionHost", () => {
 
     world.environments = [PERSONAL, TEAM];
     view.rerender(<NewTaskActionHost />);
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
 
     expect(openedIntro()?.environment.id).toBe("personal");
   });
 
   it("holds a new task asked for before it is mounted, and opens it once it is", () => {
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
     expect(world.open).not.toHaveBeenCalled();
 
     render(<NewTaskActionHost />);
@@ -199,7 +199,7 @@ describe("NewTaskActionHost", () => {
     const view = render(<NewTaskActionHost />);
     view.unmount();
 
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
 
     expect(world.open).not.toHaveBeenCalled();
     // Taken by the next mount, so no later test inherits it.
@@ -212,7 +212,7 @@ describe("NewTaskActionHost", () => {
     world.read = { answered: false };
     const view = render(<NewTaskActionHost />);
 
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
 
     // Not held: what is typed straight after the shortcut reaches it.
     expect(world.open).toHaveBeenCalledTimes(1);
@@ -231,7 +231,7 @@ describe("NewTaskActionHost", () => {
     world.environments = [PERSONAL, COMPUTER];
     world.read = { answered: false };
     const view = render(<NewTaskActionHost />);
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected a new draft");
     useLandingDraftStore.getState().setDraftContent(
@@ -256,7 +256,7 @@ describe("NewTaskActionHost", () => {
   it("leaves a new task opened under the answered directory where it was opened", () => {
     world.environments = [PERSONAL, TEAM, COMPUTER];
     const view = render(<NewTaskActionHost />);
-    startNewTask({ replace: false });
+    startNewTask({ replace: false, environmentId: null });
     expect(openedIntro()?.environment.id).toBe("personal");
 
     useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });

@@ -1,4 +1,4 @@
-import { createContext, use, useMemo } from "react";
+import { createContext, use, useCallback, useMemo } from "react";
 import type {
   BarPlacement,
   BarRegionId,
@@ -211,6 +211,8 @@ const READING_WIDTH_OWNS_MEASURE_CLASS = "[--md-block-measure:none]";
 
 /** `comfortable`'s fixed column. Literal, so Tailwind sees it ahead of time. */
 const COMFORTABLE_READING_WIDTH_CLASS = "max-w-3xl";
+/** {@link COMFORTABLE_READING_WIDTH_CLASS}'s width: `max-w-3xl` is 48rem. */
+const COMFORTABLE_READING_WIDTH_REM = 48;
 
 /**
  * How far the wide column's own outer edge is kept from the viewport edge, so
@@ -272,6 +274,28 @@ export function useReadingWidthStyle(): ReadingWidthStyle {
       maxWidth: `min(${wideReadingWidthPx}px, calc(100vw - ${WIDE_READING_WIDTH_VIEWPORT_GUTTER_PX}px))`,
     };
   }, [readingWidth, wideReadingWidthPx]);
+}
+
+/**
+ * The widest the {@link useReadingWidthStyle} column's content box gets, in
+ * px, for chrome that sits beside the column and must keep clear of it.
+ */
+export function useReadingWidthMaxPx(): (input: {
+  readonly rootFontSize: number;
+  readonly windowWidth: number;
+}) => number {
+  const readingWidth = useArrangementValue("readingWidth");
+  const wideReadingWidthPx = useArrangementValue("wideReadingWidthPx");
+  return useCallback(
+    ({ rootFontSize, windowWidth }) =>
+      readingWidth === "comfortable"
+        ? COMFORTABLE_READING_WIDTH_REM * rootFontSize
+        : Math.min(
+            wideReadingWidthPx,
+            windowWidth - WIDE_READING_WIDTH_VIEWPORT_GUTTER_PX,
+          ),
+    [readingWidth, wideReadingWidthPx],
+  );
 }
 
 /**

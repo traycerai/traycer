@@ -28,8 +28,8 @@ import "@/index.css";
  *
  * The real rail (`orientation="horizontal"`, the task panel's icon row) above
  * the real sidebar body, inside the real `RootDndProvider`, over a rail whose
- * first stack holds four: Agents, Artifacts, Sharing and Git Diff (Bots leads
- * the rail, Threads follows the stack).
+ * first stack holds four: Bots, Artifacts, Sharing and Git Diff (Threads
+ * follows the stack).
  * The body draws its sections through the loading definitions, which are the
  * real section headers - the drag source - over skeleton bodies, so no epic
  * session is needed.
@@ -55,10 +55,9 @@ const EPIC_ID = "left-panel-stack-epic";
 
 const SEEDED_RAIL: ReadonlyArray<RailEntry> = [
   { kind: "panel", id: "railBots" },
-  { kind: "panel", id: "railAgents" },
   {
     kind: "stack",
-    id: "stack:railAgents+railArtifacts+railSharing+railGitDiff",
+    id: "stack:railBots+railArtifacts+railSharing+railGitDiff",
   },
   { kind: "panel", id: "railArtifacts" },
   { kind: "panel", id: "railSharing" },
@@ -81,7 +80,7 @@ function seed(): void {
     .setArrangement({ ...arrangement, rail: SEEDED_RAIL });
   // The spec drops a section onto File Tree's icon, which ships hidden.
   useLayoutStore.getState().setRegionValues("railFileTree", { shown: "shown" });
-  useEpicLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "chats");
+  useEpicLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "bots");
 }
 
 function readRail(): ReadonlyArray<string | ReadonlyArray<string>> {

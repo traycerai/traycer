@@ -62,6 +62,7 @@ import { NotificationsSessionProvider } from "@/providers/notifications-session-
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
+import { PoolDraftsIngestMount } from "@/hooks/drafts/use-pool-drafts";
 import {
   ProfileUsageRetirementsMount,
   ProvidersChangedDefaultHostMount,
@@ -366,6 +367,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <HistoryLocalContributionMount />
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
+                    <PoolDraftsIngestMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />
                       <ProvidersChangedDefaultHostMount />

@@ -364,7 +364,7 @@ describe("dragging a region on the canvas", () => {
 });
 
 /**
- * The nine panels with no link and no divider.
+ * The eleven panels with no link and no divider.
  *
  * What most of these cases are about is the drag ENGINE's geometry, so they
  * use this flat list rather than the shipped rail's own stack - the "carries
@@ -383,12 +383,12 @@ const FLAT_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
  */
 describe("dragging in the sidebar rail", () => {
   it("moves a panel past its neighbour, placed by id", () => {
-    // Artifacts sits at 40..76 and Terminals at 80..116 (centre 98). A slot is
+    // Artifacts sits at 40..76 and Threads at 80..116 (centre 98). A slot is
     // claimed when the leading edge passes the neighbour's centre (L-143).
     // The engine's grab point is the move that crosses the 6px activation
     // distance, which this helper sends at clientY:8, so a final clientY:40
     // travels 32 past that grab point - carrying Artifacts' bottom edge to
-    // 40 + 32 + 36 = 108, past Terminals' centre at 98 and short of Browsers'
+    // 40 + 32 + 36 = 108, past Threads' centre at 98 and short of Terminals'
     // at 138.
     setRail(FLAT_RAIL);
     const nodes = mountRail(FLAT_RAIL);
@@ -397,9 +397,8 @@ describe("dragging in the sidebar rail", () => {
 
     expect(railOrder()).toEqual([
       "bots",
-      "chats",
-      "artifacts",
       "threads",
+      "artifacts",
       "terminals",
       "browsers",
       "simulators",
@@ -413,40 +412,46 @@ describe("dragging in the sidebar rail", () => {
   });
 
   it("carries a stacked pair whole and lands it beside a target's whole pair, never between (G3)", () => {
-    // Two joined pairs: the shipped Agents+Artifacts, and a second one made up
+    // Two joined pairs: the shipped Bots+Artifacts, and a second one made up
     // for this case - Terminals+Browsers - so the DROP TARGET is a pair too.
     // Neither bottom member (Artifacts, Browsers) draws a canvas node, so the
     // press only ever sees the two tops.
+    const unpaired = FLAT_RAIL.filter(
+      (entry) =>
+        entry.id !== "railBots" &&
+        entry.id !== "railArtifacts" &&
+        entry.id !== "railTerminals" &&
+        entry.id !== "railBrowsers",
+    );
     const rail: ReadonlyArray<RailEntry> = [
-      { kind: "panel", id: "railAgents" },
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
+      { kind: "panel", id: "railBots" },
+      { kind: "stack", id: "stack:railBots+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railTerminals" },
       { kind: "stack", id: "stack:railTerminals+railBrowsers" },
       { kind: "panel", id: "railBrowsers" },
-      ...FLAT_RAIL.slice(4),
+      ...unpaired,
     ];
     setRail(rail);
     const nodes = mountRail([
-      { kind: "panel", id: "railAgents" },
+      { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railTerminals" },
-      ...FLAT_RAIL.slice(4),
+      ...unpaired,
     ]);
 
     dragBy(nodes[0], { clientY: 40 });
 
-    // The Agents pair lands AFTER the whole Terminals+Browsers pair - not
+    // The Bots pair lands AFTER the whole Terminals+Browsers pair - not
     // wedged between Terminals and Browsers, even though the press only ever
     // targeted Terminals' own icon.
     expect(
       useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
     ).toEqual([
-      "railBots",
       "railTerminals",
       "stack:railTerminals+railBrowsers",
       "railBrowsers",
-      "railAgents",
-      "stack:railAgents+railArtifacts",
+      "railBots",
+      "stack:railBots+railArtifacts",
       "railArtifacts",
       "railThreads",
       "railSimulators",
@@ -460,7 +465,7 @@ describe("dragging in the sidebar rail", () => {
   });
 
   it("moves a DIVIDER, placed the same way a panel is", () => {
-    // A divider the user added between Chats and Artifacts (which the drop
+    // A divider the user added between Bots and Artifacts (which the drop
     // pushes to 52..88, centre 70). The same clientY:40 (32px past the
     // clientY:8 grab point) carries the divider's leading edge to 80, past
     // Artifacts' centre and short of Files' at 110, so it settles right
@@ -479,7 +484,6 @@ describe("dragging in the sidebar rail", () => {
       "bots",
       "artifacts",
       railDividerId(1),
-      "chats",
       "threads",
       "terminals",
       "browsers",

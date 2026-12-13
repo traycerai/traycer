@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
@@ -19,6 +19,7 @@ import {
   selectUnreadLocalFailures,
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
+  type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
 
 const EMPTY_INDICATORS: SurfaceNotificationIndicators = {
@@ -161,21 +162,7 @@ export function useChatFailures(
       }
       const cached = byIndicators.get(indicators);
       if (cached !== undefined) return cached;
-      const failures = new Map<string, boolean>();
-      held.forEach((entity, index) => {
-        const local = localFailures.at(index);
-        if (local === undefined) return;
-        const state = notificationIndicatorStateOf(
-          local,
-          { epicId: entity.epicId, chatId: entity.chatId },
-          entity.originHostId,
-          indicators,
-        );
-        failures.set(
-          chatFailureKey(entity.originHostId, entity.chatId),
-          showsFailureTone(state),
-        );
-      });
+      const failures = chatFailuresIn(held, localFailures, indicators);
       const stable =
         scope.last !== null && sameFailures(scope.last, failures)
           ? scope.last
@@ -187,6 +174,56 @@ export function useChatFailures(
     [held, localFailures, store],
   );
   return useNotificationIndicatorsSelector(select, sameFailures);
+}
+
+/**
+ * {@link useChatFailures}, read from `indicators` rather than from the
+ * indicators provided above: for a surface that folds its own per-host
+ * answers for `entities` without providing them to everything below it.
+ */
+export function useChatFailuresIn(
+  entities: ReadonlyArray<ChatFailureEntity>,
+  indicators: SurfaceNotificationIndicators,
+): ReadonlyMap<string, boolean> {
+  const held = useStableValue(entities, sameEntities);
+  const selectLocalFailures = useCallback(
+    (state: AppLocalNotificationsState) =>
+      selectUnreadLocalChatFailures(state, held),
+    [held],
+  );
+  const localFailures = useAppLocalNotificationsStore(selectLocalFailures);
+  const failures = useMemo(
+    () =>
+      held.length === 0
+        ? EMPTY_CHAT_FAILURES
+        : chatFailuresIn(held, localFailures, indicators),
+    [held, localFailures, indicators],
+  );
+  return useStableValue(failures, sameFailures);
+}
+
+/** Each of `entities`' failure tone, by `chatFailureKey`. */
+function chatFailuresIn(
+  entities: ReadonlyArray<ChatFailureEntity>,
+  localFailures: ReadonlyArray<UnreadLocalFailures>,
+  indicators: SurfaceNotificationIndicators,
+): Map<string, boolean> {
+  const failures = new Map<string, boolean>();
+  entities.forEach((entity, index) => {
+    const local = localFailures.at(index);
+    if (local === undefined) return;
+    const state = notificationIndicatorStateOf(
+      local,
+      { epicId: entity.epicId, chatId: entity.chatId },
+      entity.originHostId,
+      indicators,
+    );
+    failures.set(
+      chatFailureKey(entity.originHostId, entity.chatId),
+      showsFailureTone(state),
+    );
+  });
+  return failures;
 }
 
 /**

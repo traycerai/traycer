@@ -22,10 +22,10 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import {
   ENABLE_BACKGROUND_SERVICE_LABEL,
-  isServiceTaskNotOwnedMessage,
   SERVICE_REGISTRATION_DISABLED_CODE,
 } from "@traycer-clients/shared/platform/host-service-notices";
 import {
+  isHostServiceDisabledNotice,
   isHostServiceNotice,
   toastHostServiceNotice,
 } from "@/lib/host/host-service-notice";
@@ -187,7 +187,7 @@ function useHostServiceNoticeActions(
           registerServiceMutation.mutate({ expectedHostId: localHostId });
         };
   const showServiceNotice = (message: string): void => {
-    if (isServiceTaskNotOwnedMessage(message) || enableService === null) {
+    if (!isHostServiceDisabledNotice(message) || enableService === null) {
       toastHostServiceNotice(message);
       return;
     }

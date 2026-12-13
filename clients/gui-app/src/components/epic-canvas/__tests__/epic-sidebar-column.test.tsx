@@ -95,12 +95,7 @@ vi.mock("@/components/task-bots/task-panel/task-rail-scope", () => ({
 }));
 
 vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
-  TaskPanelMoreMenu: (props: { moreRegion: string | null }) => (
-    <div
-      data-testid="task-panel-more-menu-stub"
-      data-more-region={String(props.moreRegion)}
-    />
-  ),
+  TaskPanelMoreMenu: () => <div data-testid="task-panel-more-menu-stub" />,
 }));
 
 // The snapshot scope reads session-bound selectors; stub them so the live
@@ -939,7 +934,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     );
   });
 
-  it("draws the upkeep menu without Files, Comments or Sharing only once the session is ready", () => {
+  it("draws the upkeep menu only once the session is ready", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
@@ -949,39 +944,82 @@ describe("<EpicSidebarColumn /> panel task header", () => {
 
     view.unmount();
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
-    expect(
-      screen.getByTestId("task-panel-more-menu-stub").dataset.moreRegion,
-    ).toBe("null");
+    expect(screen.getByTestId("task-panel-more-menu-stub")).not.toBeNull();
   });
 
-  it("collapses the column from the Close button", () => {
+  it("draws the name row first, over the rail and the panel, with the menu at its right end", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
 
-    fireEvent.click(screen.getByTestId("epic-sidebar-close"));
-
-    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
-    expect(screen.getByTestId("epic-sidebar-column").dataset.collapsed).toBe(
-      "true",
-    );
-    expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
+    const header = screen.getByTestId("epic-sidebar-task-header");
+    const menu = screen.getByTestId("task-panel-more-menu-stub");
+    const rail = screen.getByTestId("epic-rail-live-stub");
+    const host = screen.getByTestId("epic-sidebar-host-stub");
+    const follows = (later: HTMLElement, earlier: HTMLElement): boolean =>
+      (earlier.compareDocumentPosition(later) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    expect(follows(rail, header)).toBe(true);
+    expect(follows(host, rail)).toBe(true);
+    // The menu is the last thing in the name row.
+    const row = menu.parentElement;
+    expect(row?.contains(header)).toBe(true);
+    expect(row?.lastElementChild).toBe(menu);
+    expect(row?.contains(rail)).toBe(false);
   });
 
-  it("shows no header while the panel is collapsed", () => {
+  it("draws the name row over the rail before the session is open too", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    renderColumn();
+
+    const header = screen.getByTestId("epic-sidebar-task-header");
+    const rail = screen.getByTestId("epic-rail-static-stub");
+    expect(
+      header.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it("draws no Close panel button, with the session open or not", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    const view = renderColumn();
+    expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
+
+    view.unmount();
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
+  });
+
+  it("shows no header while the panel is collapsed, and moves the task menu above the vertical rail", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
 
-    renderColumn();
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
     expect(screen.getByTestId("epic-sidebar-task-header")).not.toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-collapsed-menu")).toBeNull();
+    expect(screen.getAllByTestId("task-panel-more-menu-stub")).toHaveLength(1);
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
     });
 
     expect(screen.queryByTestId("epic-sidebar-task-header")).toBeNull();
+    const collapsedMenu = screen.getByTestId("epic-sidebar-collapsed-menu");
+    const rail = screen.getByTestId("epic-rail-live-stub");
+    expect(
+      (collapsedMenu.compareDocumentPosition(rail) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    ).toBe(true);
+    expect(screen.getAllByTestId("task-panel-more-menu-stub")).toHaveLength(1);
   });
 
   it("renders no header when the tab cannot be resolved", () => {

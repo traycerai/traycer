@@ -19,8 +19,9 @@ const FACTORY_NEEDS_SHARED_ENVIRONMENT =
   "A factory can't be kept only on this computer. Tick Personal or a team to start one.";
 
 /**
- * Carries out the task list's new factory under the list's ticked
- * environments, and opens tasks for gestures that need one open.
+ * Carries out the task list's new factory, under the environment it was
+ * asked for or the list's ticked ones, and opens tasks for gestures that
+ * need one open.
  */
 export function NewConversationActionsHost(props: {
   readonly targets: NewConversationTargets;
@@ -30,14 +31,17 @@ export function NewConversationActionsHost(props: {
   useEffect(
     () =>
       registerTaskListActions({
-        startNewFactory: () => {
-          if (targets.factory === null) {
+        startNewFactory: (environmentId) => {
+          const spec = targets.factory(environmentId);
+          if (spec === null) {
             toast.info(FACTORY_NEEDS_SHARED_ENVIRONMENT);
             return;
           }
-          openIntroDraft(navigate, targets.factory, undefined, false);
-          // A folded category draws only its selected task, so the draft's row needs it open.
-          useSideTabStripStore.getState().setCategoryFolded("factories", false);
+          openIntroDraft(navigate, spec, undefined, false);
+          // A folded section draws only its selected task, so the draft's row needs it open.
+          useSideTabStripStore
+            .getState()
+            .setSectionFolded(spec.environment.id, false);
         },
         openTask: (taskId) => {
           navigateToTabIntent(
@@ -79,8 +83,8 @@ export function NewTaskActionHost(): ReactNode {
     [environments, excludedEnvironmentIds],
   );
   useEffect(
-    () => registerNewTaskTarget({ spec, navigate, answered }),
-    [spec, navigate, answered],
+    () => registerNewTaskTarget({ spec, environments, navigate, answered }),
+    [spec, environments, navigate, answered],
   );
   return null;
 }

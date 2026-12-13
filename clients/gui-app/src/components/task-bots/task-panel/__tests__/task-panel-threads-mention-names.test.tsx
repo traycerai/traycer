@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   chatProjection,
   coolAllEpics,
@@ -13,6 +13,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -26,9 +27,17 @@ function Tab(): ReactNode {
   return <TaskPanelThreadsTab epicId={EPIC_ID} tabId="tab-1" bots={bots} />;
 }
 
+// The thread is the person's (My threads) only once they are signed in.
+beforeEach(() => {
+  useAuthStore.setState({
+    profile: { userId: ME, userName: "Person", email: "person@example.com" },
+  });
+});
+
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useAuthStore.setState({ profile: null });
 });
 
 describe("a Threads row's subtitle", () => {

@@ -18,12 +18,11 @@
  * exporting only components (Fast Refresh).
  */
 import Fuse, { type IFuseOptions } from "fuse.js";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+
 import type { TreeNode } from "@/stores/epics/open-epic/types";
 import { collectWithAncestors } from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
 import { displayTitle } from "@/lib/display-title";
 import { isEpicNodeKind } from "@/lib/artifacts/node-display";
-import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 /** A row the title search reads: its id and the title it renders. */
 export interface ChatSearchRow {
@@ -67,77 +66,6 @@ export function matchChatSearchRows(
   return new Fuse(rows, CHAT_SEARCH_FUSE_OPTIONS)
     .search(trimmed)
     .map((result) => result.item);
-}
-
-/**
- * Local tree ids whose title matches `query` - the raw matches, with no
- * ancestor expansion.
- *
- * `null` means "no active search" - the caller passes that straight through as
- * the no-narrowing value, exactly like an inactive filter.
- */
-export function chatSearchMatchIds(args: {
-  readonly query: string;
-  readonly nodeById: Readonly<Record<string, TreeNode>>;
-  /** Which node types this panel renders; anything else never matches. */
-  readonly treeFilter: (type: string | null | undefined) => boolean;
-}): ReadonlySet<string> | null {
-  if (args.query.trim().length === 0) return null;
-  const rows = Object.values(args.nodeById).flatMap((node): ChatSearchRow[] =>
-    args.treeFilter(node.type)
-      ? [{ id: node.id, title: chatSearchTitle(node) }]
-      : [],
-  );
-  return new Set(matchChatSearchRows(rows, args.query).map((row) => row.id));
-}
-
-/**
- * Cloud-only rows that match `query`. They are not in the tree, so they cannot
- * be narrowed by an id set and are filtered as a list instead - the same split
- * the interface/ownership filters already make for these rows.
- */
-export function filterCloudChatsBySearch(
-  chats: ReadonlyArray<CloudChatSummary>,
-  query: string,
-): ReadonlyArray<CloudChatSummary> {
-  if (query.trim().length === 0) return chats;
-  const matchedIds = new Set(
-    matchChatSearchRows(
-      chats.map((chat) => ({
-        id: chat.identity.chatId,
-        // The literal `EpicSidebarCloudChatRow` renders: a cloud row's title is
-        // nullable on the wire and falls back to the same name by kind.
-        title: displayTitle(chat.title ?? "", statedChatTitleKind(chat)),
-      })),
-      query,
-    ).map((row) => row.id),
-  );
-  return chats.filter((chat) => matchedIds.has(chat.identity.chatId));
-}
-
-/**
- * Intersect the filter's MATCHES with the search's. Either side may be `null`
- * ("not narrowing"), and two nulls stay null so the tree renders unnarrowed.
- *
- * Both inputs must be raw matches, never ancestor-expanded sets. Expanding
- * first and intersecting after lets a row that matched NEITHER predicate
- * survive: given a parent the filter rejects and a child it accepts, the
- * filter expands to {child, parent} and a search for the parent's title expands
- * to {parent}, whose intersection is {parent} - a rejected row rendered under
- * the filter, with the child that actually matched it dropped.
- * Intersecting the matches first correctly yields nothing.
- */
-export function intersectMatchIds(
-  filterMatchIds: ReadonlySet<string> | null,
-  searchMatchIds: ReadonlySet<string> | null,
-): ReadonlySet<string> | null {
-  if (searchMatchIds === null) return filterMatchIds;
-  if (filterMatchIds === null) return searchMatchIds;
-  const combined = new Set<string>();
-  for (const id of searchMatchIds) {
-    if (filterMatchIds.has(id)) combined.add(id);
-  }
-  return combined;
 }
 
 /**

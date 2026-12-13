@@ -488,6 +488,13 @@ export const PERSIST_STORES = [
     leaf: "courier-detailed-view",
     kind: "static",
   },
+  // The view this device's next new bot starts in. Its own key, so a pick
+  // here and a chat's switch in another window never overwrite each other.
+  {
+    camelName: "courierNewBotsView",
+    leaf: "courier-new-bots-view",
+    kind: "static",
+  },
   // When this device last sent the `layout_snapshot` analytics event. Read and
   // written as one synchronous compare-and-set, so two windows launching
   // together cannot both count the same device (L-54).

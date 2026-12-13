@@ -1,5 +1,6 @@
 import {
   SIDE_STRIP_VIEW_AT_TOP,
+  TAB_OVERFLOW_AT_SIDE,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
 import {
@@ -64,15 +65,19 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
     depends: DESKTOP_LAYOUT_ROW,
   },
   {
-    // No shell draws a strip of tabs across the top: the desktop draws a
-    // stored Top as the task list. The stored value is kept, so an older
-    // layout still loads.
+    // A side strip stacks its tabs and never scrolls or shrinks them sideways.
     id: "taskTabLayout",
     surface: "topBar",
     place: "leading",
     depends: {
       under: "tabStripPlacement",
-      availability: () => ABSENT,
+      availability: (context) =>
+        strictest([
+          desktopLayoutRow(context),
+          context.arrangement.tabStripPlacement === "top"
+            ? LIVE
+            : disabledBy(TAB_OVERFLOW_AT_SIDE, null),
+        ]),
     },
   },
   {

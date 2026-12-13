@@ -1,3 +1,4 @@
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   act,
   cleanup,
@@ -65,6 +66,37 @@ type SandboxResponse = ResponseOfMethod<
   "host.usage.sandboxSummary"
 >;
 
+type ResourceRequest = RequestOfMethod<
+  HostRpcRegistry,
+  "host.usage.sandboxResources"
+>;
+type ResourceResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "host.usage.sandboxResources"
+>;
+const emptyResource = { avg: [], peak: [], sandboxes: [] };
+const resourceAnswer: ResourceResponse = {
+  coverage: "complete",
+  grain: "hour",
+  at: [],
+  settledThroughMs: 0,
+  asleep: [],
+  running: [],
+  cpuUsed: emptyResource,
+  cpuGiven: emptyResource,
+  memoryUsed: emptyResource,
+  memoryGiven: emptyResource,
+  diskUsed: emptyResource,
+  diskGiven: emptyResource,
+  keptAsleep: emptyResource,
+  diskRead: emptyResource,
+  diskWrite: emptyResource,
+  diskActivityMeasured: false,
+  sandboxes: [],
+};
+let resourceRequests: ResourceRequest[] = [];
+let resourceReply: (request: ResourceRequest) => ResourceResponse = () =>
+  resourceAnswer;
 let fixtureStaleTime = 0;
 let fixtureCurrentHostId = mockLocalHostEntry.hostId;
 let fixtureInitialSandboxFailure: HostRpcError | null = null;
@@ -76,6 +108,8 @@ let fixtureAccountSandboxRows = [
 ];
 
 beforeEach(() => {
+  resourceRequests = [];
+  resourceReply = () => resourceAnswer;
   fixtureStaleTime = 0;
   fixtureCurrentHostId = mockLocalHostEntry.hostId;
   fixtureInitialSandboxFailure = null;
@@ -92,6 +126,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  setMobileApp(false);
+  vi.restoreAllMocks();
   cleanup();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
@@ -143,6 +179,10 @@ function renderPanel(plane: "local-only" | null): {
       requestId: () => "request-1",
       handlers: {
         "host.usage.summary": () => modelReply(),
+        "host.usage.sandboxResources": (request) => {
+          resourceRequests.push(request);
+          return resourceReply(request);
+        },
         "host.usage.sandboxSummary": (request) => {
           sandboxRequests.push(request);
           if (fixtureInitialSandboxFailure !== null)
@@ -195,6 +235,68 @@ function renderPanel(plane: "local-only" | null): {
 }
 
 describe("account sandbox usage scope", () => {
+  it("reads resources even when the sandbox cost summary fails", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    fixtureInitialSandboxFailure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Unavailable",
+      requestId: "cost",
+      method: "host.usage.sandboxSummary",
+      fatalDetails: null,
+    });
+    renderPanel(null);
+    await waitFor(() => expect(resourceRequests.length).toBe(1));
+    expect(
+      await screen.findByRole("heading", { name: "Sandbox resources" }),
+    ).toBeDefined();
+    expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
+  });
+  it("does not mount or request resources in installed mobile", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    setMobileApp(true);
+    renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    expect(
+      screen.queryByRole("heading", { name: "Sandbox resources" }),
+    ).toBeNull();
+    expect(resourceRequests).toHaveLength(0);
+  });
+  it("drops a pick that is absent from the new calendar window", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    resourceReply = (request) => ({
+      ...resourceAnswer,
+      sandboxes:
+        request.toAtMs - request.fromAtMs > 15 * 86_400_000
+          ? [{ sandboxId: "sandbox-a", label: "Alpha" }]
+          : [],
+    });
+    const user = userEvent.setup();
+    renderPanel(null);
+    await waitFor(() => expect(resourceRequests.length).toBe(1));
+    await user.click(screen.getByRole("combobox", { name: "Sandbox" }));
+    await user.click(await screen.findByRole("option", { name: "Alpha" }));
+    await waitFor(() =>
+      expect(
+        resourceRequests.some((request) => request.scope.kind === "sandbox"),
+      ).toBe(true),
+    );
+    const before = resourceRequests.length;
+    await user.click(screen.getByTestId("usage-window-7"));
+    await waitFor(() =>
+      expect(resourceRequests.length).toBeGreaterThan(before),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Sandbox" }).textContent,
+      ).toContain("All sandboxes"),
+    );
+    expect(
+      resourceRequests
+        .slice(before)
+        .every((request) => request.scope.kind === "owner"),
+    ).toBe(true);
+  });
+
   it.each([
     {
       label: "a complete empty report",

@@ -6849,6 +6849,54 @@ describe("WsRpcClient negotiated-manifest publication", () => {
   });
 
   /**
+   * An older host still advertises methods this client no longer knows
+   * (the removed chat-memory pair). They are no capability this client can
+   * name, so the handshake takes them as data: no refusal, and the methods
+   * the client does know still answer.
+   */
+  it("connects to an older host that advertises methods this client no longer has, and still serves the known ones", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "token-abc",
+      requestId: "req-1",
+      dialTimeoutMs: 1000,
+      frameTimeoutMs: 1000,
+      hostAttestationWindowMs: undefined,
+    });
+
+    const pending = client.request("host.echo", { message: "hi" });
+    await flush();
+    const stub = sockets[0].socket;
+    stub.fireOpen();
+    await flush();
+    stub.fireMessage({
+      kind: "openAck",
+      manifest: { "host.status": { major: 1, minor: 0 } },
+      optionalManifest: {
+        "host.echo": { major: 1, minor: 0 },
+        "epic.getChatMemory": { major: 1, minor: 0 },
+        "epic.setChatMemory": { major: 1, minor: 0 },
+      },
+    });
+    await flush();
+    stub.fireMessage({
+      kind: "response",
+      requestId: "req-1",
+      method: "host.echo",
+      schemaVersion: { major: 1, minor: 0 },
+      result: { echoed: "HI" },
+      error: null,
+    });
+
+    await expect(pending).resolves.toEqual({ echoed: "HI" });
+    expect(sockets[0].sent.map(({ kind }) => kind)).toEqual([
+      "open",
+      "request",
+    ]);
+  });
+
+  /**
    * The refresh leg. A host upgraded in place keeps its id and re-handshakes
    * on the next unary call, so a LATER ack must overwrite the earlier record -
    * otherwise a capability answer taken once would outlive the host that gave

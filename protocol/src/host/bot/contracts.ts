@@ -3,9 +3,6 @@ import {
   botListChangedClientFrameSchema,
   botListChangedOpenRequestSchema,
   botListChangedServerFrameSchema,
-  botMemorySubscribeClientFrameSchema,
-  botMemorySubscribeOpenRequestSchema,
-  botMemorySubscribeServerFrameSchema,
   botSubscribeClientFrameSchema,
   botSubscribeOpenRequestSchema,
   botSubscribeServerFrameSchema,
@@ -128,17 +125,4 @@ export const botListChangedV10 = defineStreamRpcContract({
   openRequestSchema: botListChangedOpenRequestSchema,
   serverFrameSchema: botListChangedServerFrameSchema,
   clientFrameSchema: botListChangedClientFrameSchema,
-});
-
-/**
- * `bot.memory.subscribe@1.0` (T87) - the entries of the environment's memory
- * pool tagged a bot or `all`. Retired with the pool: no host serves it, and
- * it stays registered only because released peers carry it.
- */
-export const botMemorySubscribeV10 = defineStreamRpcContract({
-  method: "bot.memory.subscribe",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  openRequestSchema: botMemorySubscribeOpenRequestSchema,
-  serverFrameSchema: botMemorySubscribeServerFrameSchema,
-  clientFrameSchema: botMemorySubscribeClientFrameSchema,
 });

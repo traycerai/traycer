@@ -30,6 +30,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatActiveTurn,
+  ChatQueuedItem,
   ChatQueuedPromptItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -149,6 +150,17 @@ interface SendDriver {
     turnStarted: (messageId: string) => void;
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
+    /**
+     * Moves the prompt of `messageId` to this status and delivery, adding it
+     * to the queue when the host held none. A paused status pauses the queue.
+     */
+    queueStatus: (
+      messageId: string,
+      status: ChatQueuedPromptItem["status"],
+      delivery: ChatQueuedPromptItem["delivery"],
+    ) => void;
+    /** The host holds a shell's output as a pending same-turn delivery. */
+    shellOutputAdded: (id: string) => void;
     /**
      * The host holds a message an agent sent this chat as a pending queue
      * item before it runs it.
@@ -434,7 +446,7 @@ function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
 
 const sentTexts = new Map<string, string>();
 let lastSentMessageId: string | null = null;
-let queued: ChatQueuedPromptItem[] = [];
+let queued: ChatQueuedItem[] = [];
 
 function emitQueue(): void {
   liveCallbacks().onQueueChanged({
@@ -443,6 +455,17 @@ function emitQueue(): void {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     queue: { status: queued.length > 0 ? "running" : "idle", items: queued },
+  });
+}
+
+/** The host's queue while one of its items is paused: Stop parked it. */
+function emitPausedQueue(): void {
+  liveCallbacks().onQueueChanged({
+    kind: "queueChanged",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    queue: { status: "paused", pausedReason: "stopped", items: queued },
   });
 }
 
@@ -726,6 +749,48 @@ const driver: SendDriver = {
       queued = [];
       emitQueue();
     },
+    queueStatus: (messageId, status, delivery) => {
+      const targetTurnId = delivery === "same_turn" ? "turn-1" : null;
+      const held = queued.some(
+        (item) => item.kind === "prompt" && item.messageId === messageId,
+      );
+      queued = held
+        ? queued.map((item) =>
+            item.kind === "prompt" && item.messageId === messageId
+              ? { ...item, status, delivery, targetTurnId }
+              : item,
+          )
+        : [
+            ...queued,
+            {
+              ...queuedItem(messageId, sentTexts.get(messageId) ?? ""),
+              status,
+              delivery,
+              targetTurnId,
+            },
+          ];
+      if (status === "paused") emitPausedQueue();
+      else emitQueue();
+    },
+    shellOutputAdded: (id) => {
+      queued = [
+        ...queued,
+        {
+          kind: "managed-command",
+          queueItemId: `queue-${id}`,
+          commandId: id,
+          hostId: null,
+          description: "bun test",
+          monitoring: true,
+          delivery: "same_turn",
+          targetTurnId: "turn-1",
+          status: "pending",
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ];
+      emitQueue();
+    },
     agentQueueAdded: (messageId) => {
       queued = [
         ...queued,
@@ -935,11 +1000,7 @@ useSettingsStore.setState({ uiFontSize: 16 });
  */
 const COURIER = new URLSearchParams(window.location.search).has("courier");
 
-/**
- * `?bot=<name>`: the task holds this chat as a bot with that name, so the
- * conversation's scope names it for the person's waiting messages ("Sent ·
- * waiting for <name>"). Without it the task holds no such chat, as before.
- */
+/** Give the bot a title to exercise the named conversation. */
 const BOT_NAME = new URLSearchParams(window.location.search).get("bot");
 
 /** `?timestamps=hidden`: the Layout setting that hides message times. */
@@ -1181,7 +1242,6 @@ export function Fixture(): ReactElement {
               connectionStatus="open"
               fatalClose={null}
               preSnapshotRetries={null}
-              preSnapshotReloadStartedAt={null}
               onRetry={sampleNoop}
               preContent={null}
               restoreContext={RESTORE}

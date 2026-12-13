@@ -118,26 +118,29 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     let inserted = false;
     act(() => {
       inserted =
-        handleRef.current?.insertMentionAttachment({
-          kind: "mention",
-          contextType: "spec",
-          path: "spec:epic-1/spec-1",
-          pathKind: null,
-          relPath: null,
-          absolutePath: null,
-          workspacePath: null,
-          label: "Composer spec",
-          description: "Drag attachments",
-          epicId: "epic-1",
-          artifactId: "spec-1",
-          artifactType: "spec",
-          chatId: null,
-          terminalAgentId: null,
-          terminalId: null,
-          botId: null,
-          botTrunkChatId: null,
-          status: null,
-        }) ?? false;
+        handleRef.current?.insertMentionAttachment(
+          {
+            kind: "mention",
+            contextType: "spec",
+            path: "spec:epic-1/spec-1",
+            pathKind: null,
+            relPath: null,
+            absolutePath: null,
+            workspacePath: null,
+            label: "Composer spec",
+            description: "Drag attachments",
+            epicId: "epic-1",
+            artifactId: "spec-1",
+            artifactType: "spec",
+            chatId: null,
+            terminalAgentId: null,
+            terminalId: null,
+            botId: null,
+            botTrunkChatId: null,
+            status: null,
+          },
+          "caret",
+        ) ?? false;
     });
 
     expect(inserted).toBe(true);

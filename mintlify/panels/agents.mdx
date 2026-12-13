@@ -5,7 +5,7 @@ description: "Create, organize, and work with agents in a Task."
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-An **agent** is a durable coding-agent session inside a Task. The **Agents** panel is where agents are listed and organized.
+An **agent** is a durable coding-agent session inside a Task. A bot's or a thread's agents show in the chips above its message box; see [Finding an agent](#finding-an-agent).
 
 A plain **Terminal** is a different thing: it is a shell session and lives under [Terminals](/panels/terminals).
 
@@ -200,10 +200,10 @@ While an agent works, panels stack above the composer:
 | Panel             | What it shows                                                                                                                                                                                   |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Files changed** | Every file the agent changed, with **Review all** and **Undo all**. See [Undo a turn](/panels/agents/undo-a-turn#undo-all-of-an-agents-changes).                                              |
-| **Active agents** | The sub-agents this agent started that are still running, with **Stop all**.                                                                                                                   |
+| **Active agents** | The workers this agent started that are still running, with **Stop all**.                                                                                                                      |
 | **Background**    | Work running in the background: sub-agents, commands, monitors, wakes, workflows, MCP tools, and waits. **Stop all** stops them. A scheduled wake reads "Waiting until 14:30" and has **Cancel wake**. |
 
-Stopping an agent that has sub-agents running asks **Also stop N sub-agents?**. Choose **Only this agent**, or **Stop all** to stop everything it delegated to.
+Stopping an agent that has workers running asks **Also stop N sub-agents?**. Choose **Only this agent**, or **Stop all** to stop everything it delegated to.
 
 To fold any of these panels into a small chip, use [Layout](/settings/layout) › **Composer**.
 
@@ -211,97 +211,28 @@ When a reply ends with suggested next steps, each one is a button. Click it to s
 
 ## Creating An Agent
 
-Click `+` in the Agents panel header to open **Start a new agent**. Write a prompt and click **Send** to create the agent and start its first turn. ⌘Enter / Ctrl+Enter also sends. What you type in the dialog is kept as a [draft](/panels/agents/composer#drafts) until you send it.
+Choose **New agent** in the command palette to open **Start a new agent**. Write a prompt and click **Send** to create the agent and start its first turn. ⌘Enter / Ctrl+Enter also sends. What you type in the dialog is kept as a [draft](/panels/agents/composer#drafts) until you send it.
 
-The dialog has no name field. Until the agent has a generated title, it appears as **Untitled agent**; use **Rename** in its row menu to name it yourself.
+The dialog has no name field. Until the agent has a generated title, it appears as **Untitled agent**; right-click its tab and choose **Edit Title** to name it yourself.
 
-To create a **child agent** beneath an existing one, open the agent row's ⋯ menu, or right-click the row, and choose **New child agent**. Delegated work then stays attached to where it came from.
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/create-agent.mp4" label="Create an agent" />
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/create-agent.mp4" label="Create an agent from the Agents panel" />
+## Finding An Agent
 
-## Hierarchy
+No side panel lists agents. A bot's or a thread's agents show in the two chips above its message box: one for the agents that are working or waiting on you, one for those that failed. Click a chip to see its list, and a row to open that agent.
 
-The Agents panel is a tree, not a flat list.
+A bot whose agent failed shows **Failed** in the Bots panel until you read the failure.
 
-Top-level agents appear at the root of the panel. When an agent starts another agent, the new agent appears beneath the agent that spawned it. This creates a visible lineage:
+An agent that has finished opens from the chat that started it: turn on its Detailed view and click the agent's name on a message it was sent or a message it sent back.
 
-```text
-Agent: feature planning
-├─ Agent: investigate failing tests
-│  ├─ Agent: summarize the failure cause
-│  └─ Agent: rerun the focused test
-├─ Agent: review proposed fix
-└─ Agent: update release notes
-```
+When an agent starts another agent in its own Task, the new agent is a worker: the parent's transcript names it, and the worker has its own session and history. The delegation model is covered in [Agent-to-Agent](/concepts/agent-to-agent).
 
-These nested entries are often the sub-agents of the original work. They are separate agents with their own history, but the tree shows which agent created them. The delegation model is covered in [Agent-to-Agent](/concepts/agent-to-agent).
+## Stopping, Archiving And Deleting
 
-Agents nest only under other agents, either because one agent started another or because you moved it there. To move an agent yourself:
-
-- drag its row onto another agent's row to nest it there, or
-- drag it onto empty space in the panel to move it back to the root.
-
-You can't drop an agent onto itself or onto one of its own children.
-
-Parent and child relationships are navigation and provenance. They do not restrict which agents you can reference — see [Agent-to-Agent](/concepts/agent-to-agent).
-
-## Panel Controls
-
-### Header Menu
-
-The ⋯ menu in the panel header offers:
-
-| Item              | What it does                                                                                                                                    |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Search agents** | Filters the tree by agent title. Matches in message text are listed below the tree under **In messages**.                                       |
-| **Agent office**  | Opens a view of how the Task's agents are talking to each other. See [Agent-to-Agent](/concepts/agent-to-agent).                              |
-| **Collapse all**  | Collapses every branch of the tree.                                                                                                             |
-| **Select agents** | Select several agents to archive or delete them together.                                                                                       |
-
-To search agent titles and messages across Tasks, use **Search agents** (⌘⇧F / Ctrl+Shift+F). See [Search and navigation](/concepts/search-and-navigation).
-
-### Filter Agents
-
-The **Filter agents** menu controls what the tree shows and in what order.
-
-| Section       | Options                                                                              |
-| ------------- | ------------------------------------------------------------------------------------ |
-| **Ordering**  | **Last updated** (default), **Date created**, or **Name**; **Descending** or **Ascending**. |
-| **Show**      | **Unarchived only** (default), **Archived only**, or **All agents**.                  |
-| **Ownership** | **All**, **Mine**, or **Others**.                                                    |
-
-**Reset view** appears once anything differs from the defaults.
-
-Filtering does not change agent identity or the hierarchy. When a filter is active, Traycer keeps the relevant parent chain visible so a matching child agent does not appear detached from its context. An empty result means no agent matches the filter, not that the Task has no agents.
-
-### Row Menu
-
-Open an agent row's ⋯ menu, or right-click the row:
-
-| Item                                | What it does                                                                                     |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------ |
-| **New child agent**                 | Opens **Start a new agent** for a child of this agent.                                            |
-| **Rename**                          | Edits the title in place. Press Enter to save or Esc to cancel.                                   |
-| **Archive** / **Unarchive**         | Hides the agent, or brings it back. See [Archiving](#archiving).                                  |
-| **Share with task** / **Make private** | Controls whether people you share the Task with can see this agent. See [Sharing](/panels/sharing). |
-| **Copy ID**                         | Copies the agent's ID.                                                                            |
-| **Delete**                          | Deletes the agent after you confirm. By default, agents nested under it are kept, and the ones directly under it move to the top level. |
-
-In the Agents panel, deleting a single agent with nested agents offers an unchecked **Also delete all … nested agents** option. Select it to include every level of nested agents; the confirmation button shows the total number to delete. This option is unavailable while the list is loading, any included agent is working, or a required host is offline or unavailable.
-
-If deletion stops partway through, the dialog reports how many agents were deleted and where it stopped. Agents already deleted are not restored.
-
-### Archiving
-
-Archive an agent to hide it and the agents nested under it. Use **Archive** in the row menu, or the archive button that appears when you hover an idle row.
-
-- You can't archive an agent while it is working or has background work running.
-- Nested agents that are open, working, or unread stay visible.
-- To see archived agents, set **Show** to **Archived only** or **All agents** in **Filter agents**, then choose **Unarchive** to bring one back.
-
-### Row Status
-
-An icon at the start of a row shows when the agent is running, has background work, or needs your attention, for example an approval.
+- **Stop** an agent from its row in the working chip's list, from the Detailed view's list of running agents, or from its own message box.
+- **Archive** or **Delete** a bot from **Bot settings**: its threads and agents go with it.
+- A thread has its own menu: right-click its row in **Bots** or **Threads**, or click its **…** (long-press it on touch). It offers **Rename**, **Archive** (**Unarchive** for an archived thread), **Share with task** or **Make private**, and **Delete**. Turn on **Show archived** in the **Bots** filter to list each archived thread under its bot.
+- One agent alone can't be archived or deleted.
 
 ## Claude Scheduled Jobs
 

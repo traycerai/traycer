@@ -466,6 +466,7 @@ export function publishedChatSessionState(
     retry: () => undefined,
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
+    retryKeepingTranscript: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.

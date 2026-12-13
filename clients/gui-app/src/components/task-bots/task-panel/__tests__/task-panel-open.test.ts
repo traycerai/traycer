@@ -19,6 +19,7 @@ import {
   paneLayout,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -72,6 +73,7 @@ function botRow(id: string): TaskChatRow {
     ownedByViewer: true,
     hostId: TEST_HOST_ID,
     userId: "user-1",
+    starterUserId: null,
     pendingMove: false,
   };
 }
@@ -233,6 +235,38 @@ describe("openTaskChat", () => {
     ]);
     expect(frontOf(tabId, "bots")).toBe(BOT_A.id);
     expect(frontOf(tabId, "threads")).toBe("chat-a");
+  });
+
+  it("names an untitled chat of an artifact Untitled agent, as it has no bot to be a worker of", () => {
+    openTask();
+    const handle = __getOpenEpicRegistryForTests().peek(TASK_ID);
+    if (handle === null) throw new Error(`${TASK_ID} is not warm`);
+    const held = handle.store.getState();
+    handle.store.setState({
+      chats: {
+        allIds: [...held.chats.allIds, "chat-of-artifact"],
+        byId: {
+          ...held.chats.byId,
+          "chat-of-artifact": {
+            ...held.chats.byId["chat-a"],
+            id: "chat-of-artifact",
+            title: "",
+            parentId: "artifact-1",
+            chatKind: undefined,
+          },
+        },
+      },
+      artifacts: { ...held.artifacts, allIds: ["artifact-1"] },
+    });
+
+    openTaskChat(TASK_ID, "chat-of-artifact", null);
+
+    const tabId = useEpicCanvasStore.getState().activeTabId;
+    if (tabId === null) throw new Error("expected an active task tab");
+    const opened = Object.values(canvasOf(tabId).tilesByInstanceId).find(
+      (ref) => ref?.id === "chat-of-artifact",
+    );
+    expect(opened?.name).toBe("Untitled agent");
   });
 
   it("focuses the agent's tab already open rather than opening a second", () => {
@@ -404,12 +438,14 @@ describe("showTaskPanel", () => {
 
     showTaskPanel(TASK_ID, "artifacts", null);
 
-    expect(useTaskPanelStore.getState().viewByTabId[tabId]).toBe("artifacts");
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "artifacts",
+    );
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);
   });
 
-  it("on the desktop opens Agents for the Bots view while Bots is switched off", () => {
+  it("on the desktop opens Bots for the bots view, which is always on the rail", () => {
     const tabId = openTaskTab();
     useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
     useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
@@ -417,7 +453,7 @@ describe("showTaskPanel", () => {
     showTaskPanel(TASK_ID, "bots", null);
 
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
-      "chats",
+      "bots",
     );
   });
 
@@ -434,16 +470,18 @@ describe("showTaskPanel", () => {
     );
   });
 
-  it("on the desktop only expands the column, on the panel it had, when Bots and Agents are both switched off", () => {
+  it("on the desktop only expands the column, on the panel it had, when Git Diff and Pull Requests are both switched off", () => {
     const tabId = openTaskTab();
     useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
     useLeftPanelStore.getState().setMainCollapsed(tabId, true);
-    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
     useLayoutStore
       .getState()
-      .setRegionValues("railAgents", { shown: "hidden" });
+      .setRegionValues("railGitDiff", { shown: "hidden" });
+    useLayoutStore
+      .getState()
+      .setRegionValues("railPullRequests", { shown: "hidden" });
 
-    showTaskPanel(TASK_ID, "bots", null);
+    showTaskPanel(TASK_ID, "changes", null);
 
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(

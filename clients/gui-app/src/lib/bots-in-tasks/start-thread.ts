@@ -52,12 +52,7 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import {
-  censusOf,
-  classifiableChat,
-  isSettledBot,
-  taskArtifactIds,
-} from "./classify-task-chat";
+import { classifiableChat, isSettledBot } from "./classify-task-chat";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
@@ -76,7 +71,11 @@ import {
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
-import { chatTitleKindIn } from "./task-chat-census";
+import {
+  readNewBotsDetailedView,
+  startNewBotInView,
+} from "@/stores/courier/courier-detailed-view-store";
+import { chatTitleKindIn, taskChatCensus } from "./task-chat-census";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -242,10 +241,7 @@ export function createBotThread(
       return;
     }
   }
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   if (!isSettledBot(classifiableChat(chats[botChatId]), census)) return;
   const key = creationKey(taskId, botChatId, anchorMessageId);
   if (creating.has(key)) return;
@@ -369,10 +365,7 @@ function viewersLiveBotAskedIn(
   if (botChatId === null || !Object.hasOwn(chats, botChatId)) return null;
   const bot = chats[botChatId];
   if (!bot.ownedByViewer || bot.archivedAt !== null) return null;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   return isSettledBot(classifiableChat(bot), census) ? bot : null;
 }
 
@@ -433,24 +426,14 @@ export function reportThreadCreateRefusal(
 }
 
 /**
- * New bots this window added, by chat id: their greeting is drawn while their
- * conversation loads. Never read to decide whether a bot is unused.
- */
-const freshBots = new Set<string>();
-
-/** Whether this window added the bot `chatId`. */
-export function isFreshBot(chatId: string): boolean {
-  return freshBots.has(chatId);
-}
-
-/**
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
- * computer, opened as a tab in its bots pane. Its empty chat greets the
- * person, and its first message titles it. A new bot of this device's whose
- * tab is open and unused is focused instead of making another, and one whose
- * conversation is still loading is focused and waited on. A task closed
- * before the host answers stays closed: the new bot waits as the front tab of
- * its bots pane for the task to be opened again.
+ * computer, opened as a tab in its bots pane. It opens empty, as a new thread
+ * does, and runs no turn until the person sends its first message, which
+ * titles it. A new bot of this device's whose tab is open and unused is
+ * focused instead of making another, and one whose conversation is still
+ * loading is focused and waited on. A task closed before the host answers
+ * stays closed: the new bot waits as the front tab of its bots pane for the
+ * task to be opened again.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
  * live session. Returns whether it focused such an open bot; `false` when it
@@ -482,9 +465,13 @@ export function createTaskBot(taskId: string): boolean {
     chatId,
     taskId,
     script: "bot",
+    mode: "none",
     at: Date.now(),
     opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
   });
+  // The view picked when the person asked for it, given here and nowhere
+  // else: the create's answer and a reload's reopen leave it alone.
+  startNewBotInView(chatId, readNewBotsDetailedView());
   sendTaskChatCreate({
     handle,
     key,
@@ -499,7 +486,6 @@ export function createTaskBot(taskId: string): boolean {
       forgetChatGreeting(chatId);
     },
     created: (ownerUserId) => {
-      freshBots.add(chatId);
       markChatGreetingOpened(chatId);
       openInBotsPaneOnLeft(
         taskId,

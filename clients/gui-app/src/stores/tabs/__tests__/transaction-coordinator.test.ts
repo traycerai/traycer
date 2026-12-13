@@ -207,6 +207,29 @@ function openEpicSource(
   return { tabId, ref: { kind: "epic", id: tabId } };
 }
 
+// A closed draft with text under `id`: it holds the id without becoming a
+// second open draft, which the store would flag closed on this device in
+// favour of the first.
+function occupyDraftId(id: string): void {
+  useLandingDraftStore.getState().installLandingDraft({
+    id,
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "occupant" }] },
+      ],
+    },
+    selection: null,
+    lastTouchedAt: Date.now(),
+    settings: null,
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: null,
+    durability: "saved",
+  });
+}
+
 function openDraftSource(): TabRef {
   const draftId = useLandingDraftStore.getState().createDraft(null);
   return { kind: "draft", id: draftId };
@@ -501,9 +524,9 @@ describe("tab command coordinator transactions", () => {
 
   it("replaceDraftWithDraft returns null and retires nothing when nextDraftId already exists in the landing store", () => {
     const draftRef = openDraftSource();
-    // A second draft already occupying the id we would fork into - the
+    // A closed draft already occupying the id we would fork into - the
     // command must refuse rather than clobber it.
-    useLandingDraftStore.getState().createDraftWithId("already-exists", null);
+    occupyDraftId("already-exists");
 
     const nextRef = tabCommandCoordinator.replaceDraftWithDraft({
       previousDraftId: draftRef.id,
@@ -544,7 +567,7 @@ describe("tab command coordinator transactions", () => {
       // The pre-checks in `replaceDraftWithDraft` ran before this, the
       // transaction's first notify - only this re-entrant path can make the
       // successor id taken in time to refuse the fork.
-      useLandingDraftStore.getState().createDraftWithId(nextDraftId, null);
+      occupyDraftId(nextDraftId);
     });
 
     expect(() =>
@@ -619,9 +642,7 @@ describe("tab command coordinator transactions", () => {
 
   it("replaceDraftWithDocument returns null and never runs installNext when nextDraftId already exists in the landing store", () => {
     const draftRef = openDraftSource();
-    useLandingDraftStore
-      .getState()
-      .createDraftWithId("document-already-exists", null);
+    occupyDraftId("document-already-exists");
     let installNextRan = false;
 
     const nextRef = tabCommandCoordinator.replaceDraftWithDocument({

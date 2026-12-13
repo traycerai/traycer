@@ -57,7 +57,10 @@ import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
-import { EpicConnectionPill } from "@/components/epic-canvas/panels/epic-connection-pill";
+import {
+  EpicConnectionStatusLine,
+  EpicConnectionStatusReader,
+} from "@/components/epic-canvas/panels/epic-connection-pill";
 import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
@@ -205,25 +208,21 @@ function useGraceClock(): void {
 }
 
 function pillText(): string {
-  return pill().textContent;
+  return pill().getAttribute("data-text") ?? "";
 }
 
 interface PillPresentation {
-  readonly status: string | null;
-  readonly source: string | null;
+  readonly severity: string | null;
   readonly text: string;
-  readonly className: string;
   readonly ariaLabel: string | null;
 }
 
 function readPillPresentation(): PillPresentation {
-  const button = pill();
+  const probe = pill();
   return {
-    status: button.getAttribute("data-status"),
-    source: button.getAttribute("data-source"),
-    text: button.textContent,
-    className: button.className,
-    ariaLabel: button.getAttribute("aria-label"),
+    severity: probe.getAttribute("data-severity"),
+    text: pillText(),
+    ariaLabel: probe.getAttribute("aria-label"),
   };
 }
 
@@ -257,13 +256,14 @@ function pillLiveRegion(container: HTMLElement): HTMLElement {
 
 async function waitForPill(): Promise<void> {
   await waitFor(() => {
-    expect(screen.queryByTestId("epic-connection-pill")).not.toBeNull();
+    expect(screen.queryByTestId("epic-connection-status-probe")).not.toBeNull();
   });
 }
 
 async function waitForSyncedPill(): Promise<void> {
   await waitFor(() => {
-    expect(pill().getAttribute("data-status")).toBe("synced");
+    expect(pill().getAttribute("data-text")).toBe("All changes synced");
+    expect(pill().getAttribute("data-severity")).toBe("steady");
   });
 }
 
@@ -542,7 +542,23 @@ function StatusPill(props: {
   const durability = useEpicDurabilityPlane();
   return (
     <>
-      <EpicConnectionPill epicId={props.epicId} durability={durability} />
+      <EpicConnectionStatusReader epicId={props.epicId} durability={durability}>
+        {(status) => (
+          <>
+            <div
+              data-testid="epic-connection-status-probe"
+              data-severity={status.severity}
+              data-text={status.text}
+              aria-label={status.sentences.join(" ")}
+            >
+              <EpicConnectionStatusLine status={status} />
+            </div>
+            <span role="status" aria-live="polite">
+              {status.announcement ?? ""}
+            </span>
+          </>
+        )}
+      </EpicConnectionStatusReader>
       <CommentAvailability />
       {props.children}
     </>
@@ -667,8 +683,8 @@ function signInForCommentWrite(): void {
   );
 }
 
-function pill(): HTMLButtonElement {
-  return screen.getByTestId("epic-connection-pill");
+function pill(): HTMLElement {
+  return screen.getByTestId("epic-connection-status-probe");
 }
 
 function expectNoRedDot(): void {
@@ -839,7 +855,8 @@ describe("open-session durability status in the connection pill", () => {
           .writeCommands.find((command) => command.commandId === commandId);
         expect(settled?.state).toBe("rejected");
         expect(handle.store.getState().epic.title).toBe(INITIAL_TITLE);
-        expect(pill().getAttribute("aria-label")).toContain("Change not saved");
+        expect(pillText()).toBe("Change not saved");
+        expect(pill().getAttribute("data-severity")).toBe("danger");
         expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
       });
     } finally {
@@ -1144,7 +1161,8 @@ describe("open-session durability status in the connection pill", () => {
           lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
           await drain(handle);
         });
-        expect(pill().getAttribute("data-status")).toBe("reconnecting");
+        expect(pillText()).toBe("Reconnecting…");
+        expect(pill().getAttribute("data-severity")).toBe("warning");
         expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
         await act(async () => {
@@ -1412,7 +1430,8 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).not.toContain(
         "All changes synced",
       );
-      expect(pill().getAttribute("data-status")).toBe("connected");
+      expect(pillText()).toContain("Storage status unknown");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
       expectNoRedDot();
     } finally {
       handle.dispose();
@@ -1439,19 +1458,16 @@ describe("open-session durability status in the connection pill", () => {
       });
       advanceClock(STREAM_DOWN_GRACE_MS);
 
-      expect(pill().getAttribute("data-source")).toBe("artifact");
-      expect(pill().getAttribute("data-status")).toBe("synced");
-      expect(pillText()).toBe("");
-      expect(pill().querySelector(".truncate")).toBeNull();
+      expect(pill().getAttribute("data-severity")).toBe("steady");
+      expect(pillText()).toBe("All changes synced");
       expect(pill().getAttribute("aria-label")).toContain("All changes synced");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
 
       vi.useRealTimers();
-      fireEvent.focus(pill());
-      const tooltip = await screen.findByRole("tooltip");
-      expect(tooltip.textContent).toContain("All changes synced");
-      expect(tooltip.textContent).toContain(STALE_AGENT_MESSAGE);
+      const statusLine = screen.getByTestId("epic-connection-status");
+      expect(statusLine.textContent).toContain("All changes synced");
+      expect(statusLine.textContent).toContain(STALE_AGENT_MESSAGE);
 
       const commandId = await rig.handle.store.getState().enqueueWriteCommand({
         kind: "update-epic-title",
@@ -1463,9 +1479,8 @@ describe("open-session durability status in the connection pill", () => {
       await act(async () => {
         await drain(rig.handle);
       });
-      expect(pill().getAttribute("data-source")).toBe("artifact");
-      expect(pill().getAttribute("data-status")).toBe("syncing");
-      expect(pillText()).toBe("");
+      expect(pill().getAttribute("data-severity")).toBe("activity");
+      expect(pillText()).toBe("Saving changes");
       expect(pill().getAttribute("aria-label")).toContain("Saving changes");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
@@ -1484,9 +1499,8 @@ describe("open-session durability status in the connection pill", () => {
         .getState()
         .writeCommands.find((command) => command.commandId === commandId);
       expect(settled?.state).toBe("committed");
-      expect(pill().getAttribute("data-source")).toBe("artifact");
-      expect(pill().getAttribute("data-status")).toBe("synced");
-      expect(pillText()).toBe("");
+      expect(pill().getAttribute("data-severity")).toBe("steady");
+      expect(pillText()).toBe("All changes synced");
       expect(pill().getAttribute("aria-label")).toContain("All changes synced");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
@@ -1526,10 +1540,10 @@ describe("open-session durability status in the connection pill", () => {
 
       expect(poolStages.synced).toEqual(computerStages.synced);
       expect(poolStages.saving).toEqual(computerStages.saving);
-      expect(poolStages.synced.text).toBe("");
-      expect(poolStages.saving.text).toBe("");
-      expect(poolStages.synced.source).toBe("artifact");
-      expect(poolStages.saving.source).toBe("artifact");
+      expect(poolStages.synced.text).toBe("All changes synced");
+      expect(poolStages.saving.text).toBe("Saving changes");
+      expect(poolStages.synced.severity).toBe("steady");
+      expect(poolStages.saving.severity).toBe("activity");
     } finally {
       poolRig.handle.dispose();
       computerRig.handle.dispose();
@@ -1584,17 +1598,17 @@ describe("open-session durability status in the connection pill", () => {
       );
       advanceClock(CLOUD_LINK_GRACE_MS);
 
-      expect(pill().getAttribute("data-source")).toBe("artifact-sync");
-      expect(pillText()).toBe("");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
+      expect(pillText()).not.toBe("Agent status may be stale");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toContain(
         STALE_AGENT_MESSAGE,
       );
 
       vi.useRealTimers();
-      fireEvent.focus(pill());
-      const tooltip = await screen.findByRole("tooltip");
-      expect(tooltip.textContent).toContain(STALE_AGENT_MESSAGE);
+      expect(
+        screen.getByTestId("epic-connection-status").textContent,
+      ).toContain(STALE_AGENT_MESSAGE);
     } finally {
       control.handle.dispose();
       artifactSync.handle.dispose();
@@ -1655,9 +1669,8 @@ describe("open-session durability status in the connection pill", () => {
       );
       advanceClock(CLOUD_LINK_GRACE_MS);
 
-      expect(pill().getAttribute("data-source")).toBe("artifact-sync");
-      expect(pill().getAttribute("data-status")).toBe("syncing");
-      expect(pillText()).toBe("");
+      expect(pill().getAttribute("data-severity")).toBe("activity");
+      expect(pillText()).not.toBe("Agent status may be stale");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
     } finally {
@@ -1689,7 +1702,7 @@ describe("open-session durability status in the connection pill", () => {
       });
       advanceClock(CLOUD_LINK_GRACE_MS);
 
-      expect(pill().getAttribute("data-source")).toBe("agent-activity");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
       expect(pillText()).toBe("Remote agent status unavailable");
       expect(pill().getAttribute("aria-label")).toContain(
         "This device can’t reach the cloud right now",
@@ -1739,7 +1752,7 @@ describe("open-session durability status in the connection pill", () => {
         });
         advanceClock(STREAM_DOWN_GRACE_MS);
 
-        expect(pill().getAttribute("data-source")).toBe("agent-activity");
+        expect(pill().getAttribute("data-severity")).toBe("warning");
         expect(pillText()).toBe("Agent status may be stale");
         expect(pill().getAttribute("aria-label")).toContain(
           STALE_AGENT_MESSAGE,
@@ -1811,7 +1824,7 @@ describe("open-session durability status in the connection pill", () => {
         setStreamDownPresenceFeed();
       });
       advanceClock(STREAM_DOWN_GRACE_MS);
-      expect(pill().getAttribute("data-source")).toBe("agent-activity");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
       expect(pillText()).toBe("Agent status may be stale");
 
       act(() => {
@@ -1830,7 +1843,7 @@ describe("open-session durability status in the connection pill", () => {
           runnerHost,
         ),
       );
-      expect(pill().getAttribute("data-source")).toBe("agent-activity");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
       expect(pillText()).toBe("Agent status may be stale");
 
       vi.useRealTimers();
@@ -1849,9 +1862,8 @@ describe("open-session durability status in the connection pill", () => {
           runnerHost,
         ),
       );
-      expect(pill().getAttribute("data-source")).toBe("artifact");
-      expect(pill().getAttribute("data-status")).toBe("synced");
-      expect(pillText()).toBe("");
+      expect(pill().getAttribute("data-severity")).toBe("steady");
+      expect(pillText()).toBe("All changes synced");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
 
       act(() => {
@@ -1873,9 +1885,8 @@ describe("open-session durability status in the connection pill", () => {
           runnerHost,
         ),
       );
-      expect(pill().getAttribute("data-source")).toBe("artifact");
-      expect(pill().getAttribute("data-status")).toBe("synced");
-      expect(pillText()).toBe("");
+      expect(pill().getAttribute("data-severity")).toBe("steady");
+      expect(pillText()).toBe("All changes synced");
 
       expect(computerB.handle.store.getState().hasFreshCloudSyncStatus).toBe(
         false,
@@ -1895,7 +1906,7 @@ describe("open-session durability status in the connection pill", () => {
           runnerHost,
         ),
       );
-      expect(pill().getAttribute("data-source")).toBe("agent-activity");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
       expect(pillText()).toBe("Agent status may be stale");
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
     } finally {

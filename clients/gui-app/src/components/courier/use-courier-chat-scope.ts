@@ -3,21 +3,16 @@ import { useShallow } from "zustand/react/shallow";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  censusOf,
-  classifiableChat,
-  isSettledBot,
-  taskArtifactIds,
-} from "@/lib/bots-in-tasks";
+import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
 import { createsThreads } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 const BOT_NAME_FALLBACK = "Bot";
 
 interface BotFacts {
   readonly botChatId: string;
   readonly botName: string;
-  readonly botTitle: string | null;
   readonly botHostId: string | null;
   /**
    * The chat is itself a bot, and one whose reading rests on no parent the
@@ -54,7 +49,6 @@ export function useCourierChatScopeValue(
       hostId: sessionHostId,
       botChatId: facts.botChatId,
       botName: facts.botName,
-      botTitle: facts.botTitle,
       // Only a bot's own conversation starts a thread (a thread's chat is no
       // settled bot), and only while a person may write to the bot: its
       // message box's answer, where its computer's own word wins. Its
@@ -84,16 +78,9 @@ function botFactsOf(
   return {
     botChatId,
     botName: botTitle ?? BOT_NAME_FALLBACK,
-    botTitle,
     botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:
       chat.threadOf === undefined &&
-      isSettledBot(
-        classifiableChat(chat),
-        censusOf({
-          chatIds: s.chats.allIds,
-          artifactIds: taskArtifactIds(s),
-        }),
-      ),
+      isSettledBot(classifiableChat(chat), taskChatCensus(s)),
   };
 }

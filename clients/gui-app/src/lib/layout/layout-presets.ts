@@ -85,7 +85,6 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   },
   mic: { shown: "shown" },
   railBots: { shown: "shown" },
-  railAgents: { shown: "shown" },
   railThreads: { shown: "shown" },
   railTerminals: { shown: "shown" },
   railBrowsers: { shown: "shown" },
@@ -234,8 +233,10 @@ export function effectiveLayoutValues(
     access: { ...base.access, ...overrides.access },
     model: { ...base.model, ...overrides.model },
     mic: { ...base.mic, ...overrides.mic },
-    railBots: { ...base.railBots, ...overrides.railBots },
-    railAgents: { ...base.railAgents, ...overrides.railAgents },
+    // Bots always stays shown: a layout saved with it hidden reads it as
+    // shown, for every reader of the values (the rail, the editor's counts,
+    // state words, order rows and frame preview).
+    railBots: { ...base.railBots, ...overrides.railBots, shown: "shown" },
     railThreads: { ...base.railThreads, ...overrides.railThreads },
     railTerminals: { ...base.railTerminals, ...overrides.railTerminals },
     railBrowsers: { ...base.railBrowsers, ...overrides.railBrowsers },

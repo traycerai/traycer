@@ -1,8 +1,10 @@
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 
 const HOST_ID = "host-a";
 const EPIC_ID = "epic-1";
@@ -46,6 +48,15 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 
 const retry = vi.fn();
 
+function fatalDetails(code: string): FatalErrorDetails {
+  return {
+    code,
+    reason: code,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+}
+
 function useCombined(input: {
   readonly hostId: string;
   readonly epicId: string;
@@ -53,11 +64,16 @@ function useCombined(input: {
   readonly snapshotLoaded: boolean;
   readonly isLiveSession: boolean;
 }): boolean {
+  const { fatalCloseCode } = input;
+  const fatalClose = useMemo(
+    () => (fatalCloseCode === null ? null : fatalDetails(fatalCloseCode)),
+    [fatalCloseCode],
+  );
   useRecordHostOlderThanDataRefusal({
     hostId: input.hostId,
     epicId: input.epicId,
     hostVersion: directoryState.version,
-    fatalCloseCode: input.fatalCloseCode,
+    fatalClose,
     snapshotLoaded: input.snapshotLoaded,
     isLiveSession: input.isLiveSession,
     retry,
@@ -202,6 +218,40 @@ describe("useRecordHostOlderThanDataRefusal", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a newer build eligible when the first observer starts no retry", () => {
+    const fatalClose = fatalDetails(HOST_OLDER_THAN_DATA_FATAL_CODE);
+    const tryAgain = vi
+      .fn<() => boolean>(() => true)
+      .mockReturnValueOnce(false);
+    function useRefusal(): boolean {
+      useRecordHostOlderThanDataRefusal({
+        hostId: HOST_ID,
+        epicId: EPIC_ID,
+        hostVersion: directoryState.version,
+        fatalClose,
+        snapshotLoaded: false,
+        isLiveSession: true,
+        retry: tryAgain,
+      });
+      return useHostRefusesEpicStore(HOST_ID, EPIC_ID);
+    }
+
+    const first = renderHook(useRefusal);
+    expect(first.result.current).toBe(true);
+    directoryState.version = "2.0.0";
+    first.rerender();
+    expect(tryAgain).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    const second = renderHook(useRefusal);
+    expect(tryAgain).toHaveBeenCalledTimes(2);
+    expect(second.result.current).toBe(false);
+    second.unmount();
+
+    renderHook(useRefusal);
+    expect(tryAgain).toHaveBeenCalledTimes(2);
+  });
+
   it("a host version move reaches retry and never wakeTransport", async () => {
     const wakeTransport = vi.fn();
     const handle = createChatSessionStore({
@@ -233,12 +283,13 @@ describe("useRecordHostOlderThanDataRefusal", () => {
       },
     });
     try {
+      const fatalClose = fatalDetails(HOST_OLDER_THAN_DATA_FATAL_CODE);
       const { result, rerender } = renderHook(() => {
         useRecordHostOlderThanDataRefusal({
           hostId: HOST_ID,
           epicId: EPIC_ID,
           hostVersion: directoryState.version,
-          fatalCloseCode: HOST_OLDER_THAN_DATA_FATAL_CODE,
+          fatalClose,
           snapshotLoaded: false,
           isLiveSession: true,
           retry: () => handle.store.getState().retry(),

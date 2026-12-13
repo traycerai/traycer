@@ -14,7 +14,7 @@ import {
   railStackOf,
   type RailEntry,
 } from "@/lib/layout/rail";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 import type {
   DockRegionId,
   RailRegionId,
@@ -657,6 +657,16 @@ export function liveAgentsInStrip(
   return placement !== "top" && !stripCollapsed && view === "activity";
 }
 
+/**
+ * The palette's "Toggle vertical tabs" command: `top` becomes `left`,
+ * the shipped side for a vertical strip; either side becomes `top`.
+ */
+export function toggleVerticalTabs(
+  placement: TabStripPlacement,
+): TabStripPlacement {
+  return placement === "top" ? "left" : "top";
+}
+
 // ── Reordering ──────────────────────────────────────────────────────────────
 
 /**
@@ -984,8 +994,8 @@ export function removeRailDivider(
 export function moveRailPanelBeside(
   arrangement: LayoutArrangement,
   drop: {
-    readonly sourcePanelId: LeftPanelId;
-    readonly targetPanelId: LeftPanelId;
+    readonly sourcePanelId: RailPanelId;
+    readonly targetPanelId: RailPanelId;
     readonly placeAfter: boolean;
     readonly carry: RailDragCarry;
   },
@@ -1024,8 +1034,8 @@ export type RailStackJoin = "join" | "same";
 
 export function railStackJoin(
   rail: ReadonlyArray<RailEntry>,
-  sourcePanelId: LeftPanelId,
-  targetPanelId: LeftPanelId,
+  sourcePanelId: RailPanelId,
+  targetPanelId: RailPanelId,
   carry: RailDragCarry,
 ): RailStackJoin {
   const targetId = railRegionForLeftPanelId(targetPanelId);
@@ -1053,8 +1063,8 @@ export function railStackJoin(
  */
 export function stackRailPanels(
   arrangement: LayoutArrangement,
-  sourcePanelId: LeftPanelId,
-  targetPanelId: LeftPanelId,
+  sourcePanelId: RailPanelId,
+  targetPanelId: RailPanelId,
   carry: RailDragCarry,
 ): LayoutArrangement {
   if (
@@ -1223,7 +1233,7 @@ export function isStackedRailPanel(
  */
 export function moveRailPanelToEnd(
   arrangement: LayoutArrangement,
-  sourcePanelId: LeftPanelId,
+  sourcePanelId: RailPanelId,
   carry: RailDragCarry,
 ): LayoutArrangement {
   const regionId = railRegionForLeftPanelId(sourcePanelId);

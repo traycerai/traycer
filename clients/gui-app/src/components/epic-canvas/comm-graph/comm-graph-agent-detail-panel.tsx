@@ -17,6 +17,8 @@ import { ExternalLinkIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -72,18 +74,43 @@ export function CommGraphAgentDetailPanel(
         <>
           {/* Same icon renderer as the node and the nav surfaces, so an agent
               looks like itself wherever it appears. */}
-          <EpicNodeTabIcon
-            node={{
-              id: agent.id,
-              instanceId: agent.id,
-              type: agent.kind,
-              name: agent.name,
-              hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+          <TaskChatTabIcon
+            tab={{
+              chatId: agent.id,
+              ownerUserId: null,
+              hostId: agent.hostId,
             }}
-            epicId={epicId}
-            variant="live"
-            className="size-3.5 shrink-0"
-            defaultIcon={undefined}
+            mascotSize={14}
+            worker={
+              <EpicNodeTabIcon
+                node={{
+                  id: agent.id,
+                  instanceId: agent.id,
+                  type: agent.kind,
+                  name: agent.name,
+                  hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+                }}
+                epicId={epicId}
+                variant="live"
+                className="size-3.5 shrink-0"
+                defaultIcon={<WorkerMark className="size-3.5" />}
+              />
+            }
+            fallback={
+              <EpicNodeTabIcon
+                node={{
+                  id: agent.id,
+                  instanceId: agent.id,
+                  type: agent.kind,
+                  name: agent.name,
+                  hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+                }}
+                epicId={epicId}
+                variant="live"
+                className="size-3.5 shrink-0"
+                defaultIcon={undefined}
+              />
+            }
           />
           <span className="min-w-0 truncate">{agent.name}</span>
         </>

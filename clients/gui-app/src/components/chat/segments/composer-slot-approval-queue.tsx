@@ -16,7 +16,7 @@ import { deriveToolInputSummary } from "@/lib/segment-summary";
 import {
   approvalCardText,
   type ApprovalCardText,
-} from "@/components/chat/segments/approval-text";
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import {
   approvalIdsLeftOutOfApproveAll,
   bulkApprovableApprovals,

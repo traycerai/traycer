@@ -7,6 +7,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
@@ -156,8 +157,7 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { PoolCanvasBody } from "./published-chat-tile-canvas-body";
-import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
-import { TaskHostsViewContext } from "@/hooks/sandboxes/use-chat-sandbox-row-line";
+import { CloudChatOpenButton } from "./published-chat-tile-cloud-chat-open-button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import {
@@ -738,6 +738,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       // The container's own owner facts, collaborator name and clone target,
       // through the same hooks it reads; the role gate and the clone offer
       // stay stubbed below.
+      const chatKind = useChatTitleKind(props.chatId);
       const ownership = useChatOwnerCopyFacts(
         ownerUserId,
         props.sourceHostId,
@@ -747,7 +748,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       const cloneTargetLabel = useChatCloneTargetLabel();
       return (
         <ChatDeadTileBanner
-          chatKind="agent"
+          chatKind={chatKind}
           hostLabel={props.hostLabel}
           reason={props.reason}
           ownedByViewer={ownership.ownedByViewer}
@@ -1600,18 +1601,10 @@ export function mountPublishedChatCanvas() {
                     <TooltipProvider>
                       {includeCloudChatRow &&
                       fixtureState.cloudResolverFixture !== null ? (
-                        <TaskHostsViewContext value={{ kind: "none" }}>
-                          <EpicSidebarCloudChatRow
-                            chat={fixtureState.cloudResolverFixture.summary}
-                            hasChildren={false}
-                            expanded={false}
-                            expansionId="cloud-chat-test-leaf"
-                            onToggleExpanded={() => undefined}
-                            tabId={TAB_ID}
-                            depth={0}
-                            selectionMode={false}
-                          />
-                        </TaskHostsViewContext>
+                        <CloudChatOpenButton
+                          chat={fixtureState.cloudResolverFixture.summary}
+                          tabId={TAB_ID}
+                        />
                       ) : null}
                       <PoolCanvasBody epicId={TASK_ID} tabId={TAB_ID} />
                     </TooltipProvider>
@@ -1972,9 +1965,7 @@ export function mountPublishedChatCanvas() {
     openCanvasChat(node);
     renderCanvasWithCloudChatRow(true);
     await advanceLegendListTime(0);
-    fireEvent.click(
-      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
-    );
+    fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
     const clickedNode = await waitFor(() => {
       const candidate = canvasChatNode(OWNER_NODE.id);
       expect(candidate).not.toBeNull();

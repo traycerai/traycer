@@ -245,18 +245,18 @@ const REFUSAL_TABLE: ReadonlyArray<{
 }> = [
   {
     kind: "turn_running",
-    text: "This agent is busy. The actions come back when the current turn ends.",
+    text: "This worker is busy. The actions come back when the current turn ends.",
     remaining: "none",
   },
   { kind: "routing_active", text: null, remaining: "none" },
   {
     kind: "worktree_missing",
-    text: `This agent's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
+    text: `This worker's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
     remaining: "none",
   },
   {
     kind: "no_workspace",
-    text: "This agent has no folder to run in any more. Start a new agent from this task.",
+    text: "This worker has no folder to run in any more. Start a new agent from this task.",
     remaining: "none",
   },
   {
@@ -286,17 +286,17 @@ const REFUSAL_TABLE: ReadonlyArray<{
   },
   {
     kind: "host_unavailable",
-    text: "This agent's host is restarting. Try again in a moment.",
+    text: "This worker's host is restarting. Try again in a moment.",
     remaining: "all",
   },
   {
     kind: "settings_missing",
-    text: "This agent has no model set. Pick one in the composer and send again.",
+    text: "This worker has no model set. Pick one in the composer and send again.",
     remaining: "none",
   },
   {
     kind: "storage_failed",
-    text: "Couldn't save this agent's state just now. Try again.",
+    text: "Couldn't save this worker's state just now. Try again.",
     remaining: "all",
   },
   {
@@ -349,10 +349,10 @@ describe("describeRefusalDetail", () => {
       retryable: false,
     };
     expect(describeRefusalDetail(detail, "Surya's MacBook", "agent").text).toBe(
-      "This agent's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
+      "This worker's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
     );
     expect(describeRefusalDetail(detail, null, "agent").text).toBe(
-      "This agent's worktree no longer exists on its host. Start a new agent from this task.",
+      "This worker's worktree no longer exists on its host. Start a new agent from this task.",
     );
   });
 
@@ -430,7 +430,7 @@ describe("describeManualRungRefusal", () => {
         chatKind: "agent",
       }),
     ).toEqual({
-      text: "This agent has moved on since that message. Send a new message to continue.",
+      text: "This worker has moved on since that message. Send a new message to continue.",
       remaining: "none",
     });
   });

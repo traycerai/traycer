@@ -267,7 +267,7 @@ const HOST_ID = "epic-sidebar-host";
 
 /**
  * The layout the rail cases are written against: every panel listed, with
- * Agents stacked on Artifacts as the only stack. The shipped rail also stacks
+ * Bots stacked on Artifacts as the only stack. The shipped rail also stacks
  * Git Diff on Pull Requests and leaves File Tree off, which the shipped-rail
  * case below seeds for itself.
  */
@@ -393,7 +393,6 @@ describe("<EpicLeftPanelRail />", () => {
     // and Simulators; their buttons use the top member's panel id.
     expect(screen.getByTestId("epic-rail-bots")).not.toBeNull();
     expect(screen.queryByTestId("epic-rail-artifacts")).toBeNull();
-    expect(screen.getByTestId("epic-rail-chats")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-terminals")).not.toBeNull();
     expect(screen.queryByTestId("epic-rail-browsers")).toBeNull();
     expect(screen.getByTestId("epic-rail-threads")).not.toBeNull();
@@ -411,7 +410,7 @@ describe("<EpicLeftPanelRail />", () => {
     ).not.toBeUndefined();
     expect(
       testState.droppableInputs.find(
-        (input) => input.id === `left-panel-rail-target:chats:pane:${TAB_ID}`,
+        (input) => input.id === `left-panel-rail-target:bots:pane:${TAB_ID}`,
       ),
     ).not.toBeUndefined();
   });
@@ -440,7 +439,6 @@ describe("<EpicLeftPanelRail />", () => {
       ),
     ).toEqual([
       "epic-rail-stack",
-      "epic-rail-chats",
       "epic-rail-threads",
       "epic-rail-stack",
       "epic-rail-stack",
@@ -546,13 +544,13 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId("epic-rail-chats"));
+    fireEvent.click(screen.getByTestId("epic-rail-bots"));
 
-    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe("chats");
+    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe("bots");
   });
 
   it("collapses the column when only a member that is NOT displayed is collapsed", () => {
-    // Agents is displayed and open; Artifacts, collapsed, is a choice the
+    // Bots is displayed and open; Artifacts, collapsed, is a choice the
     // column already shows. The click used to re-open Artifacts (and make it
     // active) instead, one collapsed section per click, so the column
     // collapsed only once none was left.
@@ -565,10 +563,10 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId("epic-rail-chats"));
+    fireEvent.click(screen.getByTestId("epic-rail-bots"));
 
     expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
-    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe("chats");
+    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe("bots");
     expect(
       useLeftPanelStore.getState().panelSectionCollapsedByPanelId.artifacts,
     ).toBe(true);
@@ -626,9 +624,9 @@ describe("<EpicLeftPanelRail />", () => {
     // to compare against THAT and not against `activePanelId`. It used to take
     // the "switch panels" branch here, so the first click did nothing visible
     // and only the second collapsed the column.
-    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "chats");
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "threads");
     act(() => {
-      setRailVisibilityOverride("chats", false);
+      setRailVisibilityOverride("threads", false);
     });
     render(
       <EpicLeftPanelRail
@@ -638,8 +636,8 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    // Agents is hidden, so the body and rail fall back to the Bots stack.
-    expect(screen.queryByTestId("epic-rail-chats")).toBeNull();
+    // Threads is hidden, so the body and rail fall back to the Bots stack.
+    expect(screen.queryByTestId("epic-rail-threads")).toBeNull();
     expect(
       screen.getByTestId("epic-rail-bots").getAttribute("aria-current"),
     ).toBe("true");
@@ -658,7 +656,7 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    const activeRailButton = screen.getByTestId("epic-rail-chats");
+    const activeRailButton = screen.getByTestId("epic-rail-bots");
 
     expect(activeRailButton.className).toContain("hover:bg-transparent");
     expect(activeRailButton.className).not.toContain("bg-accent");
@@ -742,7 +740,6 @@ describe("<EpicLeftPanelRail />", () => {
       ),
     ).toEqual([
       "epic-rail-stack",
-      "epic-rail-chats",
       "epic-rail-threads",
       "epic-rail-stack",
       "epic-rail-panel-drop-line",
@@ -901,7 +898,7 @@ describe("<EpicLeftPanelRail />", () => {
     // A stack draws every member at once, so which one is "active" is not on
     // screen; the lit icon toggles the column whatever the sections say
     // (VS Code's rule) and the next click brings the column back as it was.
-    useLeftPanelStore.getState().togglePanelSectionCollapsed("chats");
+    useLeftPanelStore.getState().togglePanelSectionCollapsed("bots");
     render(
       <EpicLeftPanelRail
         epicId={EPIC_ID}
@@ -910,18 +907,18 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId("epic-rail-chats"));
+    fireEvent.click(screen.getByTestId("epic-rail-bots"));
 
     expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
     expect(
-      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.chats,
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
     ).toBe(true);
 
-    fireEvent.click(screen.getByTestId("epic-rail-chats"));
+    fireEvent.click(screen.getByTestId("epic-rail-bots"));
 
     expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
     expect(
-      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.chats,
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
     ).toBe(true);
   });
 
@@ -1241,7 +1238,7 @@ describe("<EpicLeftPanelRail />", () => {
       expect(screen.getByTestId("epic-rail-pull-requests")).not.toBeNull();
 
       act(() => {
-        useLeftPanelStore.getState().setActivePanelId(TAB_ID, "chats");
+        useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
       });
       expect(screen.queryByTestId("epic-rail-pull-requests")).toBeNull();
 
@@ -1277,7 +1274,12 @@ describe("<EpicLeftPanelRail />", () => {
     function menuPanelNames(): ReadonlyArray<string> {
       return screen
         .getAllByRole("menuitemcheckbox")
-        .map((item) => item.textContent.replace(/No PRs yet|Needs.*/, ""));
+        .map((item) =>
+          item.textContent.replace(
+            /No PRs yet|Needs.*|Bots always stays shown\./,
+            "",
+          ),
+        );
     }
 
     it("lists every panel with its current visibility", () => {
@@ -1291,7 +1293,6 @@ describe("<EpicLeftPanelRail />", () => {
       expect(menuPanelNames()).toEqual([
         "Bots",
         "Artifacts",
-        "Agents",
         "Threads",
         "Terminals",
         "Browsers",
@@ -1460,12 +1461,12 @@ describe("<EpicLeftPanelRail />", () => {
     it("omits Unstack for a rail icon that is not in a stack", () => {
       renderRail();
 
-      fireEvent.contextMenu(screen.getByTestId("epic-rail-chats"));
+      fireEvent.contextMenu(screen.getByTestId("epic-rail-threads"));
 
-      expect(screen.queryByTestId("epic-rail-unstack-chats")).toBeNull();
+      expect(screen.queryByTestId("epic-rail-unstack-threads")).toBeNull();
     });
 
-    it("refuses to hide the last shown panel, and says why (T3)", () => {
+    it("refuses to hide Bots, and says why, even when a stored layout hides every other panel and Bots too", () => {
       for (const panelId of [
         "bots",
         "terminals",
@@ -1482,21 +1483,35 @@ describe("<EpicLeftPanelRail />", () => {
       renderRail();
       openRailMenu();
 
-      // Agents is the only panel left SHOWN (Comments is `auto`, which never
-      // counts); the body always renders some panel, so an empty rail would
-      // leave nothing to click back with.
-      const lastItem = screen.getByTestId("epic-rail-toggle-chats");
+      // Bots is always shown, whatever a stored layout says of it, so a rail
+      // can never be left empty; the menu reads it as checked and locked.
+      const lastItem = screen.getByTestId("epic-rail-toggle-bots");
+      expect(lastItem.getAttribute("aria-checked")).toBe("true");
       // Off but still in keyboard focus, so its reason can be reached.
       expect(lastItem.getAttribute("aria-disabled")).toBe("true");
       expect(lastItem.getAttribute("data-disabled")).toBeNull();
-      expect(lastItem.textContent).toContain("One panel always stays shown.");
+      expect(lastItem.textContent).toContain("Bots always stays shown.");
       expect(screen.queryByTestId("epic-rail-hide-pointed-panel")).toBeNull();
 
       fireEvent.click(lastItem);
-      expect(visibilityOverrides().chats).toBeUndefined();
+      expect(visibilityOverrides().bots).toBeUndefined();
     });
 
-    it("still locks Agents when Pull requests is auto and drawn in this task: only saved Shown counts", () => {
+    it("offers no direct hide for the Bots icon, and says why on its menu item", () => {
+      renderRail();
+
+      fireEvent.contextMenu(screen.getByTestId("epic-rail-bots"));
+
+      expect(screen.queryByTestId("epic-rail-hide-pointed-panel")).toBeNull();
+      expect(screen.getByTestId("epic-rail-toggle-bots").textContent).toContain(
+        "Bots always stays shown.",
+      );
+      expect(
+        screen.getByTestId("epic-rail-toggle-terminals").textContent,
+      ).not.toContain("always stays shown");
+    });
+
+    it("still locks Bots when Pull requests is auto and drawn in this task: only saved Shown counts", () => {
       for (const panelId of [
         "bots",
         "terminals",
@@ -1517,11 +1532,11 @@ describe("<EpicLeftPanelRail />", () => {
       expect(screen.getByTestId("epic-rail-pull-requests")).not.toBeNull();
       openRailMenu();
 
-      const lastItem = screen.getByTestId("epic-rail-toggle-chats");
+      const lastItem = screen.getByTestId("epic-rail-toggle-bots");
       // Off but still in keyboard focus, so its reason can be reached.
       expect(lastItem.getAttribute("aria-disabled")).toBe("true");
       expect(lastItem.getAttribute("data-disabled")).toBeNull();
-      expect(lastItem.textContent).toContain("One panel always stays shown.");
+      expect(lastItem.textContent).toContain("Bots always stays shown.");
       expect(screen.queryByTestId("epic-rail-hide-pointed-panel")).toBeNull();
     });
 
@@ -1530,10 +1545,10 @@ describe("<EpicLeftPanelRail />", () => {
       setRailVisibilityOverride("sharing", false);
       renderRail();
 
-      // The body falls back to Agents, so the rail must mark Agents - not sit
+      // The body falls back to Bots, so the rail must mark Bots - not sit
       // with no icon current at all.
       expect(
-        screen.getByTestId("epic-rail-chats").getAttribute("aria-current"),
+        screen.getByTestId("epic-rail-bots").getAttribute("aria-current"),
       ).toBe("true");
     });
   });
@@ -1608,7 +1623,7 @@ describe("the displayed panel is never collapsed (L-157)", () => {
  * the split the stacked shape draws, and that the same rail with its link
  * removed collapses back to the lone, uncollapsible shape.
  *
- * Terminals with Browsers rather than the shipped Agents-with-Artifacts pair,
+ * Terminals with Browsers rather than the shipped Bots-with-Artifacts pair,
  * because those two panels' bodies render without an epic session - the same
  * reason every other host case in this file activates Terminals. The join is
  * made the way the inspector's row action makes it, with the panel BELOW as
@@ -2060,9 +2075,6 @@ describe("Browsers panel registration", () => {
       child.getAttribute("data-testid"),
     );
     expect(railIds.indexOf("epic-rail-stack")).toBe(0);
-    expect(railIds.indexOf("epic-rail-chats")).toBeLessThan(
-      railIds.indexOf("epic-rail-threads"),
-    );
     expect(railIds.indexOf("epic-rail-threads")).toBeLessThan(
       railIds.indexOf("epic-rail-terminals"),
     );

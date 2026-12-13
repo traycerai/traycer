@@ -20,7 +20,8 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
  *
  * ## The route
  *
- * `epic.readCloudChatPayload`, NOT `epic.readCloudChatPart`. The part reader
+ * The pool serves the viewer's draft blobs by hash with `drafts.readBlob`.
+ * Computers use `epic.readCloudChatPayload`. The part reader
  * fetches `api/chats/part` and serves shards only; the payload reader fetches
  * `api/chats/blob` by `(blobKind, sha256)`, and `image-attachment` is one of the
  * three kinds it serves. Same byte-pipe posture as every other cloud read: the
@@ -57,6 +58,11 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
  * digest mismatch is stored nowhere and returned to nobody.
  */
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
+import {
+  DRAFT_BLOB_MAX_BASE64_LENGTH,
+  DRAFT_BLOB_MAX_BYTES,
+} from "@traycer/protocol/host/drafts/schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
@@ -88,8 +94,7 @@ import {
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 import {
   claimCloudDraftTurn,
-  cloudDraftWorkPriority,
-  promoteCloudDraftImageRead,
+  cloudDraftReadScopeSignal,
   waitCloudDraftTurn,
 } from "./cloud-draft-read-admission";
 
@@ -183,8 +188,10 @@ function publishCloudDraftImageSourcesChanged(): void {
   for (const listener of sourceListeners) listener();
 }
 interface CloudDraftImageFlight {
-  /** The account that started it. A later owner never joins another's. */
   readonly owner: string | null;
+  readonly scope: AbortSignal;
+  /** Each caller holds its own priority until it stops waiting on this flight. */
+  readonly waiters: Set<() => boolean>;
   readonly work: Promise<ImageBytes | null>;
 }
 
@@ -454,10 +461,11 @@ function evictUnrootedOverflow(): void {
  */
 export function readCloudDraftImageBytes(
   hash: string,
+  signal: AbortSignal | undefined,
 ): Promise<ImageBytes | null> {
-  if (cloudDraftImageSourcesFor(hash).length === 0)
+  if (signal?.aborted || cloudDraftImageSourcesFor(hash).length === 0)
     return Promise.resolve(null);
-  return awaitTransferBounded(hash);
+  return awaitTransferBounded(hash, signal);
 }
 
 /**
@@ -566,7 +574,7 @@ async function drainCloudDraftImages(
     // against the estimate. The writer rechecks with exact bytes after fetch.
     reservation?.release();
     if (signal?.aborted) return;
-    const bytes = await transferFor(hash);
+    const bytes = await transferFor(hash, null).work;
     if (bytes !== null && estimates === null) resolved.set(hash, bytes);
   }
 }
@@ -620,28 +628,46 @@ async function readLocalImageBytes(hash: string): Promise<ImageBytes | null> {
  * flight belongs to the account that started it, and a different owner starts
  * its own.
  */
-function transferFor(hash: string): Promise<ImageBytes | null> {
+function transferFor(
+  hash: string,
+  waiter: (() => boolean) | null,
+): CloudDraftImageFlight {
   const owner = currentDraftBlobOwnerId();
+  const scope = cloudDraftReadScopeSignal();
   const existing = inFlightByHash.get(hash);
-  if (existing !== undefined && existing.owner === owner) return existing.work;
+  if (
+    existing !== undefined &&
+    existing.owner === owner &&
+    existing.scope === scope
+  ) {
+    if (waiter !== null) existing.waiters.add(waiter);
+    return existing;
+  }
+  const waiters = new Set<() => boolean>();
+  if (waiter !== null) waiters.add(waiter);
+  const isServing = (): boolean =>
+    !scope.aborted && stillServingIdentity(owner);
   // The transfer's OWN cap, and the reason it is not the caller's: a caller
   // gives up to keep a submit moving, while this exists only so a wedged socket
   // or a blocked IndexedDB cannot park a stash/idle worker for the life of the
   // renderer. Far longer than the
   // caller's wait, so it never fires on the merely-slow path the caller's
   // deadline is for.
-  const chatId = sourcesByHash.get(hash)?.[0]?.identity.chatId ?? "";
   // A box, so the write in the transfer's own finally is visible to the
   // read that may still be waiting for a slot. A boolean closed over here
   // is narrowed to the value it has at this line.
   const live = { value: true };
   const turnInput = {
-    chatId,
+    chatId: null,
     identityKey: "",
     headSha256: null,
-    hash,
-    priority: cloudDraftWorkPriority({ chatId, hash }),
-    isCurrent: () => live.value && stillServingIdentity(owner),
+    isFocused: () => {
+      for (const isWaiting of waiters) {
+        if (isWaiting()) return true;
+      }
+      return false;
+    },
+    isCurrent: () => live.value && isServing(),
   };
   // Claimed before the async function awaits, so a free slot starts the
   // byte read on this turn. A resolved gate would start it one turn later.
@@ -650,10 +676,14 @@ function transferFor(hash: string): Promise<ImageBytes | null> {
     (async (): Promise<ImageBytes | null> => {
       turn ??= await waitCloudDraftTurn(turnInput);
       if (turn.status === "cancelled") return null;
-      if (!live.value || !stillServingIdentity(owner)) return null;
-      return readAndStoreFromAnyCloudSource(hash);
+      if (!turnInput.isCurrent()) {
+        turn.release();
+        return null;
+      }
+      return readAndStoreFromAnyCloudSource(hash, owner, isServing);
     })(),
     CLOUD_DRAFT_IMAGE_TRANSFER_TIMEOUT_MS,
+    undefined,
   )
     .then((settled) => {
       if (settled !== READ_TIMED_OUT) return settled;
@@ -668,15 +698,13 @@ function transferFor(hash: string): Promise<ImageBytes | null> {
       // never answers must not hold a slot the next read is waiting for. A
       // turn granted after this point is refused by `isCurrent`.
       if (turn?.status === "go") turn.release();
-      // Identity-checked: a flight started under a later owner may already own
-      // the slot, and deleting by key alone would evict that one - leaving the
-      // next ask to start a third. Same rule the blob transport's upload
-      // cleanup follows.
+      // A flight from a new scope can already own this hash.
       if (inFlightByHash.get(hash)?.work !== transfer) return;
       inFlightByHash.delete(hash);
     });
-  inFlightByHash.set(hash, { owner, work: transfer });
-  return transfer;
+  const flight = { owner, scope, waiters, work: transfer };
+  inFlightByHash.set(hash, flight);
+  return flight;
 }
 
 /**
@@ -689,17 +717,30 @@ function transferFor(hash: string): Promise<ImageBytes | null> {
  * write-back are inside it, not after it. Bounding only the request left a
  * successful reply followed by a stalled write holding a send open forever.
  */
-async function awaitTransferBounded(hash: string): Promise<ImageBytes | null> {
-  promoteCloudDraftImageRead(hash);
-  const settled = await waitBounded(
-    transferFor(hash),
-    CLOUD_DRAFT_IMAGE_READ_TIMEOUT_MS,
-  );
-  if (settled !== READ_TIMED_OUT) return settled;
-  appLogger.warn("[cloud-draft-image] blob read exceeded the caller's wait", {
-    hash,
-  });
-  return null;
+async function awaitTransferBounded(
+  hash: string,
+  signal: AbortSignal | undefined,
+): Promise<ImageBytes | null> {
+  const scope = cloudDraftReadScopeSignal();
+  const lifetime =
+    signal === undefined ? scope : AbortSignal.any([scope, signal]);
+  const isWaiting = (): boolean => !lifetime.aborted;
+  const flight = transferFor(hash, isWaiting);
+  try {
+    const settled = await waitBounded(
+      flight.work,
+      CLOUD_DRAFT_IMAGE_READ_TIMEOUT_MS,
+      lifetime,
+    );
+    if (lifetime.aborted) return null;
+    if (settled !== READ_TIMED_OUT) return settled;
+    appLogger.warn("[cloud-draft-image] blob read exceeded the caller's wait", {
+      hash,
+    });
+    return null;
+  } finally {
+    flight.waiters.delete(isWaiting);
+  }
 }
 
 /**
@@ -780,6 +821,8 @@ function retireCrossedWrite(hash: string): void {
 
 async function readAndStoreFromAnyCloudSource(
   hash: string,
+  walkOwner: string | null,
+  isServing: () => boolean,
 ): Promise<ImageBytes | null> {
   // Tried by OBJECT identity, not by address. `recordCloudDraftImageSources`
   // mints a fresh record every time and `sameCloudDraftImageSource` - which
@@ -789,17 +832,8 @@ async function readAndStoreFromAnyCloudSource(
   // address key would have skipped it as "already tried" while the requester
   // that failed was the only one ever asked. The replacement is usually the
   // point: the old requester's host connection is what went away.
-  // Captured ONCE for the whole walk, and passed into every attempt.
-  //
-  // Each attempt used to capture its own, which is a fence at the wrong scope:
-  // candidate 1 starts under account A, the window switches to B while it is
-  // waiting, candidate 1 misses, and candidate 2 then captures B - so both of
-  // its write checks pass and A's source delivers bytes into B's partition.
-  // The switch is invisible precisely because the thing that moved is not the
-  // candidate. Same rule as the bootstrap row loop: the operation owns the
-  // identity, not the innermost call.
-  const walkOwner = currentDraftBlobOwnerId();
-  // The walk's clear lifetime, taken with its owner for the same reason.
+  // Every candidate shares the flight's account fence and the walk's clear
+  // lifetime, including addresses registered while the walk is in progress.
   const restore = startImageRestore();
   // It stores only hashes already rooted (`verifyAndMaybeStoreCloudImage`),
   // so it holds them only until the walk returns.
@@ -808,7 +842,7 @@ async function readAndStoreFromAnyCloudSource(
     while (tried.size < MAX_CLOUD_SOURCE_ATTEMPTS) {
       // Before SELECTING the next candidate, not only before writing: a walk
       // that has outlived its account should stop asking, not ask and discard.
-      if (!stillServingIdentity(walkOwner)) return null;
+      if (!isServing()) return null;
       const next = cloudDraftImageSourcesFor(hash).find(
         (source) => !tried.has(source),
       );
@@ -824,7 +858,7 @@ async function readAndStoreFromAnyCloudSource(
       const bytes = await readAndStoreCloudDraftImage(
         hash,
         next,
-        walkOwner,
+        isServing,
         restore,
       );
       if (bytes !== null) return bytes;
@@ -870,10 +904,47 @@ async function verifyAndMaybeStoreCloudImage(
   }
 }
 
+async function readPublishedImage(
+  source: CloudDraftImageSource,
+  hash: string,
+): Promise<ImageBytes | null> {
+  if (source.hostId === POOL_HOST_ID) {
+    const response = await source.client.requestWithOptions(
+      "drafts.readBlob",
+      { sha256: hash },
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: {
+          method: "drafts.readBlob",
+          version: { major: 1, minor: 1 },
+        },
+        signal: cloudDraftReadScopeSignal(),
+      },
+    );
+    if (
+      !response.ok ||
+      response.bytesBase64.length > DRAFT_BLOB_MAX_BASE64_LENGTH
+    )
+      return null;
+    const bytes = base64ToBytes(response.bytesBase64);
+    return bytes !== null && bytes.byteLength <= DRAFT_BLOB_MAX_BYTES
+      ? bytes
+      : null;
+  }
+  const { outcome } = await source.client.request("epic.readCloudChatPayload", {
+    ...source.identity,
+    ref: { kind: "image-attachment", sha256: hash },
+  });
+  return outcome.status === "ok"
+    ? decodeBoundedCloudImage(outcome.byteLength, outcome.bytesBase64)
+    : null;
+}
+
 async function readAndStoreCloudDraftImage(
   hash: string,
   source: CloudDraftImageSource,
-  owner: string | null,
+  isServing: () => boolean,
   restore: LandingImageRestore,
 ): Promise<ImageBytes | null> {
   if (payloadUnsupportedHosts.has(source.hostId)) return null;
@@ -885,34 +956,15 @@ async function readAndStoreCloudDraftImage(
   // submit both run long after the ingest decided this device could read the
   // cloud, and a session demoted in between must not spend the retained host
   // credential. Same rule `createHostCloudChatReadPort` applies per call.
-  if (!authorizesCloudCapability(useAuthStore.getState().status)) return null;
+  if (!isServing()) return null;
   try {
-    const response = await source.client.request("epic.readCloudChatPayload", {
-      ...source.identity,
-      ref: { kind: "image-attachment", sha256: hash },
-    });
-    const { outcome } = response;
-    // `unavailable` (never published, or swept) and `ambiguous-identity` are
-    // both ordinary answers here, not faults: the node stays hash-only and the
-    // host's guard is the authority on whether the send may proceed.
-    if (outcome.status !== "ok") return null;
-    // Bounded BEFORE the decode, and the encoded body is bounded first: the
-    // declared length is a claim by the same party that supplied the bytes, so
-    // `atob` would expand an unbounded body before the length check could
-    // disagree. Same two ceilings the transcript payload path applies.
-    const bytes = decodeBoundedCloudImage(
-      outcome.byteLength,
-      outcome.bytesBase64,
-    );
+    const bytes = await readPublishedImage(source, hash);
     if (bytes === null) return null;
     // Re-checked immediately before the write, against the identity captured
     // at dispatch. Both halves matter: a signed-out window must not write at
     // all, and a window that has moved to another account must not write THIS
     // account's bytes.
-    if (
-      !authorizesCloudCapability(useAuthStore.getState().status) ||
-      currentDraftBlobOwnerId() !== owner
-    ) {
+    if (!isServing()) {
       appLogger.warn(
         "[cloud-draft-image] payload arrived after an identity change",
         {
@@ -938,7 +990,7 @@ async function readAndStoreCloudDraftImage(
     // digest: content addressing means the new account may legitimately hold
     // the same image, and deleting it then would take away bytes that are
     // properly theirs.
-    if (!stillServingIdentity(owner)) {
+    if (!isServing()) {
       if (disposition === "stored") retireCrossedWrite(hash);
       return null;
     }
@@ -963,6 +1015,7 @@ async function readAndStoreCloudDraftImage(
       // spending a refused request per hash for the life of the session - but
       // only for the connection that produced the refusal. See
       // `payloadCapabilityEpochs`.
+      if (!isServing()) return null;
       if (payloadCapabilityEpochOf(source.hostId) === capabilityEpoch) {
         payloadUnsupportedHosts.add(source.hostId);
       } else {
@@ -981,7 +1034,7 @@ async function readAndStoreCloudDraftImage(
 }
 
 /**
- * `work`, or {@link READ_TIMED_OUT} once `timeoutMs` has passed.
+ * `work`, null on abort, or {@link READ_TIMED_OUT} after `timeoutMs`.
  *
  * Stops the WAIT and never the work - `work` runs to completion either way,
  * which is the whole basis of the two lifetimes above. A sentinel rather than
@@ -990,17 +1043,20 @@ async function readAndStoreCloudDraftImage(
  * the race has settled is handled by `Promise.race`'s own listener, so a slow
  * failure is never an unhandled rejection.
  */
-function waitBounded<T>(
-  work: Promise<T>,
+function waitBounded(
+  work: Promise<ImageBytes | null>,
   timeoutMs: number,
-): Promise<T | typeof READ_TIMED_OUT> {
-  let timer = 0;
-  const timeout = new Promise<typeof READ_TIMED_OUT>((resolve) => {
-    timer = window.setTimeout(() => {
-      resolve(READ_TIMED_OUT);
-    }, timeoutMs);
-  });
-  return Promise.race([work, timeout]).finally(() => {
+  signal: AbortSignal | undefined,
+): Promise<ImageBytes | null | typeof READ_TIMED_OUT> {
+  const { promise, resolve } = Promise.withResolvers<
+    null | typeof READ_TIMED_OUT
+  >();
+  const timer = window.setTimeout(() => resolve(READ_TIMED_OUT), timeoutMs);
+  const onAbort = (): void => resolve(null);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  return Promise.race([work, promise]).finally(() => {
     window.clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   });
 }

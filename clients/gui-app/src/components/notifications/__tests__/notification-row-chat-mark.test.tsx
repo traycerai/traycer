@@ -12,7 +12,10 @@ import {
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
-import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import {
+  rowFromHostEntry,
+  type MergedNotificationRow,
+} from "@/stores/notifications/merged-notifications";
 
 interface RowState {
   row: MergedNotificationRow | null;
@@ -285,6 +288,232 @@ describe("<NotificationRow /> chat mark", () => {
     });
 
     expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+
+  describe("with a sender, in a task that is not open", () => {
+    const botSender = {
+      chatKind: "bot",
+      hostId: "host-a",
+      bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+    } as const;
+    const markOf = (entry: HTMLElement) =>
+      within(entry).getByTestId("notification-chat-mark");
+
+    it("leads a bot's row with the sender's mascot and the badge", () => {
+      const entry = renderRow(buildRow({ chatSender: botSender }));
+
+      expect(markOf(entry).getAttribute("data-chat-mark")).toBe("bot");
+      expect(
+        within(markOf(entry)).queryByTestId("bot-mascot-docs-bot"),
+      ).not.toBeNull();
+      expect(
+        within(markOf(entry)).queryByTestId("notification-mark-badge"),
+      ).not.toBeNull();
+    });
+
+    it("leads a thread's row with the thread mark", () => {
+      const entry = renderRow(
+        buildRow({ chatSender: { ...botSender, chatKind: "thread" } }),
+      );
+
+      expect(markOf(entry).getAttribute("data-chat-mark")).toBe("thread");
+      expect(within(entry).queryByTestId("thread-mark")).not.toBeNull();
+    });
+
+    it("leads a worker's row with the worker mark", () => {
+      const entry = renderRow(
+        buildRow({
+          chatSender: { chatKind: "agent", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(markOf(entry).getAttribute("data-chat-mark")).toBe("agent");
+      expect(within(entry).queryByTestId("worker-mark")).not.toBeNull();
+    });
+
+    it("keeps the plain glyph for a bot sender with no bot to draw", () => {
+      const entry = renderRow(
+        buildRow({
+          chatSender: { chatKind: "bot", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
+  describe("with a sender, in an open task", () => {
+    const approvalOfBot = {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId: "bot",
+      approvalId: "approval-1",
+      sessionId: undefined,
+      artifactId: undefined,
+    } as const;
+
+    it("lets the live record win over a sender that disagrees on the kind", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          chatSender: { chatKind: "agent", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(
+        within(entry)
+          .getByTestId("notification-chat-mark")
+          .getAttribute("data-chat-mark"),
+      ).toBe("bot");
+      expect(within(entry).queryByTestId("worker-mark")).toBeNull();
+    });
+
+    it("lets the live record win when the sender names the chat's own host", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          payload: approvalOfBot,
+          chatSender: { chatKind: "thread", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+    });
+
+    it("does not dress an approval of another host's chat in the open task's chat of that id", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          payload: approvalOfBot,
+          chatSender: { chatKind: "thread", hostId: "host-b", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-bot")).toBeNull();
+      expect(
+        within(entry)
+          .getByTestId("notification-chat-mark")
+          .getAttribute("data-chat-mark"),
+      ).toBe("thread");
+    });
+
+    it("falls back to the plain glyph when that sender draws no mark", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          payload: approvalOfBot,
+          chatSender: { chatKind: "bot", hostId: "host-b", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
+  describe("when the route and the sender name different hosts", () => {
+    const senderOnHostB = {
+      chatKind: "bot",
+      hostId: "host-b",
+      bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+    } as const;
+
+    it("keeps the plain glyph for a chat bound to host A when its task is not open", () => {
+      const entry = renderRow(
+        buildRow({
+          payload: {
+            kind: "chat",
+            epicId: EPIC_ID,
+            chatId: "bot",
+            hostId: "host-a",
+          },
+          chatSender: senderOnHostB,
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
+  describe("for a browser request", () => {
+    const sender = {
+      chatKind: "bot",
+      hostId: "host-a",
+      bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+    } as const;
+    const requestFrom = (requestingChatId: string) =>
+      ({
+        kind: "browserSession",
+        epicId: EPIC_ID,
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestingChatId,
+      }) as const;
+
+    it("wears the sender's mark when the task is not open", () => {
+      const entry = renderRow(
+        buildRow({
+          hostKind: "browser.human.needed",
+          payload: requestFrom("bot"),
+          chatSender: sender,
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-docs-bot")).not.toBeNull();
+    });
+
+    it("wears the sender's mark when the task is open and holds no such chat", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          hostKind: "browser.human.needed",
+          payload: requestFrom("gone"),
+          chatSender: sender,
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-docs-bot")).not.toBeNull();
+    });
+
+    it("keeps the plain glyph when the row carries no sender, even where an open task holds a same-id chat", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          hostKind: "browser.human.needed",
+          payload: requestFrom("bot"),
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+
+    it("keeps the plain glyph when the sender's kind is unknown to this build", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        rowFromHostEntry({
+          id: "browser-unknown-sender",
+          updatedAt: 10,
+          readAt: null,
+          kind: "browser.human.needed",
+          sourceRef: "session-1",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: EPIC_ID,
+          chatId: "bot",
+          payload: {
+            kind: "browser_human_needed",
+            epicId: EPIC_ID,
+            chatId: "bot",
+            sessionId: "session-1",
+            tabId: "tab-1",
+            reason: "sign in",
+            sender: { chatKind: "channel", hostId: "host-a", bot: null },
+          },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
   });
 
   describe("when the task's session is replaced", () => {

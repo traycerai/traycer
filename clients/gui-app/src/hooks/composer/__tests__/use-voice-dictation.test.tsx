@@ -952,6 +952,22 @@ describe("useVoiceDictation late final transcript", () => {
     return client;
   }
 
+  /** Stops a session that is already recording, with fake timers armed. */
+  async function recordThenStopAfterStart(result: {
+    readonly current: UseVoiceDictation;
+  }) {
+    const client = lastSpeechClient();
+    act(() => {
+      client.callbacks.onReady();
+    });
+    expect(result.current.state).toBe("recording");
+    vi.useFakeTimers();
+    act(() => {
+      result.current.stop();
+    });
+    return client;
+  }
+
   it("goes idle after the fallback but keeps the session open", async () => {
     const warn = vi
       .spyOn(appLogger, "warn")
@@ -969,6 +985,40 @@ describe("useVoiceDictation late final transcript", () => {
     expect(
       warn.mock.calls.filter((call) => call[0] === FALLBACK_LOG),
     ).toHaveLength(1);
+  });
+
+  it("keeps sessionOpen true from the start through the fallback's idle, until flushed ends the session", async () => {
+    vi.spyOn(appLogger, "warn").mockImplementation(() => undefined);
+    const { result } = renderWithText();
+    expect(result.current.sessionOpen).toBe(false);
+    act(() => {
+      result.current.start();
+    });
+    await flushAsync();
+    expect(result.current.sessionOpen).toBe(true);
+    const client = await recordThenStopAfterStart(result);
+
+    advance(FINALIZE_FALLBACK_MS);
+    expect(result.current.state).toBe("idle");
+    expect(result.current.sessionOpen).toBe(true);
+
+    act(() => {
+      client.callbacks.onFlushed();
+    });
+    expect(result.current.sessionOpen).toBe(false);
+  });
+
+  it("ends sessionOpen when the late-final cap closes a session that never got a final", async () => {
+    vi.spyOn(appLogger, "warn").mockImplementation(() => undefined);
+    const { result } = renderWithText();
+    await recordThenStop(result);
+    advance(FINALIZE_FALLBACK_MS);
+    advance(LATE_FINAL_CAP_MS - 1);
+    expect(result.current.sessionOpen).toBe(true);
+
+    advance(1);
+
+    expect(result.current.sessionOpen).toBe(false);
   });
 
   it("inserts a transcript that arrives after the fallback, then closes on flushed", async () => {

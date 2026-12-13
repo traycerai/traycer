@@ -433,6 +433,7 @@ interface ChatTimelineReaderAnchorRow {
  *  down from the viewport's top; and the row's width, which laid that block
  *  out where it is in the row. */
 interface ChatTimelineReaderAnchorReading {
+  readonly holdRowTop?: true;
   readonly row: ChatTimelineReaderAnchorRow;
   readonly element: Element | null;
   readonly blockId: string | null;
@@ -1667,10 +1668,25 @@ function captureReaderAnchor(
     const row = { ...identity, screenTop: rect.top - viewport.top };
     rows.push(row);
     if (rect.top <= readingY && rect.bottom > readingY) {
-      reading = readerAnchorReadingAt(row, element, rect, {
-        readingY,
-        viewportTop: viewport.top,
-      });
+      // A landing on a named placeholder targets the row itself. Its top
+      // survives loading even when the placeholder and every block in it go
+      // away. A reader scrolling through the gap still gets the usual fallback.
+      reading =
+        landed && item.kind === "placeholder" && row.screenTop >= 0
+          ? {
+              row,
+              holdRowTop: true,
+              element: null,
+              blockId: null,
+              head: "",
+              offsetInRow: 0,
+              screenOffset: row.screenTop,
+              rowWidth: rect.width,
+            }
+          : readerAnchorReadingAt(row, element, rect, {
+              readingY,
+              viewportTop: viewport.top,
+            });
     }
   }
   if (rows.length === 0) return null;

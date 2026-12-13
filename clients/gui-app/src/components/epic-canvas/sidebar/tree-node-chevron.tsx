@@ -1,34 +1,9 @@
 import type { MouseEvent, ReactNode } from "react";
-import { TreeChevron, TreeChevronSpacer } from "@/components/ui/tree-chevron";
-import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
-
-export interface NodeChevronProps {
-  readonly hasChildren: boolean;
-  readonly expanded: boolean;
-  readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
-}
-
-/**
- * The expand/collapse control of one tree row, shared by the local chat row
- * and the cloud chat row so a nested subagent looks and toggles the same
- * whichever list its parent arrived from.
- *
- * A childless row draws the spacer, which keeps its icon in the same column
- * as its siblings' chevrons.
- */
-export function NodeChevron(props: NodeChevronProps): ReactNode {
-  const { hasChildren, expanded, onToggle } = props;
-  const surface = useChatTreeSurface();
-  if (!hasChildren) return <TreeChevronSpacer />;
-  if (surface === null) {
-    return <TreeChevron expanded={expanded} onToggle={onToggle} />;
-  }
-  return <FingerChevron expanded={expanded} onToggle={onToggle} />;
-}
+import { TreeChevron } from "@/components/ui/tree-chevron";
 
 /**
  * A chevron for a surface a finger uses (the phone's tab switcher and task
- * drawer), shared by both trees.
+ * drawer).
  *
  * Desktop's chevron is an 11.25px glyph INSIDE the row button, which is fine
  * for a cursor and not for a thumb: a near-miss lands on the row instead, and

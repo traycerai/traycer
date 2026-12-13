@@ -43,7 +43,7 @@ const BROWSERS_SIMULATORS_STACK_ID = railStackId([
  * `writeArrangement` -> `recordGesture` exactly as it does live. The Position
  * list this draws is the WHOLE rail's, not a slice of it - selecting one rail
  * region still shows every panel and stack link in the rail's own order
- * (L-25), which is why `section("railAgents", ...)` below is enough to reach
+ * (L-25), which is why `section("railBots", ...)` below is enough to reach
  * every row this file asserts on, including Terminals' and Comments'.
  */
 
@@ -119,7 +119,7 @@ afterEach(() => {
 
 describe("the stack link as its own Position-list row (L-166, L-168)", () => {
   it("sits between the Bots row and the Artifacts row, with no grip, listing both as Unstack chips (L-181)", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const linkId = railStackId(["railBots", "railArtifacts"]);
 
     const ids = rowIds();
@@ -148,7 +148,7 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
   });
 
   it("removes the link on 'Remove stack', leaving both panels where they were", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const linkId = railStackId(["railBots", "railArtifacts"]);
     const before = rail();
 
@@ -175,7 +175,7 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
         "panel",
       ),
     });
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const linkId = railStackId(["railBots", "railArtifacts", "railTerminals"]);
     const linkRow = row(linkId);
 
@@ -196,7 +196,6 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
       "railBots",
       "railTerminals",
       "railArtifacts",
-      "railAgents",
       "railThreads",
       "railBrowsers",
       "railSimulators",
@@ -211,7 +210,7 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
 
 describe("stacking a panel from its own row (L-166, L-168)", () => {
   it("offers 'Stack <name> with the panel below' only on the LAST member of a block whose next entry is a panel (L-181)", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
 
     // Threads stands alone directly above Terminals: a lone panel with a
     // panel below it.
@@ -226,7 +225,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
         name: "Stack bots with the panel below",
       }),
     ).toBeNull();
-    // Artifacts IS the last member, and Agents follows it: now offered,
+    // Artifacts IS the last member, and Threads follows it: now offered,
     // since a join can grow a stack past two (L-181), unlike the old
     // two-member cap that refused every already-stacked panel.
     expect(
@@ -253,7 +252,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
         ),
       },
     });
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const before = panelIds(rail());
 
     fireEvent.click(
@@ -280,7 +279,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
   });
 
   it("draws the Stack verb before the row's own control, with no leftover slot elsewhere (L-122, L-170)", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const threads = row("railThreads");
 
     const stack = within(threads).getByRole("button", {
@@ -300,7 +299,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
   });
 
   it("opens a rejoined pair with both sections showing (L-170)", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     // Collapse one half of the shipped pair, take the pair apart, then put it
     // back: while the two are apart neither draws a chevron, so the flag has
     // had no control that could clear it and must not come back with the join.
@@ -345,7 +344,7 @@ describe("the rail list on a phone, which has no rail", () => {
   });
 
   it("lists only the panels, with no divider, stack or Stack verb, and the pinned More line", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     // Positive control: the rail really holds a divider and a stack.
     expect(rail().some((entry) => entry.kind === "divider")).toBe(true);
     expect(rail().some((entry) => entry.kind === "stack")).toBe(true);
@@ -364,7 +363,7 @@ describe("the rail list on a phone, which has no rail", () => {
   });
 
   it("reorders the panels among their slots, leaving the divider and the stack where they are", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     const before = rail();
     const panels = panelIds(before);
     const grabbed = row(panels[2]);
@@ -422,13 +421,13 @@ describe("the stack row while the rail does not draw the stack (T3)", () => {
   }
 
   it("reads as live while two of its members are shown", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
 
     expect(dimmed(linkId)).toBe(false);
   });
 
   it("dims once fewer than two members are shown, since the rail draws the lone one on its own, and wakes with the second", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
 
     act(() => {
       useLayoutStore
@@ -451,13 +450,13 @@ describe("the stack row while the rail does not draw the stack (T3)", () => {
 
 describe("the rail list's own header revert (R3-11)", () => {
   it("shows a revert on the group header only once its order has moved", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
 
     expect(
       screen.queryByRole("button", { name: "Revert Sidebar panels order" }),
     ).toBeNull();
 
-    fireEvent.keyDown(row("railAgents"), { key: "ArrowDown", altKey: true });
+    fireEvent.keyDown(row("railThreads"), { key: "ArrowDown", altKey: true });
 
     expect(
       screen.getByRole("button", { name: "Revert Sidebar panels order" }),
@@ -465,7 +464,7 @@ describe("the rail list's own header revert (R3-11)", () => {
   });
 
   it("is the only revert after one panel moved: no member row shows one, and it puts back the order, the dividers and the stacks (T2)", () => {
-    render(section("railAgents", vi.fn()));
+    render(section("railBots", vi.fn()));
     fireEvent.keyDown(row("railTerminals"), { key: "ArrowUp", altKey: true });
     act(() => {
       useLayoutStore

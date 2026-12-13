@@ -873,6 +873,62 @@ describe("a landing Send on the desktop", () => {
     expect(toasts.info).toHaveBeenCalledWith("Task created in the background.");
   });
 
+  it("restores the handoff's team target before opening a task recovered at the deadline", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send" || sent.send.stamp === null)
+      throw new Error("not stamped");
+    const { registerInitialChatHandoff } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const target = { teamId: "team-acme", environmentId: "env-acme" };
+    expect(
+      registerInitialChatHandoff({
+        epicId: "epic-a",
+        userId: ALICE,
+        hostId: HOST,
+        chatId: "first-chat",
+        clientActionId: "first-action",
+        messageId: "first-message",
+        content: doc("ship it"),
+        settings: PICKED_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: true,
+        createdAt: sent.send.stamp.sentAt,
+        taskEnvironment: target,
+      }),
+    ).toBe(true);
+    const reloaded = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const { useHostLocalTasksStore } =
+      await import("@/stores/layout/host-local-tasks-store");
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    const canvas = useEpicCanvasStore.getState();
+    const originalOpen = canvas.openEpicTabInBackground;
+    const atOpen: unknown[] = [];
+    const open = vi
+      .spyOn(canvas, "openEpicTabInBackground")
+      .mockImplementation((epicId, title) => {
+        atOpen.push(useHostLocalTasksStore.getState().syncingTasks.get(epicId));
+        return originalOpen(epicId, title);
+      });
+    try {
+      reloaded.drive();
+      await elapse(DEADLINE_MS);
+      expect(atOpen).toEqual([
+        expect.objectContaining({ hostId: HOST, teamId: target.teamId }),
+      ]);
+      expect(
+        useHostLocalTasksStore.getState().teamEnvironmentIds.get(target.teamId),
+      ).toBe(target.environmentId);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it("is given up when the account that looked is no longer signed in once the host answers", async () => {
     const host = new FakeHost();
     host.epics.add("epic-a");
@@ -2404,7 +2460,6 @@ describe("a landing Send on the desktop", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
-        hostLabels: { labelFor: (hostId) => hostId },
       });
       unmount = () => {
         bridge.dispose();
@@ -3687,7 +3742,12 @@ describe("a landing Send on the desktop", () => {
           .map(({ id }) => id),
       };
     };
-    expect(presented().tabs).toEqual([DRAFT, healthyId]);
+    // Writing the second draft closed the first on this device, which stays a
+    // Drafts row.
+    expect(presented()).toEqual({
+      tabs: [healthyId],
+      draftRows: [DRAFT, healthyId],
+    });
     const observed: boolean[] = [];
     const stop = sibling.port.useLandingSendStamps.subscribe(({ view }) => {
       observed.push(view !== null);

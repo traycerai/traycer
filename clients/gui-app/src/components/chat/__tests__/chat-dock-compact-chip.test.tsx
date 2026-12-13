@@ -18,6 +18,7 @@ interface ChipProps {
   readonly icon: ReactElement;
   readonly text: string;
   readonly working: boolean;
+  readonly tone: "default" | "failure";
   readonly lineDeltas: DiffLineCounts | null;
   readonly awake: boolean;
   readonly label: string;
@@ -34,6 +35,7 @@ function baseProps(): ChipProps {
     icon: <span data-testid="chip-icon" />,
     text: "3",
     working: false,
+    tone: "default",
     lineDeltas: null,
     awake: false,
     label: "3 agents running. Show the active agents.",
@@ -117,6 +119,17 @@ describe("<ChatDockCompactChip />", () => {
   // thing and must gain no second span for it.
   // The tones are `DiffLineDeltas`' own (`diff-line-deltas.test.tsx`); what is
   // this chip's is where the pair sits.
+  it("gives a failure chip's count the destructive class, and a default chip's none", () => {
+    const { rerender } = renderChip(baseProps());
+    const count = (): Element =>
+      part(screen.getByTestId("chip"), "data-chip-count");
+    expect(classesOf(count())).not.toContain("text-destructive");
+
+    rerenderChip(rerender, { ...baseProps(), tone: "failure" });
+
+    expect(classesOf(count())).toContain("text-destructive");
+  });
+
   it("prints the line deltas after the short form", () => {
     renderChip({
       ...baseProps(),

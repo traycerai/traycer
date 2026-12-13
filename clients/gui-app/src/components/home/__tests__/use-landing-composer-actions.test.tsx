@@ -42,6 +42,11 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
+import {
+  setNewBotsDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
@@ -63,6 +68,7 @@ import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
@@ -130,6 +136,12 @@ function whenStoreSettles(
       unsubscribe();
       resolve();
     });
+  });
+}
+
+function newLandingQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
 }
 
@@ -551,6 +563,101 @@ describe("useLandingComposerActions", () => {
     expect(foldedChatId).not.toBeNull();
     expect(handoff?.chatId).toBe(foldedChatId);
 
+    queryClient.clear();
+  });
+
+  /** Press Send with the composer holding `editor`. */
+  function pressSend(
+    result: { readonly current: LandingComposerActions },
+    editor: ReturnType<typeof editorHandleForPrompt>,
+  ): void {
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor,
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+  }
+
+  function mountLanding(queryClient: QueryClient) {
+    return renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+  }
+
+  function epicCreateSent(): boolean {
+    return landingMocks.request.mock.calls.some((c) => c[0] === "epic.create");
+  }
+
+  function viewOfFoldedChat(): boolean {
+    const { chatId } = foldedCreateIds();
+    return renderHook(() => useCourierDetailedView(chatId)).result.current;
+  }
+
+  it("puts the new task's first chat in Detailed view when new bots default to it", async () => {
+    setNewBotsDetailedView(true);
+    const queryClient = newLandingQueryClient();
+    const { result } = mountLanding(queryClient);
+
+    pressSend(result, editorHandleForPrompt(SUBMITTED_PROMPT));
+    await waitFor(() => {
+      expect(epicCreateSent()).toBe(true);
+    });
+
+    expect(viewOfFoldedChat()).toBe(true);
+
+    setNewBotsDetailedView(false);
+    queryClient.clear();
+  });
+
+  it("gives the first chat the view shown when Send was pressed, though the default changes while the restored image's bytes are read", async () => {
+    setSingleWorkspace();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    const imageGate = deferred<Uint8Array | undefined>();
+    imageStoreMocks.getImageBytes.mockReturnValue(imageGate.promise);
+    setNewBotsDetailedView(true);
+    const queryClient = newLandingQueryClient();
+    const { result } = mountLanding(queryClient);
+
+    pressSend(result, editorHandleForHashImage("hash-restored", "restored"));
+    expect(epicCreateSent()).toBe(false);
+    setNewBotsDetailedView(false);
+    await act(async () => {
+      imageGate.resolve(HELLO_BYTES);
+      await imageGate.promise;
+    });
+    await waitFor(() => {
+      expect(epicCreateSent()).toBe(true);
+    });
+
+    expect(viewOfFoldedChat()).toBe(true);
+    queryClient.clear();
+  });
+
+  it("still sends the task when this device's storage refuses the view's records", async () => {
+    setNewBotsDetailedView(true);
+    const allowWrites = refuseViewStorage();
+    const queryClient = newLandingQueryClient();
+    try {
+      const { result } = mountLanding(queryClient);
+
+      pressSend(result, editorHandleForPrompt(SUBMITTED_PROMPT));
+
+      await waitFor(() => {
+        expect(epicCreateSent()).toBe(true);
+      });
+      expect(
+        landingMocks.request.mock.calls.filter((c) => c[0] === "epic.create"),
+      ).toHaveLength(1);
+    } finally {
+      allowWrites();
+    }
+    setNewBotsDetailedView(false);
     queryClient.clear();
   });
 
@@ -3263,6 +3370,10 @@ describe("useLandingComposerActions", () => {
     afterEach(() => {
       pollMocks.pollEpicExistence.mockReset();
       pollMocks.pollEpicExistence.mockResolvedValue("unknown");
+      useHostLocalTasksStore.setState(
+        useHostLocalTasksStore.getInitialState(),
+        true,
+      );
     });
 
     it("sends a factory draft closed and restored by a reload as it was opened: under Personal, a factory, in its colour", async () => {
@@ -3328,9 +3439,14 @@ describe("useLandingComposerActions", () => {
       useLandingDraftStore.getState().setDraftIntro(draftId, FACTORY_INTRO);
       createGate.resolve({ roomInfo: null });
 
+      // Landed in the background: the draft is not what was sent any more.
       await waitFor(() => {
-        expect(readChatGreeting(chatId)?.script).toBe("task");
+        expect(
+          useEpicCanvasStore.getState().mostRecentTabIdByEpicId[epicId],
+        ).toBeDefined();
       });
+      // It was sent as a new task: no greeting, and not a factory.
+      expect(readChatGreeting(chatId)).toBeNull();
       expect(persistedFactoryColor(epicId)).toBeNull();
       // Its text is the one sent, but it is a new factory now: it stays.
       expect(hasDraft(draftId)).toBe(true);
@@ -3351,10 +3467,103 @@ describe("useLandingComposerActions", () => {
       const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
       if (chatId === null) throw new Error("expected a chat id");
 
+      const epicId = epicIdFromCreateEpicPayload(createPayload());
+      if (epicId === null) throw new Error("expected an epic id");
       await waitFor(() => {
-        expect(readChatGreeting(chatId)?.script).toBe("task");
+        expect(hasDraft(draftId)).toBe(false);
       });
-      expect(hasDraft(draftId)).toBe(false);
+      // A new task opens on no greeting, so its first chat keeps none.
+      expect(readChatGreeting(chatId)).toBeNull();
+      expect(persistedFactoryColor(epicId)).toBeNull();
+      expect(useHostLocalTasksStore.getState().accountId).toBe("user-landing");
+      expect(
+        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
+      ).toMatchObject({
+        hostId: TEST_HOST_ID,
+        teamId: null,
+      });
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs),
+      ).toContainEqual(
+        expect.objectContaining({
+          epicId,
+          taskEnvironment: { teamId: null, environmentId: null },
+        }),
+      );
+      queryClient.clear();
+    });
+
+    it("keeps the provisional team on the create handoff when the directory has not answered at Send", async () => {
+      const draftId = markedDraft(
+        "draft-team",
+        {
+          ...TASK_INTRO,
+          provisional: true,
+          environment: {
+            id: "env-acme",
+            bucket: "team",
+            ownerId: "team-acme",
+            hostId: null,
+          },
+        },
+        "Plan it",
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
+      const epicId = epicIdFromCreateEpicPayload(createPayload());
+      if (epicId === null) throw new Error("expected an epic id");
+      const target = { teamId: "team-acme", environmentId: "env-acme" };
+      expect(
+        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
+      ).toMatchObject({
+        hostId: TEST_HOST_ID,
+        teamId: target.teamId,
+      });
+      expect(
+        useHostLocalTasksStore.getState().teamEnvironmentIds.get(target.teamId),
+      ).toBe(target.environmentId);
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs),
+      ).toContainEqual(
+        expect.objectContaining({ epicId, taskEnvironment: target }),
+      );
+      queryClient.clear();
+    });
+
+    it("does not record an explicitly computer-only task as syncing", async () => {
+      const draftId = markedDraft(
+        "draft-local",
+        {
+          ...TASK_INTRO,
+          environment: {
+            id: `local:${TEST_HOST_ID}`,
+            bucket: "local",
+            ownerId: null,
+            hostId: TEST_HOST_ID,
+          },
+        },
+        "Plan it",
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
+      const epicId = epicIdFromCreateEpicPayload(createPayload());
+      if (epicId === null) throw new Error("expected an epic id");
+      expect(useHostLocalTasksStore.getState().syncingTasks.has(epicId)).toBe(
+        false,
+      );
+      const handoff = Object.values(
+        useInitialChatHandoffStore.getState().handoffs,
+      ).find((entry) => entry.epicId === epicId);
+      expect(handoff).toBeDefined();
+      expect(handoff).not.toHaveProperty("taskEnvironment");
       queryClient.clear();
     });
 
@@ -3456,9 +3665,9 @@ describe("useLandingComposerActions", () => {
       const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
       if (chatId === null) throw new Error("expected a chat id");
       await waitFor(() => {
-        expect(readChatGreeting(chatId)?.script).toBe("task");
+        expect(introOf(draftId)).toBeUndefined();
       });
-      expect(introOf(draftId)).toBeUndefined();
+      expect(readChatGreeting(chatId)).toBeNull();
       queryClient.clear();
     });
 

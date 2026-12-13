@@ -63,6 +63,7 @@ import type {
 } from "@/lib/windows/types";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { evictChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { evictChatTileLoadEpisodes } from "@/stores/chats/chat-tile-load-waits";
 import { evictPendingHydrationRestores } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
@@ -4763,6 +4764,7 @@ useEpicCanvasStore.subscribe((state) => {
     // exact same tile instanceId, so one `removed` list covers all of them;
     // tool/subagent are global stores namespaced by that id via `reset`.
     evictChatTabState(removed);
+    evictChatTileLoadEpisodes(removed);
     evictPendingHydrationRestores(removed);
     evictActivityGroupOpenStores(removed);
     evictA2AOpenStores(removed);

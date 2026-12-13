@@ -189,6 +189,7 @@ export function useChatContinueHere(args: {
       epicId,
       chatId,
       operationId: variables.operationId,
+      force: false,
     }),
     options: {
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),

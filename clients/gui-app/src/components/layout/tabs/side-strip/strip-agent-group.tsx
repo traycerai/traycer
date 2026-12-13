@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { useLayoutSettingPart } from "@/components/layout-editor/use-layout-surface";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
+import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -122,6 +125,18 @@ function GroupRow(props: {
           onNeedsYou(notification);
         }}
         onHoverChange={undefined}
+        leadMark={
+          <NotificationChatMark
+            chat={notificationChatOf(
+              notification.payload,
+              notification.chatSender ?? null,
+            )}
+            className="size-3.5"
+            mascotSize={14}
+            badge={null}
+            fallback={null}
+          />
+        }
       />
     );
   }
@@ -204,6 +219,19 @@ function OpenAgentRow(props: {
       agent={agent}
       onScreen={onScreen !== null}
       onHoverChange={setHovering}
+      leadMark={
+        <OpenTaskChatMark
+          epicId={epicId}
+          chat={{
+            chatId: agent.id,
+            ownerUserId: live?.userId ?? null,
+            hostId: live?.hostId ?? null,
+          }}
+          className="size-3.5"
+          mascotSize={14}
+          fallback={null}
+        />
+      }
       onClick={() => {
         if (onScreen !== null && !onScreen.focused) {
           flashPaneOf(onScreen.instanceId);

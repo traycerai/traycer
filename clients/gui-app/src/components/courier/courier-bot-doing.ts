@@ -1,6 +1,7 @@
 import { activityToolKind } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type {
   ChatMessage,
   MessageSegment,
@@ -16,6 +17,9 @@ export type CourierBotDoing =
   | "thinking"
   | "writingToYou"
   | "messagingWorker"
+  | "messagingBot"
+  | "messagingThread"
+  | "sendingMessage"
   | "reading"
   | "searching"
   | "editing"
@@ -36,10 +40,14 @@ export type CourierBotDoing =
  * command still running in an earlier slice is not lost behind a later one
  * that has nothing in flight. A subagent's own steps are folded into its
  * segment, so a native subagent counts as one step of the bot's.
+ *
+ * `receiverKind` names the chat a message is being sent to, so the step says
+ * a worker only of a worker; a chat it does not know reads `chat`.
  */
 export function courierBotDoing(
   messages: ReadonlyArray<ChatMessage>,
   activeTurnId: string | null,
+  receiverKind: (chatId: string) => ChatTitleKind,
 ): CourierBotDoing {
   let running: ChatMessage | null = null;
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -48,7 +56,7 @@ export function courierBotDoing(
     if (running === null && row.runState !== null) running = row;
     if (running === null) continue;
     if (!inRunningTurn(row, activeTurnId)) break;
-    const doing = rowDoing(row);
+    const doing = rowDoing(row, receiverKind);
     if (doing !== null) {
       return running.runState === "stopping" ? "stopping" : doing;
     }
@@ -63,9 +71,12 @@ function inRunningTurn(row: ChatMessage, activeTurnId: string | null): boolean {
 }
 
 /** The latest step still in flight in one row, or `null`. */
-function rowDoing(row: ChatMessage): CourierBotDoing | null {
+function rowDoing(
+  row: ChatMessage,
+  receiverKind: (chatId: string) => ChatTitleKind,
+): CourierBotDoing | null {
   for (let index = row.segments.length - 1; index >= 0; index--) {
-    const doing = segmentDoing(row.segments[index]);
+    const doing = segmentDoing(row.segments[index], receiverKind);
     if (doing !== null) return doing;
   }
   return null;
@@ -110,9 +121,12 @@ const STEP_OF_KIND: Readonly<
 };
 
 /** The step a segment still in flight stands for, or `null` for one that is not. */
-function segmentDoing(segment: MessageSegment): CourierBotDoing | null {
+function segmentDoing(
+  segment: MessageSegment,
+  receiverKind: (chatId: string) => ChatTitleKind,
+): CourierBotDoing | null {
   if (!inFlight(segment)) return null;
-  if (segment.kind === "tool") return toolCallDoing(segment);
+  if (segment.kind === "tool") return toolCallDoing(segment, receiverKind);
   if (segment.kind === "provider_notice") {
     return segment.presentation === "retry" ? "retrying" : null;
   }
@@ -129,12 +143,23 @@ function inFlight(segment: MessageSegment): boolean {
   return "isStreaming" in segment && segment.isStreaming;
 }
 
-function toolCallDoing(segment: ToolSegment): CourierBotDoing {
+function toolCallDoing(
+  segment: ToolSegment,
+  receiverKind: (chatId: string) => ChatTitleKind,
+): CourierBotDoing {
   const send = segment.agentMessageSend;
   if (send === null) return toolDoing(segment.toolName);
-  return send.receiverAgentId === COURIER_PERSON_RECIPIENT
-    ? "writingToYou"
-    : "messagingWorker";
+  if (send.receiverAgentId === COURIER_PERSON_RECIPIENT) return "writingToYou";
+  switch (receiverKind(send.receiverAgentId)) {
+    case "agent":
+      return "messagingWorker";
+    case "bot":
+      return "messagingBot";
+    case "thread":
+      return "messagingThread";
+    case "chat":
+      return "sendingMessage";
+  }
 }
 
 /** A tool call's step, by the kind the Detailed view's labels give its tool. */
@@ -158,44 +183,68 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
-  thinking: "Thinking…",
-  writingToYou: "Writing to you…",
-  messagingWorker: "Messaging a worker…",
-  reading: "Reading files…",
-  searching: "Searching…",
-  editing: "Editing files…",
-  runningCommand: "Running a command…",
-  browsing: "Browsing…",
-  usingTool: "Using a tool…",
-  runningSubagent: "Running a subagent…",
-  compacting: "Compacting…",
-  retrying: "Retrying…",
-  stopping: "Stopping…",
-  working: "Working…",
+  thinking: "Thinking",
+  writingToYou: "Writing to you",
+  messagingWorker: "Messaging a worker",
+  messagingBot: "Messaging a bot",
+  messagingThread: "Messaging a thread",
+  sendingMessage: "Sending a message",
+  reading: "Reading files",
+  searching: "Searching",
+  editing: "Editing files",
+  runningCommand: "Running a command",
+  browsing: "Browsing",
+  usingTool: "Using a tool",
+  runningSubagent: "Running a subagent",
+  compacting: "Compacting",
+  retrying: "Retrying",
+  stopping: "Stopping",
+  working: "Working",
 };
 
 /**
- * The working line: the bot's own step while its turn runs, else, while only
- * workers it started run, that it is waiting on them.
+ * The working line: the chat's own step while its turn runs, else, while
+ * workers it started work, that it is waiting on them, else nothing (the
+ * row may still hold its failed workers' chip).
  */
 export type CourierWorkingLineState =
   | { readonly kind: "bot"; readonly doing: CourierBotDoing }
-  | { readonly kind: "waiting"; readonly workers: number };
+  | { readonly kind: "waiting" }
+  | { readonly kind: "none" };
 
 export function courierWorkingLineState(input: {
   readonly working: boolean;
   readonly doing: CourierBotDoing;
   readonly workers: number;
 }): CourierWorkingLineState {
-  if (!input.working && input.workers > 0) {
-    return { kind: "waiting", workers: input.workers };
-  }
-  return { kind: "bot", doing: input.doing };
+  if (input.working) return { kind: "bot", doing: input.doing };
+  if (input.workers > 0) return { kind: "waiting" };
+  return { kind: "none" };
 }
 
-export function courierWorkingLineText(state: CourierWorkingLineState): string {
-  if (state.kind === "bot") return DOING_TEXT[state.doing];
-  return `Waiting on ${workersPhrase(state.workers)}…`;
+const WAITING_TEXT = "Waiting on workers";
+
+/**
+ * Every wording the line can show, so it can keep room for the longest and
+ * never change its width, or the row around it, from one step to the next.
+ */
+export const COURIER_WORKING_LINE_WORDINGS: ReadonlyArray<string> = [
+  ...Object.values(DOING_TEXT),
+  WAITING_TEXT,
+];
+
+/** The line's words; `null` for none. The count is the chip's to show. */
+export function courierWorkingLineText(
+  state: CourierWorkingLineState,
+): string | null {
+  switch (state.kind) {
+    case "bot":
+      return DOING_TEXT[state.doing];
+    case "waiting":
+      return WAITING_TEXT;
+    case "none":
+      return null;
+  }
 }
 
 /** "1 worker", "13 workers". */

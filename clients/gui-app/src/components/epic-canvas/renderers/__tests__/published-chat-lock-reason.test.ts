@@ -96,7 +96,7 @@ describe("publishedChatLockReason", () => {
     }
   });
 
-  it("says whose agent it is - and claims no liveness - for a collaborator's chat", () => {
+  it("says whose worker it is - and claims no liveness - for a collaborator's chat", () => {
     // A collaborator's machine can never appear in this account's host
     // directory, so it reads "unreachable" unconditionally - "which is
     // offline" would assert liveness this device cannot observe, the label
@@ -131,11 +131,11 @@ describe("publishedChatLockReason", () => {
   it.each([
     [
       "Ada Lovelace",
-      "This agent belongs to Ada Lovelace — showing the last published copy.",
+      "This worker belongs to Ada Lovelace — showing the last published copy.",
     ],
     [
       null,
-      "This agent belongs to another collaborator — showing the last published copy.",
+      "This worker belongs to another collaborator — showing the last published copy.",
     ],
   ])("names the collaborator %s in the published footer", (ownerName, line) => {
     for (const ownerIsReachable of [false, true]) {
@@ -179,7 +179,7 @@ describe("publishedChatLockReason", () => {
         chatKind: "agent",
       }),
     ).toBe(
-      "This agent lives on Ada's Mac, which is offline — showing the last published copy. Sending resumes when that host is back.",
+      "This worker lives on Ada's Mac, which is offline — showing the last published copy. Sending resumes when that host is back.",
     );
   });
 
@@ -207,8 +207,8 @@ describe("publishedChatLockReason", () => {
       });
       expect(reason).toBe(
         ownerIsReachable
-          ? "Showing the last published copy of this agent, which lives on Team computer. That host needs an update to read its live history."
-          : "This agent's host isn't available — showing the last published copy.",
+          ? "Showing the last published copy of this worker, which lives on Team computer. That host needs an update to read its live history."
+          : "This worker's host isn't available — showing the last published copy.",
       );
     }
   });
@@ -218,19 +218,19 @@ describe("publishedChatLockReason", () => {
       ownerIsThisHost: true,
       ownerRefusesStore: true,
       expected:
-        "Showing the last published copy of this agent. This host needs an update to read its live history.",
+        "Showing the last published copy of this worker. This host needs an update to read its live history.",
     },
     {
       ownerIsThisHost: true,
       ownerRefusesStore: false,
       expected:
-        "Showing the last published copy of this agent. Its live history is no longer on this host.",
+        "Showing the last published copy of this worker. Its live history is no longer on this host.",
     },
     {
       ownerIsThisHost: false,
       ownerRefusesStore: false,
       expected:
-        "Showing the last published copy of this agent, which lives on Team computer.",
+        "Showing the last published copy of this worker, which lives on Team computer.",
     },
   ])(
     "keeps the reachable team host fact: $expected",
@@ -494,7 +494,7 @@ describe("publishedChatLockReason", () => {
         chatKind: "agent",
       });
       expect(reason).toContain(
-        "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.",
+        "A newer copy could not be fetched; it will be retried on the next publication or when this worker is reopened.",
       );
     });
 
@@ -569,7 +569,7 @@ describe("publishedChatLockReason", () => {
         chatKind: "agent",
       });
       const refreshIndex = reason.indexOf(
-        "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.",
+        "A newer copy could not be fetched; it will be retried on the next publication or when this worker is reopened.",
       );
       const fidelityIndex = reason.indexOf("1 attachment is unavailable.");
       expect(refreshIndex).toBeGreaterThanOrEqual(0);
@@ -715,7 +715,7 @@ describe("replicaChatLockReason", () => {
       chatKind: "agent",
     });
 
-    expect(reason).toContain("synced copy of this agent");
+    expect(reason).toContain("synced copy of this worker");
     expect(reason).toContain("no longer on this host");
     expect(reason).not.toContain("lives on");
     expect(reason).not.toContain("Ada's Mac");
@@ -725,11 +725,11 @@ describe("replicaChatLockReason", () => {
   it.each([
     [
       "Ada Lovelace",
-      "This agent belongs to Ada Lovelace — showing this device's synced copy.",
+      "This worker belongs to Ada Lovelace — showing this device's synced copy.",
     ],
     [
       null,
-      "This agent belongs to another collaborator — showing this device's synced copy.",
+      "This worker belongs to another collaborator — showing this device's synced copy.",
     ],
   ])("names the collaborator %s in the replica footer", (ownerName, line) => {
     for (const ownerIsReachable of [false, true]) {
@@ -751,7 +751,7 @@ describe("replicaChatLockReason", () => {
     }
   });
 
-  it("says whose agent it is for a collaborator's chat, same precedence as the published arm", () => {
+  it("says whose worker it is for a collaborator's chat, same precedence as the published arm", () => {
     for (const ownerIsReachable of [false, true]) {
       const reason = replicaChatLockReason({
         ownerIsReachable,
@@ -790,8 +790,8 @@ describe("replicaChatLockReason", () => {
       });
       expect(reason).toBe(
         ownerIsReachable
-          ? "Showing this device's synced copy of this agent, which lives on Team computer."
-          : "This agent's host isn't available — showing this device's synced copy.",
+          ? "Showing this device's synced copy of this worker, which lives on Team computer."
+          : "This worker's host isn't available — showing this device's synced copy.",
       );
     }
   });
@@ -801,19 +801,19 @@ describe("replicaChatLockReason", () => {
       ownerIsThisHost: true,
       ownerRefusesStore: true,
       expected:
-        "Showing this device's synced copy of this agent. This host needs an update to read its live history.",
+        "Showing this device's synced copy of this worker. This host needs an update to read its live history.",
     },
     {
       ownerIsThisHost: false,
       ownerRefusesStore: true,
       expected:
-        "Showing this device's synced copy of this agent, which lives on Team computer. That host needs an update to read its live history.",
+        "Showing this device's synced copy of this worker, which lives on Team computer. That host needs an update to read its live history.",
     },
     {
       ownerIsThisHost: true,
       ownerRefusesStore: false,
       expected:
-        "Showing this device's synced copy of this agent. Its live history is no longer on this host.",
+        "Showing this device's synced copy of this worker. Its live history is no longer on this host.",
     },
   ])(
     "keeps the reachable team host fact: $expected",

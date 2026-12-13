@@ -150,7 +150,7 @@ const APPEARANCE_AREAS: ReadonlyArray<AppearanceArea> = [
   {
     id: "tasks",
     icon: Shapes,
-    description: "The agent office view a task opens in, and its icon colors.",
+    description: "The worker office view a task opens in, and its icon colors.",
   },
 ];
 
@@ -585,7 +585,7 @@ function TasksArea(): ReactNode {
           >
             <SelectTrigger
               size="sm"
-              aria-label="Agent office default view"
+              aria-label="Worker office default view"
               className="w-[40vw] max-w-32"
             >
               <SelectValue />

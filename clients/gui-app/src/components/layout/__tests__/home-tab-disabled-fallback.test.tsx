@@ -86,6 +86,7 @@ function NewTaskTarget(): null {
           },
           badgeColor: null,
         },
+        environments: [],
         navigate,
         answered: true,
       }),

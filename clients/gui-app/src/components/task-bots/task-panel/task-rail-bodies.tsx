@@ -1,4 +1,4 @@
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { addBotAction } from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import {
   ListNamedByPanelHeaderContext,
   TaskBotsSearchingContext,
+  TaskPanelScrollerContext,
   TaskRailBotsContext,
   type TaskRailBots,
 } from "./task-rail-context";
@@ -31,7 +32,7 @@ interface RailBodyProps {
   readonly tabId: string;
 }
 
-/** The Bots rail panel: the task's bots with the threads the person follows. */
+/** The Bots rail panel: the task's bots with the threads the person started. */
 export function BotsRailBody(props: RailBodyProps): ReactNode {
   const { bots, frontBotId, sessionHostId } = useTaskRailBots();
   return (
@@ -147,12 +148,20 @@ function RailBodyFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const footer = useTaskPanelFooterText(props.tabId, props.view);
+  // State, not a ref: a list drawn as a window of its rows needs the scroller
+  // in its first layout pass.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
     <div className="group/task-panel flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <ListNamedByPanelHeaderContext value>
-          {props.children}
-        </ListNamedByPanelHeaderContext>
+      <div
+        ref={setScroller}
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+      >
+        <TaskPanelScrollerContext value={scroller}>
+          <ListNamedByPanelHeaderContext value>
+            {props.children}
+          </ListNamedByPanelHeaderContext>
+        </TaskPanelScrollerContext>
       </div>
       {footer === null ? null : <PanelFooter>{footer}</PanelFooter>}
     </div>

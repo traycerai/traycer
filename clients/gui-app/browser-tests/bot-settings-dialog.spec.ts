@@ -2,9 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bot has no memory, so its settings carry four fields and no Memory box:
-// Name, Mascot, Runs on and Slack, one under the other with the form's own
-// gap between them, in the dialog on a desktop and in the sheet on a phone.
+// A bot has no memory and its model is changed below the composer, so its
+// settings carry four fields: Name, Description, Mascot and Slack, one under the other
+// with the form's own gap between them, in the dialog on a desktop and in the
+// sheet on a phone.
 
 const BOT_ID = "bot-row-idle";
 const FIELD_GAP_PX = 16;
@@ -40,21 +41,74 @@ for (const viewport of [
   test.describe(`${viewport.name} at ${String(viewport.width)} px`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-    test("holds Name, Mascot, Runs on and Slack in order, with no Memory", async ({
+    test("holds Name, Description, Mascot and Slack in order, with no Memory", async ({
       page,
     }) => {
       const dialog = await openSettings(page);
 
       await expect(dialog.getByText(/memory/i)).toHaveCount(0);
+      // Exactly these headings: a restored Runs on field adds a fourth.
+      await expect(
+        dialog.locator('label[data-slot="label"], span[id].font-medium'),
+      ).toHaveText(["Name", "Description", "Mascot", "Slack"]);
       const boxes = [];
-      for (const name of ["Name", "Mascot", "Runs on", "Slack"]) {
+      for (const name of ["Name", "Description", "Mascot", "Slack"]) {
         boxes.push(await headingBox(dialog, name));
       }
       for (let at = 1; at < boxes.length; at += 1) {
         expect(boxes[at].y).toBeGreaterThan(boxes[at - 1].y);
       }
-      await expect(dialog.getByRole("textbox")).toHaveCount(1);
+      await expect(dialog.getByRole("textbox")).toHaveCount(2);
       await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+
+    test("draws Archive bot, Delete bot, Cancel and Save on one row inside the dialog", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page);
+      const names = ["Archive bot", "Delete bot", "Cancel", "Save"];
+      for (const name of names) {
+        await expect(
+          dialog.getByRole("button", { name, exact: true }),
+        ).toBeVisible();
+      }
+      const buttons = dialog
+        .getByRole("button", { name: "Archive bot", exact: true })
+        .or(dialog.getByRole("button", { name: "Delete bot", exact: true }))
+        .or(dialog.getByRole("button", { name: "Cancel", exact: true }))
+        .or(dialog.getByRole("button", { name: "Save", exact: true }));
+      await expect(buttons).toHaveCount(4);
+      const { dialogBox, boxes } = await buttons.evaluateAll((elements) => {
+        if (elements.length !== 4) throw new Error("four buttons are required");
+        const dialogElement = elements[0].closest('[role="dialog"]');
+        if (dialogElement === null)
+          throw new Error("the dialog has no layout box");
+        const rect = (node: Element) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return { dialogBox: rect(dialogElement), boxes: elements.map(rect) };
+      });
+
+      const centres = [];
+      for (const box of boxes) {
+        expect(box.x).toBeGreaterThanOrEqual(dialogBox.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          dialogBox.x + dialogBox.width,
+        );
+        expect(box.y).toBeGreaterThanOrEqual(dialogBox.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(
+          dialogBox.y + dialogBox.height,
+        );
+        centres.push(box.y + box.height / 2);
+      }
+      expect(Math.max(...centres) - Math.min(...centres)).toBeLessThanOrEqual(
+        2,
+      );
+      // Offered here: the bot and its chats are the viewer's, and the task has other bots.
+      await expect(
+        dialog.getByRole("button", { name: "Delete bot", exact: true }),
+      ).toBeEnabled();
     });
 
     test("leaves no gap between two fields bigger than the form's own", async ({

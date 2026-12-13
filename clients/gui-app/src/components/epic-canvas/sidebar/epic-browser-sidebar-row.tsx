@@ -7,6 +7,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import {
   BROWSER_TILE_DND_TYPE,
   getBrowserTileDragId,
@@ -203,6 +204,7 @@ export function BrowserTabRow(props: BrowserTabRowProps) {
             isFailed={isFailed}
             isClosing={isClosing}
             isDormant={tab.status === "dormant"}
+            hostId={session.hostId}
             drivers={visibleDrivers}
             chatById={chatById}
             onOpenDrivingChat={(driver) =>
@@ -247,6 +249,7 @@ function BrowserTabStateSlot(props: {
   readonly isFailed: boolean;
   readonly isClosing: boolean;
   readonly isDormant: boolean;
+  readonly hostId: string;
   readonly drivers: readonly BrowserTabDriver[];
   readonly chatById: ReadonlyMap<
     string,
@@ -289,7 +292,20 @@ function BrowserTabStateSlot(props: {
           className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-info-foreground outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => props.onOpenDrivingChat(driver)}
         >
-          <Bot className="size-3.5" aria-hidden />
+          {props.drivers.length === 1 ? (
+            <TaskChatMark
+              chat={{
+                chatId: driver.chatId,
+                ownerUserId: null,
+                hostId: props.hostId,
+              }}
+              className="size-3.5"
+              mascotSize={14}
+              fallback={<Bot className="size-3.5" aria-hidden />}
+            />
+          ) : (
+            <Bot className="size-3.5" aria-hidden />
+          )}
         </button>
       </TooltipWrapper>
     );

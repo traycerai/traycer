@@ -86,7 +86,7 @@ describe("usePrQuoteTargets", () => {
     expect(titles).toEqual([
       "New bot",
       "New thread",
-      "Untitled agent",
+      "Untitled worker",
       "Kickoff",
     ]);
   });

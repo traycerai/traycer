@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   BotMascotFrame,
-  type IdentityAvatarSize,
+  type BotMascotSize,
 } from "@/components/task-bots/bot-mascot-frame";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -15,7 +15,7 @@ import { chatMascot, MASCOT_AT_REST } from "@/lib/task-bots/mascot-mark";
 export function BotMascot(props: {
   readonly chatId: string;
   readonly appearance: ChatAppearance | null;
-  readonly size?: IdentityAvatarSize;
+  readonly size?: BotMascotSize;
 }): ReactElement {
   const mascot = chatMascot(props.chatId, props.appearance);
   return (

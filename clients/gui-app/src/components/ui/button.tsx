@@ -186,6 +186,10 @@ const buttonVariants = cva(
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
+        // A bubble's actions in a bot's conversation, on a pill that sits on
+        // the bubble's edge within its inset and the 8px gap under it.
+        "icon-2xs":
+          "size-5 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-7 rounded-sm in-data-[slot=button-group]:rounded-md",
         // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
         // hit area reaches 6px to each side, the room it has beside the row's

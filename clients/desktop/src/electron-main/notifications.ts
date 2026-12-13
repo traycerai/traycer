@@ -8,8 +8,9 @@ import type {
   DesktopNotificationLegacyShowOutcome,
   DesktopNotificationForegroundDisplay,
 } from "../ipc-contracts/notification-types";
-import { BrowserWindow, Notification } from "electron";
+import { BrowserWindow, Notification, type NativeImage } from "electron";
 import { log } from "./app/logger";
+import { notificationPicture } from "./notification-picture/notification-picture";
 
 const MAX_REPLACEABLE_NOTIFICATIONS = 100;
 const MAX_DELIVERED_NOTIFICATION_KEYS = 5_000;
@@ -22,6 +23,8 @@ const feedDeliveryReceipts = new NotificationDeliveryReceipts(
 export interface NativeNotificationOptions {
   readonly title: string;
   readonly body: string;
+  /** The sender's picture beside the text, or `null` for none. */
+  readonly icon: NativeImage | null;
   readonly replaceKey: string | null;
   readonly deliveryKey: string | null;
   /**
@@ -85,6 +88,7 @@ export function showNativeNotification(
   const notification = new Notification({
     title: options.title,
     body: options.body,
+    icon: options.icon ?? undefined,
   });
   const replaceKey = options.replaceKey;
 
@@ -130,9 +134,12 @@ export function showNativeFeedNotification(
   const display = projectNotificationFeedDisplay(fresh);
   if (display === null) return "duplicate";
   let relayed = false;
+  // A batch speaks for several chats, so it shows no one chat's picture.
+  const senderMark = fresh.length === 1 ? fresh[0].senderMark : null;
   const outcome = showNativeNotification({
     title: display.title,
     body: display.body,
+    icon: senderMark === null ? null : notificationPicture(senderMark),
     replaceKey: display.replaceKey,
     // Per-occurrence receipts above own deduplication. A batch key cannot
     // reconcile the same rows arriving separately or in different batches.
@@ -210,6 +217,7 @@ export function showSimpleNotification(
   showNativeNotification({
     title,
     body,
+    icon: null,
     replaceKey: null,
     deliveryKey: null,
     inboxOnly: false,

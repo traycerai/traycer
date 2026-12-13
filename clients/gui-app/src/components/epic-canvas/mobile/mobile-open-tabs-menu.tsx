@@ -10,15 +10,15 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
 import {
-  FailedIcon,
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
+import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
 import {
-  agentCountWords,
-  botStateParts,
-} from "@/components/task-bots/task-panel/task-thread-state";
+  BotNameBesideMarks,
+  BotStateMarks,
+} from "@/components/task-bots/task-panel/bot-state-marks";
 import type {
   TaskBotState,
   TaskBotSummary,
@@ -28,9 +28,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
-  useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
-import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -136,7 +134,6 @@ function OpenTabsListBody(props: {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
   const bots = useOpenTaskBots(epicId);
-  const failures = useTaskChatFailures(epicId, useOpenTaskChatRows());
   // A bot's or a thread's chat, by tile; `null` for every other tile. A
   // tile is that chat only on the host that serves it: another host's chat
   // of the same id is another chat.
@@ -187,7 +184,7 @@ function OpenTabsListBody(props: {
                 key={tile.instanceId}
                 epicId={epicId}
                 tile={tile}
-                state={tabState(bots, chatId, hostId, failures)}
+                state={tabState(bots, chatId, hostId)}
                 onClose={close}
               />
             ))}
@@ -251,7 +248,11 @@ function TaskTabRow(props: {
             className="min-w-0 flex-1 gap-2"
           >
             {label.icon}
-            <span className="min-w-0 flex-1 truncate">{label.title}</span>
+            {props.state?.kind === "bot" ? (
+              <BotNameBesideMarks title={label.title} className={undefined} />
+            ) : (
+              <span className="min-w-0 flex-1 truncate">{label.title}</span>
+            )}
             <TaskTabState state={props.state} />
           </DropdownMenuRadioItem>
           <Button
@@ -273,14 +274,24 @@ function TaskTabRow(props: {
 }
 
 /**
- * What a bot is doing, as the task list's card says it, or whether a thread is
- * working or needs the person; nothing for a thread at rest.
+ * A bot's marks as its row in the Bots panel draws them (what it is doing,
+ * then Needs you and Failed), or whether a thread is working or needs the
+ * person; nothing for a thread at rest.
  */
 function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const now = useSampledNow();
   const { state } = props;
   if (state === null) return null;
+  if (state.kind === "bot") {
+    return (
+      <BotStateMarks
+        state={state.state}
+        activity={botActivityParts(state.state, state.bot, { byChatId }, now)}
+        className="flex-1 justify-end"
+      />
+    );
+  }
   if (state.kind === "needs-you") {
     return (
       <StateText tone="warning">
@@ -289,31 +300,10 @@ function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
       </StateText>
     );
   }
-  if (state.kind === "working") {
-    return (
-      <StateText tone="muted">
-        <WorkingDots />
-        {state.agents === 0 ? "Working" : agentCountWords(state.agents)}
-      </StateText>
-    );
-  }
-  const { word, detail } = botStateParts(
-    state.state,
-    state.bot,
-    { byChatId },
-    now,
-  );
-  if (state.state.kind === "failed") {
-    return (
-      <StateText tone="destructive">
-        <FailedIcon />
-        {word}
-      </StateText>
-    );
-  }
   return (
     <StateText tone="muted">
-      {detail === null ? word : `${word} · ${detail}`}
+      <WorkingDots />
+      Working
     </StateText>
   );
 }
@@ -321,7 +311,6 @@ function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
 const STATE_TEXT_TONE = {
   warning: "text-warning-foreground",
   muted: "text-muted-foreground",
-  destructive: "text-destructive",
 } as const;
 
 function StateText(props: {
@@ -342,34 +331,26 @@ function StateText(props: {
 
 type TabState =
   | { readonly kind: "needs-you" }
-  | { readonly kind: "working"; readonly agents: number }
+  | { readonly kind: "working" }
   | {
-      readonly kind: "at-rest";
+      readonly kind: "bot";
       readonly state: TaskBotState;
       readonly bot: TaskChatRow;
     };
 
 /**
- * A resting bot's state as a tile on `hostId` shows it: Failed only for a
- * failure filed under that host, of the bot's own chat when it is served
- * there or of a thread served there. A chat whose host is not known adds no
- * failure to a tile whose host is.
+ * A bot's state as a tile on `hostId` shows it: Failed only for a failure
+ * filed under that host, of the bot's own chat when it is served there or of
+ * a thread served there, whatever the bot is doing. Read from the same
+ * summary the panel reads, over every thread the bot counts, written in or
+ * not. A chat whose host is not known adds no failure to a tile whose host
+ * is.
  */
-function restingOnHost(
-  bot: TaskBotSummary,
-  hostId: string | null,
-  failures: ReadonlyMap<string, boolean>,
-): TaskBotState {
-  if (bot.state.kind !== "failed" || hostId === null) return bot.state;
-  const failedHere = [
-    bot.chat,
-    ...bot.threads.map((thread) => thread.chat),
-  ].some(
-    (chat) =>
-      chat.hostId === hostId &&
-      failures.get(chatFailureKey(hostId, chat.id)) === true,
-  );
-  return failedHere ? bot.state : { kind: "idle" };
+function stateOnHost(bot: TaskBotSummary, hostId: string | null): TaskBotState {
+  if (!bot.state.failed || hostId === null) return bot.state;
+  return bot.failedHostIds.includes(hostId)
+    ? bot.state
+    : { ...bot.state, failed: false };
 }
 
 /**
@@ -387,17 +368,12 @@ function tabState(
   bots: ReadonlyArray<TaskBotSummary>,
   chatId: string,
   hostId: string | null,
-  failures: ReadonlyMap<string, boolean>,
 ): TabState | null {
   for (const bot of bots) {
     if (bot.chat.id === chatId && servedBy(bot.chat.hostId, hostId)) {
-      if (bot.state.kind === "needs-you") return { kind: "needs-you" };
-      if (bot.state.kind === "working") {
-        return { kind: "working", agents: bot.state.agents };
-      }
       return {
-        kind: "at-rest",
-        state: restingOnHost(bot, hostId, failures),
+        kind: "bot",
+        state: stateOnHost(bot, hostId),
         bot: bot.chat,
       };
     }
@@ -407,7 +383,7 @@ function tabState(
     );
     if (thread === undefined) continue;
     if (thread.needsYou) return { kind: "needs-you" };
-    return thread.working ? { kind: "working", agents: 0 } : null;
+    return thread.working ? { kind: "working" } : null;
   }
   return null;
 }

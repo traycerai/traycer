@@ -175,24 +175,26 @@ vi.mock("@/lib/host/stream-auth-revalidator", () => ({
 vi.mock("@/hooks/host/use-host-stream-client-for", async () => {
   const { remoteAwareOwnerIdentityKey } =
     await import("@/lib/host/transport-key");
+  const binding = (
+    target: HostDirectoryEntry | null,
+  ): HostStreamClientBinding | null => {
+    if (target === null || harness.client === null) return null;
+    const client = harness.streams.get(target.hostId);
+    const transportKey = remoteAwareOwnerIdentityKey(
+      target,
+      harness.client.getRequestContextUserId(),
+    );
+    if (client === undefined || transportKey === null) return null;
+    return {
+      client,
+      transportKey,
+      pin: () => undefined,
+      unpin: () => undefined,
+    };
+  };
   return {
-    useHostStreamClientBindingFor: (
-      target: HostDirectoryEntry | null,
-    ): HostStreamClientBinding | null => {
-      if (target === null || harness.client === null) return null;
-      const client = harness.streams.get(target.hostId);
-      const transportKey = remoteAwareOwnerIdentityKey(
-        target,
-        harness.client.getRequestContextUserId(),
-      );
-      if (client === undefined || transportKey === null) return null;
-      return {
-        client,
-        transportKey,
-        pin: () => undefined,
-        unpin: () => undefined,
-      };
-    },
+    useHostStreamClientBindingFor: binding,
+    useHostStreamClientBindingWithDemand: binding,
   };
 });
 

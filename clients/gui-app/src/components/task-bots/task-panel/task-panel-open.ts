@@ -42,12 +42,12 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
+  drawerPanelForTaskPanelView,
   railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 
 /**
@@ -75,16 +75,6 @@ export function openBotTab(
     sessionHostId,
   });
   openInBotsPane(taskId, node);
-}
-
-/** {@link openBotTab}, with the bot's working agents listed above its message box. */
-export function openBotAgents(
-  taskId: string,
-  bot: TaskChatRow,
-  sessionHostId: string,
-): void {
-  setWorkingAgentsOpen(bot.id, true);
-  openBotTab(taskId, bot, sessionHostId);
 }
 
 /**
@@ -134,7 +124,9 @@ export function showTaskPanel(
   }
   // A phone draws no column: the panel is a drawer over the task.
   if (isMobileViewport()) {
-    useTaskPanelStore.getState().showView(tabId, view);
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
     return;
@@ -233,13 +225,18 @@ export function openTaskChat(
   );
   if (role === null) return;
   if (role === "bot") {
-    openBotTab(taskId, taskChatRowOf(chat), handle.hostId);
+    openBotTab(
+      taskId,
+      taskChatRowOf(chat, state.chatRecordStarters),
+      handle.hostId,
+    );
     return;
   }
   const node = taskChatTileRef({
     taskId,
     chatId,
-    name: displayTitle(chat.title, role === "thread" ? "thread" : "agent"),
+    // An artifact's chat has no bot, so it keeps the general "Untitled agent".
+    name: displayTitle(chat.title, role === "artifact-chat" ? "chat" : role),
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,

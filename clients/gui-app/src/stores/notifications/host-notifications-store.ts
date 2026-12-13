@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type {
-  IStreamSession,
-  StreamCloseReason,
-  StreamConnectionStatus,
+import {
+  isMethodIncompatibleClose,
+  type IStreamSession,
+  type StreamCloseReason,
+  type StreamConnectionStatus,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
@@ -216,6 +217,8 @@ interface HostNotificationsState {
   readonly recentStatus: HostNotificationsPageStatus;
   readonly unreadRecentStatus: HostNotificationsPageStatus;
   readonly connectionStatus: StreamConnectionStatus;
+  /** The primary feed stopped on INCOMPATIBLE. Its replacement may share the host ID. */
+  readonly refusedFeedClientId: string | null;
   readonly snapshotEpoch: number;
   /** Monotonic counter bumped on every live server-pushed lifecycle frame
    * (upsert/read-state/removal). Page requests capture it; a response whose
@@ -465,6 +468,7 @@ function initialState(): Pick<
   | "recentStatus"
   | "unreadRecentStatus"
   | "connectionStatus"
+  | "refusedFeedClientId"
   | "snapshotEpoch"
   | "liveLifecycleRevision"
   | "copyDelta"
@@ -482,6 +486,7 @@ function initialState(): Pick<
     recentStatus: "idle",
     unreadRecentStatus: "idle",
     connectionStatus: "connecting",
+    refusedFeedClientId: null,
     snapshotEpoch: 0,
     liveLifecycleRevision: 0,
     copyDelta: null,
@@ -1245,6 +1250,13 @@ export function openHostNotificationsStream(
     if (session === null) return;
     currentSession = session;
     currentSessionClosed = false;
+    // A new session can start connecting before its status listener is attached.
+    if (
+      origin === null &&
+      useHostNotificationsStore.getState().refusedFeedClientId !== null
+    ) {
+      useHostNotificationsStore.setState({ refusedFeedClientId: null });
+    }
     session.onServerFrame((envelope, binaryPayload) => {
       // A superseded session (replaced by a reopen) must not touch the
       // replica or the status projection its successor now owns.
@@ -1362,6 +1374,11 @@ export function openHostNotificationsStream(
         disarmPresenceHeartbeat();
       }
       if (status === "closed") {
+        if (isMethodIncompatibleClose(reason)) {
+          useHostNotificationsStore.setState({
+            refusedFeedClientId: wsStreamClient.instanceId,
+          });
+        }
         // As another origin's slice does: a closed stream's delta no longer
         // stands, until a reopened stream sends one.
         useHostNotificationsStore.getState().dropHostCopyDelta();
@@ -1425,6 +1442,12 @@ export function openHostNotificationsStream(
     if (origin !== null) {
       useHostNotificationsStore.getState().dropOrigin(origin);
     } else {
+      if (
+        useHostNotificationsStore.getState().refusedFeedClientId ===
+        wsStreamClient.instanceId
+      ) {
+        useHostNotificationsStore.setState({ refusedFeedClientId: null });
+      }
       useHostNotificationsStore.getState().dropHostCopyDelta();
     }
   };

@@ -35,6 +35,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     ownedByViewer: true,
     hostId: HOST,
     userId: "user-1",
+    starterUserId: null,
     pendingMove: false,
     ...overrides,
   };
@@ -71,6 +72,7 @@ function agentsOf(
   const bots = summarizeTaskBots({
     chats,
     artifactIds: [],
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -79,6 +81,7 @@ function agentsOf(
     bots,
     chats,
     artifactIds: [],
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -93,6 +96,7 @@ function outsideOf(
   const bots = summarizeTaskBots({
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -101,6 +105,7 @@ function outsideOf(
     bots,
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -109,6 +114,7 @@ function outsideOf(
     placed,
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,

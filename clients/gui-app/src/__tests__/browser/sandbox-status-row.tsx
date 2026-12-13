@@ -41,17 +41,11 @@ const SUSPENDED: SandboxCardOffer = {
   wake: "resume",
   destroy: true,
 };
-const RESTING: SandboxCardOffer = {
+const OPEN_AND_DESTROY: SandboxCardOffer = {
   open: true,
   rest: null,
   wake: null,
   destroy: true,
-};
-const OPEN_ONLY: SandboxCardOffer = {
-  open: true,
-  rest: null,
-  wake: null,
-  destroy: false,
 };
 
 interface Case {
@@ -74,7 +68,7 @@ const CASES: readonly Case[] = [
     pills: [{ word: "Creating", tone: "info", dot: "pulse" }],
     timer: { since: NOW - 41_000, resolution: "seconds" },
     details: [...LINUX, ...IDLE],
-    actions: OPEN_ONLY,
+    actions: OPEN_AND_DESTROY,
     quiet: false,
   },
   {
@@ -107,7 +101,7 @@ const CASES: readonly Case[] = [
     ],
     timer: null,
     details: WINDOWS,
-    actions: RESTING,
+    actions: OPEN_AND_DESTROY,
     quiet: false,
   },
   {
@@ -117,7 +111,7 @@ const CASES: readonly Case[] = [
     pills: [{ word: "Stopping", tone: "muted", dot: "pulse" }],
     timer: null,
     details: LINUX,
-    actions: RESTING,
+    actions: OPEN_AND_DESTROY,
     quiet: false,
   },
   {
@@ -127,7 +121,7 @@ const CASES: readonly Case[] = [
     pills: [{ word: "Stopped", tone: "muted", dot: "ring" }],
     timer: null,
     details: LINUX,
-    actions: RESTING,
+    actions: OPEN_AND_DESTROY,
     quiet: false,
   },
   {
@@ -170,7 +164,7 @@ const CASES: readonly Case[] = [
     pills: [{ word: "Failed", tone: "destructive", dot: "solid" }],
     timer: null,
     details: WINDOWS,
-    actions: RESTING,
+    actions: OPEN_AND_DESTROY,
     quiet: true,
   },
 ];

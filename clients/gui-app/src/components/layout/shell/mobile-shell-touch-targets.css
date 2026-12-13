@@ -12,12 +12,13 @@
  * the rules hold only under `pointer: coarse`: a mouse never meets the slop.
  *
  * Controls are addressed by `data-slot`, so a control that is not a `ui/button`
- * earns the slop by declaring a slot of its own. A button a tooltip or a
- * dialog's close wraps (`asChild`) carries the wrapper's slot in place of its
- * own, so those two slots count too, on a button only. The two rules below must list
- * the same slots: the second positions its `::after` absolutely, and a slot
- * missing from the first has no positioned ancestor of its own, so the hit area
- * silently lands on whatever box above it happens to be positioned.
+ * earns the slop by declaring a slot of its own. A button a tooltip, a
+ * popover or a dialog's close wraps (`asChild`) carries the wrapper's slot in
+ * place of its own, so those three slots count too, on a button only. The two
+ * rules below must list the same slots: the second positions its `::after`
+ * absolutely, and a slot missing from the first has no positioned ancestor of
+ * its own, so the hit area silently lands on whatever box above it happens to
+ * be positioned.
  *
  * Vertical-only slop, matching precedent: flush horizontal neighbours would
  * otherwise capture each other's taps. `.absolute` controls (the drawer's
@@ -36,6 +37,7 @@
       [data-slot="tabs-trigger"],
       [data-slot="comment-thread-toggle"],
       button[data-slot="tooltip-trigger"],
+      button[data-slot="popover-trigger"],
       button[data-slot="dialog-close"]
     ):not(.absolute) {
     position: relative;
@@ -47,6 +49,7 @@
       [data-slot="tabs-trigger"],
       [data-slot="comment-thread-toggle"],
       button[data-slot="tooltip-trigger"],
+      button[data-slot="popover-trigger"],
       button[data-slot="dialog-close"]
     ):not([data-own-hit-area])::after {
     content: "";

@@ -77,8 +77,7 @@ function renderToolbar(
 }
 
 function openMoreActionsMenu(): void {
-  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event -
-  // same pattern as `epic-sidebar-filter-menu.test.tsx`.
+  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
   fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), {
     button: 0,
   });

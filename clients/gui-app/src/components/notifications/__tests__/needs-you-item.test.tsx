@@ -140,4 +140,24 @@ describe("<NeedsYouItem />", () => {
         .querySelector('[data-status-glyph="approval"]'),
     ).not.toBeNull();
   });
+
+  it("leads a chat's item with the sender's mascot when its task is not open", () => {
+    const row: MergedNotificationRow = {
+      ...ROW,
+      payload: { kind: "chat", epicId: "epic-1", chatId: "bot" },
+      chatSender: {
+        chatKind: "bot",
+        bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+      },
+    };
+    render(
+      <NeedsYouItem item={buildItem({ row })} onActivate={() => undefined} />,
+    );
+
+    expect(
+      screen
+        .getByTestId("notification-chat-mark")
+        .querySelector('[data-testid="bot-mascot-docs-bot"]'),
+    ).not.toBeNull();
+  });
 });

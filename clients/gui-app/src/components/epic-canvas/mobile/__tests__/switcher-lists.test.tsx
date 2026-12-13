@@ -6,19 +6,10 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { ReactElement, ReactNode } from "react";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
-import { SwitcherAgentsList } from "@/components/epic-canvas/mobile/switcher-agents-list";
 import { STATUS_DOT_CLASSES } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import type { ArtifactSearchResults } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -88,29 +79,9 @@ interface Holder {
   activateCalls: ActivateCall[];
   workingAgentIds: ReadonlySet<string>;
   activityTiers: ReadonlyMap<string, "turn" | "background">;
-  /** Chat ids the agents list subscribed indicator state for, per render. */
-  indicatorChatIdCalls: ReadonlyArray<string>[];
   /** What `useEpicNodeHostId` answers - the row's OWN owner host. */
   ownerHostIdByNodeId: Record<string, string>;
-  indicators: IndicatorFixture;
   search: ArtifactSearchResults;
-  newChatUnavailable: boolean;
-  startNewChat: Mock<() => void>;
-}
-
-interface IndicatorFlags {
-  readonly unreadFailure: boolean;
-  readonly pendingFork: boolean;
-  readonly pendingApproval: boolean;
-  readonly pendingInterview: boolean;
-  readonly unreadDone: boolean;
-}
-interface IndicatorResponseFixture {
-  readonly epics: Record<string, never>;
-  readonly chats: Record<string, IndicatorFlags>;
-}
-interface IndicatorFixture extends IndicatorResponseFixture {
-  readonly byOriginHostId?: Record<string, IndicatorResponseFixture>;
 }
 
 const holder = vi.hoisted((): Holder => ({
@@ -120,9 +91,7 @@ const holder = vi.hoisted((): Holder => ({
   activateCalls: [],
   workingAgentIds: new Set<string>(),
   activityTiers: new Map<string, "turn" | "background">(),
-  indicatorChatIdCalls: [],
   ownerHostIdByNodeId: {},
-  indicators: { epics: {}, chats: {} },
   search: {
     searchActive: false,
     results: [],
@@ -133,8 +102,6 @@ const holder = vi.hoisted((): Holder => ({
     isFetching: false,
     refetch: () => {},
   },
-  newChatUnavailable: false,
-  startNewChat: vi.fn<() => void>(),
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
@@ -227,13 +194,6 @@ vi.mock("@/components/epic-canvas/mobile/use-switcher-activate", () => ({
     holder.activateCalls.push({ id: ref.id, ref });
   },
 }));
-vi.mock("@/components/epic-canvas/mobile/use-switcher-new-chat", () => ({
-  useSwitcherNewChat: () => ({
-    start: holder.startNewChat,
-    isPending: false,
-    unavailable: holder.newChatUnavailable,
-  }),
-}));
 vi.mock("@/lib/host", () => ({
   useHostClient: () => null,
   // `useSwitcherRename` now resolves its terminal-rename client through
@@ -279,22 +239,10 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => vi.fn(),
 }));
-// The agents list owns the indicator subscription its rows read through
-// context; record what it asks for so the wiring is asserted rather than
-// assumed, and answer from the holder.
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-A",
 }));
-vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
-  useNotificationIndicators: (args: {
-    readonly chatIds: readonly string[];
-  }) => {
-    holder.indicatorChatIdCalls.push(args.chatIds);
-    return holder.indicators;
-  },
-}));
-// Each category list renders its own create row/menu (Agents: New agent,
-// Terminals: New terminal, Artifacts: a "+" kind menu); stub all three to
+// Each category list renders its own create row/menu (Terminals: New terminal, Artifacts: a "+" kind menu); stub both to
 // markers so their own wiring (composer mode, the terminal picker dialog, the
 // artifact-kind dropdown) doesn't need to mount here - this file exercises
 // each list's editor gating and row positioning in isolation.
@@ -458,11 +406,7 @@ beforeEach(() => {
   holder.activateCalls = [];
   holder.workingAgentIds = new Set<string>();
   holder.activityTiers = new Map<string, "turn" | "background">();
-  holder.indicatorChatIdCalls = [];
   holder.ownerHostIdByNodeId = {};
-  holder.indicators = { epics: {}, chats: {} };
-  holder.newChatUnavailable = false;
-  holder.startNewChat.mockReset();
   // Reset with the rest: a case that activates search would otherwise leave
   // every later case rendering the results surface instead of the browse list.
   holder.search = INACTIVE_SEARCH;
@@ -719,17 +663,5 @@ describe("<SwitcherArtifactsList />", () => {
       ["tk-2", "0"],
       ["st-1", "0"],
     ]);
-  });
-});
-
-describe("<SwitcherAgentsList />", () => {
-  it("disables New agent when the frozen placement is unavailable", () => {
-    holder.newChatUnavailable = true;
-    render(<SwitcherAgentsList {...PROPS} />);
-
-    const newChat = screen.getByRole("button", { name: "New agent" });
-    expect(newChat.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(newChat);
-    expect(holder.startNewChat).not.toHaveBeenCalled();
   });
 });

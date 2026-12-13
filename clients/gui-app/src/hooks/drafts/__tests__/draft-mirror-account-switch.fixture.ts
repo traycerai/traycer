@@ -90,6 +90,34 @@ const saved = [
   savedDraft("device-draft", false, false),
 ];
 
+/** A clean mirror of account A's host that the one-draft rule closed here. */
+export const flaggedDraftId = "flagged-clean";
+
+export const flaggedProjection = {
+  landingDrafts: [
+    ...saved,
+    {
+      ...savedDraft(flaggedDraftId, true, false),
+      // Older than the draft the person has open, as a closed one is.
+      lastTouchedAt: 0,
+      closedOnThisDevice: true as const,
+    },
+  ],
+  activeLandingDraftId: null,
+  epicTabs: [],
+  activeTabId: null,
+  canvasByTabId: {},
+};
+
+export function flaggedListing(owner: string | null): DraftDocument[] {
+  return owner === previous
+    ? [
+        hostDraft("outgoing-clean"),
+        { ...hostDraft(flaggedDraftId), lastTouchedAt: 0 },
+      ]
+    : [hostDraft("incoming-clean")];
+}
+
 const closeWindows: Array<() => void> = [];
 let windowFileDirectory: string | null = null;
 
@@ -286,6 +314,8 @@ export async function openWindow(
     await import("@/lib/windows/per-window-projection-debounce");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
+  const { tabSourceRefs } = await import("@/stores/tabs/source-refs");
+  const { listDraftInventory } = await import("@/lib/drafts/draft-inventory");
   resetLandingDraftsForTests();
   const bridge =
     projectionTarget === null
@@ -313,6 +343,31 @@ export async function openWindow(
         draft: draftsUpsertRequestSchema.parse(params).draft,
         owner: authority.bearer.identity.userId,
       }));
+  const hostCalls = () =>
+    messenger.calls.map(({ method, params, authority }) => ({
+      method,
+      params,
+      owner: authority.bearer.identity.userId,
+    }));
+  const row = (id: string) =>
+    useLandingDraftStore.getState().drafts.find((draft) => draft.id === id);
+  const strip = () =>
+    tabSourceRefs()
+      .filter((ref) => ref.kind === "draft")
+      .map(({ id }) => id);
+  const chip = () =>
+    listDraftInventory({
+      scope: {
+        surface: "landing",
+        activeDraftId: useLandingDraftStore.getState().activeDraftId,
+      },
+      filter: "current",
+      landing: useLandingDraftStore.getState().drafts,
+      composer: {},
+      newChat: {},
+      openChatDraftKeys: new Set(),
+      liveSessionHostIds: new Set(),
+    }).map(({ id }) => id);
   const rows = () =>
     useLandingDraftStore
       .getState()
@@ -329,6 +384,10 @@ export async function openWindow(
   return {
     oldWrite,
     rows,
+    row,
+    strip,
+    chip,
+    hostCalls,
     writes,
     transport,
     flushProjection: async () => {

@@ -1997,7 +1997,7 @@ const ACTIVE_ROW_AGENTS_PROBE = `(() => {
     row: box(row),
     title: box(tab?.firstElementChild ?? null),
     words: box(words),
-    wordsText: (words?.textContent ?? "").trim(),
+    wordsText: (words?.textContent ?? "").trim() || (words?.querySelector('[role="img"][aria-label]')?.getAttribute("aria-label") ?? ""),
     toggle: box(row?.querySelector('[data-testid="task-row-panel-toggle"]') ?? null),
   };
 })()`;
@@ -2126,7 +2126,7 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   });
   // Opens the Sidebar area (the two-level form) with no row selected, so
   // the Panels list exists in the document to be read.
-  await probe(page, 'openAreaOf("railAgents")');
+  await probe(page, 'openAreaOf("railBots")');
   await waitUntil(
     page,
     `document.querySelector(${JSON.stringify(ARTIFACTS_ROW)}) !== null`,
@@ -2280,7 +2280,7 @@ async function assertDividerRowDrags(page: Page): Promise<void> {
     dock: "right",
     session: true,
   });
-  await probe(page, 'openAreaOf("railAgents")');
+  await probe(page, 'openAreaOf("railBots")');
   await waitUntil(
     page,
     `document.querySelector(${JSON.stringify(SIDEBAR_PANELS)}) !== null`,

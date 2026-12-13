@@ -567,6 +567,48 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
+  describe("the @1.10 chat row - the description", () => {
+    function upsertWithDescription(): Parameters<ServerFrameHandler>[0] {
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record: {
+          ...row({ chatId: "chat-a", revision: 7 }),
+          publicId: null,
+          description: "Triages new issues",
+        },
+      };
+    }
+
+    it("delivers `description` on a chat upsert at @1.10", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 10 };
+      h.session.emitFrame(upsertWithDescription());
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record.description).toBe("Triages new issues");
+      h.client.close();
+    });
+
+    it("strips `description` at @1.9 - the older schema has no field for it", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 9 };
+      h.session.emitFrame(upsertWithDescription());
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record).not.toHaveProperty("description");
+      h.client.close();
+    });
+  });
+
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };

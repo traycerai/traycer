@@ -6,6 +6,8 @@ import {
   within,
 } from "@testing-library/react";
 import { expect } from "vitest";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatQueuedItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatOldHistory,
   ChatRecordSummaryV110,
@@ -120,7 +122,10 @@ function checkpointOf(messageId: string, checkpointId: string) {
  * The snapshot with a file edit's checkpoint after the first message, and with
  * `withNewMessage` a second message of the person's after the cut, with its own.
  */
-function snapshotWithEdits(withNewMessage: boolean): void {
+export function snapshotWithEdits(
+  withNewMessage: boolean,
+  queueItems: ReadonlyArray<ChatQueuedItem>,
+): void {
   const callbacks = chatHarness.callbacks();
   act(() => {
     emitChatSnapshot(
@@ -175,6 +180,29 @@ function snapshotWithEdits(withNewMessage: boolean): void {
         },
       },
       "owner",
+      queueItems,
+    );
+  });
+}
+
+/** The chat's snapshot again, holding exactly `messages`. */
+export function emitMessages(messages: ReadonlyArray<Message>): void {
+  const callbacks = chatHarness.callbacks();
+  act(() => {
+    emitChatSnapshot(
+      {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat: { ...frame.snapshot.chat, messages: [...messages] },
+            },
+          });
+        },
+      },
+      "owner",
       [],
     );
   });
@@ -198,7 +226,7 @@ export async function openTile(
   act(() => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });
-  snapshotWithEdits(options.newMessage);
+  snapshotWithEdits(options.newMessage, []);
 }
 
 /** The menu trigger of the person's first message, or `null` while it offers none. */
