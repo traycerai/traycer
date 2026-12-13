@@ -99,6 +99,25 @@ function warm(): void {
       userId: ME,
       createdAt: 13,
     }),
+    // Corrupt thread parents: self-pointing and mutually-pointing loops.
+    chatProjection("thread-self", {
+      chatKind: "thread",
+      threadOf: "thread-self",
+      userId: ME,
+      createdAt: 14,
+    }),
+    chatProjection("thread-loop-a", {
+      chatKind: "thread",
+      threadOf: "thread-loop-b",
+      userId: ME,
+      createdAt: 15,
+    }),
+    chatProjection("thread-loop-b", {
+      chatKind: "thread",
+      threadOf: "thread-loop-a",
+      userId: ME,
+      createdAt: 16,
+    }),
     chatProjection("agent-1", {
       chatKind: "agent",
       parentId: "bot-1",
@@ -124,6 +143,9 @@ function warm(): void {
       [chatRecordKey(ME, "thread-blank")]: ME,
       [chatRecordKey(ME, "thread-anchored")]: ME,
       [chatRecordKey(ME, "thread-of-moving")]: ME,
+      [chatRecordKey(ME, "thread-self")]: ME,
+      [chatRecordKey(ME, "thread-loop-a")]: ME,
+      [chatRecordKey(ME, "thread-loop-b")]: ME,
     },
   });
 }
@@ -240,6 +262,19 @@ describe("taskPanelChatList", () => {
     expect(taskPanelChatList(state, "agent-archived")).toBeNull();
     expect(taskPanelChatList(state, "no-such-chat")).toBeNull();
   });
+
+  it("is none without recursing when a thread's parent is itself", () => {
+    const state = handleOf().store.getState();
+
+    expect(taskPanelChatList(state, "thread-self")).toBeNull();
+  });
+
+  it("is none without recursing when two threads point at each other", () => {
+    const state = handleOf().store.getState();
+
+    expect(taskPanelChatList(state, "thread-loop-a")).toBeNull();
+    expect(taskPanelChatList(state, "thread-loop-b")).toBeNull();
+  });
 });
 
 describe("revealChatInTaskPanel on the desktop column", () => {
@@ -307,6 +342,18 @@ describe("revealChatInTaskPanel on the desktop column", () => {
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
     ).toBeUndefined();
   });
+
+  it.each(["thread-self", "thread-loop-a", "thread-loop-b"])(
+    "makes no request for %s when thread parents loop",
+    (chatId) => {
+      revealChatInTaskPanel(handleOf(), TAB, chatId);
+
+      expect(activePanel()).toBe("artifacts");
+      expect(
+        useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+      ).toBeUndefined();
+    },
+  );
 
   it("makes no request for a set-aside thread, though it is titled", () => {
     setAside("thread-1");
