@@ -1,9 +1,18 @@
-import { use, useEffect, useId, useRef, useState, type RefObject } from "react";
+import {
+  use,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { BotMessageSquare, Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { ChatDockChipIcon } from "@/components/chat/chat-dock-compact-strip";
 import {
+  COURIER_WORKING_LINE_WORDINGS,
   courierWorkingLineState,
   courierWorkingLineText,
   type CourierWorkingLineState,
@@ -146,47 +155,95 @@ export function CourierWorkingLine(props: {
 
 /**
  * The line on the left. It takes the row's slack and no pointer, so the
- * conversation behind it still scrolls; a long wording truncates here. It
- * keeps room for its first word, so where the chips and an open list's
- * actions leave less than that, the chips take a line of their own under it
- * rather than leaving a line with no words. With nothing to say it still
- * takes the slack, so the chips keep to the right.
+ * conversation behind it still scrolls. Its words are never cut while the row
+ * can hold them: it keeps room for its longest wording, the same whatever it
+ * says now, so where the chips and an open list's actions leave less than
+ * that, they take a line of their own under it, and do so for every step
+ * alike rather than moving as the words change. Only a row too narrow for the
+ * words alone cuts them, with the typing dots, or the hourglass's "…", as the
+ * one sign of it. With nothing to say it still takes the slack, so the chips
+ * keep to the right.
  */
 function CourierStatusLine(props: { readonly line: HeldLine }) {
   const { line } = props;
   return (
-    <div className="pointer-events-none mr-1.5 flex min-w-20 flex-1 basis-0">
+    <div className="pointer-events-none mr-1.5 flex max-w-full min-w-0 flex-[1_0_auto]">
       {line.text === null ? null : (
-        <span
-          data-testid="courier-working-status"
-          data-waiting={line.waiting ? "" : undefined}
-          // Opaque, as a chip is: the row it stands in has no fill of its
-          // own, so the transcript scrolls behind it. It takes the pointer as
-          // every opaque piece of the row does, so a press on it never
-          // reaches the conversation hidden behind it.
-          // Muted, as a chat app's typing indicator is: it says the chat is
-          // busy without asking to be read.
-          className="pointer-events-auto flex min-w-0 max-w-full items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground"
-        >
-          {/* The chat's own work moves: its words, then typing dots after
-              them (the words carry no "…" of their own). Waiting on its
-              workers stands still, behind an hourglass. */}
-          {line.waiting ? (
-            <Hourglass className="size-3 shrink-0" aria-hidden />
-          ) : null}
-          <span className="truncate">{line.text}</span>
-          {line.waiting ? null : (
-            <AgentSpinningDots
-              className="shrink-0"
-              testId={undefined}
-              variant="typing"
-            />
-          )}
+        // The longest wording, unseen, in the line's own cell: the cell is as
+        // wide as it, and the line drawn over it hugs its own words. The one
+        // column can shrink below it, clipping the unseen wordings, where the
+        // row is too narrow for them; the line then cuts its words to fit.
+        <span className="grid max-w-full min-w-0 grid-cols-[minmax(0,1fr)] overflow-hidden">
+          {COURIER_WORKING_LINE_WORDINGS.map((wording) => (
+            <span
+              key={wording}
+              aria-hidden
+              className={cn(
+                STATUS_LINE_BOX,
+                "invisible col-start-1 row-start-1 select-none",
+              )}
+            >
+              <span className="whitespace-nowrap">{wording}</span>
+              <span className={cn(TYPING_DOTS_WIDTH, "shrink-0")} />
+            </span>
+          ))}
+          <span
+            data-testid="courier-working-status"
+            data-waiting={line.waiting ? "" : undefined}
+            // Opaque, as a chip is: the row it stands in has no fill of its
+            // own, so the transcript scrolls behind it. It takes the pointer
+            // as every opaque piece of the row does, so a press on it never
+            // reaches the conversation hidden behind it.
+            // Muted, as a chat app's typing indicator is: it says the chat is
+            // busy without asking to be read.
+            className={cn(
+              STATUS_LINE_BOX,
+              "pointer-events-auto col-start-1 row-start-1 max-w-full min-w-0 justify-self-start bg-canvas",
+            )}
+          >
+            {/* The chat's own work moves: its words, then typing dots after
+                them (the words carry no "…" of their own, and are clipped,
+                not given one, so the dots stay the only dots). Waiting on its
+                workers stands still, behind an hourglass. */}
+            {line.waiting ? (
+              <Hourglass className="size-3 shrink-0" aria-hidden />
+            ) : null}
+            <span
+              className={
+                line.waiting
+                  ? "truncate"
+                  : "min-w-0 overflow-hidden whitespace-nowrap"
+              }
+            >
+              {line.text}
+            </span>
+            {line.waiting ? null : (
+              <AgentSpinningDots
+                className="shrink-0"
+                testId={undefined}
+                variant="typing"
+                restOpacity={STATUS_DOTS_REST_OPACITY}
+              />
+            )}
+          </span>
         </span>
       )}
     </div>
   );
 }
+
+/** The line's box: its words, an icon or dots beside them, its padding. */
+const STATUS_LINE_BOX =
+  "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground";
+
+/**
+ * How faint the line's typing dots get, at the bottom of their pulse and when
+ * motion is reduced. The dots are decoration (hidden from assistive
+ * technology; the words say what the chat is doing), and at this floor they
+ * keep at least 3:1 against the line's background in both themes, where the
+ * app's usual 0.3 falls below 2:1.
+ */
+const STATUS_DOTS_REST_OPACITY = 0.75;
 
 /** The chip counting the workers working or waiting; none at zero. */
 function WorkingChip({
@@ -436,7 +493,10 @@ function CourierWorkerRow(props: {
     // top: with a mouse a row is one line of one height. On touch, where no
     // tooltip can hold the rest, the title and the state may each take two
     // lines; the row grows to its tallest, never over the next row, and the
-    // icon, both first lines and Stop stay level.
+    // icon, both first lines and Stop stay level. A touch row is at least 44px
+    // and its first line sits in the middle of that, so the 44px a finger gets
+    // around its title and its Stop stays inside it: a tap never reaches the
+    // next row's worker.
     <div
       className="group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5"
       data-testid="courier-worker-row"
@@ -448,13 +508,15 @@ function CourierWorkerRow(props: {
       <span
         className={cn(
           ROW_CELL,
-          "min-w-0 pointer-coarse:items-start pointer-coarse:py-2.25",
+          "min-w-0 pointer-coarse:items-start",
+          TOUCH_TITLE_PAD,
         )}
       >
         <TooltipWrapper
           label={
             // A worker whose chat is still being moved cannot be opened yet,
-            // so its label is its name alone.
+            // so its label is its name alone. Its button is disabled and takes
+            // no pointer, so the label hangs on a box around it.
             worker.pendingMove ? (
               name
             ) : (
@@ -468,23 +530,22 @@ function CourierWorkerRow(props: {
           sideOffset={undefined}
           align="start"
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="inline-xs"
-            // One line (two on touch), cut with an ellipsis where it runs out
-            // of room; the whole name is its tooltip and what a screen reader
-            // reads.
-            className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
-            disabled={worker.pendingMove}
-            onClick={() => {
-              props.onOpenWorker(worker);
-            }}
-          >
-            <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-              {name}
+          {worker.pendingMove ? (
+            <span
+              className="flex max-w-full min-w-0"
+              data-testid="courier-worker-pending-title"
+            >
+              {workerTitleButton(name, true, () => {
+                props.onOpenWorker(worker);
+              })}
             </span>
-          </Button>
+          ) : (
+            // The button itself, not a component around it: the tooltip's
+            // trigger hands its hover and focus handlers to this element.
+            workerTitleButton(name, false, () => {
+              props.onOpenWorker(worker);
+            })
+          )}
         </TooltipWrapper>
       </span>
       <WorkerStateText worker={worker} list={list} doing={props.doing} />
@@ -508,8 +569,59 @@ function CourierWorkerRow(props: {
   );
 }
 
-/** A cell of a worker's row: the row's height, its content centred in it. */
-const ROW_CELL = "flex min-h-8.5 items-center";
+/**
+ * The worker's title, opening its chat. One line (two on touch), cut with an
+ * ellipsis where it runs out of room; the whole name is its tooltip and what a
+ * screen reader reads.
+ */
+function workerTitleButton(
+  name: string,
+  disabled: boolean,
+  onOpen: () => void,
+): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="inline-xs"
+      className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
+      disabled={disabled}
+      onClick={onOpen}
+    >
+      <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
+        {name}
+      </span>
+    </Button>
+  );
+}
+
+/**
+ * A cell of a worker's row: the row's height, its content centred in it. With
+ * a mouse that is the dock's own row height (`min-h-8`, as every list in the
+ * dock), so it scales with the app's text size. On touch it is 44 CSS pixels
+ * at any text size: the 44px a finger gets around a control is measured in
+ * pixels, and a row any shorter would let it reach the next row's.
+ */
+const ROW_CELL = "flex min-h-8 items-center pointer-coarse:min-h-[44px]";
+
+/**
+ * On touch, the padding that puts a cell's first 1rem line in the middle of
+ * the row's first 44px, level with the cells {@link ROW_CELL} centres.
+ */
+const TOUCH_FIRST_LINE_PAD = "pointer-coarse:py-[calc((44px-1rem)/2)]";
+
+/**
+ * {@link TOUCH_FIRST_LINE_PAD} for the title, less the 1px border its button
+ * draws around its line, so its text sits level with the state's.
+ */
+const TOUCH_TITLE_PAD = "pointer-coarse:py-[calc((44px-1rem)/2-1px)]";
+
+/**
+ * The width of the typing dots (three 0.1875rem dots, 2.5px apart, as
+ * `.working-dots` in index.css draws them), for a spacer that stands where
+ * they would at every text size.
+ */
+const TYPING_DOTS_WIDTH = "w-[calc(0.5625rem+5px)]";
 
 /** The worker's harness, or the worker mark where it names none this app draws. */
 function WorkerHarnessIcon(props: { readonly harnessId: string | null }) {
@@ -521,11 +633,14 @@ function WorkerHarnessIcon(props: { readonly harnessId: string | null }) {
 }
 
 /**
- * A row's state cell: its first line level with the row's other cells
- * (a 16px line padded to the row's 34px), its text starting at the column's
- * start so every row's state starts at one x.
+ * A row's state cell: its first line level with the row's other cells (a 1rem
+ * line padded to the row's 2rem, or to 44px on touch), its text starting at
+ * the column's start so every row's state starts at one x.
  */
-const STATE_CELL = "flex min-w-0 items-start py-2.25 text-ui-xs";
+const STATE_CELL = cn(
+  "flex min-w-0 items-start py-2 text-ui-xs",
+  TOUCH_FIRST_LINE_PAD,
+);
 
 /**
  * What a row says of its worker, in the state column: in the working list,
@@ -548,9 +663,9 @@ function WorkerStateText(props: {
   if (state === "waiting") {
     return (
       <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
-        {/* Where a working row's typing dots stand (three 3px dots, 2.5px
-            apart), so its word lines up with theirs. */}
-        <span className="w-3.5 shrink-0" aria-hidden />
+        {/* Where a working row's typing dots stand, so its word lines up
+            with theirs. */}
+        <span className={cn(TYPING_DOTS_WIDTH, "shrink-0")} aria-hidden />
         <small className="min-w-0 truncate text-ui-xs">Waiting</small>
       </span>
     );

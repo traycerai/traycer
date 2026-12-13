@@ -222,6 +222,17 @@ export function courierWorkingLineState(input: {
   return { kind: "none" };
 }
 
+const WAITING_TEXT = "Waiting on workers";
+
+/**
+ * Every wording the line can show, so it can keep room for the longest and
+ * never change its width, or the row around it, from one step to the next.
+ */
+export const COURIER_WORKING_LINE_WORDINGS: ReadonlyArray<string> = [
+  ...Object.values(DOING_TEXT),
+  WAITING_TEXT,
+];
+
 /** The line's words; `null` for none. The count is the chip's to show. */
 export function courierWorkingLineText(
   state: CourierWorkingLineState,
@@ -230,7 +241,7 @@ export function courierWorkingLineText(
     case "bot":
       return DOING_TEXT[state.doing];
     case "waiting":
-      return "Waiting on workers";
+      return WAITING_TEXT;
     case "none":
       return null;
   }

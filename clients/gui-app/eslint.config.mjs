@@ -3269,6 +3269,21 @@ export default tseslint.config(
     },
   },
   {
+    // A bot's worker list above the message box: on touch each row is at
+    // least a REAL 44px, so the 44px hit-slop `mobile-shell-touch-targets.css`
+    // gives a row's title and Stop stays inside that row at every root font
+    // size. With `min-h-11` (41.25px at the default 15px root) adjacent rows'
+    // Stops overlapped and a tap could stop the next worker; a browser test
+    // checks the reach between adjacent rows.
+    files: ["src/components/courier/courier-working-line.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
     // Button touch targets need a CSS-pixel floor independent of the user's
     // root font size; rem-based min-h-11/min-w-11 fall below 44px at the
     // default 15px font and at smaller supported font sizes.
