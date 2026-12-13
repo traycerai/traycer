@@ -609,6 +609,58 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
+  describe("the @1.11 chat row - anchorRemovedAt", () => {
+    function upsertWith(
+      extra: { anchorRemovedAt: number } | Record<string, never>,
+    ): Parameters<ServerFrameHandler>[0] {
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record: {
+          ...row({ chatId: "chat-a", revision: 7 }),
+          publicId: null,
+          ...extra,
+        },
+      };
+    }
+
+    function deliveredRecord(
+      minor: number,
+      frame: Parameters<ServerFrameHandler>[0],
+    ) {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor };
+      h.session.emitFrame(frame);
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      h.client.close();
+      return delta.record;
+    }
+
+    it("delivers `anchorRemovedAt` on a chat upsert at @1.11", () => {
+      expect(
+        deliveredRecord(11, upsertWith({ anchorRemovedAt: 9 })).anchorRemovedAt,
+      ).toBe(9);
+    });
+
+    it("strips `anchorRemovedAt` at @1.10", () => {
+      expect(
+        deliveredRecord(10, upsertWith({ anchorRemovedAt: 9 })),
+      ).not.toHaveProperty("anchorRemovedAt");
+    });
+
+    it("delivers a @1.11 upsert without the key with no key - a withdrawal", () => {
+      expect(deliveredRecord(11, upsertWith({}))).not.toHaveProperty(
+        "anchorRemovedAt",
+      );
+    });
+  });
+
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };

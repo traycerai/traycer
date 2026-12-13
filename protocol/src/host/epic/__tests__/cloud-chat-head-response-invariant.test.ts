@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../registry";
-import { epicListCloudChatsUpgradeV12ToV13 } from "../contracts";
+import {
+  epicListCloudChatsUpgradeV13ToV14,
+  epicListCloudChatsUpgradeV12ToV13,
+  epicListCloudChatsV14,
+} from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
@@ -90,7 +94,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     };
 
     const current = v11.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(3);
+    expect(line.latestMinor).toBe(4);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -298,6 +302,49 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     expect(upgraded).toEqual({ chats: [SUMMARY] });
     expect(epicListCloudChatsUpgradeV12ToV13.upgradeRequest(request)).toEqual(
       request,
+    );
+  });
+});
+
+describe("epic.listCloudChats@1.4 anchorRemovedAt", () => {
+  const thread: CloudChatSummary = {
+    ...SUMMARY,
+    parentChatId: "22222222-2222-4222-8222-222222222223",
+    chatKind: "thread",
+    threadOf: "22222222-2222-4222-8222-222222222223",
+  };
+  const removed = { ...thread, anchorRemovedAt: 9 };
+  const line = hostRpcRegistry["epic.listCloudChats"][1];
+
+  it("a 1.4 reader keeps anchorRemovedAt and a 1.3 reader of the same row strips it", () => {
+    const response = { chats: [removed, thread] };
+    const current = line.versions[4].contract.responseSchema.parse(response);
+    expect(current.chats[0].anchorRemovedAt).toBe(9);
+    expect(current.chats[1]).not.toHaveProperty("anchorRemovedAt");
+    const older = line.versions[3].contract.responseSchema.parse(response);
+    expect(older.chats[0]).not.toHaveProperty("anchorRemovedAt");
+    expect(older.chats[0]).toMatchObject({ chatKind: "thread" });
+  });
+
+  it("refuses a negative or fractional anchorRemovedAt", () => {
+    for (const bad of [-1, 1.5]) {
+      expect(
+        epicListCloudChatsV14.responseSchema.safeParse({
+          chats: [{ ...thread, anchorRemovedAt: bad }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("upgrades a 1.3 response unchanged and registers 1.4 as the latest", () => {
+    const older = { chats: [thread] };
+    expect(epicListCloudChatsUpgradeV13ToV14.upgradeResponse(older)).toEqual(
+      older,
+    );
+    expect(line.latestMinor).toBe(4);
+    expect(line.versions[4].contract).toBe(epicListCloudChatsV14);
+    expect(line.versions[4].upgradeFromPreviousVersion).toBe(
+      epicListCloudChatsUpgradeV13ToV14,
     );
   });
 });

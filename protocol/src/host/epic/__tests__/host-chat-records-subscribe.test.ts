@@ -7,6 +7,10 @@ import {
   chatRecordSummaryStreamV17Schema,
   chatRecordSummaryStreamV19Schema,
   chatRecordSummaryStreamV110Schema,
+  chatRecordSummaryStreamV111Schema,
+  CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR,
+  hostChatRecordsSubscribeServerFrameSchemaV111,
+  hostChatRecordsSubscribeServerFrameSchemaV110 as frameV110,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeServerFrameSchemaV110,
@@ -46,12 +50,12 @@ describe("host.chatRecords.subscribe@1.6", () => {
       minor: 6,
     });
     // The manifest names the newest installed minor: @1.10, whose chat row
-    // adds the description to @1.9's; @1.6 to @1.9 remain installed.
+    // adds anchorRemovedAt to @1.10's; @1.6 to @1.10 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 10 });
+    ).toEqual({ major: 1, minor: 11 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -190,5 +194,59 @@ describe("host.chatRecords.subscribe@1.10", () => {
       chatRecordSummaryStreamV110Schema.safeParse({ ...row, description: "" })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("host.chatRecords.subscribe@1.11", () => {
+  const row = {
+    ...streamRow,
+    publicId: null,
+    threadOf: "chat-bot",
+    anchorMessageId: "message-1",
+    anchorAt: 5,
+    chatKind: "thread",
+  } as const;
+  const removed = { ...row, anchorRemovedAt: 9 };
+  const upsert = (record: object) => ({
+    kind: "upsert",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: streamRow.chatId,
+    revision: streamRow.revision,
+    listRevision: stamp,
+    record,
+  });
+
+  it("installs @1.11 as the latest minor, matching the constant", () => {
+    expect(CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR).toBe(11);
+    const line = hostStreamRpcRegistry[METHOD][1];
+    expect(line.latestMinor).toBe(CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR);
+  });
+
+  it("keeps anchorRemovedAt through the @1.11 upsert frame and strips it from the @1.10 frame", () => {
+    const frame = upsert(removed);
+    const kept = hostChatRecordsSubscribeServerFrameSchemaV111.parse(frame);
+    expect(kept.kind === "upsert" && kept.record.anchorRemovedAt).toBe(9);
+    const stripped = frameV110.parse(frame);
+    expect(stripped.kind === "upsert" && stripped.record).not.toHaveProperty(
+      "anchorRemovedAt",
+    );
+    expect(chatRecordSummaryStreamV110Schema.parse(removed)).toEqual(row);
+  });
+
+  it("a @1.11 row without the key parses with no key", () => {
+    const parsed = chatRecordSummaryStreamV111Schema.parse(row);
+    expect(parsed).toEqual(row);
+    expect(parsed).not.toHaveProperty("anchorRemovedAt");
+  });
+
+  it("refuses a negative or fractional anchorRemovedAt", () => {
+    for (const bad of [-1, 1.5]) {
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV111.safeParse(
+          upsert({ ...row, anchorRemovedAt: bad }),
+        ).success,
+      ).toBe(false);
+    }
   });
 });
