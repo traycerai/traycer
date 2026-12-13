@@ -83,7 +83,7 @@ Deleting keeps the worktree's branch. The exception is a submodule checked out o
 
 ## Agent Worktrees
 
-An agent can create worktrees itself, for example when it splits work across [child agents](/guides/parallel-agents-on-worktrees) that each need their own checkout. **Agent worktrees** in the worktree toolbar decides what happens when an agent running on the selected host asks for one:
+An agent can create worktrees itself, for example when it splits work across [workers](/guides/parallel-agents-on-worktrees) that each need their own checkout. **Agent worktrees** in the worktree toolbar decides what happens when an agent running on the selected host asks for one:
 
 | Setting | What happens |
 |---|---|
@@ -91,7 +91,7 @@ An agent can create worktrees itself, for example when it splits work across [ch
 | **Ask first** | The agent asks a question naming each repository and branch. **Allow** creates the worktree; **Don't allow**, or a typed answer, refuses it and passes your words to the agent. |
 | **Never** | Agents aren't offered worktree creation at all, and keep working in the workspace they were given. |
 
-With **Ask first**, an agent that another agent started asks you the same way, in its own conversation, and waits there until you answer.
+With **Ask first**, a worker that another agent started asks you the same way, in its own conversation, and waits there until you answer.
 
 The setting also covers `traycer worktree create` when an agent runs it in its own shell. There it is refused under **Never**, and under **Ask first** too, because the command has no way to ask you. Running the command yourself is unaffected.
 

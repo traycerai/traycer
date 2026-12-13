@@ -1,6 +1,6 @@
 ---
 title: "Agent-to-Agent"
-description: "How Traycer agents create child agents, message each other across Tasks and hosts, read each other's transcripts, and show up in the Agent office."
+description: "How Traycer agents start workers, message each other across Tasks and hosts, read each other's transcripts, and show up in the Agent office."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
@@ -15,13 +15,13 @@ This page is the reference for what agents can do to each other and when. Other 
 
 An agent can:
 
-- create a child agent, in its own Task or another Task you can edit, on its own host or another of your hosts
+- start a worker, on its own host or another of your hosts, or a new agent in another Task you can edit
 - send another agent instructions, either asking for a reply or as a fire-and-forget message
 - list agents and Tasks, and read another agent's transcript
 - rename, stop, archive, fork, or reconfigure an agent
 - claim a role, so other agents can see who owns what, when **Agent roles** is on in [General](/settings/general) settings
 
-The result is still visible in the Task. Child agents appear in the [Agents](/panels/agents) tree under the agent that created them, so the lineage is not hidden. A child created in another Task appears at the top level of that Task's tree instead, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
+The result is still visible in the Task. Workers appear in the [Workers](/panels/agents) panel under the agent that started them, so the lineage is not hidden. An agent created in another Task appears at the top level of that Task's tree instead, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
 
 ```text
 Agent: plan the implementation
@@ -67,13 +67,13 @@ Dashed edges are **references**, which are always available inside a Task. Wheth
 
 ## Lineage And Sessions
 
-The agent that starts another agent is the **parent**. The new agent is the **child**.
+When an agent creates another agent in the same Task, the first is the **parent** and the new chat is its **worker**. Agent tools and the [CLI](/cli/commands) call workers agents. In an agent session, `traycer agent create` creates a worker. Use `traycer agent send` to give it work.
 
-The child agent has its own session, model, transcript, and run state. It does not merge into the parent agent. The parent can read the result, continue the conversation, or use the child agent's work as context for the next step.
+The worker has its own session, model, transcript, and run state. It does not merge into the parent agent. The parent can read the result, continue the conversation, or use the worker's work as context for the next step.
 
 This is why agent-to-agent work shows up as hierarchy in the Agents panel instead of as one flat transcript. Hierarchy is provenance only: any agent can reference any other agent in the Task, not just its own parent or children.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/agents-hierarchy.mp4" label="Open a child agent and its delegated brief" />
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/agents-hierarchy.mp4" label="Open a worker and its delegated brief" />
 
 ## Agent Selection
 
@@ -129,7 +129,7 @@ It opens as a tab. A Task has one Agent office; opening it again brings the exis
 
 Switch views with the **Office** / **Graph** toggle.
 
-- **Office** draws each agent as a person at a desk. Each host is a floor, each top-level agent has a cabin, and its child agents sit in pods inside it. Messages travel as envelopes. The **Office view** menu switches between layouts, and the zoom buttons include **Fit the office floor**.
+- **Office** draws each agent as a person at a desk. Each host is a floor, each top-level agent has a cabin, and its workers sit in pods inside it. Messages travel as envelopes. The **Office view** menu switches between layouts, and the zoom buttons include **Fit the office floor**.
 - **Graph** draws agents as nodes and messages as edges between them.
 
 Archived agents stay in view, marked as archived. In the Graph view, agents from another Task that exchanged messages with this one are marked **Other task**.
@@ -157,7 +157,7 @@ In the Office view, what people and desks are doing shows the agent's state. The
 
 ## Related Pages
 
-- [Agents](/panels/agents) explains where parent and child agents appear.
+- [Agents](/panels/agents) explains where parent agents and their workers appear.
 - [Agents & Models](/agents-and-models/coding-agents) lists supported coding agents.
 - [Settings > Agent selection](/settings/agents) explains global and workspace-specific agent-selection instructions.
 - [Hosts](/concepts/hosts) explains what runs on which machine.
