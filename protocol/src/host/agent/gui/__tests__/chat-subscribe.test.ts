@@ -2415,9 +2415,10 @@ describe("chat.subscribe registry membership", () => {
     // for every `<=1.51` peer, `53` a tool call's `personReaction`, stripped
     // for every `<=1.52` peer, `54` the requests an agent raises, stripped
     // for every `<=1.53` peer, `55` the previous-run retirement hold,
-    // stripped for every `<=1.54` peer, and `56` the host half of reactions,
-    // which is 1.55's schema under a number that says so.
-    expect(entry[1].latestMinor).toBe(56);
+    // stripped for every `<=1.54` peer, `56` the host half of reactions,
+    // which is 1.55's schema under a number that says so, and `57` forward
+    // rows on ports below 1024, withheld from every `<=1.56` peer.
+    expect(entry[1].latestMinor).toBe(57);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
