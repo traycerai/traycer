@@ -399,7 +399,7 @@ describe("OfficeScene bot mascot integration", () => {
       kind: "chat",
       hostId: "host-1",
       archivedAt,
-      modelTier: "standard",
+      modelTier: "medium",
       harnessId: null,
       model: null,
       parentId: null,

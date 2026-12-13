@@ -16,6 +16,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
+import { ThemeProvider } from "@/providers/theme-provider";
 import type { CommGraphTileViewState } from "@/stores/epics/canvas/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -305,47 +306,49 @@ export function OfficeBotMascotsFixture(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded: true, snapshotFetchError: null }}
-        >
-          <EpicViewTabContext value={VIEW_TAB_ID}>
-            <TabHostContext value={HOST_ID}>
-              <div className="flex h-full w-full items-center justify-center bg-background p-4">
-                <div className="relative h-[560px] w-[960px] overflow-hidden rounded-lg border border-border">
-                  <CommGraphOfficeCanvas
-                    epicId={EPIC_ID}
-                    tileInstanceId="office-bot-mascots-tile"
-                    agents={AGENTS}
-                    agentIds={AGENT_IDS}
-                    events={[]}
-                    hosts={[]}
-                    initialHistoryCaughtUp
-                    playing={false}
-                    pulse={null}
-                    pulseKey={null}
-                    modeToggle={null}
-                    view={OFFICE_VIEW}
-                    officeView={OFFICE_VIEWS.floor}
-                    ready
-                    onRegisterFlush={noop}
-                    viewPicker={null}
-                    onCameraChange={noop}
-                    canOpenAgentForEvent={() => true}
-                    canJump={() => false}
-                    onJump={noop}
-                    canJumpToSender={() => false}
-                    onJumpToSender={noop}
-                    canJumpToCreated={() => false}
-                    onJumpToCreated={noop}
-                    onOpenAgent={noop}
-                  />
+      <ThemeProvider>
+        <EpicSessionContext value={SESSION}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <EpicViewTabContext value={VIEW_TAB_ID}>
+              <TabHostContext value={HOST_ID}>
+                <div className="flex h-full w-full items-center justify-center bg-background p-4">
+                  <div className="relative h-[560px] w-[960px] overflow-hidden rounded-lg border border-border">
+                    <CommGraphOfficeCanvas
+                      epicId={EPIC_ID}
+                      tileInstanceId="office-bot-mascots-tile"
+                      agents={AGENTS}
+                      agentIds={AGENT_IDS}
+                      events={[]}
+                      hosts={[]}
+                      initialHistoryCaughtUp
+                      playing={false}
+                      pulse={null}
+                      pulseKey={null}
+                      modeToggle={null}
+                      view={OFFICE_VIEW}
+                      officeView={OFFICE_VIEWS.floor}
+                      ready
+                      onRegisterFlush={noop}
+                      viewPicker={null}
+                      onCameraChange={noop}
+                      canOpenAgentForEvent={() => true}
+                      canJump={() => false}
+                      onJump={noop}
+                      canJumpToSender={() => false}
+                      onJumpToSender={noop}
+                      canJumpToCreated={() => false}
+                      onJumpToCreated={noop}
+                      onOpenAgent={noop}
+                    />
+                  </div>
                 </div>
-              </div>
-            </TabHostContext>
-          </EpicViewTabContext>
-        </SnapshotLoadingProvider>
-      </EpicSessionContext>
+              </TabHostContext>
+            </EpicViewTabContext>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext>
+      </ThemeProvider>
     </FixtureProviders>
   );
 }
