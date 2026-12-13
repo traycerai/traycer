@@ -2235,6 +2235,20 @@ describe("epic sidebar selection mode", () => {
     });
   });
 
+  it("keeps New child agent first and Copy ID just before Delete in the tree's row menu", () => {
+    seedChatTree();
+
+    render(<ChatsTreeHost />);
+    openRowMore("chat-root");
+
+    const labels = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent.trim());
+    expect(labels[0]).toBe("New child agent");
+    expect(labels.at(-1)).toBe("Delete");
+    expect(labels.at(-2)).toBe("Copy ID");
+  });
+
   it("does not say deleting an agent deletes the agents nested under it", async () => {
     // Deleting an agent removes that one record; its nested agents are kept
     // and drawn at the top level (orphan promotion in `projectTreeSlice`), so

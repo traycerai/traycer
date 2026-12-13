@@ -411,6 +411,17 @@ describe("a teammate's thread in the Threads list", () => {
     expect(screen.getByText("Title of their-bot")).not.toBeNull();
   });
 
+  it("has no thread menu: no more button and no context menu", () => {
+    renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
+    chooseAllThreads();
+
+    const row = screen.getByTestId("task-panel-teammate-thread-row");
+    fireEvent.contextMenu(row);
+
+    expect(screen.queryByTestId("epic-sidebar-more-their-thread")).toBeNull();
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
+  });
+
   it("is not under My threads, which says none is the person's", () => {
     renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
 
