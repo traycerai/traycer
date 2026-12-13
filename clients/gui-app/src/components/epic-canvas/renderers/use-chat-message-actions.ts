@@ -125,6 +125,20 @@ function sameQuotedMessage(
   return right.kind === "message" && right.messageId === left.messageId;
 }
 
+/**
+ * Edit and Delete from here share one gate: each removes the message and
+ * every row after it, so a message offers both or neither.
+ */
+function historyRewritesFor(
+  editable: boolean,
+  onEdit: () => void,
+  onDeleteRequest: () => void,
+): Pick<ChatMessageUserActions, "onEdit" | "onDeleteRequest"> {
+  return editable
+    ? { onEdit, onDeleteRequest }
+    : { onEdit: null, onDeleteRequest: null };
+}
+
 function deliveringUserMessageActions(
   phase: ChatMessageDeliveryPhase | null,
 ): ChatMessageUserActions {
@@ -1265,19 +1279,18 @@ export function useChatMessageActions(
             dispatchUi({ type: "clearInlineEdit" });
           },
         }),
-        onEdit: editableMessageIds.has(persistentMessageId)
-          ? () => beginInlineEdit(message)
-          : null,
-        onDeleteRequest: editableMessageIds.has(persistentMessageId)
-          ? () => {
-              liveInlineEditRef.current = null;
-              dispatchUi({ type: "clearInlineEdit" });
-              dispatchUi({
-                type: "setConfirmingDeleteMessageId",
-                confirmingDeleteMessageId: persistentMessageId,
-              });
-            }
-          : null,
+        ...historyRewritesFor(
+          editableMessageIds.has(persistentMessageId),
+          () => beginInlineEdit(message),
+          () => {
+            liveInlineEditRef.current = null;
+            dispatchUi({ type: "clearInlineEdit" });
+            dispatchUi({
+              type: "setConfirmingDeleteMessageId",
+              confirmingDeleteMessageId: persistentMessageId,
+            });
+          },
+        ),
         onDeleteConfirm: () => {
           deleteMessageSuffix(persistentMessageId);
         },
