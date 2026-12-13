@@ -4,7 +4,10 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -84,6 +87,18 @@ function warm(): void {
       anchorMessageId: "message-1",
       createdAt: 11,
     }),
+    // A bot the host is still moving lists nowhere, so its thread has no row.
+    chatProjection("bot-moving", {
+      chatKind: "bot",
+      pendingMove: true,
+      createdAt: 12,
+    }),
+    chatProjection("thread-of-moving", {
+      chatKind: "thread",
+      threadOf: "bot-moving",
+      userId: ME,
+      createdAt: 13,
+    }),
     chatProjection("agent-1", {
       chatKind: "agent",
       parentId: "bot-1",
@@ -108,6 +123,31 @@ function warm(): void {
       [chatRecordKey(ME, "thread-started-by-other")]: OTHER,
       [chatRecordKey(ME, "thread-blank")]: ME,
       [chatRecordKey(ME, "thread-anchored")]: ME,
+      [chatRecordKey(ME, "thread-of-moving")]: ME,
+    },
+  });
+}
+
+/** The chat migration's verdict that a chat is set aside, read as its powers. */
+function setAside(chatId: string): void {
+  // The verdict is the status lane's, which is the task's own computer.
+  handleHostIds.set(handleOf(), "host-a");
+  handleOf().store.setState({
+    chatMigration: {
+      generation: "generation-1",
+      seq: 1,
+      result: {
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        exemptChatIds: [],
+        uncheckedChatIds: [],
+        setAsideChatIds: [{ ownerUserId: ME, chatId }],
+        counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+      },
+      lastFinished: null,
     },
   });
 }
@@ -187,6 +227,13 @@ describe("taskPanelChatList", () => {
     expect(taskPanelChatList(state, "thread-1")).toBe("threads");
   });
 
+  it("is none for a bot the host is still moving and for a thread under it", () => {
+    const state = handleOf().store.getState();
+
+    expect(taskPanelChatList(state, "bot-moving")).toBeNull();
+    expect(taskPanelChatList(state, "thread-of-moving")).toBeNull();
+  });
+
   it("is none for an archived agent, and for a chat the task does not hold", () => {
     const state = handleOf().store.getState();
 
@@ -245,6 +292,26 @@ describe("revealChatInTaskPanel on the desktop column", () => {
 
   it("makes no request for a thread nobody has written in or branched from a message", () => {
     revealChatInTaskPanel(handleOf(), TAB, "thread-blank");
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  });
+
+  it("makes no request for a thread whose bot the host is still moving", () => {
+    revealChatInTaskPanel(handleOf(), TAB, "thread-of-moving");
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  });
+
+  it("makes no request for a set-aside thread, though it is titled", () => {
+    setAside("thread-1");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
 
     expect(activePanel()).toBe("artifacts");
     expect(
@@ -367,6 +434,29 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
 
     revealChatInTaskPanel(handleOf(), TAB, "thread-blank");
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  });
+
+  it("makes no request for a thread whose bot the host is still moving", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-of-moving");
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  });
+
+  it("makes no request for a set-aside thread", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
+    setAside("thread-1");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
 
     expect(activePanel()).toBe("artifacts");
     expect(

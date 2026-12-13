@@ -147,6 +147,7 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import {
   chatProjection,
@@ -3984,6 +3985,89 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     );
 
     expect(revealItem()).not.toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a thread whose bot the host is still moving", () => {
+    renderTabMenu(
+      [
+        chatProjection(BOT.id, { chatKind: "bot", pendingMove: true }),
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  describe("for a set-aside thread", () => {
+    function renderSetAsideThread(): void {
+      warmEpic("epic-1", [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+          hostId: "host-a",
+        }),
+      ]);
+      const session = __getOpenEpicRegistryForTests().peek("epic-1");
+      if (session === null) throw new Error("epic-1 is not warm");
+      handleHostIds.set(session, "host-a");
+      session.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: "user-1", chatId: CHAT.id }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      });
+      const tabs = [SPEC, CHAT];
+      seedCanvas(tabs, SPEC.instanceId);
+      render(
+        <EpicSessionContext.Provider value={session}>
+          {groupView(tabs, SPEC.instanceId, true)}
+        </EpicSessionContext.Provider>,
+      );
+      fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
+    }
+
+    it("offers no Reveal in Sidebar on desktop", () => {
+      renderSetAsideThread();
+
+      expect(revealItem()).toBeNull();
+    });
+
+    it("offers none on a phone either", () => {
+      const realMatchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string): MediaQueryList =>
+          Object.defineProperty(realMatchMedia(query), "matches", {
+            configurable: true,
+            value: true,
+          }),
+      );
+      try {
+        renderSetAsideThread();
+
+        expect(revealItem()).toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 
   describe("with Threads switched off", () => {
