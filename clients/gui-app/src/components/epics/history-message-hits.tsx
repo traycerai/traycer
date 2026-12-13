@@ -186,7 +186,8 @@ function HistoryMessageHitsSection(
           client={client}
           base={expansionBase}
           {...target}
-          onOpenMessage={(messageId) =>
+          lead="chat"
+          onOpenMessage={({ messageId }) =>
             openTarget({
               epicId: target.epicId,
               chatId: target.chatId,

@@ -224,6 +224,8 @@ interface UserQuitEditsGate {
   readonly check: () => Promise<boolean>;
   readonly seal: () => Promise<(() => void) | undefined>;
   readonly restorePresentation: () => void;
+  /** Whether a window registered after the review began. */
+  readonly windowJoined: () => boolean;
 }
 
 /** A stop's result, or the deadline running out first. */
@@ -989,6 +991,12 @@ class QuitTransaction {
       return;
     }
     if (!(await this.authorizeWork())) return;
+    // Before anything is written: a window that opened since the review
+    // stops the quit without saving a verdict or a remembered mode.
+    if (this.editsGate.windowJoined()) {
+      this.stayOpen("unsynced-edits");
+      return;
+    }
     this.endStopping();
     if (this.pendingVerdict !== null)
       await this.writeVerdict(this.pendingVerdict);
@@ -997,6 +1005,9 @@ class QuitTransaction {
     const authorized = await this.deps.authorizeQuitAfterFlush(() => {
       if (this.ended || this.quitting || this.relaunchTakeoverPending)
         return false;
+      // The last reversible check: a window that opened since the review
+      // holds work nobody was asked about.
+      if (this.editsGate.windowJoined()) return false;
       this.quitting = true;
       this.deps.controller.quiesce();
       this.releaseHold();

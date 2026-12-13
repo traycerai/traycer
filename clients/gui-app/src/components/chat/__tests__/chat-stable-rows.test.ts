@@ -109,6 +109,48 @@ describe("computeStableChatTimelineRows", () => {
     expect(computeStableChatTimelineRows([grown], state).result[0]).toBe(grown);
   });
 
+  it("compares a folded turn's send record map by content, since every pass rebuilds it", () => {
+    const original: ChatMessage = {
+      ...makeMessage(0, "assistant"),
+      sendRecordIds: new Map([["send-1", "record-first"]]),
+    };
+    const state = computeStableChatTimelineRows(
+      [original],
+      EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+    );
+
+    const rebuilt: ChatMessage = {
+      ...cloneMessage(original),
+      sendRecordIds: new Map([["send-1", "record-first"]]),
+    };
+    expect(computeStableChatTimelineRows([rebuilt], state).result[0]).toBe(
+      original,
+    );
+
+    const moved: ChatMessage = {
+      ...cloneMessage(original),
+      sendRecordIds: new Map([["send-1", "record-second"]]),
+    };
+    expect(computeStableChatTimelineRows([moved], state).result[0]).toBe(moved);
+
+    const grown: ChatMessage = {
+      ...cloneMessage(original),
+      sendRecordIds: new Map([
+        ["send-1", "record-first"],
+        ["send-2", "record-second"],
+      ]),
+    };
+    expect(computeStableChatTimelineRows([grown], state).result[0]).toBe(grown);
+
+    const dropped: ChatMessage = {
+      ...cloneMessage(original),
+      sendRecordIds: undefined,
+    };
+    expect(computeStableChatTimelineRows([dropped], state).result[0]).toBe(
+      dropped,
+    );
+  });
+
   it("compares folded background events by content, since every fold pass rebuilds them", () => {
     const trigger: AutonomousResumeTrigger = {
       kind: "monitor",

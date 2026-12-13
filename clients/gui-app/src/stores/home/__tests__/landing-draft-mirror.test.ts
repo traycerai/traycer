@@ -99,6 +99,7 @@ import {
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
 import {
@@ -163,6 +164,16 @@ async function reloadWebLandingAndTabs(): Promise<void> {
   await ready.promise;
 }
 
+const SPLIT_TASK_TAB_ID = "saved-split-task";
+
+/** A task tab to sit beside a draft in a split: only one draft is open here. */
+function openSplitTaskTab(): TabRef {
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(SPLIT_TASK_TAB_ID, "saved-split-epic", "Task");
+  return { kind: "epic", id: SPLIT_TASK_TAB_ID };
+}
+
 function listedWebLandingDrafts(count: number) {
   return Array.from({ length: count }, (_, index) => {
     const document = landingDocument(
@@ -173,10 +184,11 @@ function listedWebLandingDrafts(count: number) {
     return {
       ...document,
       lastTouchedAt: index,
+      // The oldest is the one open draft; the others are closed on the host.
       portable:
         index === 0
           ? { ...document.portable, content: EMPTY_LANDING_DRAFT_CONTENT }
-          : document.portable,
+          : { ...document.portable, closed: true },
     };
   });
 }
@@ -924,7 +936,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids).toContain("from-host");
     expect(ids).toContain("adopted-0");
     expect(persistedLandingDraftIds()).not.toContain("adopted-0");
-    useLandingDraftStore.getState().setResumeDraft("adopted-0");
+    // The resume exemption is for the draft open here: the person opens it.
+    useLandingDraftStore.getState().openDraft("adopted-0");
+    useLandingDraftStore.getState().clearActiveDraft();
     expect(persistedLandingDraftIds()).toContain("adopted-0");
     useLandingDraftStore.setState((state) => ({
       drafts: state.drafts.map((draft) =>
@@ -945,6 +959,7 @@ describe("landing draft host-mirror bookkeeping", () => {
 
     afterEach(() => {
       useTabsStore.setState(useTabsStore.getInitialState(), true);
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       __resetTabSyncCoordinatorForTesting();
     });
 
@@ -955,7 +970,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const rows = [oldest, retained, ...newer];
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
         const left: TabRef = { kind: "draft", id: oldest.draftId };
-        const right: TabRef = { kind: "draft", id: retained.draftId };
+        const right = openSplitTaskTab();
         expect(
           tabCommandCoordinator.pairTabs({
             left,
@@ -1047,7 +1062,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         const store = useLandingDraftStore.getState();
         if (closed) store.closeDraft(oldest.draftId);
         else store.openDraft(oldest.draftId);
-        store.openDraft(retained.draftId);
+        store.clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
         omitLegacyListedDraft(oldest.draftId);
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
@@ -1215,7 +1231,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         const store = useLandingDraftStore.getState();
         if (view === "close") store.closeDraft(oldest.draftId);
         if (view === "reopen") store.openDraft(oldest.draftId);
-        store.openDraft(retained.draftId);
+        store.clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
         omitLegacyListedDraft(oldest.draftId);
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
@@ -1258,7 +1275,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         bindLandingAdoptionHost("placement-host");
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
         useLandingDraftStore.getState().openDraft(oldest.draftId);
-        useLandingDraftStore.getState().openDraft(retained.draftId);
+        useLandingDraftStore.getState().clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
         await reloadWebLandingAndTabs();
@@ -1907,6 +1925,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(persistedLandingDraftIds().sort()).toEqual(
       documents.map(({ draftId }) => draftId).sort(),
     );
+    // The newest is open here and the older mirrors are kept, closed on this
+    // device only; opening the oldest by hand brings its tab back.
+    useLandingDraftStore.getState().openDraft("own-list-0");
     const { result } = renderHook(() =>
       useHeaderTabForRef({ kind: "draft", id: "own-list-0" }),
     );
@@ -3868,6 +3889,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         activationHistory: [],
         stripOrder: [],
       });
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       __resetTabSyncCoordinatorForTesting();
     });
 
@@ -3877,15 +3899,12 @@ describe("landing draft host-mirror bookkeeping", () => {
       const newId = "rekey-inplace-new";
       const siblingId = "rekey-inplace-sibling";
 
-      // Two open draft tabs side by side, so the re-keyed item's position is
-      // observable: the sibling first, then the ancestor - and the ancestor
-      // is the one left active.
-      tabCommandCoordinator.activateTab({
-        kind: "draft",
-        draftId: siblingId,
-        settings: null,
-        create: true,
-      });
+      // A task tab and the draft tab side by side, so the re-keyed item's
+      // position is observable: the task first, then the ancestor - and the
+      // ancestor is the one left active.
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(siblingId, "rekey-inplace-epic", "Task");
       tabCommandCoordinator.activateTab({
         kind: "draft",
         draftId: oldId,
@@ -3893,7 +3912,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         create: true,
       });
 
-      const siblingRef: TabRef = { kind: "draft", id: siblingId };
+      const siblingRef: TabRef = { kind: "epic", id: siblingId };
       const oldRef: TabRef = { kind: "draft", id: oldId };
       expect(flattenLayoutRefs(layoutOf()).map(tabRefKey)).toEqual(
         [siblingRef, oldRef].map(tabRefKey),
@@ -4005,25 +4024,26 @@ describe("landing draft host-mirror bookkeeping", () => {
       const oldId = "rekey-batched-old";
       const newId = "rekey-batched-new";
       const siblingId = "rekey-batched-sibling";
-      tabCommandCoordinator.activateTab({
-        kind: "draft",
-        draftId: siblingId,
-        settings: null,
-        create: true,
-      });
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(siblingId, "rekey-batched-epic", "Task");
       tabCommandCoordinator.activateTab({
         kind: "draft",
         draftId: oldId,
         settings: null,
         create: true,
       });
-      const siblingRef: TabRef = { kind: "draft", id: siblingId };
+      const siblingRef: TabRef = { kind: "epic", id: siblingId };
       const successorRef: TabRef = { kind: "draft", id: newId };
-      const plainRef: TabRef = { kind: "draft", id: "batch-plain-row" };
+      const plainId = "batch-plain-row";
       const plain = {
-        ...frozenLandingHostDocument(plainRef.id, 1, null),
+        ...frozenLandingHostDocument(plainId, 1, null),
         ownerHostId: hostId,
         adoption: { state: "adopted" as const, hostId },
+        portable: {
+          ...frozenLandingHostDocument("plain", 1, null).portable,
+          closed: true,
+        },
       };
       const successor = {
         ...frozenLandingHostDocument(newId, 1, null),
@@ -4034,7 +4054,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       await listDraftsOnHost([plain, successor], [], hostId);
       expect(useLandingDraftStore.getState().activeDraftId).toBe(newId);
       expect(flattenLayoutRefs(layoutOf()).map(tabRefKey)).toEqual(
-        [siblingRef, successorRef, plainRef].map(tabRefKey),
+        [siblingRef, successorRef].map(tabRefKey),
       );
       expect(
         useLandingDraftStore.getState().drafts.some(({ id }) => id === oldId),

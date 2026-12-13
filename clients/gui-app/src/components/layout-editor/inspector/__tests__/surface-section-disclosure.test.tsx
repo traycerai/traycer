@@ -129,10 +129,10 @@ describe("a row with a detail row discloses (G6)", () => {
 
 describe("a hint alone is enough to disclose (G6)", () => {
   it("draws a chevron for a rail panel whose only fact is its presence rule", () => {
-    // railPullRequests has the SAME rows as railAgents (one position-order
+    // railPullRequests has the SAME rows as railTerminals (one position-order
     // row, no detail kind at all) - what differs is the hint.
     expect(regionFacts("railPullRequests").hint).not.toBeNull();
-    expect(regionFacts("railAgents").hint).toBeNull();
+    expect(regionFacts("railTerminals").hint).toBeNull();
 
     render(<Card surface="sidebar" />);
 
@@ -141,15 +141,17 @@ describe("a hint alone is enough to disclose (G6)", () => {
       "false",
     );
 
-    expect(chevronOf(row("railAgents"))).toBeNull();
-    expect(grabOf(row("railAgents")).getAttribute("aria-expanded")).toBeNull();
+    expect(chevronOf(row("railTerminals"))).toBeNull();
+    expect(
+      grabOf(row("railTerminals")).getAttribute("aria-expanded"),
+    ).toBeNull();
   });
 
   it("opens the hint's own row on click, and leaves the hint-less one inert", () => {
     const onToggle = vi.fn();
     render(<Card surface="sidebar" onToggle={onToggle} />);
 
-    fireEvent.click(grabOf(row("railAgents")));
+    fireEvent.click(grabOf(row("railTerminals")));
     expect(onToggle).not.toHaveBeenCalled();
 
     fireEvent.click(grabOf(row("railPullRequests")));

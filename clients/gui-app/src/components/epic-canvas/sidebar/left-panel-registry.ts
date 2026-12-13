@@ -1,7 +1,6 @@
 import {
   BookOpen,
   Bot,
-  BotMessageSquare,
   Files,
   FolderTree,
   GitBranch,
@@ -17,7 +16,7 @@ import {
 import { DEFAULT_LEFT_PANEL_ID } from "@/stores/epics/left-panel-store";
 import { visibleRailPanelIds, type RailEntry } from "@/lib/layout/rail";
 import {
-  type LeftPanelId,
+  type RailPanelId,
   type PanelVisibilityOverrideById,
 } from "@/lib/left-panel-ids";
 
@@ -50,7 +49,7 @@ export interface LeftPanelSlotProps {
 }
 
 export interface LeftPanelMetadataDefinition {
-  readonly id: LeftPanelId;
+  readonly id: RailPanelId;
   readonly title: string;
   readonly icon: LucideIcon;
   /**
@@ -77,17 +76,6 @@ export interface LeftPanelMetadataDefinition {
 
 export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> =
   [
-    {
-      // `id` is an internal panel identifier on the compatibility boundary
-      // (persisted layout, selection state, command ids) - only the product
-      // copy moves to the Agent model.
-      id: "chats",
-      title: "Agents",
-      icon: BotMessageSquare,
-      isAutoVisible: () => true,
-      forcedOnHint: null,
-      supportsHeaderSearch: true,
-    },
     {
       id: "bots",
       title: "Bots",
@@ -202,11 +190,11 @@ const PANEL_DEFINITION_BY_ID = new Map(
  * A panel's label and icon by id, for any surface rendering panels in the
  * user's own order (the rail, and Layout settings' panel list). Falls back to
  * the first definition rather than widening every caller to a nullable, since
- * every `LeftPanelId` has a definition by construction and a persisted id this
+ * every `RailPanelId` has a definition by construction and a persisted id this
  * build does not know is already dropped when the rail is normalized.
  */
 export function getLeftPanelDefinition(
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
 ): LeftPanelMetadataDefinition {
   return PANEL_DEFINITION_BY_ID.get(panelId) ?? LEFT_PANEL_DEFINITIONS[0];
 }
@@ -234,9 +222,9 @@ export function isLeftPanelVisible(
  * the default panel.
  */
 export function resolveDisplayedPanelId(
-  visiblePanelIds: ReadonlyArray<LeftPanelId>,
-  activePanelId: LeftPanelId,
-): LeftPanelId | null {
+  visiblePanelIds: ReadonlyArray<RailPanelId>,
+  activePanelId: RailPanelId,
+): RailPanelId | null {
   if (visiblePanelIds.includes(activePanelId)) return activePanelId;
   if (visiblePanelIds.includes(DEFAULT_LEFT_PANEL_ID))
     return DEFAULT_LEFT_PANEL_ID;
@@ -255,7 +243,7 @@ export function resolveDisplayedPanelId(
  */
 export function retainDisplayedPrPanel(
   rail: ReadonlyArray<RailEntry>,
-  activePanelId: LeftPanelId,
+  activePanelId: RailPanelId,
   context: LeftPanelAvailabilityContext,
 ): LeftPanelAvailabilityContext {
   const candidateContext = { ...context, hasPullRequests: true };

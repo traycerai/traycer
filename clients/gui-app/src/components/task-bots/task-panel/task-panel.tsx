@@ -1,23 +1,15 @@
+import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  BookOpen,
-  Bot,
-  BotMessageSquare,
-  FolderTree,
-  MessageSquareText,
-  MessagesSquare,
-  Minimize2,
-  MoreHorizontal,
-  Share2,
-  type LucideIcon,
-} from "lucide-react";
+import { Minimize2, MoreHorizontal } from "lucide-react";
 import {
   EpicConnectionStatusDot,
   EpicConnectionStatusLine,
@@ -36,62 +28,54 @@ import {
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
+import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
+import {
+  shownCategory,
+  switcherCategories,
+  type SwitcherCategories,
+} from "@/components/epic-canvas/mobile/switcher-categories";
+import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
+import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
+import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
+import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
-import { LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
-import { DropLine } from "@/components/ui/drop-line";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
-import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
-import { useListedTask } from "@/components/task-bots/listed-task";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
+import {
+  useLayoutRail,
+  usePanelVisibilityOverrides,
+} from "@/lib/layout/rail-view";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  horizontalScrollFadeClass,
-  useHorizontalScrollEdges,
-} from "@/hooks/ui/use-horizontal-scroll-edges";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  CHAT_ARCHIVE_VISIBILITY,
-  useChatArchiveVisibility,
-  useLeftPanelStore,
-} from "@/stores/epics/left-panel-store";
-import {
-  TASK_PANEL_TABS,
-  useTaskPanelStore,
-  useTaskPanelView,
-  useTaskThreadFilter,
-  type TaskPanelTab,
-  type TaskPanelView,
-} from "@/stores/task-bots/task-panel-store";
-import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
-import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
+import type { TaskBotSummary } from "./task-bots-model";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
-import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
-import { PanelFooter } from "./task-panel-parts";
+import { TaskPanelScrollerContext } from "./task-rail-context";
 import {
-  TaskChangesFooter,
-  TaskPanelChangesTab,
-  TaskPanelOpenTab,
-  TaskPanelSection,
-} from "./task-panel-sections";
+  useTaskPanelDrawerClose,
+  useTaskPanelDrawerFrontItems,
+} from "./task-panel-drawer-context";
+import { PanelFooter } from "./task-panel-parts";
+import { useTaskPanelFooterText } from "./task-panel-footer-text";
+import { TaskPanelSection } from "./task-panel-sections";
+import { useAddFolderAction } from "./use-add-folder-action";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
+import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
@@ -99,64 +83,10 @@ import {
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   TaskPanelCanvasScreenProvider,
-  useArchivedTaskBots,
   useFrontBotChatId,
   useOpenTaskBots,
   useOpenTaskChatRows,
 } from "./use-task-bots";
-
-const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
-  bots: "Bots",
-  agents: "Agents",
-  artifacts: "Artifacts",
-  skills: "Skills",
-  threads: "Threads",
-  changes: "Changes",
-  open: "Open",
-};
-
-/**
- * Each tab's icon, the one its rail panel wears; Changes and Open wear their
- * first panel's (Git Diff, Terminals).
- */
-const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
-  bots: Bot,
-  agents: BotMessageSquare,
-  artifacts: getLeftPanelDefinition("artifacts").icon,
-  skills: BookOpen,
-  threads: MessagesSquare,
-  changes: getLeftPanelDefinition("git-diff").icon,
-  open: getLeftPanelDefinition("terminals").icon,
-};
-
-/** A body the More menu opens, which has no tab of its own. */
-type TaskPanelMoreView = Exclude<TaskPanelView, TaskPanelTab>;
-
-/** Each More body, in the menu's order, and the sidebar panel it shows. */
-const MORE_VIEWS: Readonly<
-  Record<
-    TaskPanelMoreView,
-    {
-      readonly label: string;
-      readonly icon: LucideIcon;
-      readonly panelId: LeftPanelId;
-    }
-  >
-> = {
-  files: { label: "Files", icon: FolderTree, panelId: "file-tree" },
-  comments: { label: "Comments", icon: MessageSquareText, panelId: "comments" },
-  sharing: { label: "Sharing", icon: Share2, panelId: "sharing" },
-};
-
-const MORE_VIEW_ORDER: ReadonlyArray<TaskPanelMoreView> = [
-  "files",
-  "comments",
-  "sharing",
-];
-
-function isTaskPanelTab(value: string): value is TaskPanelTab {
-  return TASK_PANEL_TABS.some((tab) => tab === value);
-}
 
 /**
  * The "In this task" panel: the task's bots, what they made, and what runs in
@@ -177,192 +107,202 @@ export function TaskPanel(props: {
   );
 }
 
+/** The drawer lists every rail panel, Bots, Threads and Skills included. */
+function listEveryPanel(): boolean {
+  return true;
+}
+
+function keepOpen(): void {}
+
+/**
+ * The panel's row is the person's rail: one tab per panel in their rail
+ * order, those they switched off under its More, as the phone's tab switcher
+ * lists them, under the tile last open beside the one on screen. The shown
+ * panel is the task's active one, which the desktop column shares; until one
+ * is chosen, the rail's first.
+ */
 function TaskPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
   const { epicId, tabId } = props;
   const handle = useOpenEpicHandle();
-  const view = useTaskPanelView(tabId);
-  const showView = useTaskPanelStore((state) => state.showView);
-  const tabList = useRef<HTMLDivElement>(null);
-  const moreRegion = useRef<HTMLElement>(null);
-  useFocusFollowsView({ tabList, moreRegion }, view);
-  // In the phone's drawer each tab carries its name, and the row scrolls
-  // sideways, as the tab switcher's categories do.
-  const inDrawer = useTaskPanelDrawerClose() !== null;
-  const tabEdges = useHorizontalScrollEdges(tabList, tabList);
-  useShownTabInView(tabList, view, inDrawer);
+  const close = useTaskPanelDrawerClose() ?? keepOpen;
+  const setActivePanelId = useLeftPanelStore((state) => state.setActivePanelId);
+  const rail = useLayoutRail();
+  const visibilityOverrides = usePanelVisibilityOverrides();
+  const categories = useMemo(
+    () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
+    [rail, visibilityOverrides],
+  );
+  // A task whose panel no one has chosen opens on the default panel, as the
+  // rail does; one whose chosen panel this build does not list opens on the
+  // first listed.
+  const chosenPanelId = useLeftPanelStore((state) =>
+    state.getActivePanelId(tabId),
+  );
+  const panelId = shownCategory(categories, chosenPanelId);
+  const select = useCallback(
+    (value: string) => {
+      if (isRailPanelId(value)) setActivePanelId(tabId, value);
+    },
+    [setActivePanelId, tabId],
+  );
+  const tabRow = useRef<HTMLDivElement>(null);
+  useFocusFollowsPanel(tabRow, panelId);
+  useShownTabInView(tabRow, panelId, categories);
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
-  useApplyPendingView(epicId, tabId);
+  const addFolder = useAddFolderAction({
+    epicId,
+    sessionHostId: handle.hostId,
+    bots,
+    frontBotId,
+  });
   return (
     <TaskPanelFrame
       epicId={epicId}
       tabId={tabId}
       sessionReady
-      menu={
-        <TaskPanelMoreMenu
-          epicId={epicId}
-          tabId={tabId}
-          moreRegion={moreRegion}
-        />
-      }
+      menu={<TaskPanelMoreMenu epicId={epicId} tabId={tabId} />}
     >
       <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
       {/* Pull request rows and comment bodies carry links that need an
           in-app destination outside any tile. */}
       <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
-        {/* A More body is no tab's: none is selected while it shows, and it
-            sits outside the row's roving group. */}
-        <Tabs
-          value={isTaskPanelTab(view) ? view : ""}
-          onValueChange={(value) => {
-            if (isTaskPanelTab(value)) showView(tabId, value);
-          }}
-          className="min-h-0 flex-1 gap-0"
-        >
-          <DrawerTabRow view={view}>
-            <TabsList
-              ref={tabList}
-              variant="line"
-              size="icon"
-              aria-label="In this task"
-              className={cn(
-                inDrawer && [
-                  "no-scrollbar min-w-0 flex-1 overflow-x-auto",
-                  horizontalScrollFadeClass(tabEdges),
-                ],
-              )}
-            >
-              {TASK_PANEL_TABS.map((tab) => {
-                const Icon = TAB_ICONS[tab];
-                return (
-                  <TooltipWrapper
-                    key={tab}
-                    label={TAB_LABELS[tab]}
-                    side="bottom"
-                    sideOffset={undefined}
-                    align={undefined}
-                  >
-                    <TabsTrigger
-                      value={tab}
-                      variant="icon"
-                      aria-label={TAB_LABELS[tab]}
-                      data-testid={`task-panel-tab-${tab}`}
-                      // `min-h-[44px]`, not `min-h-11`: the phone shell's root
-                      // font makes a rem-based 11 short of the 44px the touch
-                      // scope's hit area fits exactly.
-                      className={cn(
-                        inDrawer && "min-h-[44px] flex-none gap-1.5 px-2.5",
-                      )}
-                      // Radix focuses a trigger from script on mouse down, and
-                      // Chromium shows script focus as keyboard focus: every
-                      // click drew the focus ring over the underline. A click
-                      // still lands focus on the tab, so the arrow keys carry
-                      // on from it, but without the ring: the ring is the
-                      // keyboard's alone and the underline the one active mark.
-                      onMouseDown={(event) => {
-                        if (event.button !== 0 || event.ctrlKey) return;
-                        event.preventDefault();
-                        event.currentTarget.focus({ focusVisible: false });
-                        showView(tabId, tab);
-                      }}
-                    >
-                      <Icon />
-                      {inDrawer ? (
-                        <span className="text-ui-xs">{TAB_LABELS[tab]}</span>
-                      ) : null}
-                      {view === tab ? (
-                        <DropLine
-                          orientation="horizontal"
-                          glow={false}
-                          className={LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS}
-                          testId={undefined}
-                        />
-                      ) : null}
-                    </TabsTrigger>
-                  </TooltipWrapper>
-                );
-              })}
-            </TabsList>
-          </DrawerTabRow>
-          <ScrollContent value="bots">
-            <TeammateTaskBotsContext value={teammateBots}>
-              <TaskPanelBotsTab
-                epicId={epicId}
-                tabId={tabId}
-                sessionHostId={handle.hostId}
-                bots={bots}
-                frontBotId={frontBotId}
-              />
-            </TeammateTaskBotsContext>
-          </ScrollContent>
-          <ScrollContent value="agents">
-            <TeammateTaskBotsContext value={teammateBots}>
-              <TaskPanelAgentsTab
-                epicId={epicId}
-                tabId={tabId}
-                sessionHostId={handle.hostId}
-                bots={bots}
-              />
-            </TeammateTaskBotsContext>
-          </ScrollContent>
-          <ScrollContent value="artifacts">
-            <TaskPanelArtifactsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-            />
-          </ScrollContent>
-          <ScrollContent value="skills">
-            <TaskPanelSkillsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-              frontBotId={frontBotId}
-            />
-          </ScrollContent>
-          <ScrollContent value="threads">
-            <TeammateTaskBotsContext value={teammateBots}>
-              <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />
-            </TeammateTaskBotsContext>
-          </ScrollContent>
-          <SectionContent value="changes">
-            <TaskPanelChangesTab
+        <NoGitWorktreesActionContext value={addFolder}>
+          <Tabs
+            value={panelId ?? ""}
+            onValueChange={select}
+            className="min-h-0 flex-1 gap-0"
+          >
+            <SwitcherLastTileRow
               epicId={epicId}
               tabId={tabId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-              frontBotId={frontBotId}
+              onClose={close}
             />
-          </SectionContent>
-          <SectionContent value="open">
-            <TaskPanelOpenTab epicId={epicId} tabId={tabId} />
-          </SectionContent>
-          {isTaskPanelTab(view) ? null : (
-            <section
-              ref={moreRegion}
-              tabIndex={-1}
-              aria-label={MORE_VIEWS[view].label}
-              data-testid={`task-panel-view-${view}`}
-              className="flex min-h-0 flex-1 flex-col text-ui-sm outline-none"
-            >
-              <TaskPanelSection
-                epicId={epicId}
-                tabId={tabId}
-                panelId={MORE_VIEWS[view].panelId}
-                label={null}
-                fill
+            <div ref={tabRow} className="shrink-0 border-b border-border/60">
+              <SwitcherCategoryTabs
+                categories={categories}
+                activeCategory={panelId}
+                onSelect={select}
+                trailing={null}
               />
-            </section>
-          )}
-        </Tabs>
-        <TaskPanelFooter epicId={epicId} tabId={tabId} view={view} />
+            </div>
+            {[...categories.bar, ...categories.more].map((definition) => (
+              <TaskPanelPanelContent
+                key={definition.id}
+                panelId={definition.id}
+              >
+                <TeammateTaskBotsContext value={teammateBots}>
+                  <TaskPanelPanelBody
+                    epicId={epicId}
+                    tabId={tabId}
+                    panelId={definition.id}
+                    sessionHostId={handle.hostId}
+                    bots={bots}
+                    frontBotId={frontBotId}
+                  />
+                </TeammateTaskBotsContext>
+              </TaskPanelPanelContent>
+            ))}
+          </Tabs>
+        </NoGitWorktreesActionContext>
+        <TaskPanelFooter epicId={epicId} tabId={tabId} panelId={panelId} />
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
+}
+
+/** The bots-era lists, which scroll as a whole under the row. */
+function scrollsAsList(panelId: RailPanelId): boolean {
+  return panelId === "bots" || panelId === "threads" || panelId === "skills";
+}
+
+function TaskPanelPanelContent(props: {
+  readonly panelId: RailPanelId;
+  readonly children: ReactNode;
+}): ReactNode {
+  // State, not a ref: a list drawn as a window of its rows needs the scroller
+  // in its first layout pass.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  return (
+    <TabsContent
+      ref={setScroller}
+      value={props.panelId}
+      data-testid={`task-panel-view-${props.panelId}`}
+      className={
+        scrollsAsList(props.panelId)
+          ? "min-h-0 overflow-y-auto px-2 pt-1.5 pb-2"
+          : "flex min-h-0 flex-col"
+      }
+    >
+      <TaskPanelScrollerContext value={scroller}>
+        {props.children}
+      </TaskPanelScrollerContext>
+    </TabsContent>
+  );
+}
+
+/**
+ * One rail panel's body: the bots-era lists for Bots, Threads and Skills, the
+ * desktop column's tree for Artifacts, the phone's own lists for
+ * Browsers and Comments, and every other panel's desktop body under its
+ * header.
+ */
+function TaskPanelPanelBody(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: RailPanelId;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+}): ReactNode {
+  const { epicId, tabId, panelId, sessionHostId, bots, frontBotId } = props;
+  const close = useTaskPanelDrawerClose() ?? keepOpen;
+  switch (panelId) {
+    case "bots":
+      return (
+        <TaskPanelBotsTab
+          epicId={epicId}
+          tabId={tabId}
+          sessionHostId={sessionHostId}
+          bots={bots}
+          frontBotId={frontBotId}
+        />
+      );
+    case "threads":
+      return <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />;
+    case "skills":
+      return (
+        <TaskPanelSkillsTab
+          epicId={epicId}
+          sessionHostId={sessionHostId}
+          bots={bots}
+          frontBotId={frontBotId}
+        />
+      );
+    case "artifacts":
+      return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
+    // The phone's own lists, as its tab switcher drew them: Browsers with its
+    // search, and Comments for the artifact on screen.
+    case "browsers":
+      return (
+        <SwitcherBrowsersList epicId={epicId} tabId={tabId} onClose={close} />
+      );
+    case "comments":
+      return <SwitcherCommentsList epicId={epicId} tabId={tabId} />;
+    case "terminals":
+    case "simulators":
+    case "git-diff":
+    case "pull-requests":
+    case "file-tree":
+    case "sharing":
+      return (
+        <TaskPanelSection epicId={epicId} tabId={tabId} panelId={panelId} />
+      );
+  }
 }
 
 /** The panel while the task's session is still opening. */
@@ -458,49 +398,21 @@ function TaskPanelHeader(props: {
 /** The drawer head's buttons, the size the phone's header gives its own. */
 const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 
-/**
- * The row of tabs; in the phone's drawer, with a More view's name at its end
- * while one shows, since then no tab is chosen and each tab names only
- * itself.
- */
-function DrawerTabRow(props: {
-  readonly view: TaskPanelView;
-  readonly children: ReactNode;
-}): ReactNode {
-  const inDrawer = useTaskPanelDrawerClose() !== null;
-  if (!inDrawer) return props.children;
-  const { view } = props;
-  return (
-    <div className="flex min-w-0 items-center pe-3.5">
-      {props.children}
-      {isTaskPanelTab(view) ? null : (
-        <span
-          data-testid="task-panel-view-name"
-          className="max-w-[40%] shrink-0 truncate ps-2 text-ui-xs font-semibold text-foreground"
-        >
-          {MORE_VIEWS[view].label}
-        </span>
-      )}
-    </div>
-  );
-}
-
 /** A dialog the More menu opens, which outlives the menu closing. */
 type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
- * The task's views beyond the six tabs, and the task's own upkeep, in the
- * panel menu board's order: how its changes are syncing, first and read
- * rather than pressed, with outstanding changes and the paused export under it
- * while either applies; then Files, Comments, Sharing and the factory; then
- * Usage, worktree cleanup and archived bots; then the music. A status that
- * wants a person to look marks the button too.
+ * The task's menu, in the phone's drawer and at the top of the desktop
+ * column: the task's own upkeep, in the panel menu board's order: how its
+ * changes are syncing, first and read rather than pressed, with outstanding
+ * changes and the paused export under it while either applies; then, in the
+ * phone's drawer, the Detailed view of the chat behind it; then Usage, the
+ * office and worktree cleanup; then the music. A status that wants a person
+ * to look marks the button too.
  */
-function TaskPanelMoreMenu(props: {
+export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  /** The body a chosen view shows in, which takes the focus the menu gives back. */
-  readonly moreRegion: RefObject<HTMLElement | null>;
 }): ReactNode {
   // Usage and cleanup read host data the snapshot makes valid, and before it
   // loads the durability legs are unset: "Storage status unknown" for the
@@ -516,7 +428,6 @@ function TaskPanelMoreMenu(props: {
         <TaskPanelMoreMenuBody
           epicId={props.epicId}
           tabId={props.tabId}
-          moreRegion={props.moreRegion}
           snapshotLoaded={snapshotLoaded}
           status={status}
         />
@@ -528,15 +439,13 @@ function TaskPanelMoreMenu(props: {
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly moreRegion: RefObject<HTMLElement | null>;
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
   const { epicId, tabId, snapshotLoaded, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const showView = useTaskPanelStore((state) => state.showView);
+  const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useColumnOverlayPlacement("top");
-  const chose = useRef(false);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   const alerting =
     status.severity === "warning" || status.severity === "danger";
@@ -545,11 +454,7 @@ function TaskPanelMoreMenuBody(props: {
   };
   return (
     <>
-      <DropdownMenu
-        onOpenChange={(open) => {
-          if (open) chose.current = false;
-        }}
-      >
+      <DropdownMenu>
         <TooltipWrapper
           label={alerting ? status.text : "More"}
           side="bottom"
@@ -581,43 +486,23 @@ function TaskPanelMoreMenuBody(props: {
           align={placement?.align ?? "end"}
           sideOffset={8}
           className="w-max max-w-64"
-          onCloseAutoFocus={(event) => {
-            // A chosen body takes the focus, so the next Tab reads it rather
-            // than crossing the icon row, whose tabs show what they focus.
-            if (!chose.current) return;
-            chose.current = false;
-            const region = props.moreRegion.current;
-            if (region === null) return;
-            event.preventDefault();
-            region.focus();
-          }}
         >
           <EpicConnectionStatusLine status={status} />
           <EpicWriteCommandsMenuItem
             onSelect={() => setDialog("write-commands")}
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
-          <DropdownMenuSeparator />
-          {MORE_VIEW_ORDER.map((view) => {
-            const { label, icon: Icon } = MORE_VIEWS[view];
-            return (
-              <DropdownMenuItem
-                key={view}
-                onSelect={() => {
-                  chose.current = true;
-                  showView(tabId, view);
-                }}
-              >
-                <Icon />
-                {label}
-              </DropdownMenuItem>
-            );
-          })}
-          <FactoryMenuItem />
+          {/* The chat in front's item heads its own group, and draws its
+              separator only when it shows. */}
+          {frontItems}
+          {/* The music's group, while the Usage group, which carries the
+              separator, is not drawn yet. */}
+          {snapshotLoaded ? null : <DropdownMenuSeparator />}
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />
               <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
+              <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
               <EpicSweepMenuItem
                 epicId={epicId}
                 tabId={tabId}
@@ -625,7 +510,6 @@ function TaskPanelMoreMenuBody(props: {
               />
             </>
           ) : null}
-          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
           <SoundtrackMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -655,179 +539,85 @@ function TaskPanelMoreMenuBody(props: {
   );
 }
 
-/**
- * Lists the removed bots under the live ones in Bots, where each can be
- * restored. Offered while there is one to show, or while they show. The view
- * is the task's archive view, which its agent tree shares.
- */
-function ShowArchivedBotsItem(props: {
+/** The line under Threads' and Skills' lists that says what each holds. */
+function TaskPanelFooter(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly panelId: RailPanelId | null;
 }): ReactNode {
-  const { epicId, tabId } = props;
-  const showing =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const archivedCount = useArchivedTaskBots().length;
-  if (!showing && archivedCount === 0) return null;
+  const { panelId } = props;
+  if (panelId !== "threads" && panelId !== "skills") return null;
   return (
-    <DropdownMenuCheckboxItem
-      checked={showing}
-      onCheckedChange={(checked) => {
-        useLeftPanelStore
-          .getState()
-          .setChatArchiveVisibility(
-            epicId,
-            checked
-              ? CHAT_ARCHIVE_VISIBILITY.All
-              : CHAT_ARCHIVE_VISIBILITY.Unarchived,
-          );
-        if (checked) useTaskPanelStore.getState().showView(tabId, "bots");
-      }}
-    >
-      Show archived bots
-    </DropdownMenuCheckboxItem>
+    <TaskPanelViewFooter
+      epicId={props.epicId}
+      tabId={props.tabId}
+      view={panelId}
+    />
   );
 }
 
-function ScrollContent(props: {
-  readonly value: TaskPanelView;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <TabsContent
-      value={props.value}
-      className="min-h-0 overflow-y-auto px-2 pt-1.5 pb-2"
-    >
-      {props.children}
-    </TabsContent>
-  );
-}
-
-function SectionContent(props: {
-  readonly value: TaskPanelView;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <TabsContent value={props.value} className="flex min-h-0 flex-col">
-      {props.children}
-    </TabsContent>
-  );
-}
-
-function TaskPanelFooter(props: {
+function TaskPanelViewFooter(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly view: TaskPanelView;
 }): ReactNode {
-  const threadFilter = useTaskThreadFilter(props.tabId);
-  const factory = useListedTask(props.epicId).row?.kind === "factory";
-  // The phone shows one tile, so nothing opens beside the chat there.
-  const oneTile = useIsMobileViewport();
-  if (props.view === "changes") {
-    return <TaskChangesFooter epicId={props.epicId} />;
-  }
-  const text = footerText(
-    props.view,
-    threadFilter === "mine",
-    factory,
-    oneTile,
-  );
+  const text = useTaskPanelFooterText(props.epicId, props.tabId, props.view);
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
 }
 
-function footerText(
-  view: TaskPanelView,
-  myThreads: boolean,
-  factory: boolean,
-  oneTile: boolean,
-): string | null {
-  switch (view) {
-    case "artifacts":
-      return oneTile
-        ? "What the bots made in this task. Choose one to open it."
-        : "What the bots made in this task. Click one to open it beside the chat.";
-    case "skills":
-      return `What every bot in this ${factory ? "factory" : "task"} knows how to do. ${oneTile ? "Choose" : "Click"} one to read or change it.`;
-    case "threads":
-      return myThreads
-        ? "Threads you follow."
-        : "Every thread in this task, followed or not.";
-    case "open":
-      return "Terminals, browsers and simulators in this task.";
-    case "bots":
-    case "agents":
-    case "changes":
-    case "files":
-    case "comments":
-    case "sharing":
-      return null;
-  }
-}
-
 /**
  * The row's tabs show what they are focused on, so its focus is always on the
- * shown tab. A view chosen from outside the row (a reveal, a menu, the
- * palette) brings the row's focus along when the row holds it, to the shown
- * tab or the More body; otherwise the focus ring would mark one tab while
- * something else is shown.
+ * shown tab. A panel chosen from outside the row (a reveal, a menu, the
+ * palette) brings the row's focus along when the row holds it; otherwise the
+ * focus ring would mark one tab while another panel is shown.
  */
-function useFocusFollowsView(
-  refs: {
-    readonly tabList: RefObject<HTMLDivElement | null>;
-    readonly moreRegion: RefObject<HTMLElement | null>;
-  },
-  view: TaskPanelView,
+function useFocusFollowsPanel(
+  tabRow: RefObject<HTMLDivElement | null>,
+  panelId: RailPanelId | null,
 ): void {
-  const { tabList, moreRegion } = refs;
   useEffect(() => {
-    const list = tabList.current;
-    if (list === null || !list.contains(document.activeElement)) return;
-    const shown =
-      list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
-      moreRegion.current;
-    shown?.focus();
-  }, [moreRegion, tabList, view]);
+    const row = tabRow.current;
+    if (row === null || !row.contains(document.activeElement)) return;
+    row
+      .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus();
+  }, [panelId, tabRow]);
 }
 
 /**
- * In the phone's drawer the row scrolls sideways and opens at its start, and
- * only its tab names a view. A view chosen from outside the row (the panel
- * opened on it, a reveal, the menu) could sit past the row's edge, named
- * nowhere on screen, so the shown tab is brought into the row's view as the
- * header's tab strip brings its active tab. The focus stays where it is.
+ * The row scrolls sideways and opens at its start, and only its tab names a
+ * panel. A panel chosen from outside the row (the drawer opened on it, a
+ * reveal, the menu) could sit past the row's edge, named nowhere on screen,
+ * so the shown tab is brought into the row's view as the header's tab strip
+ * brings its active tab. The focus stays where it is.
+ *
+ * The row or its tabs can change width after the first layout (the web font
+ * arriving widens every label), which would leave a tab brought to the row's
+ * end partly cut off again, so the shown tab is brought back whenever one of
+ * them is resized, and whenever the rail reorders or hides the tabs.
  */
 function useShownTabInView(
-  tabList: RefObject<HTMLDivElement | null>,
-  view: TaskPanelView,
-  inDrawer: boolean,
+  tabRow: RefObject<HTMLDivElement | null>,
+  panelId: RailPanelId | null,
+  categories: SwitcherCategories<RailPanelId>,
 ): void {
   useLayoutEffect(() => {
-    if (!inDrawer) return;
-    tabList.current
-      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [inDrawer, tabList, view]);
-}
-
-/**
- * Shows the view a hover card asked for before this task's tab existed, with
- * the Threads filter it needs, and opens the panel for it.
- */
-function useApplyPendingView(epicId: string, tabId: string): void {
-  const pending = useTaskPanelStore((state) =>
-    Object.hasOwn(state.pendingViewByEpicId, epicId)
-      ? state.pendingViewByEpicId[epicId]
-      : null,
-  );
-  useEffect(() => {
-    if (pending === null) return;
-    const request = useTaskPanelStore.getState().takePendingView(epicId);
-    if (request === null) return;
-    if (request.threadFilter !== null) {
-      useTaskPanelStore.getState().setThreadFilter(tabId, request.threadFilter);
+    const row = tabRow.current;
+    if (row === null) return;
+    const reveal = () => {
+      row
+        .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(row);
+    for (const tab of row.querySelectorAll('[role="tab"]')) {
+      observer.observe(tab);
     }
-    useTaskPanelStore.getState().showView(tabId, request.view);
-    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
-  }, [epicId, pending, tabId]);
+    return () => {
+      observer.disconnect();
+    };
+  }, [categories, panelId, tabRow]);
 }

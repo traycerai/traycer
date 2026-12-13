@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fetchServer } from "#server-fetch";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
@@ -257,7 +258,7 @@ async function call(
   const abort = composeRequestAbort(null, timeoutMs);
   try {
     const response = await untilAborted(
-      fetch(url, {
+      fetchServer(url, {
         method: body === null ? "GET" : "POST",
         headers: {
           Authorization: `Bearer ${bearerToken}`,

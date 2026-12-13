@@ -195,31 +195,38 @@ function EpicOrganizationMenu(props: {
   if (organization === null) return null;
   // A lookup that FAILED is worth a retry; one that has not answered yet, or
   // answered local-homed, is not an error and must not displace the menu.
-  if (task === undefined && context.error !== null && !context.localHomed)
-    return (
-      <OrganizationContextRetryMenu
-        organization={organization}
-        taskId={epicId}
-        isFetching={context.isFetching}
-      />
-    );
+  // Failed, the menu stays, read-only until the person's rights are known.
+  const failed =
+    task === undefined && context.error !== null && !context.localHomed;
   return (
-    <TaskOrganizationMenu
-      taskId={epicId}
-      poolLabelFallback
-      title={props.tab.name}
-      canEdit={
-        // A task still on this machine was created by this account here, so
-        // it is this account's to label. Anything the cloud knows about is
-        // the cloud's call.
-        context.localHomed ||
-        task?.epic?.light?.createdBy === organization.userId ||
-        isEditableRole(grantedRole(task?.epic?.permission?.role ?? null))
-      }
-      onEditGroup={(anchorId) =>
-        useGroupEditorStore.getState().request(anchorId)
-      }
-    />
+    <>
+      {failed ? (
+        <OrganizationContextRetryMenu
+          organization={organization}
+          taskId={epicId}
+          isFetching={context.isFetching}
+        />
+      ) : null}
+      <TaskOrganizationMenu
+        taskId={epicId}
+        poolLabelFallback
+        factoryLabel
+        rightsUnknown={failed}
+        title={props.tab.name}
+        canEdit={
+          // A task still on this machine was created by this account here, so
+          // it is this account's to label. Anything the cloud knows about is
+          // the cloud's call.
+          !failed &&
+          (context.localHomed ||
+            task?.epic?.light?.createdBy === organization.userId ||
+            isEditableRole(grantedRole(task?.epic?.permission?.role ?? null)))
+        }
+        onEditGroup={(anchorId) =>
+          useGroupEditorStore.getState().request(anchorId)
+        }
+      />
+    </>
   );
 }
 

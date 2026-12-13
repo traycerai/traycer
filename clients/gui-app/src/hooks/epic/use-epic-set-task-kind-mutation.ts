@@ -20,8 +20,8 @@ export interface SetTaskKindVariables extends SetTaskKindRequest {
 
 /**
  * Refetch every task list the person holds, and every read of `epicId` on
- * its own. A task's kind decides which category it is listed under, and a
- * read before the write still names the old one.
+ * its own. A task's kind decides where it is listed and how it is drawn, and
+ * a read before the write still names the old one.
  */
 export function invalidateTaskListsAfterKindChange(
   queryClient: QueryClient,
@@ -54,7 +54,12 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
   );
 }
 
-const SET_TASK_KIND_FAILED = "Couldn't make this task a factory.";
+/** What a failed change of kind says, by the kind asked for. */
+function setTaskKindFailed(kind: SetTaskKindRequest["kind"]): string {
+  return kind === "factory"
+    ? "Couldn't make this task a factory."
+    : "Couldn't make this factory a task.";
+}
 
 /**
  * `epic.setTaskKind`, sent to the host that serves the task. A write the
@@ -87,16 +92,17 @@ export function useEpicSetTaskKind() {
       onSuccess: (_data, variables) => {
         invalidateTaskListsAfterKindChange(queryClient, variables.epicId);
       },
-      onError: (error) => {
+      onError: (error, variables) => {
+        const failed = setTaskKindFailed(variables.kind);
         if (error.code === "FORBIDDEN") {
-          toast.error(SET_TASK_KIND_FAILED);
+          toast.error(failed);
           return;
         }
         if (error.code === "E_WRITE_NOT_APPLIED") {
-          toast.error(`${SET_TASK_KIND_FAILED} Try again.`);
+          toast.error(`${failed} Try again.`);
           return;
         }
-        toastFromHostError(error, SET_TASK_KIND_FAILED);
+        toastFromHostError(error, failed);
       },
     },
   });

@@ -2,6 +2,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { create, type StoreApi } from "zustand";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
+import type { TaskSyncTarget } from "@/stores/layout/host-local-tasks-store";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -66,6 +67,8 @@ export interface InitialChatHandoff {
    * opens as the task's bots pane. `false` for a chat added to a task.
    */
   readonly opensNewTask: boolean;
+  /** Resolved after the desktop stamps the draft, before dispatching create. */
+  readonly taskEnvironment?: TaskSyncTarget;
   readonly clientActionId: string | null;
   readonly messageId: string | null;
   readonly failureReason: string | null;
@@ -90,6 +93,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
   readonly opensNewTask: boolean;
+  readonly taskEnvironment?: TaskSyncTarget;
   // Pre-minted at submit so the same ids ride on `epic.createChat`'s
   // `initialMessage` (turn-overlap) and on any fallback `send`, letting the
   // host's idempotency gate dedupe.
@@ -293,6 +297,9 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,
               opensNewTask: input.opensNewTask,
+              ...(input.taskEnvironment === undefined
+                ? {}
+                : { taskEnvironment: input.taskEnvironment }),
               clientActionId: input.clientActionId,
               messageId: input.messageId,
               failureReason: null,

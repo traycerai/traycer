@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Paintbrush } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
@@ -8,7 +8,6 @@ import {
   DropdownMenuItem,
   DropdownMenuShortcut,
 } from "@/components/ui/dropdown-menu";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
 import {
   namesHostOutsideSurface,
@@ -19,105 +18,16 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useTaskWorktreeMetadataForClient } from "@/hooks/worktree/use-task-worktree-metadata-query";
-import {
-  computeTaskMergeRollup,
-  taskMergeRollupLabel,
-} from "@/lib/worktree/task-merge-rollup";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 
 const EMPTY_ENTRIES: readonly WorktreeHostEntryV12[] = [];
 
 /**
- * Icon-only Sweep affordance in the Epic status row (top-right), next to the
- * sync pill. Always present - faded and non-actionable when the Task owns no
- * worktrees - so the row keeps a stable shape; the dialog does the judging,
- * listing every worktree with its proof state and pre-checking only the ones
- * proven safe.
- *
- * Host-backed, so callers must only mount it where the host runtime and the
- * Epic session exist (the status row gates on `snapshotLoaded`, which implies
- * a live session). Nothing here is on the render path of a retained pane.
- */
-export function EpicSweepAction(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-}): ReactNode {
-  // Decorative chrome must never be able to take the canvas down. This is
-  // host-backed (worktree metadata), and the host hooks THROW when the runtime
-  // is absent or incomplete; unguarded, that error escapes the status row and
-  // the route boundary swallows the entire Epic pane with it. Degrade to "no
-  // sweep icon" instead - the same action stays reachable from History and
-  // Settings ▸ Worktrees.
-  return (
-    <StatusRowChromeBoundary label="sweep affordance">
-      <EpicSweepActionBody epicId={props.epicId} tabId={props.tabId} />
-    </StatusRowChromeBoundary>
-  );
-}
-
-function EpicSweepActionBody(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-}): ReactNode {
-  const sweep = useEpicSweep(props.epicId, props.tabId);
-  const [sweepOpen, setSweepOpen] = useState(false);
-  const { canSweep } = sweep;
-
-  return (
-    <>
-      <TooltipWrapper
-        label={
-          sweep.servedByCloud
-            ? null
-            : sweepAffordanceTooltip({
-                entryCount: sweep.entryCount,
-                rollupLabel: sweep.rollupLabel,
-                hasNodesOnOtherHosts: sweep.hasNodesOnOtherHosts,
-              })
-        }
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
-      >
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-xs"
-          // `aria-disabled` rather than `disabled`: a truly disabled button
-          // swallows the pointer events the tooltip needs, and the tooltip is
-          // where the reason lives.
-          aria-disabled={canSweep ? undefined : true}
-          aria-label={
-            canSweep || sweep.servedByCloud
-              ? "Sweep worktrees"
-              : "No worktrees to sweep"
-          }
-          // Only claimed when the button can actually open the dialog -
-          // announcing a popup that cannot appear misdescribes it to AT.
-          aria-haspopup={canSweep ? "dialog" : undefined}
-          data-testid="epic-sweep-action"
-          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-          onClick={() => {
-            if (!canSweep) return;
-            setSweepOpen(true);
-          }}
-        >
-          <Paintbrush className="size-3.5" />
-        </Button>
-      </TooltipWrapper>
-      <EpicSweepFlow
-        sweep={sweep}
-        open={sweepOpen}
-        onClose={() => setSweepOpen(false)}
-      />
-    </>
-  );
-}
-
-/**
- * {@link EpicSweepAction} as a row of a menu: unavailable exactly when the
- * button is faded, with the count of worktrees it would list. The flow it
+ * The task's worktree cleanup as a row of its menu: unavailable while the
+ * task owns no worktrees to sweep, with the count of worktrees it would list.
+ * Host-backed, so it is mounted only under a live session with its snapshot
+ * loaded, and its boundary keeps a host error from taking the menu down. The flow it
  * opens is {@link EpicSweepMenuFlow}, mounted outside the menu so it outlives
  * the menu closing.
  */
@@ -190,8 +100,8 @@ function EpicSweepMenuFlowBody(props: {
 }
 
 /**
- * {@link EpicSweepAction} as a labelled button, unavailable on the same terms
- * as the menu row. It opens {@link EpicSweepMenuFlow}, which its caller mounts
+ * The task's worktree cleanup as a labelled button, unavailable on the same
+ * terms as {@link EpicSweepMenuItem}. It opens {@link EpicSweepMenuFlow}, which its caller mounts
  * where it outlives the surface the button is on.
  */
 export function EpicSweepLabelledButton(props: {
@@ -239,11 +149,8 @@ function EpicSweepLabelledButtonBody(props: {
 interface EpicSweep {
   readonly epicIds: ReadonlyArray<string>;
   readonly entryCount: number;
-  readonly rollupLabel: string | null;
-  readonly hasNodesOnOtherHosts: boolean;
-  /** False when there is nothing to sweep, which fades the affordance. */
+  /** False when there is nothing to sweep, which makes it unavailable. */
   readonly canSweep: boolean;
-  readonly servedByCloud: boolean;
   readonly sessionHostClient: HostClient<HostRpcRegistry> | null;
   readonly sessionHostId: string | null;
   readonly preferredHostId: string | null;
@@ -252,15 +159,14 @@ interface EpicSweep {
 
 function useEpicSweep(epicId: string, tabId: string): EpicSweep {
   const epicIds = useMemo(() => [epicId], [epicId]);
-  // Worktrees are per HOST. This row sits inside the Epic session, so the
-  // rollup it shows and the sweep it opens both describe the SESSION's host -
+  // Worktrees are per HOST. This sits inside the Epic session, so the count
+  // it shows and the sweep it opens both describe the SESSION's host -
   // not the app-wide one, which already answers B while an A-backed Epic is
   // still rendered through a re-point.
   const sessionHostClient = useEpicSessionHostClient();
   const sessionHostId = useEpicSessionHostId();
   const metadata = useTaskWorktreeMetadataForClient(sessionHostClient, epicIds);
   const entries = metadata.worktreesByEpicId.get(epicId) ?? EMPTY_ENTRIES;
-  const rollup = useMemo(() => computeTaskMergeRollup(entries), [entries]);
   // Zero-RPC evidence that this Task reaches past the session's host: every
   // node record in the projection carries the machine it lives on.
   const nodeHostIds = useEpicNodeHostIds();
@@ -282,14 +188,7 @@ function useEpicSweep(epicId: string, tabId: string): EpicSweep {
   const servedByCloud = useServedByCloud();
   return {
     epicIds,
-    servedByCloud,
     entryCount: entries.length,
-    rollupLabel: taskMergeRollupLabel(rollup),
-    hasNodesOnOtherHosts,
-    // Kept in place (faded, non-actionable) when there is nothing to sweep,
-    // so the status row does not gain and lose a control as worktrees come
-    // and go - the same treatment History's row action and bulk button use.
-    //
     // The metadata half is the SESSION host's, and used to be the whole gate -
     // which faded the affordance for exactly the Task multi-host Sweep exists
     // for: agents ran on another machine, this host owns nothing, and the only
@@ -330,33 +229,4 @@ function EpicSweepFlow(props: {
       }}
     />
   );
-}
-
-/**
- * The status the strip used to render permanently now rides the tooltip: how
- * many worktrees this Task owns, and the merge rollup when there is one.
- *
- * The counts are the SESSION host's, so a Task whose worktrees live entirely
- * elsewhere has nothing to count. It still gets a reason rather than the
- * disabled copy, and deliberately does not guess at a number: "there is
- * something over there" is the whole of what a zero-RPC read can honestly say.
- */
-function sweepAffordanceTooltip(input: {
-  readonly entryCount: number;
-  readonly rollupLabel: string | null;
-  readonly hasNodesOnOtherHosts: boolean;
-}): string {
-  if (input.entryCount > 0) {
-    return sweepTooltip(input.entryCount, input.rollupLabel);
-  }
-  return input.hasNodesOnOtherHosts
-    ? "Sweep worktrees — this task has agents on other hosts"
-    : "No worktrees to sweep for this task";
-}
-
-function sweepTooltip(count: number, rollupLabel: string | null): string {
-  const noun = `${count} worktree${count === 1 ? "" : "s"}`;
-  return rollupLabel === null
-    ? `Sweep worktrees — ${noun}`
-    : `Sweep worktrees — ${noun}, ${rollupLabel.toLowerCase()}`;
 }

@@ -80,7 +80,7 @@ function summaryOf(overrides: Partial<SandboxSummary>): SandboxSummary {
 }
 
 const THAWED_ACTIONS: Record<HostSandboxState, readonly SandboxCardAction[]> = {
-  creating: [],
+  creating: ["destroy"],
   awake: ["suspend", "stop", "destroy"],
   suspending: ["destroy"],
   suspended: ["resume", "destroy"],
@@ -112,6 +112,7 @@ describe("sandboxCardActions", () => {
 
   it("offers a frozen row Destroy and nothing else wherever its state has Destroy", () => {
     for (const state of [
+      "creating",
       "awake",
       "suspending",
       "suspended",
@@ -125,9 +126,8 @@ describe("sandboxCardActions", () => {
     }
   });
 
-  it("offers a frozen row in a transitional state nothing", () => {
+  it("offers a frozen row nothing where Destroy is unavailable", () => {
     for (const state of [
-      "creating",
       "resuming",
       "starting",
       "destroying",

@@ -4,7 +4,7 @@ import {
   SETUP_GUIDE_IDS,
   type SetupGuideId,
 } from "@/stores/onboarding/setup-guides";
-import { type PersistMigration } from "@/lib/persist/migrate-on-read";
+import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 
 const setupProgressSchema = z.object({
   agents: z.number().int().min(-1).max(setupGuideLength("agents")).catch(-1),

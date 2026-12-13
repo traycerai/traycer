@@ -1,6 +1,6 @@
 import { use, useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { lockedRowCopy } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
+import { teammateChatLockTooltip } from "@/lib/chats/locked-row-copy";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -68,5 +68,5 @@ export function useTeammateChatLine(
   chat: CloudChatSummaryV13,
 ): string {
   const name = useCollaboratorDisplayName(epicId, chat.identity.ownerUserId);
-  return lockedRowCopy("", null, { name }).tooltip;
+  return teammateChatLockTooltip(name);
 }

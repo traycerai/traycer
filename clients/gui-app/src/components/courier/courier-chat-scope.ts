@@ -8,6 +8,7 @@ export interface CourierChatScope {
   readonly hostId: string | null;
   /** The bot itself in its own chat, or the bot a thread belongs to. */
   readonly botChatId: string;
+  /** The bot's name, or a generic one while it has none here. */
   readonly botName: string;
   /** Whether the bot's host can open a thread from a bubble here. */
   readonly canCreateThread: boolean;

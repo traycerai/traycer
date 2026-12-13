@@ -1,6 +1,7 @@
 import {
   appHost,
   chatTileSessionViewCalls,
+  cloudChatList,
   collaboratorList,
   deadTileBannerContainerProps,
   environments,
@@ -36,7 +37,13 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  evictChatTileLoadEpisodes,
+  recordChatTileLoadEpisode,
+} from "@/stores/chats/chat-tile-load-waits";
+import { SubstitutedChatOccurrenceContext } from "../use-chat-tile-load-wait";
+import { CHAT_LOAD_DEADLINE_MS } from "../chat-pre-content";
 import type { ReactNode } from "react";
 import {
   FIRST_COHORT,
@@ -48,7 +55,17 @@ import type {
   EnvironmentHostRecordV12,
   EnvironmentListResponse,
 } from "@traycer/protocol/host/environment/contracts";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { manifestOf } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -76,8 +93,10 @@ import {
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
 import {
+  __getOpenEpicRegistryForTests,
   EpicSessionContext,
   EpicSessionHostClientContext,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -97,6 +116,56 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 installPublishedChatTileHooks();
 
 describe("PublishedChatTile - doc-replica fallback", () => {
+  it.each([false, true])(
+    "shows recovery on the first copy frame after a minute even with a clock rollback (%s)",
+    (rollback) => {
+      const instanceId = "live-before-copy";
+      const elapsed = vi.spyOn(performance, "now").mockReturnValue(0);
+      mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+      mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+      recordChatTileLoadEpisode(
+        {
+          instanceId,
+          epicId: NODE.taskId,
+          chatId: NODE.chatId,
+          hostId: NODE.ownerHostId,
+        },
+        {
+          wait: {
+            startedAt:
+              Date.now() +
+              (rollback ? CHAT_LOAD_DEADLINE_MS : -CHAT_LOAD_DEADLINE_MS),
+            elapsedStart: rollback ? 0 : -CHAT_LOAD_DEADLINE_MS,
+            attemptsBefore: 0,
+            inheritsStreak: true,
+          },
+          loadedReader: null,
+          awaitingReader: null,
+          refusalBaseline: null,
+        },
+      );
+      try {
+        if (rollback) elapsed.mockReturnValue(CHAT_LOAD_DEADLINE_MS + 1);
+        render(
+          <SubstitutedChatOccurrenceContext value={instanceId}>
+            <PublishedChatTile
+              node={NODE}
+              viewTabId="tab-1"
+              tileId="pane-1"
+              isActive
+              epicId={NODE.taskId}
+            />
+          </SubstitutedChatOccurrenceContext>,
+        );
+        const load = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
+        expect(load.getAttribute("data-load-kind")).toBe("timed-out");
+      } finally {
+        elapsed.mockRestore();
+        evictChatTileLoadEpisodes([instanceId]);
+      }
+    },
+  );
+
   it("renders the transcript with the replica lock reason when the cloud read is unpublished and the replica has content", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
@@ -1307,6 +1376,76 @@ describe("PublishedChatTile - footer ownership", () => {
         "This agent belongs to Ada Lovelace — showing this device's synced copy.",
       );
     });
+  });
+
+  it("says the teammate notice with the owner's name, from the task's cloud list, for a chat its computer has not labelled", async () => {
+    signInAsAnotherUser();
+    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    collaboratorList.entries = [
+      collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" }),
+    ];
+    const unlabelledRow: CloudChatSummaryV13 = {
+      identity: {
+        taskId: "epic-1",
+        chatId: NODE.chatId,
+        ownerUserId: NODE.ownerUserId,
+      },
+      ownerHostId: NODE.ownerHostId,
+      createdAt: 1,
+      visibility: "task",
+      title: "Some agent",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 2,
+      headSha256: null,
+      publishedAt: null,
+      throughRecordSeq: null,
+      isOwnedByViewer: false,
+    };
+    cloudChatList.rows = [unlabelledRow];
+    recordNegotiatedHostManifest(
+      "host-1",
+      manifestOf(["epic.listCollaborators", "epic.listCloudChats"], {
+        "epic.listCloudChats": { major: 1, minor: 3 },
+      }),
+    );
+    warmEpic("epic-1", [chatProjection("local-chat", {})]);
+    const handle = __getOpenEpicRegistryForTests().peek("epic-1");
+    if (handle === null) throw new Error("epic-1 is not warm");
+    handleHostIds.set(handle, "host-1");
+    mockUseCloudChatTranscript.mockReturnValue(
+      await readyState([FIRST_COHORT]),
+    );
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+
+    try {
+      render(
+        <EpicSessionContext value={handle}>
+          <EpicSessionHostClientContext
+            value={runtimeClient().createRequesterForHostId("host-1")}
+          >
+            <PublishedChatTile
+              node={NODE}
+              viewTabId="tab-1"
+              tileId="pane-1"
+              isActive
+              epicId="epic-1"
+            />
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>,
+      );
+
+      await waitFor(() => {
+        expect(footerText()).toContain(
+          "This chat is Ada Lovelace's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.",
+        );
+      });
+      expect(footerText()).not.toContain("belongs to");
+    } finally {
+      coolAllEpics();
+    }
   });
 
   it("falls back to the email when the profile has no display name", async () => {

@@ -1,7 +1,14 @@
+import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { EpicSweepAction } from "@/components/epic-canvas/panels/epic-sweep-action";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu";
+import {
+  EpicSweepMenuFlow,
+  EpicSweepMenuItem,
+} from "@/components/epic-canvas/panels/epic-sweep-action";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 
@@ -104,18 +111,37 @@ vi.mock("@/components/epics/sweep-worktrees-flow", () => ({
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
 
+function SweepMenuHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <EpicSweepMenuItem
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            onSelect={() => setOpen(true)}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <EpicSweepMenuFlow
+        epicId={EPIC_ID}
+        tabId={TAB_ID}
+        open={open}
+        onClose={() => setOpen(false)}
+      />
+    </>
+  );
+}
+
 function renderAction(): void {
   useEpicCanvasStore.setState({
     tabsById: { [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Epic" } },
   });
-  render(
-    <TooltipProvider>
-      <EpicSweepAction epicId={EPIC_ID} tabId={TAB_ID} />
-    </TooltipProvider>,
-  );
+  render(<SweepMenuHarness />);
 }
 
-describe("EpicSweepAction resolves through the Epic session host", () => {
+describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic session host", () => {
   beforeEach(() => {
     state.worktreeCount = 1;
     state.nodeHostIds = new Set();
@@ -140,7 +166,7 @@ describe("EpicSweepAction resolves through the Epic session host", () => {
 
     // Opening hands the flow the same client the proof must run on, plus the
     // session's own host id as the picker's marked default.
-    fireEvent.click(screen.getByTestId("epic-sweep-action"));
+    fireEvent.click(screen.getByTestId("epic-sweep-menu-item"));
     expect(captured.flowProps.length).toBeGreaterThan(0);
     for (const props of captured.flowProps) {
       expect(props.surfaceHostClient).toBe(clients.session);
@@ -153,10 +179,10 @@ describe("EpicSweepAction resolves through the Epic session host", () => {
     state.nodeHostIds = new Set([SESSION_HOST_ID, "host-b"]);
     renderAction();
 
-    const button = screen.getByTestId("epic-sweep-action");
-    expect(button.getAttribute("aria-disabled")).toBeNull();
-    expect(button.getAttribute("aria-label")).toBe("Sweep worktrees");
-    fireEvent.click(button);
+    const item = screen.getByTestId("epic-sweep-menu-item");
+    expect(item.getAttribute("aria-disabled")).toBeNull();
+    expect(item.textContent).toContain("Clean up worktrees");
+    fireEvent.click(item);
     // The node provenance only GATES the affordance now; the popover asks
     // each host for its own count instead of carrying a badge hint.
     expect(captured.flowProps.length).toBeGreaterThan(0);
@@ -167,10 +193,9 @@ describe("EpicSweepAction resolves through the Epic session host", () => {
     state.nodeHostIds = new Set([SESSION_HOST_ID]);
     renderAction();
 
-    const button = screen.getByTestId("epic-sweep-action");
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(button.getAttribute("aria-label")).toBe("No worktrees to sweep");
-    fireEvent.click(button);
+    const item = screen.getByTestId("epic-sweep-menu-item");
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
     expect(captured.flowProps).toEqual([]);
   });
 
@@ -178,7 +203,7 @@ describe("EpicSweepAction resolves through the Epic session host", () => {
     state.worktreeCount = 0;
     state.nodeHostIds = new Set(["host-b"]);
     renderAction();
-    fireEvent.click(screen.getByTestId("epic-sweep-action"));
+    fireEvent.click(screen.getByTestId("epic-sweep-menu-item"));
 
     expect(captured.flowProps.at(-1)?.preferredHostId).toBe("host-b");
   });
@@ -189,13 +214,13 @@ describe("EpicSweepAction resolves through the Epic session host", () => {
     state.listingSucceeded = false;
     state.nodeHostIds = new Set(["host-b"]);
     renderAction();
-    fireEvent.click(screen.getByTestId("epic-sweep-action"));
+    fireEvent.click(screen.getByTestId("epic-sweep-menu-item"));
 
     expect(captured.flowProps.at(-1)?.preferredHostId).toBeNull();
   });
 });
 
-describe("EpicSweepAction on a task served by Traycer cloud", () => {
+describe("EpicSweepMenuItem on a task served by Traycer cloud", () => {
   beforeEach(() => {
     state.worktreeCount = 0;
     state.nodeHostIds = new Set(["host-b"]);
@@ -215,10 +240,10 @@ describe("EpicSweepAction on a task served by Traycer cloud", () => {
     });
     renderAction();
 
-    const button = screen.getByTestId("epic-sweep-action");
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(button.getAttribute("aria-label")).toBe("Sweep worktrees");
-    fireEvent.click(button);
+    const item = screen.getByTestId("epic-sweep-menu-item");
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.textContent).toContain("Clean up worktrees");
+    fireEvent.click(item);
     // The flow is what lists each host's worktrees, so a flow that never
     // opens sends no `worktree.listAllForHost`.
     expect(captured.flowProps).toEqual([]);
@@ -232,9 +257,9 @@ describe("EpicSweepAction on a task served by Traycer cloud", () => {
     });
     renderAction();
 
-    const button = screen.getByTestId("epic-sweep-action");
-    expect(button.getAttribute("aria-disabled")).toBeNull();
-    fireEvent.click(button);
+    const item = screen.getByTestId("epic-sweep-menu-item");
+    expect(item.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(item);
     expect(captured.flowProps.length).toBeGreaterThan(0);
   });
 });

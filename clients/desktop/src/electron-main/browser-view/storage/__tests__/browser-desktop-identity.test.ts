@@ -765,19 +765,18 @@ describe("this installation's browser identity", () => {
       };
     }
 
-    it("refuses a sidecar whose ML-DSA secret does not belong to its public key, and leaves it in place", async () => {
+    it("refuses a sidecar with a different ML-DSA public key, then proves the restored original pair", async () => {
       const sidecar = await mintSidecar();
       const foreign = generateMlDsa65KeyPair();
       await writeFile(
         sidecar.path,
         JSON.stringify({
           ...sidecar.record,
-          wrappedPrivateKey: Buffer.from(foreign.secretKey).toString("base64"),
-          encrypted: false,
+          publicKey: Buffer.from(foreign.publicKey).toString("base64"),
         }),
         "utf8",
       );
-      const before = await readFile(sidecar.path, "utf8");
+      const mismatched = await readFile(sidecar.path, "utf8");
       resetDesktopIdentityForTests();
 
       expect(
@@ -786,8 +785,18 @@ describe("this installation's browser identity", () => {
           nonce: Buffer.alloc(32, 9).toString("base64"),
         }),
       ).toBeNull();
-      expect(await readFile(sidecar.path, "utf8")).toBe(before);
+      expect(await readFile(sidecar.path, "utf8")).toBe(mismatched);
       expect(await hybridSidecarFiles()).toHaveLength(1);
+
+      await writeFile(sidecar.path, sidecar.original, "utf8");
+      resetDesktopIdentityForTests();
+      const recovered = await attestHybridDesktopIdentity({
+        hostId: HOST_ID,
+        nonce: Buffer.alloc(32, 10).toString("base64"),
+      });
+
+      expect(recovered?.publicKey).toBe(sidecar.classicalPublicKey);
+      expect(recovered?.mlDsaPublicKey).toBe(sidecar.mlDsaPublicKey);
     });
 
     it("refuses a sidecar named for one classical key but bound to another, leaves it in place, and proves again once it is right", async () => {

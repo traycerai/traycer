@@ -13,7 +13,9 @@ import {
  * The composer-local `/btw` (alias `/side`) command: fork the current chat at
  * its latest checkpoint and ask the rest of the prompt THERE, leaving this chat
  * untouched - Claude Code's own `/btw` semantics, done by the GUI because the
- * GUI is the only party that can open the fork as a tab.
+ * GUI is the only party that can open the fork as a tab. In a bot's or a
+ * thread's chat it asks in a new thread of the bot instead
+ * (`sideConversationOf`).
  *
  * Intercepted client-side, never forwarded: a provider's CLI parses a prompt
  * whose first token is `/word` as one of ITS slash commands, and an unknown one
@@ -142,8 +144,16 @@ function dropLeadingBreak(
   return inlines;
 }
 
+/**
+ * In a bot's or a thread's chat the question opens a new thread of the bot,
+ * or a copy where the bot cannot take one, so the row names neither.
+ */
 function sideChatCommandDescription(chatKind: ChatTitleKind): string {
-  return `Ask a side question in a forked copy of this ${chatNoun(chatKind)}, without interrupting it`;
+  const noun = chatNoun(chatKind);
+  if (chatKind === "bot" || chatKind === "thread") {
+    return `Ask a side question in a new conversation, without interrupting this ${noun}`;
+  }
+  return `Ask a side question in a forked copy of this ${noun}, without interrupting it`;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { setMobileApp } from "@/lib/mobile-app";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -389,11 +390,38 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
   cleanup();
   resourcesRegistry.disposeAll();
   vi.useRealTimers();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxUsageNavigation.setState({ request: null });
+});
+
+describe("sandbox resource history", () => {
+  it("leaves installed mobile usage unchanged", async () => {
+    setMobileApp(true);
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    expect(screen.queryByRole("heading", { name: "Resources" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Range" })).toBeNull();
+  });
+
+  it("starts at 24 hours and changes the selected range", async () => {
+    mountUsage("a", false, "task");
+    await screen.findByRole("heading", { name: "Resources" });
+    expect(screen.getByRole("group", { name: "Range" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "24h" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "7d" }));
+    expect(
+      screen.getByRole("button", { name: "7d" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "24h" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
 });
 
 describe("sandbox usage resource subscriptions", () => {
@@ -2116,7 +2144,7 @@ describe("sandbox usage process owners that are chats", () => {
   it.each([
     ["bot-1", "Release bot", "Bot"],
     ["thread-1", "Fix flake", "Thread"],
-    ["agent-1", "Runner", "Agent"],
+    ["agent-1", "Runner", "Worker"],
   ])(
     "names the titled chat %s by its title and kind",
     async (id, title, kind) => {
@@ -2128,7 +2156,7 @@ describe("sandbox usage process owners that are chats", () => {
   it.each([
     ["bot-2", "New bot", "Bot"],
     ["thread-2", "New thread", "Thread"],
-    ["agent-2", "Agent", "Agent"],
+    ["agent-2", "Worker", "Worker"],
   ])("names the untitled chat %s by its kind", async (id, name, kind) => {
     const section = await showOwner(ownerRow("chat", id, {}), store());
     expect(nameAndKind(section, name)).toBe(`${name}${kind}`);

@@ -875,6 +875,7 @@ describe("service install lifecycle re-registration", () => {
     });
 
     expect(handle.state.postSwapError).toBe(lateBusy.message);
+    expect(handle.state.postSwapDeferred).toBe(true);
     expect(handle.state.postSwapAction).toBe("none");
     expect(harness.controller.relaunchAfterRestart).toHaveBeenCalledWith(
       label,

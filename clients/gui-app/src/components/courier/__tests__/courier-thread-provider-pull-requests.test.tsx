@@ -763,3 +763,146 @@ describe("a folded old chat's pull request cards", () => {
     ).toEqual({ "acme/b#7": built.bubbleOf(1) });
   });
 });
+
+describe("pull request placement using the shared protocol rule", () => {
+  it("places a PR opened by a shell-wrapped command or github/create_pull_request under its own turn's bubble", () => {
+    query.items = [repoPullRequest("acme", "a", 1)];
+
+    const wrappedRows = [
+      person(0, "open PR"),
+      bot(
+        1,
+        [
+          createCommand(
+            "open-wrapped",
+            "/bin/zsh -lc 'gh pr create --repo Acme/A --fill'",
+          ),
+          send("s", "PR is up."),
+        ],
+        false,
+      ),
+      person(2, "thanks"),
+      bot(3, [send("u-send", "You're welcome.")], false),
+    ];
+    expect(placesOf(placementFor(wrappedRows))).toEqual({
+      "acme/a#1": `bubble:${wrappedRows[1].id}:s`,
+    });
+
+    const githubTool: ToolSegment = {
+      ...tool({
+        id: "open-github-tool",
+        toolName: "github/create_pull_request",
+        command: null,
+        send: null,
+      }),
+      inputDetail: {
+        kind: "fields",
+        entries: [
+          { key: "owner", label: "Owner", value: "Acme" },
+          { key: "repo", label: "Repo", value: "A" },
+        ],
+      },
+    };
+    const toolRows = [
+      person(0, "open PR"),
+      bot(1, [githubTool, send("s", "PR is up.")], false),
+      person(2, "thanks"),
+      bot(3, [send("u-send", "You're welcome.")], false),
+    ];
+    expect(placesOf(placementFor(toolRows))).toEqual({
+      "acme/a#1": `bubble:${toolRows[1].id}:s`,
+    });
+  });
+
+  it("pairs -R=Acme/A and -R=Acme/B calls in one slice with their respective bubbles", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 99),
+      repoPullRequest("acme", "b", 2),
+    ];
+    const rows = [
+      person(0, "open both"),
+      bot(
+        1,
+        [
+          createCommand("open-a", "gh pr create -R=Acme/A --fill"),
+          send("s", "A is up."),
+          createCommand("open-b", "gh pr create -R=Acme/B --fill"),
+          send("t", "B is up."),
+        ],
+        false,
+      ),
+    ];
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#99": `bubble:${rows[1].id}:s`,
+      "acme/b#2": `bubble:${rows[1].id}:t`,
+    });
+  });
+
+  it("treats a comment-marker command as having no repository and never pairs by the commented path", () => {
+    query.items = [
+      repoPullRequest("acme", "real", 1),
+      repoPullRequest("private-x", "local.txt", 9),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand(
+        "open-comment",
+        "gh pr create --fill # example --repo PRIVATE-X/local.txt",
+      ),
+      createCommand("open-plain", "gh pr create --fill"),
+    ]);
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/real#1": bubbleOf(0),
+      "private-x/local.txt#9": bubbleOf(1),
+    });
+  });
+
+  it("places a PR opened by a chained git push && gh pr create command under its own turn's bubble", () => {
+    query.items = [repoPullRequest("acme", "a", 1)];
+    const rows = [
+      person(0, "push and open PR"),
+      bot(
+        1,
+        [
+          createCommand(
+            "open-chained",
+            "git push && gh pr create --repo Acme/A --fill",
+          ),
+          send("s", "PR is up."),
+        ],
+        false,
+      ),
+      person(2, "thanks"),
+      bot(3, [send("u-send", "Done.")], false),
+    ];
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#1": `bubble:${rows[1].id}:s`,
+    });
+  });
+
+  it("pairs a chained call for A and a quoted-# title call for B with their respective bubbles", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 99),
+      repoPullRequest("acme", "b", 2),
+    ];
+    const rows = [
+      person(0, "open both"),
+      bot(
+        1,
+        [
+          createCommand(
+            "open-a",
+            "git push && gh pr create --repo Acme/A --fill",
+          ),
+          send("s", "A is up."),
+          createCommand("open-b", 'gh pr create --title "#123" -R=Acme/B'),
+          send("t", "B is up."),
+        ],
+        false,
+      ),
+    ];
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#99": `bubble:${rows[1].id}:s`,
+      "acme/b#2": `bubble:${rows[1].id}:t`,
+    });
+  });
+});

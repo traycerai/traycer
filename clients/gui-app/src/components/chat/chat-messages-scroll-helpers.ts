@@ -1,3 +1,4 @@
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import {
@@ -69,6 +70,7 @@ export function chatTimelineGetItemType(item: TranscriptListRow): string {
 }
 
 export interface ChatTimelineNavigationLocation {
+  readonly rowKey: string;
   readonly index: number;
   readonly viewOffset: number;
   readonly animated: boolean;
@@ -117,6 +119,7 @@ export function chatTimelineLocationForMessage(
   const index = messageIndexById.get(messageId);
   if (index === undefined) return null;
   return {
+    rowKey: messageId,
     index,
     viewOffset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
     animated,
@@ -151,7 +154,7 @@ export interface ChatTimelineNavigationListState {
  */
 export function chatTimelineNavigationLandedAtLocation(
   state: ChatTimelineNavigationListState,
-  location: ChatTimelineNavigationLocation,
+  location: Pick<ChatTimelineNavigationLocation, "index" | "viewOffset">,
   epsilonPx: number,
 ): boolean {
   const position = state.positionAtIndex(location.index);
@@ -171,7 +174,7 @@ export function chatTimelineNavigationLandedAtLocation(
 export function chatTimelineNavigationSettledAtLocation(
   state: ChatTimelineNavigationListState,
   maxScroll: number,
-  location: ChatTimelineNavigationLocation,
+  location: Pick<ChatTimelineNavigationLocation, "index" | "viewOffset">,
   epsilonPx: number,
 ): boolean {
   const position = state.positionAtIndex(location.index);
@@ -187,7 +190,11 @@ export function chatTimelineNavigationSettledAtLocation(
 }
 
 function isHumanUserMessage(message: ChatMessageModel): boolean {
-  return message.role === "user" && message.agentSenderInfo === null;
+  return (
+    message.role === "user" &&
+    message.agentSenderInfo === null &&
+    personReactionOfRow(message) === null
+  );
 }
 
 export function selectActiveUserMessageId(

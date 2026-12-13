@@ -9,6 +9,9 @@ import {
   afterLandingApply,
   content,
   distinctListing,
+  flaggedDraftId,
+  flaggedListing,
+  flaggedProjection,
   hostDraft,
   incoming,
   openWindow,
@@ -333,8 +336,7 @@ function backgroundTurn(chatId: string): CloudDraftTurnInput {
     chatId,
     identityKey: chatId,
     headSha256: "head",
-    hash: null,
-    priority: "background",
+    isFocused: undefined,
     isCurrent: () => true,
   };
 }
@@ -361,4 +363,60 @@ it("admits four cloud-draft reads when the signed-in account changes while four 
   expect(
     claimed.map((outcome) => (outcome === null ? "waiting" : outcome.status)),
   ).toEqual(["go", "go", "go", "go"]);
+});
+
+it("keeps a draft closed on this device out of every host call and out of the other account's tabs and chip, and flagged when its account returns", async () => {
+  const renderer = await openWindow(
+    previous,
+    flaggedProjection,
+    flaggedListing,
+    acknowledgedProjection,
+  );
+  await afterLandingApply(() =>
+    expect(renderer.transport.sessions).toHaveLength(1),
+  );
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+  expect(renderer.row(flaggedDraftId)).toMatchObject({
+    closed: false,
+    closedOnThisDevice: true,
+    content: content(flaggedDraftId),
+  });
+  expect(renderer.strip()).not.toContain(flaggedDraftId);
+  expect(renderer.chip()).toContain(flaggedDraftId);
+
+  renderer.switchAccount();
+  const incomingTransport = renderer.attachTransport(incoming);
+  await afterLandingApply(() =>
+    expect(incomingTransport.sessions).toHaveLength(1),
+  );
+  expect(renderer.rows().map(({ id }) => id)).not.toContain(flaggedDraftId);
+  expect(renderer.strip()).not.toContain(flaggedDraftId);
+  expect(renderer.chip()).not.toContain(flaggedDraftId);
+
+  renderer.switchBack();
+  const returned = renderer.attachTransport(previous);
+  await afterLandingApply(() => expect(returned.sessions).toHaveLength(1));
+  expect(renderer.row(flaggedDraftId)).toMatchObject({
+    closed: false,
+    closedOnThisDevice: true,
+    content: content(flaggedDraftId),
+  });
+  expect(renderer.strip()).not.toContain(flaggedDraftId);
+
+  // Nothing sent to either account's host, write, delete or tombstone, names
+  // the flag.
+  const calls = renderer.hostCalls();
+  expect(calls.map(({ owner }) => owner)).toEqual(
+    expect.arrayContaining([previous, incoming]),
+  );
+  expect(JSON.stringify(calls.map(({ params }) => params))).not.toContain(
+    "closedOnThisDevice",
+  );
+  expect(
+    calls.filter(
+      ({ method, params }) =>
+        method !== "drafts.list" &&
+        JSON.stringify(params).includes(flaggedDraftId),
+    ),
+  ).toEqual([]);
 });

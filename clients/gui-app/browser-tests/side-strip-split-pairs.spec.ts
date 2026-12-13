@@ -151,9 +151,11 @@ test("lines a half's caption up with the agents under it: its icon on their glyp
   const icon = await boxOf(caption.locator("svg"));
   const glyph = await boxOf(agent.locator("> *").first());
   const title = await boxOf(caption.locator(".header-tab-title-text"));
-  const name = await boxOf(agent.locator(".header-tab-title-text"));
+  // An open task's chat mark leads its name directly after the status glyph, so
+  // the half's caption title aligns with the start of the mark+name column.
+  const afterGlyph = await boxOf(agent.locator("> *").nth(1));
   expect(icon.x + icon.width / 2).toBeCloseTo(glyph.x + glyph.width / 2, 0);
-  expect(title.x).toBeCloseTo(name.x, 0);
+  expect(title.x).toBeCloseTo(afterGlyph.x, 0);
 });
 
 test("joins the current pair's whole row to the sheet, its focused half selected", async ({

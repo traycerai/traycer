@@ -1,5 +1,8 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostMethodSchemaVersion,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -32,4 +35,14 @@ export function useChatSearchHost(
       hostId !== null && readiness.canExecute && methodSupport !== null,
     methodUnsupported: methodSupport === false,
   };
+}
+
+/**
+ * Whether this host searches a bot's chat as the person reads it: the `reply`
+ * tier and the `person` role filter (`chat.search@1.1`). A 1.0 host cannot
+ * take either, so this gates sending them. No handshake yet reads as no.
+ */
+export function useChatSearchServesPersonView(hostId: string | null): boolean {
+  const version = useHostMethodSchemaVersion(hostId, "chat.search");
+  return version !== null && version.major === 1 && version.minor >= 1;
 }

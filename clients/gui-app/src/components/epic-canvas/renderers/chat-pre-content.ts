@@ -22,6 +22,7 @@ import {
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
 import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store";
+import type { ChatOwnerRetryScope } from "@/stores/chats/chat-tile-load-waits";
 import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -108,14 +109,10 @@ export interface ChatTileFatalDetails {
  * arrived, and a handle that took 40s would push the buttons out to 100s.
  */
 export interface ChatLoadWait {
-  /**
-   * The tile's first render for this chat, or the last Try again.
-   *
-   * The tile can only anchor the waits it can see. A `retry()` from one of the
-   * three automatic callers begins a later wait without a click, and the
-   * SESSION stamps that one - see `chatLoadWaitBeganAt`.
-   */
+  /** Wall time for diagnostics. Automatic reloads use the session’s stamp. */
   readonly startedAt: number;
+  /** Monotonic start survives clock corrections and changes of reader. */
+  readonly elapsedStart: number;
   /**
    * Failed attempts the store had already counted when this wait began.
    *
@@ -139,9 +136,16 @@ export interface ChatLoadWait {
 
 /** What `ChatTile` hands both pre-content bodies from above its handle branch. */
 export interface ChatTilePreContentFrame {
-  readonly wait: ChatLoadWait;
+  /** Null until the occurrence has shown a wait. */
+  readonly wait: ChatLoadWait | null;
   /** Begins a new wait at Try again, given the streak's count at the click. */
   readonly restartWait: (attemptsNow: number) => void;
+  /** The reader's peer even before its session has been acquired. */
+  readonly servingHostId?: string;
+  /** Re-requests acquisition when the tile has no session store. */
+  readonly retryAcquisition?: ((beginWait: () => void) => void) | undefined;
+  readonly waitingForRecord?: boolean;
+  readonly originalComputerRetry?: ChatOriginalComputerRetry | null;
   /**
    * The reachability the tile's strip is drawn from. Handed down rather than
    * read again, because `useHostReachability` keeps its starting deadline in
@@ -159,60 +163,28 @@ export interface ChatTilePreContentFrame {
   readonly sandboxFooter: boolean;
 }
 
-/**
- * When the wait began: the anchor, a LATER episode that supersedes it, or an
- * older streak the anchor inherits.
- *
- * The anchor is the tile's first render for this chat, which is the start of
- * the FIRST wait and of no other. `retry()` puts a loaded session back into a
- * pre-snapshot wait - the wake pulse and the
- * host-version move both do it to a tile whose transcript is on screen - and
- * the session stamps that instant (`preSnapshotReloadStartedAt`). A tile
- * mounted longer ago than the deadline would otherwise call the replacement
- * subscription overdue on its first frame, which is the one thing this whole
- * body exists not to do.
- *
- * Later wins, both ways round: a Try again pressed inside such an episode
- * anchors the wait at the click, which is newer than the stamp.
- */
+export interface ChatOriginalComputerRetry extends ChatOwnerRetryScope {
+  readonly retryProbe: () => void;
+}
+
+/** Use the wall stamp of the earliest eligible event for diagnostics. */
 export function chatLoadWaitBeganAt(
   wait: ChatLoadWait,
   retries: PreSnapshotRetryEvidence | null,
-  reloadStartedAt: number | null,
 ): number {
-  if (supersededByReload(wait, reloadStartedAt)) {
-    // A streak cannot reach back past an episode that began after it.
-    return reloadStartedAt;
-  }
-  if (!wait.inheritsStreak || retries === null) return wait.startedAt;
-  return Math.min(wait.startedAt, retries.firstAt);
+  return wait.inheritsStreak &&
+    retries !== null &&
+    retries.firstElapsedAt < wait.elapsedStart
+    ? retries.firstAt
+    : wait.startedAt;
 }
 
-/** Failed attempts counted since the wait began. See `ChatLoadWait`. */
+/** A new load after an accepted snapshot already has a fresh attempt count. */
 export function chatLoadAttemptsThisWait(
   wait: ChatLoadWait,
   retries: PreSnapshotRetryEvidence | null,
-  reloadStartedAt: number | null,
 ): number {
-  const count = retries?.count ?? 0;
-  // Both halves of the anchor move together, or the arms disagree about which
-  // wait they are in. A later episode's streak starts from zero - the snapshot
-  // that ended the previous wait cleared `preSnapshotRetries` - so subtracting
-  // an earlier wait's `attemptsBefore` would hide this episode's own refusals
-  // until they passed a count that is no longer about anything.
-  if (supersededByReload(wait, reloadStartedAt)) return count;
-  return Math.max(0, count - wait.attemptsBefore);
-}
-
-/**
- * Whether a later pre-content episode has superseded the tile's anchor - the
- * one condition both halves of {@link ChatLoadWait} are read through.
- */
-function supersededByReload(
-  wait: ChatLoadWait,
-  reloadStartedAt: number | null,
-): reloadStartedAt is number {
-  return reloadStartedAt !== null && reloadStartedAt > wait.startedAt;
+  return Math.max(0, (retries?.count ?? 0) - wait.attemptsBefore);
 }
 
 /**
@@ -279,6 +251,8 @@ export interface ChatPreContentInput {
   readonly chatKind: ChatTitleKind;
   /** `null` while the tile has no session handle: no store, no stream. */
   readonly session: ChatPreContentSession | null;
+  readonly canRetryWithoutHandle?: boolean;
+  readonly waitingForRecord?: boolean;
   readonly lease: HostLeaseSnapshot | null;
   readonly reachabilityStatus: HostReachabilityStatus;
   readonly hostKind: HostReachabilityHostKind;
@@ -467,7 +441,6 @@ export interface ChatPreContentView {
   /** A card for the arms that offer a choice, plain words for a calm wait. */
   readonly layout: "card" | "plain";
   readonly offersHostUpdate: boolean;
-  /** Never without a handle: there is no store to retry. */
   readonly offersTryAgain: boolean;
   /** Only where something failed or ran out of time. */
   readonly offersReport: boolean;
@@ -490,35 +463,9 @@ export function describeChatPreContent(
     case "failed-host-update":
       return failedView(kind, fatalCloseOf(input), hasHandle, input.chatKind);
     case "host-gone":
-      return {
-        kind,
-        headline: tileDeadMessage(deadStateOf(input), "agent", input.hostLabel),
-        detail: hostGoneDetail(axes, input, host),
-        settled: false,
-        spinner: false,
-        layout: "plain",
-        offersHostUpdate: false,
-        offersTryAgain: hasHandle,
-        offersReport: true,
-        code,
-      };
+      return hostGoneView(input, axes, host, code);
     case "taking-too-long":
-      return {
-        kind,
-        headline: input.hostBehindClient
-          ? HOST_UPDATE_SKEW_COPY.title
-          : `This ${chatNoun(input.chatKind)} hasn't loaded yet.`,
-        detail: takingTooLongDetail(axes, input, host),
-        settled: false,
-        // Loading continues underneath, unless the store is closed with
-        // nothing retrying it, or there is no store at all.
-        spinner: hasHandle && axes.evidence !== "stalled-closed",
-        layout: "card",
-        offersHostUpdate: input.hostBehindClient,
-        offersTryAgain: hasHandle,
-        offersReport: true,
-        code,
-      };
+      return stalledView(input, axes, host, code);
     case "waiting-for-host":
       return {
         kind,
@@ -554,6 +501,57 @@ export function describeChatPreContent(
         code,
       };
   }
+}
+
+function hostGoneView(
+  input: ChatPreContentInput,
+  axes: ChatPreContentAxes,
+  host: string,
+  code: string | null,
+): ChatPreContentView {
+  const dead = deadStateOf(input);
+  return {
+    kind: "host-gone",
+    headline: tileDeadMessage(dead, "agent", input.hostLabel),
+    detail: hostGoneDetail(axes, input, host),
+    settled: false,
+    spinner: false,
+    layout: "plain",
+    offersHostUpdate: false,
+    offersTryAgain:
+      input.session !== null ||
+      (input.canRetryWithoutHandle === true &&
+        axes.elapsed === "overdue" &&
+        dead.reason === "offline"),
+    offersReport: true,
+    code,
+  };
+}
+
+function stalledView(
+  input: ChatPreContentInput,
+  axes: ChatPreContentAxes,
+  host: string,
+  code: string | null,
+): ChatPreContentView {
+  const hasHandle = input.session !== null;
+  return {
+    kind: "taking-too-long",
+    headline: input.hostBehindClient
+      ? HOST_UPDATE_SKEW_COPY.title
+      : `This ${chatNoun(input.chatKind)} hasn't loaded yet.`,
+    detail:
+      !hasHandle && input.waitingForRecord === true
+        ? "Waiting for chat information."
+        : takingTooLongDetail(axes, input, host),
+    settled: false,
+    spinner: hasHandle && axes.evidence !== "stalled-closed",
+    layout: "card",
+    offersHostUpdate: input.hostBehindClient,
+    offersTryAgain: hasHandle || input.canRetryWithoutHandle === true,
+    offersReport: true,
+    code,
+  };
 }
 
 /** Arms 1 and 2, worded from the fatal close. */

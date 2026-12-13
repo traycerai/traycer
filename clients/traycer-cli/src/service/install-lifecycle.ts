@@ -133,6 +133,7 @@ export interface ServiceInstallLifecycleState {
   // Renderer-side consumers also tolerate `restart` from older CLIs.
   postSwapAction: "start" | "install" | "none";
   postSwapError: string | null;
+  postSwapDeferred?: true;
   // Non-null when the post-swap re-registration finished WITHOUT starting the
   // host, for a reason that is not a failure: the registration is another
   // user's (Windows: refused by the task ownership gate) or its owner disabled
@@ -527,13 +528,13 @@ export function createServiceInstallLifecycle(
             );
             state.postSwapAction = "start";
           } catch (cause) {
+            if (isServiceMutationAuthorityError(cause)) throw cause;
             if (
-              isServiceMutationAuthorityError(cause) ||
-              (options.reportPostSwapDeferralInResult !== true &&
-                cause instanceof CliError &&
-                cause.code === CLI_ERROR_CODES.HOST_BUSY)
+              cause instanceof CliError &&
+              cause.code === CLI_ERROR_CODES.HOST_BUSY
             ) {
-              throw cause;
+              if (options.reportPostSwapDeferralInResult !== true) throw cause;
+              state.postSwapDeferred = true;
             }
             state.postSwapError =
               cause instanceof Error ? cause.message : String(cause);

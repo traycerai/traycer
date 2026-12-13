@@ -198,7 +198,6 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   model: "toolbar",
   mic: "toolbar",
   railBots: "rail",
-  railAgents: "rail",
   railThreads: "rail",
   railSkills: "rail",
   railTerminals: "rail",
@@ -711,6 +710,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        tone="default"
         icon={<Bot className="size-3.5" />}
         text="1"
         working={false}
@@ -737,6 +737,7 @@ function depictChangedFiles(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        tone="default"
         icon={<FileDiff className="size-3.5" />}
         text="1"
         working={false}
@@ -778,6 +779,7 @@ function depictBackground(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        tone="default"
         icon={<History className="size-3.5" />}
         text="1"
         working={false}
@@ -810,6 +812,7 @@ function depictSandboxes(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        tone="default"
         icon={<Box className="size-3.5" />}
         text={`${counts.total}`}
         working={false}
@@ -844,6 +847,7 @@ function depictTodo(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        tone="default"
         icon={<ListChecks className="size-3.5" />}
         text="1"
         working={false}
@@ -984,7 +988,6 @@ const REGION_DEPICTIONS: {
     </ToolbarIconButton>
   ),
   railBots: () => depictRailPanel("railBots"),
-  railAgents: () => depictRailPanel("railAgents"),
   railThreads: () => depictRailPanel("railThreads"),
   railSkills: () => depictRailPanel("railSkills"),
   railTerminals: () => depictRailPanel("railTerminals"),

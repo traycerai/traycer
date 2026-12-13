@@ -81,7 +81,16 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  readNewBotsDetailedView,
+  startNewBotInView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import {
+  useHostLocalTasksStore,
+  type TaskSyncTarget,
+} from "@/stores/layout/host-local-tasks-store";
 import {
   markEpicCreatedThisSession,
   unmarkEpicCreatedThisSession,
@@ -147,6 +156,7 @@ import {
 } from "@/lib/epics/epic-existence-poll";
 import {
   beginLandingSend,
+  rememberTaskEnvironment,
   type LandingSend,
 } from "@/lib/epics/held-landing-sends";
 import {
@@ -382,6 +392,8 @@ interface FinalizeLandingSubmissionInput {
   readonly hostId: string;
   /** The account the Send was pressed as. */
   readonly press: WritePress;
+  /** The view new bots started in when the Send was pressed. */
+  readonly newBotDetailed: boolean;
 }
 
 /**
@@ -425,6 +437,50 @@ export function useLandingComposerActions(
     },
     [auth, localHostId, queryClient],
   );
+  /**
+   * The create owner already accounts for the draft's choice or the host's
+   * default. A computer-only draft deliberately stays under its computer.
+   */
+  const taskEnvironmentForCreate = useCallback(
+    (
+      userId: string | null,
+      intro: LandingDraftIntro | null,
+      owner: LandingOwnerTeam | null,
+      hostId: string,
+    ): TaskSyncTarget | undefined => {
+      const { status, contextMetadata } = useAuthStore.getState();
+      if (
+        intro?.environment.bucket === "local" ||
+        userId !== contextMetadata?.userId ||
+        !authorizesCloudCapability(status)
+      ) {
+        return undefined;
+      }
+      if (owner === null) return { teamId: null, environmentId: null };
+      const { teamId } = owner;
+      // A provisional selection can change until Send. Its team option
+      // already has a directory id, even when the host is remote.
+      if (
+        intro?.environment.bucket === "team" &&
+        intro.accountId === userId &&
+        intro.environment.ownerId === teamId
+      ) {
+        return { teamId, environmentId: intro.environment.id };
+      }
+      const binding = localOwnerQuery(hostId)?.state.data;
+      // The query is keyed by the dispatch host and account. Only its matching
+      // owner can supply an environment for an unmarked draft.
+      return {
+        teamId,
+        environmentId:
+          binding?.owner.kind === "team" && binding.owner.id === teamId
+            ? binding.environmentId
+            : null,
+      };
+    },
+    [localOwnerQuery],
+  );
+
   const ownerForCreate = useCallback(
     (
       hostId: string,
@@ -931,6 +987,12 @@ export function useLandingComposerActions(
         const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
           try {
             if (!canStartOwnedCreate()) return;
+            const taskEnvironment = taskEnvironmentForCreate(
+              userId,
+              introAtSend,
+              owner,
+              activeHostId,
+            );
 
             // A message this device did not save is not sent; the draft stays, and
             // nothing is remembered for an epic that is never created.
@@ -945,6 +1007,7 @@ export function useLandingComposerActions(
                 worktreeIntent: workspaceContext.worktreeIntent,
                 placement: null,
                 opensNewTask: true,
+                ...(taskEnvironment === undefined ? {} : { taskEnvironment }),
                 messageId,
                 clientActionId,
                 createdAt: now,
@@ -978,6 +1041,7 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
+            startNewBotInView(chatId, input.newBotDetailed);
             const tabId = uuidv4();
             // Spinner anchor is the pre-generation title (empty here); it clears once
             // a non-empty title is projected or the backstop fires.
@@ -1041,6 +1105,12 @@ export function useLandingComposerActions(
                   },
                 );
               }
+              rememberTaskEnvironment(
+                userId,
+                epicId,
+                activeHostId,
+                taskEnvironment,
+              );
               landIntroDraft({
                 intro: introAtSend,
                 epicId,
@@ -1401,7 +1471,13 @@ export function useLandingComposerActions(
         if (!ownerContinuationOwnsLaunch) launchIds.close();
       }
     },
-    [createLandingEpic, navigate, ownerForCreate, submitClient],
+    [
+      createLandingEpic,
+      navigate,
+      ownerForCreate,
+      submitClient,
+      taskEnvironmentForCreate,
+    ],
   );
 
   // On the desktop main's copy of the draft is brought up to date first: the
@@ -1532,12 +1608,14 @@ export function useLandingComposerActions(
       readonly client: HostClient<HostRpcRegistry>;
       readonly editorContent: JsonContent;
       readonly press: WritePress;
+      readonly newBotDetailed: boolean;
       readonly hostId: string;
       readonly plan: AttachmentsByHashPlan;
       readonly text: string;
       readonly workspaceContext: LandingWorkspaceContext;
     }) => {
-      const { attempt, editorContent, press, hostId, plan } = input;
+      const { attempt, editorContent, press, newBotDetailed, hostId, plan } =
+        input;
       // BEFORE the upload, on the eligible set: an eligible set already over
       // the cap can never come back under it, so this keeps an oversized
       // request off the wire without paying for the uploads first. The
@@ -1586,6 +1664,7 @@ export function useLandingComposerActions(
               attempt,
               hostId,
               press,
+              newBotDetailed,
             });
             return;
           }
@@ -1643,6 +1722,7 @@ export function useLandingComposerActions(
             attempt,
             hostId,
             press,
+            newBotDetailed,
           });
         })
         .catch(() => {
@@ -1683,8 +1763,10 @@ export function useLandingComposerActions(
     ): boolean => {
       const { editor } = args;
       if (editor === null) return false;
-      // Taken at the press, before any wait: the account this Send is made as.
+      // Taken at the press, before any wait: the account this Send is made as,
+      // and the view its bot starts in.
       const press = takeWritePress();
+      const newBotDetailed = readNewBotsDetailedView();
 
       const normalized = normalizeComposerContentWithSelection(
         editor.getJSON(),
@@ -1740,6 +1822,7 @@ export function useLandingComposerActions(
           attempt,
           hostId,
           press,
+          newBotDetailed,
         });
         return true;
       }
@@ -1768,6 +1851,7 @@ export function useLandingComposerActions(
           client: submitClient,
           editorContent,
           press,
+          newBotDetailed,
           hostId,
           plan,
           text,
@@ -1790,6 +1874,7 @@ export function useLandingComposerActions(
           attempt,
           hostId,
           press,
+          newBotDetailed,
         });
         return true;
       }
@@ -1846,6 +1931,7 @@ export function useLandingComposerActions(
             attempt,
             hostId,
             press,
+            newBotDetailed,
           });
         })
         .catch(() => {
@@ -2009,6 +2095,12 @@ export function useLandingComposerActions(
       // The task itself lives on this placement, as an in-task agent on
       // another host does, so the marker below names it.
       markEpicCreatedThisSession(epicId, hostId);
+      rememberTaskEnvironment(
+        dispatchUserId,
+        epicId,
+        hostId,
+        taskEnvironmentForCreate(dispatchUserId, intro, args.owner, hostId),
+      );
       const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
@@ -2043,9 +2135,15 @@ export function useLandingComposerActions(
         });
         return returned;
       };
+      const forgetCreate = (): void => {
+        unmarkEpicCreatedThisSession(epicId);
+        if (dispatchUserId !== null) {
+          useHostLocalTasksStore.getState().endTaskSync(dispatchUserId, epicId);
+        }
+      };
       const refused = (): void => {
         if (!sameAccount()) return;
-        unmarkEpicCreatedThisSession(epicId);
+        forgetCreate();
         giveBack();
       };
       const attachRefused = (error: unknown): void => {
@@ -2060,7 +2158,7 @@ export function useLandingComposerActions(
         if (line !== null) toastSendRefusal(error, line);
         if (returned === null || !isAttachPromotionPending(error)) return;
         void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
-          if (discarded) unmarkEpicCreatedThisSession(epicId);
+          if (discarded) forgetCreate();
         });
       };
       void createLandingEpic({
@@ -2127,6 +2225,7 @@ export function useLandingComposerActions(
       attachEnvironmentAsync,
       createLandingEpic,
       discardCreatedIfEmpty,
+      taskEnvironmentForCreate,
       navigate,
       resolveAdmittedPlacement,
       takeOperation,

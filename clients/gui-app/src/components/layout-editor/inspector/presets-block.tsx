@@ -558,8 +558,8 @@ function MiniatureStatusBar({ values, arrangement }: AppFrame): ReactNode {
 }
 
 /**
- * The task's panel at its default width: the rail across its top, the task
- * header and the Agents tree.
+ * The task's panel at its default width: the task header across its top, the
+ * rail under it and the Agents tree.
  */
 function MiniaturePanel({ values, arrangement }: AppFrame): ReactNode {
   return (
@@ -567,10 +567,10 @@ function MiniaturePanel({ values, arrangement }: AppFrame): ReactNode {
       className="flex h-full min-h-0 shrink-0 flex-col overflow-hidden bg-(--sidebar)"
       style={{ width: DEFAULT_SIDEBAR_WIDTH_PX }}
     >
+      <AppFramePanelTaskHeader />
       <div className="flex h-10 w-full min-w-0 shrink-0 flex-row items-center justify-center-safe gap-1 overflow-hidden px-2 [&_[data-layout-depiction=rail]]:w-auto [&_[data-layout-depiction=rail]]:py-0">
         <AppFrameRailEntries values={values} arrangement={arrangement} />
       </div>
-      <AppFramePanelTaskHeader />
       <ul className="flex flex-col gap-0.5 px-2 pt-1">
         <SampleLiveAgentItems />
       </ul>

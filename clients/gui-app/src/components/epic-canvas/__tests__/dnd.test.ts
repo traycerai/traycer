@@ -7,6 +7,7 @@ import {
   getLeftPanelRailDropPositionOnAxis,
   getSidebarReparentPanelDropId,
   getSidebarReparentRowDropId,
+  readComposerAttachmentDropTargetData,
   readEpicCanvasDragSourceData,
   readEpicCanvasDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
@@ -132,7 +133,24 @@ describe("epic canvas dnd-kit data guards", () => {
       viewTabId: "view-1",
       hostId: "host-1",
       nodeId: "node-1",
+      mentionOnly: false,
     });
+  });
+
+  it("reads a sidebar node's mention-only flag, and takes anything but true as false", () => {
+    const base = {
+      kind: "sidebar-node",
+      epicId: "epic-1",
+      viewTabId: "view-1",
+      hostId: "host-1",
+      nodeId: "node-1",
+    };
+    expect(
+      readEpicCanvasDragSourceData({ ...base, mentionOnly: true }),
+    ).toMatchObject({ mentionOnly: true });
+    expect(
+      readEpicCanvasDragSourceData({ ...base, mentionOnly: "true" }),
+    ).toMatchObject({ mentionOnly: false });
   });
 
   it("rejects malformed sidebar node drag source data", () => {
@@ -308,13 +326,13 @@ describe("epic canvas dnd-kit data guards", () => {
       readEpicCanvasDragSourceData({
         kind: "left-panel-rail-item",
         viewTabId: "tab-a",
-        panelId: "chats",
+        panelId: "bots",
         origin: "rail",
       }),
     ).toEqual({
       kind: "left-panel-rail-item",
       viewTabId: "tab-a",
-      panelId: "chats",
+      panelId: "bots",
       origin: "rail",
     });
     expect(
@@ -330,6 +348,32 @@ describe("epic canvas dnd-kit data guards", () => {
       panelId: "artifacts",
       origin: "panel-section",
     });
+  });
+
+  it("rejects the Workers panel as a rail drag source or a rail drop target, which the rail no longer draws", () => {
+    expect(
+      readEpicCanvasDragSourceData({
+        kind: "left-panel-rail-item",
+        viewTabId: "tab-a",
+        panelId: "chats",
+        origin: "rail",
+      }),
+    ).toBeNull();
+    expect(
+      readEpicCanvasDropTargetData({
+        kind: "left-panel-rail-item",
+        viewTabId: "tab-a",
+        panelId: "chats",
+        orientation: "vertical",
+      }),
+    ).toBeNull();
+    expect(
+      readEpicCanvasDropTargetData({
+        kind: "left-panel-body",
+        viewTabId: "tab-a",
+        panelId: "chats",
+      }),
+    ).toBeNull();
   });
 
   it("rejects malformed left panel rail drag source data", () => {
@@ -352,7 +396,7 @@ describe("epic canvas dnd-kit data guards", () => {
     expect(
       readEpicCanvasDragSourceData({
         kind: "left-panel-rail-item",
-        panelId: "chats",
+        panelId: "bots",
       }),
     ).toBeNull();
   });
@@ -438,12 +482,12 @@ describe("epic canvas dnd-kit data guards", () => {
       readEpicCanvasDropTargetData({
         kind: "left-panel-body",
         viewTabId: "tab-a",
-        panelId: "chats",
+        panelId: "bots",
       }),
     ).toEqual({
       kind: "left-panel-body",
       viewTabId: "tab-a",
-      panelId: "chats",
+      panelId: "bots",
     });
   });
 
@@ -510,7 +554,7 @@ describe("epic canvas dnd-kit data guards", () => {
     expect(
       readEpicCanvasDropTargetData({
         kind: "sidebar-reparent-panel",
-        panelId: "chats",
+        panelId: "bots",
       }),
     ).toBeNull();
   });
@@ -632,6 +676,31 @@ describe("epic canvas dnd-kit data guards", () => {
   });
 });
 
+describe("readComposerAttachmentDropTargetData", () => {
+  const BOX = {
+    kind: "composer-attachment-drop-target",
+    viewTabId: "view-1",
+    accepts: () => true,
+    swallows: () => false,
+    attach: () => undefined,
+  };
+
+  it("reads a message box that names what it takes, swallows and attaches", () => {
+    expect(readComposerAttachmentDropTargetData(BOX)).toBe(BOX);
+  });
+
+  it.each([
+    ["swallows", { swallows: undefined }],
+    ["accepts", { accepts: undefined }],
+    ["attach", { attach: undefined }],
+    ["a view tab", { viewTabId: "" }],
+  ])("refuses a box without %s", (_case, change) => {
+    expect(
+      readComposerAttachmentDropTargetData({ ...BOX, ...change }),
+    ).toBeNull();
+  });
+});
+
 describe("getLeftPanelRailDropPositionOnAxis", () => {
   // Width (36) and height (30) deliberately differ, so a call site that reads
   // the wrong extent for its axis lands on the wrong band instead of silently
@@ -732,7 +801,7 @@ describe("getArtifactTabDropIndexFromPoint", () => {
       getArtifactTabDropIndexFromPoint(
         {
           kind: "left-panel-body",
-          panelId: "chats",
+          panelId: "bots",
         },
         rect,
         20,
@@ -838,7 +907,7 @@ describe("getEpicCanvasDropPreview", () => {
       getEpicCanvasDropPreview(
         {
           kind: "left-panel-body",
-          panelId: "chats",
+          panelId: "bots",
         },
         rect,
         { x: 20, y: 50 },
@@ -846,7 +915,7 @@ describe("getEpicCanvasDropPreview", () => {
       ),
     ).toEqual({
       kind: "left-panel-rail",
-      panelId: "chats",
+      panelId: "bots",
       position: "combine",
     });
   });

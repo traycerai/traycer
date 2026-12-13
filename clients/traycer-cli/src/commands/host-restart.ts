@@ -16,6 +16,8 @@ import {
   type CliPendingUpgrade,
 } from "../manifest/cli-manifest";
 import { assertHostNotBusy } from "../host/busy-check";
+import { posixHostAncestry } from "../host/host-process-tree";
+import { isWindowsHostStopWorker } from "../host/windows-host-stop-handoff";
 import {
   attestInstallRuntime,
   type AttestedInstallRuntime,
@@ -25,7 +27,7 @@ import { refuseUnlessRestartTarget } from "../host/restart-target-guard";
 import { noteStopTargetProgress, withStopTarget } from "../service/stop-target";
 import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   createServiceController,
@@ -368,9 +370,28 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
         };
       },
     );
-    const locked = await Promise.race([restart, stopTimeout.promise]).finally(
-      () => clearTimeout(parentTimer),
-    );
+    const locked = await Promise.race([restart, stopTimeout.promise])
+      .finally(() => clearTimeout(parentTimer))
+      .catch(async (error: unknown) => {
+        // Both the idle probe and the service's shutdown claim can suggest
+        // --force. A Windows worker reports back to the original terminal.
+        if (
+          error instanceof CliError &&
+          error.code === CLI_ERROR_CODES.HOST_BUSY &&
+          (process.platform === "win32"
+            ? isWindowsHostStopWorker()
+            : (await posixHostAncestry(ctx.runtime.environment)) !== null)
+        ) {
+          throw cliError({
+            code: error.code,
+            exitCode: error.exitCode,
+            details: error.details,
+            message:
+              "The host isn't ready to restart. Try again when its work finishes, or restart it in the Traycer app under Settings → this host → Updates.",
+          });
+        }
+        throw error;
+      });
     const supervisorRelaunchingPid =
       osPlatform() === "win32" &&
       locked.kind === "restarted" &&

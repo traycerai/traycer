@@ -1,5 +1,5 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
-import { type PersistMigration } from "@/lib/persist/migrate-on-read";
+import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 import type { GuiHarnessId } from "@traycer/protocol/host";
 
 // Effort + service tier as stored on `ChatRunSettings` (both nullable). Every

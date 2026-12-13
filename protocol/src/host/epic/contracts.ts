@@ -215,6 +215,7 @@ import {
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
+  listChatRecordsResponseV111Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -230,11 +231,9 @@ import {
   setChatAppearanceResponseSchema,
 } from "@traycer/protocol/host/epic/chat-appearance";
 import {
-  getChatMemoryRequestSchema,
-  getChatMemoryResponseSchema,
-  setChatMemoryRequestSchema,
-  setChatMemoryResponseSchema,
-} from "@traycer/protocol/host/epic/chat-memory";
+  setChatDescriptionRequestSchema,
+  setChatDescriptionResponseSchema,
+} from "@traycer/protocol/host/epic/chat-description";
 import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
@@ -2141,6 +2140,27 @@ export const epicListChatRecordsUpgradeV19ToV110 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// `@1.11` adds the bot's `description` to the bot facts. Request unchanged
+// from `@1.3`; the added row key is optional, which a `@1.10` peer's schema
+// strips.
+export const epicListChatRecordsV111 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV111Schema,
+});
+
+/** A `@1.10` host's rows carry no description, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV110ToV111 = defineUpgradePath<
+  typeof epicListChatRecordsV110,
+  typeof epicListChatRecordsV111
+>({
+  from: epicListChatRecordsV110.schemaVersion,
+  to: epicListChatRecordsV111.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the
 // released floor: a host that predates it answers `E_HOST_UNSUPPORTED` and
 // the caller keeps the appearance it derives from the chat's id.
@@ -2151,21 +2171,14 @@ export const epicSetChatAppearanceV10 = defineRpcContract({
   responseSchema: setChatAppearanceResponseSchema,
 });
 
-// Reads and replaces one chat's memory text (`chat-memory.ts`). Optional and
-// off the released floor: a host that predates them answers
-// `E_HOST_UNSUPPORTED` and the caller shows no memory.
-export const epicGetChatMemoryV10 = defineRpcContract({
-  method: "epic.getChatMemory",
+// Sets one bot's description (`chat-description.ts`). Optional and off the
+// released floor: a host that predates it answers `E_HOST_UNSUPPORTED` and
+// the caller cannot edit the description there.
+export const epicSetChatDescriptionV10 = defineRpcContract({
+  method: "epic.setChatDescription",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: getChatMemoryRequestSchema,
-  responseSchema: getChatMemoryResponseSchema,
-});
-
-export const epicSetChatMemoryV10 = defineRpcContract({
-  method: "epic.setChatMemory",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: setChatMemoryRequestSchema,
-  responseSchema: setChatMemoryResponseSchema,
+  requestSchema: setChatDescriptionRequestSchema,
+  responseSchema: setChatDescriptionResponseSchema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is

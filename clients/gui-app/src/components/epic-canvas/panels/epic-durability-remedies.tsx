@@ -15,7 +15,8 @@ import { viewStatus } from "./epic-durability-plane";
 
 /**
  * The paused-only remedies, the one part of the old durability badge that
- * stays in the status row: an action a person has to take is not a detail,
+ * stays an action (on the task's hover card and in its menu): an action a
+ * person has to take is not a detail,
  * and a tooltip is not a place to click. Everything the badge used to SAY is
  * now a plane of the connection pill (`epic-durability-plane.ts`); this file
  * is only what a person can DO.
@@ -26,7 +27,7 @@ import { viewStatus } from "./epic-durability-plane";
 export function EpicDurabilityRemedies() {
   // The status is decided BEFORE any provider-bound hook runs: the child
   // below reads the export mutation, which exists only under the app shell,
-  // and every status row renders this component. The old badge reached that
+  // and every task's hover card renders this component. The old badge reached that
   // hook only on its paused arm, and so does this.
   if (!useExportIsTheRemedy()) return null;
   return <PausedRemedies />;

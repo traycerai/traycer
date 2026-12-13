@@ -1,7 +1,7 @@
 /**
- * An edit's revert question in an old chat's tile, asked in the Detailed view
- * and then carried back to the conversation view: it stays for a message that
- * view still draws classic, and is hidden for one it draws as a bubble.
+ * An edit's revert question in a chat tile, asked in the Detailed view and
+ * then carried back to the conversation view: it stays asked whichever message
+ * was edited, since the conversation view has its own editor.
  */
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -44,45 +44,19 @@ describe("an edit's revert question when the chat goes back to the conversation 
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
   });
 
-  it("stays asked for an old message, which the conversation view still draws classic", async () => {
-    await openTile(FOLDED_AT_NEW_MESSAGE, {
-      newMessage: true,
-      render: renderChatTile,
-    });
+  it.each([
+    ["an old message", FOLDED_AT_NEW_MESSAGE, "message-1"],
+    ["a new message", FOLDED_AT_NEW_MESSAGE, NEW_MESSAGE_ID],
+    ["a message in a chat with no old conversation", undefined, "message-1"],
+  ] as const)("stays asked for %s", async (_name, fold, messageId) => {
+    await openTile(fold, { newMessage: true, render: renderChatTile });
     await settleLegendList();
-    await editMessageAndSend("message-1");
+    await editMessageAndSend(messageId);
     expect(await screen.findByTestId("revert-on-edit-dialog")).not.toBeNull();
 
     backToConversation();
     await settleLegendList();
 
     expect(screen.queryByTestId("revert-on-edit-dialog")).not.toBeNull();
-  });
-
-  it("is hidden for a new message, which the conversation view draws as a bubble", async () => {
-    await openTile(FOLDED_AT_NEW_MESSAGE, {
-      newMessage: true,
-      render: renderChatTile,
-    });
-    await settleLegendList();
-    await editMessageAndSend(NEW_MESSAGE_ID);
-    expect(await screen.findByTestId("revert-on-edit-dialog")).not.toBeNull();
-
-    backToConversation();
-    await settleLegendList();
-
-    expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
-  });
-
-  it("is hidden for any message when the chat has no old conversation", async () => {
-    await openTile(undefined, { newMessage: true, render: renderChatTile });
-    await settleLegendList();
-    await editMessageAndSend("message-1");
-    expect(await screen.findByTestId("revert-on-edit-dialog")).not.toBeNull();
-
-    backToConversation();
-    await settleLegendList();
-
-    expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
   });
 });

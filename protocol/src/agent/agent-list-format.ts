@@ -25,6 +25,12 @@ export type AgentListRenderOptions = {
   /** Text for a visible row's ID slot. The row keeps its storage identity. */
   readonly renderRowId: ((row: AgentSummary) => string) | undefined;
   /**
+   * What a bot row says the bot is for (its description), or `null` for a row
+   * with none. Printed last on compact and full rows alike, since it is what a
+   * caller picks a bot by. `undefined` prints none.
+   */
+  readonly rowDescription: ((row: AgentSummary) => string | null) | undefined;
+  /**
    * The window of agent rows to print: `offset` rows are skipped (an integer,
    * 0 or more) and at most `limit` follow (an integer, 1 or more). `null`
    * renders every row and never prints a footer.
@@ -42,6 +48,7 @@ export function formatAgentListResponse(response: ListAgentsResponse): string {
     detail: "full",
     page: null,
     renderRowId: undefined,
+    rowDescription: undefined,
   });
 }
 
@@ -123,6 +130,13 @@ export function formatAgentListPage(
     pageSections.some((section) =>
       section.rows.some((row) => formatActivityToken(row.agent).length > 0),
     );
+  // Gated on a PRINTED row, like the owner token: a legend line for a
+  // description on another page explains nothing the reader can see.
+  const showDescription = pageSections.some((section) =>
+    section.rows.some(
+      (row) => formatDescriptionToken(row.agent, options.rowDescription) !== "",
+    ),
+  );
   const footer = formatAgentListFooter(window, total);
   return `${formatAgentListHeading(response)}
 ${formatAgentListBody(response, pageSections, window, total, showSend, options)}
@@ -138,6 +152,7 @@ ${formatAgentListLegend(
   showSessionState,
   showRunTuple,
   showActivity,
+  showDescription,
 )}${footer === null ? "" : `\n\n${footer}`}`;
 }
 
@@ -233,12 +248,37 @@ function formatAgentListBody(
           (row) =>
             `${row.prefix}${formatAgentListLine(row.agent, showSend, options.detail, renderedAgentId(row.agent, options.renderRowId))}${
               row.cycle ? " [cycle]" : ""
-            }`,
+            }${prefixedToken(formatDescriptionToken(row.agent, options.rowDescription))}`,
         )
         .join("\n");
       return section.heading === null ? lines : `${section.heading}\n${lines}`;
     })
     .join("\n\n");
+}
+
+/**
+ * A row's `description: "<text>"` token, or `""` for a row with none. The text
+ * is the caller's to supply; every run of whitespace, newlines included,
+ * becomes one space, and the quotes are JSON's, so the token stays one line
+ * and its end is unambiguous.
+ */
+function formatDescriptionToken(
+  agent: AgentSummary,
+  describe: AgentListRenderOptions["rowDescription"],
+): string {
+  let text: string | null;
+  try {
+    text = describe?.(agent) ?? null;
+  } catch {
+    return "";
+  }
+  if (text === null) return "";
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  return collapsed === "" ? "" : `description: ${JSON.stringify(collapsed)}`;
+}
+
+function prefixedToken(token: string): string {
+  return token === "" ? "" : ` ${token}`;
 }
 
 function renderedAgentId(
@@ -779,6 +819,7 @@ function formatAgentListLegend(
   showSessionState: boolean,
   showRunTuple: boolean,
   showActivity: boolean,
+  showDescription: boolean,
 ): string {
   const archived = showArchived
     ? "\n[archived]: the agent is archived and treated as inactive until its next user or A2A message"
@@ -837,6 +878,9 @@ function formatAgentListLegend(
   const activity = showActivity
     ? "\nactivity: <state>: the host's busy signal for the agent, as this host tracks it - working (the host counts live or pending work for it: a turn, queued or scheduled work, or something it started in the background such as a shell, a subagent or a background task - so a working row may already have ended its turn: read its transcript to tell) or idle (the host currently reports no activity for it; it has NOT necessarily replied to you, and a terminal agent that has printed nothing for a while reads idle even while it is still working). Your own row carries none. Any other row with no activity token runs on another machine, whose activity this host cannot observe - that is not the same as idle"
     : "";
+  const description = showDescription
+    ? '\ndescription: "<text>": what the bot is for, from its settings'
+    : "";
   // A compact row prints no location, so its legend explains none. The other
   // four detail entries are already off for it: their gates are false.
   const location =
@@ -848,7 +892,7 @@ function formatAgentListLegend(
 [self]: this agent, i.e. the caller of agent.list${archived}${unreachable}${owner}
 "<title>": the agent's title (omitted when untitled)
 R: the agent has a readable transcript
--: the agent has no readable transcript${location}${runConfig}${runTuple}${activity}${sessionState}${ownerHost}
+-: the agent has no readable transcript${location}${runConfig}${runTuple}${activity}${sessionState}${ownerHost}${description}
 Sending is unavailable in this session`;
   }
   return `Legend:
@@ -857,7 +901,7 @@ Sending is unavailable in this session`;
 R: the agent has a readable transcript
 S: the agent can be sent messages to
 R/S: the agent has a readable transcript and can be sent messages to
--: no available action${location}${runConfig}${runTuple}${activity}${sessionState}${ownerHost}`;
+-: no available action${location}${runConfig}${runTuple}${activity}${sessionState}${ownerHost}${description}`;
 }
 
 function hasRunConfigEnrichment(agent: AgentSummary): boolean {

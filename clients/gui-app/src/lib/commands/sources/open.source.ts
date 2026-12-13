@@ -5,7 +5,7 @@
  * sub-page stack); its leaves open into the bound target group via
  * `openTileIntoTargetGroup`.
  *
- * Open fills Agents / Terminals / Artifacts (live projection + pinned
+ * Open fills Workers / Terminals / Artifacts (live projection + pinned
  * creation leaves, default-host bound). It fills Files / Diff (two-step
  * workspace → file).
  */
@@ -34,11 +34,11 @@ interface OpenerCategory {
 
 const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
   {
-    // ONE Agent category. `chat`/`chats` stay as keywords so users who
-    // learned the old vocabulary still land here.
+    // ONE Workers category. `agent`/`agents`/`chat`/`chats` stay as keywords
+    // so users who learned the old vocabulary still land here.
     id: "agents",
-    title: "Agents",
-    keywords: ["agent", "agents", "chat", "chats"],
+    title: "Workers",
+    keywords: ["worker", "workers", "agent", "agents", "chat", "chats"],
     useItems: useAgentsOpenerItems,
   },
   {

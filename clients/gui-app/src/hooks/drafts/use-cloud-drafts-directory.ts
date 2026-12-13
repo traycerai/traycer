@@ -1,5 +1,10 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  useAuthStore,
+  authorizesCloudCapability,
+} from "@/stores/auth/auth-store";
 import type {
   CloudChatSummary,
   ListCloudChatsResponse,
@@ -77,6 +82,15 @@ export function useCloudDraftsDirectory(
     client,
     method: "epic.listCloudChats",
     params: { taskId: scopeId ?? "" },
+    poolDraftsScopeId: () => {
+      const viewer = useAuthStore.getState();
+      return hostId === POOL_HOST_ID &&
+        authorizesCloudCapability(viewer.status) &&
+        viewer.contextMetadata?.userId === viewerUserId &&
+        client?.getRequestContextUserId() === viewerUserId
+        ? draftsCloudScopeId(POOL_HOST_ID)
+        : null;
+    },
     captureRequestContext: cloudDraftIngestSeq,
     mapResponse: ({ response, requestContext }) => ({
       ...response,

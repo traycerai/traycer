@@ -1,5 +1,8 @@
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  type DraftState,
+} from "@/stores/composer/composer-draft-store";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 
 export const MAX_CLOUD_DRAFT_HEAD_READS = 8;
@@ -8,7 +11,7 @@ interface HeadRead {
   readonly identity: CloudChatIdentity;
   readonly ownerHostId: string;
   readonly signal: AbortSignal;
-  readonly run: (focused: boolean) => Promise<void>;
+  readonly run: (isFocused: () => boolean) => Promise<void>;
 }
 
 // The desktop eight-job limit includes waits for a shared transport turn
@@ -48,7 +51,7 @@ export function queueCloudDraftHeadRead(
   background: boolean,
 ): void {
   if (!background && running < MAX_CLOUD_DRAFT_HEAD_READS) {
-    startHeadRead(read, false);
+    startHeadRead(read);
     return;
   }
   pending.add(read);
@@ -83,17 +86,13 @@ function scheduleHeadReads(): void {
 }
 
 function startFocusedHeadReads(): void {
-  const focused = focusedChatTile();
-  const draft = focused === null ? null : readComposerDraftSnapshot(focused);
+  const draft = readComposerDraftSnapshot(focusedChatTile() ?? undefined);
   for (const read of pending) {
     if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
     if (read.signal.aborted) {
       pending.delete(read);
-    } else if (
-      draft?.draftId === read.identity.chatId &&
-      draft.ownerHostId === read.ownerHostId
-    ) {
-      startHeadRead(read, true);
+    } else if (matchesFocus(read, draft)) {
+      startHeadRead(read);
     }
   }
 }
@@ -105,16 +104,28 @@ function drainBackgroundHeadReads(): void {
   for (const read of pending) {
     if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
     if (read.signal.aborted) pending.delete(read);
-    else startHeadRead(read, false);
+    else startHeadRead(read);
   }
 }
 
-function startHeadRead(read: HeadRead, focused: boolean): void {
+function matchesFocus(read: HeadRead, draft: DraftState): boolean {
+  return (
+    draft.draftId === read.identity.chatId &&
+    draft.ownerHostId === read.ownerHostId
+  );
+}
+
+function startHeadRead(read: HeadRead): void {
   pending.delete(read);
   running += 1;
   const release = (): void => {
     running -= 1;
     scheduleHeadReads();
   };
-  void read.run(focused).then(release, release);
+  const isFocused = (): boolean =>
+    matchesFocus(
+      read,
+      readComposerDraftSnapshot(focusedChatTile() ?? undefined),
+    );
+  void read.run(isFocused).then(release, release);
 }

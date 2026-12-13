@@ -1,10 +1,15 @@
-// The desktop's words for the two service-registration states a person cannot
-// fix by retrying, shared by main (which emits them as outcome messages and
-// status fields) and the renderer (which recognises them to render a notice
-// with the right action instead of a failure). Main owns the copy; the CLI's
-// own text is never relayed, so an older bundled CLI cannot change it. None of
-// it names an account: a task's owner is "another Windows user", always, and
-// only when the CLI confirmed that it is.
+// Desktop and the renderer share the notices that distinguish a deferred
+// operation from a failure. CLI diagnostics stay out of the interface.
+
+export const HOST_UPDATE_NOTICES = {
+  waitingForWork: "The host update is waiting for current work to finish.",
+  waitingToActivate: "The host update is waiting for a restart.",
+  restartWhenIdle:
+    "The host will restart to finish the update when current work ends.",
+  inProgress: "A host update is already in progress.",
+  lockBusy:
+    "The update is installed. Another Traycer process is managing the host.",
+} as const;
 
 /**
  * The CLI's refusal of any write to a Scheduled Task that is not this

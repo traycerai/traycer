@@ -43,6 +43,7 @@ const directory = vi.hoisted(() => ({ older: new Set<string>() }));
 vi.mock("@/lib/bots-in-tasks/older-computer-version", () => ({
   useHostReportsOlderTraycer: (hostId: string | null): boolean =>
     hostId !== null && directory.older.has(hostId),
+  useHostReportsCurrentTraycer: (): boolean => false,
 }));
 
 const DONE: ChatMigrationResult = {

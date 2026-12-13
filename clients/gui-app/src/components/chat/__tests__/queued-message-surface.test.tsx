@@ -45,6 +45,15 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 interface TestDndEvent {
   readonly active: {
     readonly data: { readonly current: unknown };
@@ -1528,7 +1537,7 @@ describe("<QueuedMessagePanel />", () => {
     ).toBeNull();
   });
 
-  it("renders a memory-curation item as a describable, dismissable Memory chip", () => {
+  it("renders a received memory-curation item as plain text with a Dismiss notice button", () => {
     renderPanel({
       queue: queueState([
         queuedItem("queue-user", "User prompt", "pending"),
@@ -1539,25 +1548,26 @@ describe("<QueuedMessagePanel />", () => {
       onReorder: null,
     });
 
-    const memoryRow = screen.getAllByTestId("queued-message-row")[1];
+    const noticeRow = screen.getAllByTestId("queued-message-row")[1];
 
-    expect(within(memoryRow).getByText("Memory over its limit")).not.toBeNull();
+    expect(within(noticeRow).getByText("Memory over its limit")).not.toBeNull();
     expect(
-      within(memoryRow).getByTestId("queued-memory-curation-badge").textContent,
-    ).toBe("Memory");
+      within(noticeRow).queryByTestId("queued-memory-curation-badge"),
+    ).toBeNull();
+    expect(within(noticeRow).queryByText("Memory")).toBeNull();
 
     // Never editable, never hand-steerable.
     expect(
-      within(memoryRow).queryByRole("button", { name: "Edit queued message" }),
+      within(noticeRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
     expect(
-      within(memoryRow).queryByRole("button", {
+      within(noticeRow).queryByRole("button", {
         name: "Steer queued message now",
       }),
     ).toBeNull();
 
     fireEvent.click(
-      within(memoryRow).getByRole("button", { name: "Dismiss memory notice" }),
+      within(noticeRow).getByRole("button", { name: "Dismiss notice" }),
     );
     expect(onCancelSpy).toHaveBeenCalledTimes(1);
     expect(onCancelSpy.mock.calls[0]?.[0]).toMatchObject({
@@ -1601,45 +1611,7 @@ describe("<QueuedMessagePanel />", () => {
     });
   });
 
-  it("keeps the Memory chip off the other host-authored rows, and theirs off its row", () => {
-    renderPanel({
-      queue: queueState([
-        taskCheckinQueuedItem("queue-checkin", "Check-in on 2 tasks"),
-        taskOverdueQueuedItem("queue-overdue", "Task overdue notice"),
-        memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
-      ]),
-      readOnly: false,
-      canAct: true,
-      onReorder: null,
-    });
-
-    const [checkinRow, overdueRow, memoryRow] =
-      screen.getAllByTestId("queued-message-row");
-    expect(screen.getAllByTestId("queued-memory-curation-badge")).toHaveLength(
-      1,
-    );
-    expect(
-      within(memoryRow).getByTestId("queued-memory-curation-badge"),
-    ).not.toBeNull();
-    expect(
-      within(checkinRow).queryByRole("button", {
-        name: "Dismiss memory notice",
-      }),
-    ).toBeNull();
-    expect(
-      within(overdueRow).queryByRole("button", {
-        name: "Dismiss memory notice",
-      }),
-    ).toBeNull();
-    expect(
-      within(memoryRow).queryByTestId("queued-task-checkin-badge"),
-    ).toBeNull();
-    expect(
-      within(memoryRow).queryByTestId("queued-task-overdue-badge"),
-    ).toBeNull();
-  });
-
-  it("labels a steering memory-curation item Steer and closes its dismiss lever", () => {
+  it("labels a steering memory-curation item Steer and closes its Dismiss notice lever", () => {
     renderPanel({
       queue: queueState([
         {
@@ -1664,21 +1636,24 @@ describe("<QueuedMessagePanel />", () => {
   it.each([
     ["read-only mode", { readOnly: true, canAct: true }],
     ["a viewer who cannot act", { readOnly: false, canAct: false }],
-  ])("hides the memory-curation dismiss action in %s", (_name, access) => {
-    renderPanel({
-      queue: queueState([
-        memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
-      ]),
-      ...access,
-      onReorder: null,
-    });
+  ])(
+    "hides the memory-curation Dismiss notice action in %s",
+    (_name, access) => {
+      renderPanel({
+        queue: queueState([
+          memoryCurationQueuedItem("queue-memory", "Memory over its limit"),
+        ]),
+        ...access,
+        onReorder: null,
+      });
 
-    expect(
-      within(screen.getByTestId("queued-message-row")).queryByRole("button", {
-        name: "Dismiss memory notice",
-      }),
-    ).toBeNull();
-  });
+      expect(
+        within(screen.getByTestId("queued-message-row")).queryByRole("button", {
+          name: "Dismiss notice",
+        }),
+      ).toBeNull();
+    },
+  );
 
   it("does not label a received A2A response with the user steer affordance", () => {
     renderPanel({
@@ -2709,5 +2684,92 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
     } finally {
       handle.dispose();
     }
+  });
+});
+
+describe("<QueuedMessagePanel /> received-from badge marks", () => {
+  const EPIC_ID = "epic-queued-sender";
+
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+  });
+
+  function renderFromSender(agentId: string): HTMLElement {
+    warmEpic(EPIC_ID, [
+      chatProjection("bot-a", { chatKind: "bot", title: "Bot" }),
+      chatProjection("thread-a", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        title: "Thread",
+      }),
+      chatProjection("worker-a", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        title: "Worker",
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    const base = agentQueuedItem("queue-agent", "Agent response");
+    const item: OpenChatQueuedPromptItem = {
+      ...base,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId,
+        displayName: "Sender",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+    };
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <TooltipProvider delayDuration={0}>
+          <StatefulQueuePanel
+            input={{
+              queue: queueState([item]),
+              readOnly: false,
+              canAct: true,
+              onReorder: null,
+            }}
+          />
+        </TooltipProvider>
+      </EpicSessionContext.Provider>,
+    );
+    return screen.getByTestId("queued-message-sender-badge");
+  }
+
+  it.each([
+    ["bot-a", "bot-mascot-bot-a", "data-[size=xs]:size-3"],
+    ["thread-a", "thread-mark", "size-3"],
+    ["worker-a", "worker-mark", "size-3"],
+  ])(
+    "keeps the inbox glyph and draws %s's mark before its name at the 12px slot",
+    (id, testId, slotClass) => {
+      const badge = renderFromSender(id);
+
+      const inbox = badge.querySelector("svg.lucide-inbox");
+      const mark = within(badge).getByTestId(testId);
+      expect(mark.classList.contains(slotClass)).toBe(true);
+      const name = within(badge).getByText("Sender");
+      expect(inbox).not.toBeNull();
+      expect(
+        inbox?.compareDocumentPosition(mark) ===
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(true);
+      expect(
+        mark.compareDocumentPosition(name) === Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(true);
+    },
+  );
+
+  it("draws only the inbox glyph and the name for a sender not in the open task", () => {
+    const badge = renderFromSender("elsewhere");
+
+    expect(badge.querySelector("svg.lucide-inbox")).not.toBeNull();
+    expect(within(badge).getByText("Sender")).not.toBeNull();
+    expect(badge.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(badge.querySelector('[data-testid="thread-mark"]')).toBeNull();
+    expect(badge.querySelector('[data-testid="worker-mark"]')).toBeNull();
   });
 });

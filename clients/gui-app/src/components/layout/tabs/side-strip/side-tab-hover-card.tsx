@@ -20,6 +20,7 @@ import {
 } from "@/components/notifications/notification-indicator-icon";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { UnknownActivityGlyph } from "@/components/notifications/unknown-activity-glyph";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /**
@@ -166,7 +167,16 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
   if (liveAgentIds === null) return null;
   const named = working.flatMap((entry, index) => {
     const agent = agents[index] ?? null;
-    return agent === null ? [] : [{ ...entry, title: agent.title }];
+    return agent === null
+      ? []
+      : [
+          {
+            ...entry,
+            title: agent.title,
+            hostId: agent.hostId,
+            userId: agent.userId,
+          },
+        ];
   });
   if (named.length === 0) return null;
   const shown = named.slice(0, HOVER_CARD_MAX_AGENTS);
@@ -191,6 +201,17 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
                 ? "Agent in progress"
                 : BACKGROUND_ACTIVITY_TITLE
             }
+          />
+          <OpenTaskChatMark
+            epicId={props.epicId}
+            chat={{
+              chatId: agent.agentId,
+              ownerUserId: agent.userId ?? null,
+              hostId: agent.hostId ?? null,
+            }}
+            className="size-3.5"
+            mascotSize={14}
+            fallback={null}
           />
           {/* Fades at the edge, as the strip's titles do. */}
           <span className="header-tab-title-text min-w-0 flex-1 text-foreground">

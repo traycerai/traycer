@@ -183,7 +183,7 @@ describe("her waiting message in an old chat that has just folded", () => {
 
     const her = rows.find((row) => row.id === "her-first");
     if (her === undefined) throw new Error("expected her waiting row");
-    expect(her.statusLabel).toBe("Sending");
+    expect(her.statusLabel).toBe("Sent");
     // Its time is this device's clock, later than the accept time.
     expect(her.createdAt).toBeGreaterThan(HER_ACCEPTED_AT);
     expect(isOldHistoryRow(cut, her)).toBe(false);

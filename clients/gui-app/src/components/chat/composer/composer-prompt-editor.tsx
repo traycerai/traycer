@@ -59,6 +59,7 @@ import type {
   PastedComposerImageOutcome,
 } from "./editor/extensions/chat-paste-handler";
 import {
+  appendMentionAttachmentCommand,
   insertMentionAttachmentCommand,
   mentionSuggestionPluginKey,
 } from "./editor/extensions/mention-extension";
@@ -140,6 +141,17 @@ function placeHostCaretAtEnd(editor: Editor): void {
   transaction.setMeta(skipTrailingNodeMeta, true);
   transaction.setSelection(Selection.atEnd(transaction.doc));
   editor.view.dispatch(transaction);
+}
+
+/**
+ * Moves focus into the editor at once, before an edit the person makes by
+ * dropping something into a box they had not focused. Tiptap's own focus
+ * waits a frame, and until focus lands the edit belongs to whichever chat was
+ * focused before: a restored draft that only takes its own chat's edits
+ * would refuse it, and the edit would be lost.
+ */
+function focusBeforeDroppedEdit(editor: Editor): void {
+  if (!editor.view.hasFocus()) editor.view.focus();
 }
 
 function focusComposerAtEnd(
@@ -271,8 +283,15 @@ export interface ComposerPromptEditorHandle {
     attrs: ReadonlyArray<ImageAttachmentAttrs>,
     at: ImageAttachmentPlace,
   ) => void;
-  /** Insert an existing @-mention attachment at the preserved caret. */
-  readonly insertMentionAttachment: (mention: MentionAttachment) => boolean;
+  /**
+   * Insert an existing @-mention attachment at the preserved caret, focusing
+   * the editor, or at the end of the document (`end`, see
+   * `appendMentionAttachmentCommand`) without moving the focus.
+   */
+  readonly insertMentionAttachment: (
+    mention: MentionAttachment,
+    where: "caret" | "end",
+  ) => boolean;
   /**
    * Starts a path-insertion job anchored to the current caret. The returned
    * one-shot `commit` maps that position through intervening editor changes
@@ -337,6 +356,8 @@ export interface ComposerPromptEditorProps {
   } | null;
   readonly pickerStore: ComposerPickerStore;
   readonly placeholder: string;
+  /** The box's accessible name when it is not its placeholder. */
+  readonly accessibleName?: string;
   readonly editorClassName: string | undefined;
   readonly stabilizeImageAttachmentCaret: boolean;
   readonly isActive: boolean;
@@ -463,6 +484,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     initialSelection,
     pickerStore,
     placeholder,
+    accessibleName,
     editorClassName,
     stabilizeImageAttachmentCaret,
     isActive,
@@ -570,8 +592,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const editorAttributesObject = useMemo(
-    () => editorAttributes(placeholder, editorClassName),
-    [editorClassName, placeholder],
+    () =>
+      editorAttributes(
+        placeholder,
+        accessibleName ?? placeholder,
+        editorClassName,
+      ),
+    [accessibleName, editorClassName, placeholder],
   );
   const editor = useComposerEditor(
     {
@@ -1121,6 +1148,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         );
         return;
       }
+      focusBeforeDroppedEdit(editor);
       authorComposerCommand(editor, () =>
         insertImageAttachmentsCommand(
           editor,
@@ -1133,8 +1161,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const insertMentionAttachment = useCallback(
-    (mention: MentionAttachment): boolean => {
+    (mention: MentionAttachment, where: "caret" | "end"): boolean => {
       if (editor === null || editor.isDestroyed) return false;
+      // At the end: a chip another chat left, added without moving the focus,
+      // which its taker decides.
+      if (where === "end")
+        return appendMentionAttachmentCommand(editor, mention);
+      focusBeforeDroppedEdit(editor);
       return authorComposerCommand(editor, () =>
         insertMentionAttachmentCommand(editor, mention),
       );
@@ -1164,6 +1197,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       unsubscribeFromTransactions();
       if (editor.isDestroyed) return false;
       if (paths.length > 0) {
+        focusBeforeDroppedEdit(editor);
         authorComposerCommand(editor, () =>
           insertPathSpansCommand(editor, { paths, position }),
         );
@@ -1186,6 +1220,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const insertFileAttachment = useCallback(
     (attrs: ComposerFileAttachmentAttrs): boolean => {
       if (editor === null || editor.isDestroyed) return false;
+      focusBeforeDroppedEdit(editor);
       return authorComposerCommand(editor, () =>
         editor.chain().focus().insertFileAttachment(attrs).run(),
       );
@@ -1352,6 +1387,7 @@ function withEditorGuard(ref: { current: boolean }, apply: () => void): void {
 
 function editorAttributes(
   placeholder: string,
+  accessibleName: string,
   className: string | undefined,
 ): Record<string, string> {
   return {
@@ -1361,7 +1397,7 @@ function editorAttributes(
     ),
     "data-testid": "composer-editor",
     "data-composer-editor": "",
-    "aria-label": placeholder,
+    "aria-label": accessibleName,
     "aria-placeholder": placeholder,
     role: "textbox",
     "aria-multiline": "true",

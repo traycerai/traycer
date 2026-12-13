@@ -1,0 +1,214 @@
+import type { ReactNode } from "react";
+import {
+  chatRowArchiveState,
+  chatRowManageEntries,
+  useChatRowManage,
+  useChatRowOwnStatusKind,
+  useChatRowSharing,
+  type ChatRowManage,
+} from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
+import { rowControlSize } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { SidebarRowMenuHost } from "@/components/epic-canvas/sidebar/sidebar-row-menu-host";
+import { SidebarContextMenuItems } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
+import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
+import { ContextMenuContent } from "@/components/ui/context-menu";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
+import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { isEditableRole } from "@/lib/epic-permissions";
+import {
+  useEpicConnectionStatus,
+  useEpicPermissionRole,
+} from "@/lib/epic-selectors";
+import { cn } from "@/lib/utils";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+
+/**
+ * A thread's row in the task panel with the thread's own menu: Rename,
+ * Archive or Unarchive, Share with task or Make private, and Delete, from its
+ * context menu (a long press on touch) and its "…". The items, wording, gates
+ * and confirmation are the ones every chat menu uses (`chatRowManageEntries`,
+ * `useChatRowManage`). Managing one thread never goes through its bot.
+ *
+ * `children` is the row as the list draws it; while the thread is being
+ * renamed, an input stands in its place.
+ */
+export function ManagedThreadRow(props: {
+  readonly epicId: string;
+  /** The panel's view tab, whose saved tab titles a landed rename updates. */
+  readonly tabId: string;
+  readonly chatId: string;
+  /** The chat's own title, which Rename starts from. */
+  readonly chatTitle: string;
+  /** The title the row shows, which the "…" and the confirmation name it by. */
+  readonly displayTitle: string;
+  readonly className: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { epicId, tabId, chatId, displayTitle } = props;
+  // The tree's rule: the task's role, a live connection, and a row this
+  // session's own list has answered for.
+  const canEdit = isEditableRole(useEpicPermissionRole());
+  const connected = useEpicConnectionStatus() !== "closed";
+  const provisional = useEpicStore((state) =>
+    isProvisionalRecordRow(state, chatId),
+  );
+  const canMutate = canEdit && connected && !provisional;
+  const manage = useChatRowManage({
+    epicId,
+    tabId,
+    nodeId: chatId,
+    nodeName: props.chatTitle,
+    artifactType: "chat",
+    canMutate,
+  });
+  const coarsePointer = useCoarsePointer();
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const revealed = coarsePointer || inDrawer;
+  const { rename, deletion } = manage;
+  return (
+    <>
+      <SidebarRowMenuHost
+        containerRef={null}
+        testId={`task-panel-thread-menu-host-${chatId}`}
+        contextMenu={
+          rename.isRenaming ? null : (
+            <ThreadRowMenuContent
+              epicId={epicId}
+              chatId={chatId}
+              canMutate={canMutate}
+              manage={manage}
+              render={(entries) => (
+                <ContextMenuContent>
+                  <SidebarContextMenuItems entries={entries} />
+                </ContextMenuContent>
+              )}
+            />
+          )
+        }
+        className={cn(
+          "group/tree-item relative flex min-w-0 items-center [-webkit-touch-callout:none]",
+          props.className,
+        )}
+      >
+        {rename.isRenaming ? (
+          <input
+            ref={rename.inputRef}
+            value={rename.value}
+            onChange={(event) => {
+              rename.setValue(event.target.value);
+            }}
+            onBlur={() => {
+              settleDetachedEpicMutation(
+                rename.commit(),
+                "task panel thread",
+                "rename commit",
+              );
+            }}
+            onKeyDown={rename.onKeyDown}
+            className="min-h-7 min-w-0 flex-1 rounded border-0 bg-transparent px-2 text-ui-sm text-foreground outline-none focus:ring-1 focus:ring-ring"
+            aria-label={`Rename ${displayTitle}`}
+            data-testid={`task-panel-thread-rename-input-${chatId}`}
+          />
+        ) : (
+          props.children
+        )}
+        {rename.isRenaming ? null : (
+          <ThreadRowMenuContent
+            epicId={epicId}
+            chatId={chatId}
+            canMutate={canMutate}
+            manage={manage}
+            render={(entries) => (
+              <SidebarRowMoreMenu
+                nodeId={chatId}
+                label={`Thread actions for ${displayTitle}`}
+                size={rowControlSize(revealed)}
+                entries={entries}
+                className={cn(
+                  "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
+                  revealed
+                    ? "opacity-100"
+                    : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
+                )}
+              />
+            )}
+          />
+        )}
+      </SidebarRowMenuHost>
+      <AgentDeleteConfirmDialog
+        nodeId={chatId}
+        blockedReason={manage.botDeleteReason}
+        open={deletion.open}
+        onOpenChange={deletion.setOpen}
+        title={`Delete ${EPIC_NODE_SENTENCE_NOUNS.chat} "${displayTitle}"?`}
+        description={deletion.disclosure.description}
+        cascadeSummary={deletion.disclosure.cascadeSummary}
+        cascadeNestedUnder={deletion.disclosure.cascadeNestedUnder}
+        actionLabel="Delete"
+        isPending={deletion.pending}
+        onConfirm={deletion.confirm}
+      />
+    </>
+  );
+}
+
+/**
+ * The thread's menu entries, resolved where a menu renders them. The archive
+ * entry reads the thread's own status, so it is soft-disabled with its reason
+ * while the thread works, as on every chat row; a host without the method
+ * offers no archive entry at all.
+ */
+function ThreadRowMenuContent(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly canMutate: boolean;
+  readonly manage: ChatRowManage;
+  readonly render: (
+    entries: ReturnType<typeof chatRowManageEntries>,
+  ) => ReactNode;
+}): ReactNode {
+  const { epicId, chatId, canMutate, manage } = props;
+  const status = useChatRowOwnStatusKind({
+    epicId,
+    nodeId: chatId,
+    ownerHostId: manage.ownerHostId,
+    artifactType: "chat",
+  });
+  const chatKind = useChatTitleKind(chatId);
+  const sharing = useChatRowSharing(epicId, chatId, "chat", canMutate);
+  const archiveEntry = manage.archive.supported
+    ? chatRowArchiveState({
+        chatKind,
+        canMutate,
+        isArchived: manage.archive.isArchived,
+        archivePending: manage.archive.pending,
+        status,
+        selectionMode: false,
+        isRenaming: manage.rename.isRenaming,
+        hasChildren: false,
+        expanded: false,
+      }).entry
+    : null;
+  return props.render(
+    chatRowManageEntries(
+      {
+        nodeId: chatId,
+        canMutate,
+        writeRoutes: manage.writeRoutes,
+        botDeleteReason: manage.botDeleteReason,
+        archiveEntry,
+        sharingEntry: sharing.entry,
+        onStartRename: manage.rename.start,
+        onToggleArchive: manage.archive.onToggle,
+        onToggleSharing: sharing.onToggle,
+        onPerformDelete: manage.deletion.perform,
+      },
+      { first: [], beforeDelete: [] },
+    ),
+  );
+}

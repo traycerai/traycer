@@ -4,6 +4,7 @@ import type { BrowserTabInfo } from "@traycer/protocol/host/browser/contracts";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { SwitcherListHeader, SwitcherListRow } from "./switcher-list-row";
 import { SwitcherSearchField } from "./switcher-search-field";
 import { useSwitcherActivate } from "./use-switcher-activate";
@@ -353,7 +354,19 @@ function SwitcherBrowserDriverButton(props: {
       className="shrink-0"
       onClick={onSelect}
     >
-      <Bot className="size-4" aria-hidden />
+      {drivers.length === 1 ? (
+        <TaskChatMark
+          chat={{
+            chatId: chat.id,
+            ownerUserId: null,
+            hostId: row.session.hostId,
+          }}
+          className="size-4"
+          fallback={<Bot className="size-4" aria-hidden />}
+        />
+      ) : (
+        <Bot className="size-4" aria-hidden />
+      )}
     </Button>
   );
 }

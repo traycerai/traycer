@@ -24,6 +24,10 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  createWaitingSendHarness,
+  type WaitingSendHarness,
+} from "./waiting-send-harness";
+import {
   model,
   skeletonEntry,
   span,
@@ -2828,6 +2832,89 @@ describe("the carried skeleton through a void", () => {
         rendered: [pendingModel("pending-user")],
       })[2],
     ).toBe(partialRows[2]);
+  });
+
+  /**
+   * A send the host has stored no message for yet is its own bubble in the
+   * list while a reindex voids the window: "Sending", "Sent" after the host's
+   * answer, and "Sent" as the host's queue holds it. The rows come from the
+   * real store through `useRenderedMessages`.
+   */
+  describe("a send the host has stored no message for yet", () => {
+    function unacknowledgedCopy(): ChatMessageModel {
+      const harness = createWaitingSendHarness();
+      harness.open(false);
+      const sent = harness.send("on its way");
+      return unstoredRow(harness, sent.messageId, "Sending");
+    }
+
+    function acknowledgedCopy(): ChatMessageModel {
+      const harness = createWaitingSendHarness();
+      harness.open(false);
+      const sent = harness.send("on its way");
+      harness.ack(sent.clientActionId, "accepted");
+      return unstoredRow(harness, sent.messageId, "Sent");
+    }
+
+    function hostQueued(): ChatMessageModel {
+      const harness = createWaitingSendHarness();
+      harness.open(true);
+      const sent = harness.send("on its way");
+      harness.ack(sent.clientActionId, "accepted");
+      harness.queueAdd(sent.messageId, 3000);
+      return unstoredRow(harness, sent.messageId, "Sent");
+    }
+
+    function unstoredRow(
+      harness: WaitingSendHarness,
+      messageId: string,
+      label: string,
+    ): ChatMessageModel {
+      const row = harness.rows().find((message) => message.id === messageId);
+      if (row === undefined) throw new Error("the send drew no row");
+      expect(row.statusLabel).toBe(label);
+      return row;
+    }
+
+    const CASES: ReadonlyArray<readonly [string, () => ChatMessageModel]> = [
+      ["an unacknowledged copy (Sending)", unacknowledgedCopy],
+      ["an acknowledged copy (Sent)", acknowledgedCopy],
+      ["a message the host's queue holds (Sent)", hostQueued],
+    ];
+
+    it.each(CASES)(
+      "keeps %s as its bubble across a reindex, whether or not the index names it",
+      (_name, build) => {
+        const send = build();
+        const ids = ["r-0", "r-1", "r-2", "r-3"];
+        const bubble = (rows: readonly TranscriptListRow[]) =>
+          rows.filter((row) => row.key === send.id);
+
+        // The index does not name the send: the bubble sits after every row.
+        const unnamed = reindexed(opened(ids), 2, ids.length + 1);
+        const unnamedRows = transcriptListRows({
+          splitLongTurns: true,
+          oldHistory: null,
+          window: unnamed,
+          rendered: [send],
+        });
+        expect(bubble(unnamedRows).map((row) => row.kind)).toEqual([
+          "hydrated",
+        ]);
+
+        // The index already names it (the host stored the row's id): the
+        // bubble is still drawn, not a placeholder.
+        const named = reindexed(opened([...ids, send.id]), 2, ids.length + 1);
+        const namedRows = transcriptListRows({
+          splitLongTurns: true,
+          oldHistory: null,
+          window: named,
+          rendered: [send],
+        });
+        expect(bubble(namedRows).map((row) => row.kind)).toEqual(["hydrated"]);
+        expectUniqueKeys(namedRows);
+      },
+    );
   });
 });
 

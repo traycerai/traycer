@@ -41,22 +41,14 @@ const NO_ACTIONS: readonly SandboxCardAction[] = [];
 const FROZEN_ACTIONS: readonly SandboxCardAction[] = ["destroy"];
 
 /**
- * What the card offers from each state. Transitional states offer nothing:
- * the control plane refuses a verb on a row that is moving, and the card
- * re-reads the row as it lands. Except Destroy from `suspending` and
- * `stopping`: a vendor that keeps refusing leaves the row there, and the
- * control plane takes a destroy once one attempt's time is up
- * (`mayEnterDestroying`); before then it answers that the sandbox is
- * changing state. A frozen row offers only destroy, from every
- * state whose own row includes it - a wake would answer `sandbox_frozen`
- * until credits are added, and deleting a frozen sandbox is allowed at any
- * time. That includes `awake`: the meter sets `frozen` first and drives the
- * suspend afterwards, so a row whose freeze-suspend keeps failing at the
- * provider is frozen and awake, and the server destroys it from there.
+ * Creation can be cancelled with Destroy at any point. A stuck suspend or
+ * stop also offers Destroy, which the server accepts once the attempt ends.
+ * A frozen row offers only Destroy wherever its state allows it, including
+ * while still awake before the freeze-suspend succeeds.
  */
 const ACTIONS_BY_STATE: Record<HostSandboxState, readonly SandboxCardAction[]> =
   {
-    creating: NO_ACTIONS,
+    creating: ["destroy"],
     awake: ["suspend", "stop", "destroy"],
     suspending: ["destroy"],
     suspended: ["resume", "destroy"],

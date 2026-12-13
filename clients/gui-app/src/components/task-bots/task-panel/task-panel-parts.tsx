@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
@@ -6,8 +6,29 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+
+/**
+ * A list's own heading, which steps aside where the panel's header already
+ * says the same (`ListNamedByPanelHeaderContext`).
+ */
+export function PanelListHeading(props: {
+  readonly label: string;
+  readonly count: number;
+  readonly add: ReactNode;
+}): ReactNode {
+  if (use(ListNamedByPanelHeaderContext)) return null;
+  return (
+    <PanelGroupHeading
+      label={props.label}
+      count={props.count}
+      add={props.add}
+      end={null}
+    />
+  );
+}
 
 /**
  * A section's uppercase label and its count, with the section's add button
@@ -15,6 +36,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
  * not a count while the task's records have not answered.
  */
 export function PanelGroupHeading(props: {
+  readonly lead?: ReactNode;
   readonly label: string;
   readonly count: number | null;
   readonly add: ReactNode;
@@ -24,6 +46,7 @@ export function PanelGroupHeading(props: {
   const count = props.count === 0 && !loaded ? null : props.count;
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
+      {props.lead ?? null}
       <span className="truncate">{props.label}</span>
       {count === null ? null : (
         <span className="tracking-normal normal-case tabular-nums">
@@ -100,6 +123,17 @@ export function PanelRow(props: {
   readonly title: ReactNode;
   readonly bold: boolean;
   readonly subtitle: ReactNode;
+  /**
+   * How much of the subtitle shows: two lines, or all of it where a row says
+   * in full what a hover would say elsewhere (the phone's drawer).
+   */
+  readonly subtitleLines: "two" | "all";
+  /**
+   * A notice the row's hover and keyboard focus show, for a mark whose reason
+   * does not fit its line; `null` for none. Where there is no hover (the
+   * phone's drawer) the row says it in its subtitle instead.
+   */
+  readonly notice: string | null;
   readonly right: ReactNode;
   readonly active: boolean;
   readonly onClick: () => void;
@@ -110,7 +144,7 @@ export function PanelRow(props: {
   readonly drag: TaskPanelChatDrag | null;
 }): ReactNode {
   const { drag } = props;
-  return (
+  const row = (
     <button
       ref={drag === null ? undefined : drag.setNodeRef}
       onPointerDown={drag === null ? undefined : drag.onPointerDown}
@@ -141,7 +175,12 @@ export function PanelRow(props: {
           {props.title}
         </span>
         {props.subtitle === null ? null : (
-          <span className="line-clamp-2 min-w-0 text-ui-xs break-words text-muted-foreground">
+          <span
+            className={cn(
+              "min-w-0 text-ui-xs break-words text-muted-foreground",
+              props.subtitleLines === "two" && "line-clamp-2",
+            )}
+          >
             {props.subtitle}
           </span>
         )}
@@ -152,6 +191,17 @@ export function PanelRow(props: {
         </span>
       )}
     </button>
+  );
+  if (props.notice === null) return row;
+  return (
+    <TooltipWrapper
+      label={props.notice}
+      side="right"
+      sideOffset={undefined}
+      align="start"
+    >
+      {row}
+    </TooltipWrapper>
   );
 }
 

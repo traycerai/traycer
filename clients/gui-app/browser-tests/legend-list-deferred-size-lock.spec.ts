@@ -22,6 +22,7 @@ type Release =
   | "after-deferred-frame"
   | "two-reports"
   | "own-write-first"
+  | "queued-zero-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -69,8 +70,23 @@ declare global {
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
-    __armLockedWiden?: () => void;
+    __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
+    __abandonedWidthWasUnlocked?: boolean;
+    __releaseLockedWiden?: () => void;
     __lockedWidenObserved?: { id: string; live: boolean };
+    __watchRowReports?: (key: string) => void;
+    __rowReports?: {
+      size: number;
+      containerWidth: number;
+      listWidth: number;
+    }[];
+    __setContainerWidth?: (index: number, width: number | null) => void;
+    __edgePair?: () => {
+      key: string;
+      extent: number | null;
+      cross: number | null;
+      unverified: boolean;
+    } | null;
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
@@ -81,6 +97,7 @@ declare global {
     __setVisibleAnchorOffset?: (offset: number) => void;
     __applyOrdinarySizeDelta?: (delta: number) => void;
     __arm?: (plan: ArmPlan) => void;
+    __zeroReportTrusted?: boolean;
     __readerScroll?: (delta: number) => Promise<void>;
     __listView?: () => ListView | null;
     __armed?: ListView | null;
@@ -1539,25 +1556,29 @@ test.describe("reports the lock's release reads", () => {
   async function gapGrowsUnderReader(
     page: Page,
     readerDelta: number,
+    release: "none" | "own-write-first" | "queued-zero-report",
   ): Promise<void> {
     const samplesFrom = await sampleCount(page);
-    await page.evaluate((delta) => {
-      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
-      const gap = row?.querySelector<HTMLElement>('[data-block="gap"]');
-      if (
-        row === null ||
-        gap === null ||
-        gap === undefined ||
-        window.__structural === undefined ||
-        window.__arm === undefined
-      ) {
-        throw new Error("no fixture");
-      }
-      window.__structural();
-      window.__arm({ rowIndex: 30, readerDelta: delta, release: "none" });
-      gap.style.height = "160px";
-      row.style.height = "580px";
-    }, readerDelta);
+    await page.evaluate(
+      ({ delta, release }) => {
+        const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
+        const gap = row?.querySelector<HTMLElement>('[data-block="gap"]');
+        if (
+          row === null ||
+          gap === null ||
+          gap === undefined ||
+          window.__structural === undefined ||
+          window.__arm === undefined
+        ) {
+          throw new Error("no fixture");
+        }
+        window.__structural();
+        window.__arm({ rowIndex: 30, readerDelta: delta, release });
+        gap.style.height = "160px";
+        row.style.height = "580px";
+      },
+      { delta: readerDelta, release },
+    );
     await settle(page);
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await viewSettled(page);
@@ -1702,7 +1723,7 @@ test.describe("reports the lock's release reads", () => {
     await tallRowAtP1(page);
     // The edge record is P1. The reader scrolls 200px up, to P2, while the
     // gap between them grows: P1's offset in the row changes, P2's does not.
-    await gapGrowsUnderReader(page, 200);
+    await gapGrowsUnderReader(page, 200, "none");
     await expectRowTopAt(page, "row-30", -50);
   });
 
@@ -1714,12 +1735,37 @@ test.describe("reports the lock's release reads", () => {
     // The reader scrolls 150 down while the gap above P1 grows 100: P1 is
     // still at the view top after the reflow, so the pass follows it. The
     // view moves with the growth and P1 stays where the reader put it.
-    await gapGrowsUnderReader(page, -150);
+    await gapGrowsUnderReader(page, -150, "none");
     await expectRowTopAt(page, "row-30", -500);
     const p1 = await blockTop(page, "row-30", "p1");
     if (p1 === null) throw new Error("no P1");
     // P1 stood at (offset - 250) with the view at 3250, and 150 lower in the
     // view's travel: (offset - 400).
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a same-offset report before the reader scroll keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "own-write-first");
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a queued browser report at the same offset keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "queued-zero-report");
+    expect(await page.evaluate(() => window.__zeroReportTrusted)).toBe(true);
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
     expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
   });
 
@@ -2361,7 +2407,7 @@ test("width reflow holds the reading row above a neighboring hydration lock", as
   await expectRowTopAt(page, "row-31", 300);
 
   const beforeWiden = await sizeLogLength(page);
-  await page.evaluate(() => window.__armLockedWiden?.());
+  await page.evaluate(() => window.__armLockedWiden?.(false, false));
   await page.setViewportSize({ width: 900, height: 700 });
   await waitForRowSize(page, "row-30", 240, beforeWiden);
   await viewSettled(page);
@@ -2375,6 +2421,255 @@ test("width reflow holds the reading row above a neighboring hydration lock", as
   const beforeNarrow = await sizeLogLength(page);
   await page.setViewportSize({ width: 600, height: 700 });
   await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+});
+
+test("forced width-only observer report before locked shrink", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 700 });
+  await openAt(page, "?shrinkHydration");
+  const initial = await sizeLogLength(page);
+  await page.addStyleTag({
+    content: `
+      [data-row="row-30"] { height: 380px !important; }
+      @media (min-width: 800px) {
+        html[data-allow-shrink] [data-row="row-30"] { height: 240px !important; }
+      }
+    `,
+  });
+  await waitForRowSize(page, "row-30", 380, initial);
+  await viewSettled(page);
+  await page.evaluate(() => window.__structural?.());
+  await viewSettled(page);
+  const top = await rowTop(page, "row-30");
+  const offset = await scrollTop(page);
+  if (top === null || offset === null) throw new Error("missing reading row");
+  await writeScrollTop(page, offset + top + 80);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  const beforeWiden = await sizeLogLength(page);
+  await page.evaluate(() => window.__armLockedWiden?.(false, false));
+  await page.evaluate(() => window.__watchRowReports?.("row-30"));
+  await page.setViewportSize({ width: 900, height: 700 });
+  // The list has taken the row's unchanged height at the new width before
+  // the shrink is allowed.
+  await page.waitForFunction(() =>
+    (window.__rowReports ?? []).some(
+      (report) => report.size === 380 && report.containerWidth > 800,
+    ),
+  );
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-31", 300);
+  await page.evaluate(() =>
+    document.documentElement.setAttribute("data-allow-shrink", ""),
+  );
+  await waitForRowSize(page, "row-30", 240, beforeWiden);
+  await viewSettled(page);
+  expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
+    id: "row-31",
+    live: true,
+  });
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 160);
+
+  const beforeNarrow = await sizeLogLength(page);
+  await page.setViewportSize({ width: 600, height: 700 });
+  await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+});
+
+test("verified same-size report restores the width pairing before locked shrink", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 700 });
+  await openAt(page, "?shrinkHydration");
+  const initial = await sizeLogLength(page);
+  await page.addStyleTag({
+    content: `
+      [data-row="row-30"] { height: 380px !important; }
+      @media (min-width: 800px) {
+        [data-row="row-30"] { height: 240px !important; }
+      }
+    `,
+  });
+  await waitForRowSize(page, "row-30", 380, initial);
+  await viewSettled(page);
+  await page.evaluate(() => window.__structural?.());
+  await viewSettled(page);
+  const top = await rowTop(page, "row-30");
+  const offset = await scrollTop(page);
+  if (top === null || offset === null) throw new Error("missing reading row");
+  await writeScrollTop(page, offset + top + 80);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  // An unverified report of the same 380px suspends the 380@600 pair.
+  await page.evaluate(() => window.__watchRowReports?.("row-30"));
+  await page.evaluate(() => window.__measureRowNow?.(30, 380));
+  expect(await page.evaluate(() => window.__edgePair?.())).toMatchObject({
+    key: "row-30",
+    extent: 380,
+    unverified: true,
+  });
+  // The row's observer then reports the same 380px at the same list width.
+  const width = await page.evaluate(
+    () =>
+      document.querySelector<HTMLElement>('[data-row="row-30"]')?.parentElement
+        ?.offsetWidth ?? null,
+  );
+  if (width === null) throw new Error("missing reading row container");
+  // Each wait takes only reports from after its own nudge.
+  const restoreWidthPair = async (): Promise<void> => {
+    for (const next of [width - 1, null]) {
+      const from = await page.evaluate(() => window.__rowReports?.length ?? 0);
+      await page.evaluate(
+        (target) => window.__setContainerWidth?.(30, target),
+        next,
+      );
+      await page.waitForFunction(
+        ([start, containerWidth]) =>
+          (window.__rowReports ?? [])
+            .slice(start)
+            .some(
+              (report) =>
+                report.size === 380 &&
+                report.containerWidth === containerWidth &&
+                report.listWidth < 800,
+            ),
+        [from, next ?? width] as const,
+      );
+    }
+  };
+  await restoreWidthPair();
+  await page.evaluate(() => window.__measureRowNow?.(30, 380));
+  expect(await page.evaluate(() => window.__edgePair?.())).toMatchObject({
+    key: "row-30",
+    extent: 380,
+    unverified: true,
+  });
+  await restoreWidthPair();
+  expect(await page.evaluate(() => window.__edgePair?.())).toMatchObject({
+    unverified: false,
+  });
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  const beforeWiden = await sizeLogLength(page);
+  await page.evaluate(() => window.__armLockedWiden?.(false, false));
+  await page.setViewportSize({ width: 900, height: 700 });
+  await waitForRowSize(page, "row-30", 240, beforeWiden);
+  await viewSettled(page);
+  expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
+    id: "row-31",
+    live: true,
+  });
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 160);
+
+  const beforeNarrow = await sizeLogLength(page);
+  await page.setViewportSize({ width: 600, height: 700 });
+  await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+});
+
+test("width reflow holds the reading row after a layout-only pass", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 700 });
+  await openAt(page, "?shrinkHydration");
+  const initial = await sizeLogLength(page);
+  await page.addStyleTag({
+    content: `
+      [data-row="row-30"] { height: 380px !important; }
+      @media (min-width: 800px) {
+        [data-row="row-30"] { height: 240px !important; }
+      }
+    `,
+  });
+  await waitForRowSize(page, "row-30", 380, initial);
+  await viewSettled(page);
+  await page.evaluate(() => window.__structural?.());
+  await viewSettled(page);
+  const top = await rowTop(page, "row-30");
+  const offset = await scrollTop(page);
+  if (top === null || offset === null) throw new Error("missing reading row");
+  await writeScrollTop(page, offset + top + 80);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  const beforeWiden = await sizeLogLength(page);
+  await page.evaluate(() => window.__armLockedWiden?.(true, false));
+  await page.setViewportSize({ width: 900, height: 700 });
+  await waitForRowSize(page, "row-30", 240, beforeWiden);
+  await viewSettled(page);
+  expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
+    id: "row-31",
+    live: true,
+  });
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 160);
+
+  await page.evaluate(() => window.__releaseLockedWiden?.());
+  const beforeNarrow = await sizeLogLength(page);
+  await page.setViewportSize({ width: 600, height: 700 });
+  await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+});
+
+test("an abandoned width transition cannot move a later unlocked reflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 700 });
+  await openAt(page, "?shrinkHydration");
+  const initial = await sizeLogLength(page);
+  await page.addStyleTag({
+    content: `
+      [data-row="row-30"] { height: 380px !important; }
+      @media (min-width: 800px) {
+        [data-row="row-30"] { height: 240px !important; }
+      }
+    `,
+  });
+  await waitForRowSize(page, "row-30", 380, initial);
+  await viewSettled(page);
+  await page.evaluate(() => window.__structural?.());
+  await viewSettled(page);
+  const top = await rowTop(page, "row-30");
+  const offset = await scrollTop(page);
+  if (top === null || offset === null) throw new Error("missing reading row");
+  await writeScrollTop(page, offset + top + 80);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  const beforeWiden = await sizeLogLength(page);
+  await page.evaluate(() => window.__armLockedWiden?.(true, true));
+  await page.setViewportSize({ width: 900, height: 700 });
+  await waitForRowSize(page, "row-30", 240, beforeWiden);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 160);
+
+  const beforeNarrow = await sizeLogLength(page);
+  await page.setViewportSize({ width: 600, height: 700 });
+  await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  expect(await page.evaluate(() => window.__abandonedWidthWasUnlocked)).toBe(
+    true,
+  );
   await viewSettled(page);
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);

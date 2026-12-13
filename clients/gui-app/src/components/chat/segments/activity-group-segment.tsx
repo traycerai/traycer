@@ -53,6 +53,7 @@ import { ThinkingTokensEstimate } from "@/components/chat/thinking-tokens-estima
 import { LiveElapsed } from "./segment-elapsed";
 import { SubagentSegment } from "./subagent-segment";
 import { ToolSegment } from "./tool-segment";
+import { CourierBotReactionCallLine } from "@/components/courier/courier-reaction-marks";
 
 /** Whether the group's only segment is a reasoning block still streaming. */
 function soleSegmentIsStreaming(group: ActivityGroupModel): boolean {
@@ -463,6 +464,14 @@ function ActivityChildRow(props: ActivityChildRowProps) {
         />
       );
     case "tool":
+      // The bot's reaction to the person's message: a plain line, never a row.
+      if (segment.personReaction !== undefined)
+        return (
+          <CourierBotReactionCallLine
+            messageId={segment.personReaction.messageId}
+            emoji={segment.personReaction.emoji}
+          />
+        );
       return (
         <ToolSegment
           id={segment.id}

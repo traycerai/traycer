@@ -88,6 +88,7 @@ import {
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
 } from "../config";
+import type { RemoteDialInterest } from "../../dial-priority";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
 import { NoiseChannel } from "../noise-channel";
 import * as relaySocketModule from "../relay-socket";
@@ -934,6 +935,7 @@ async function advanceUntil(
 }
 
 interface FixtureConfig {
+  readonly dialDemand?: RemoteDialInterest;
   readonly issueKeys: boolean;
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
@@ -959,6 +961,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     hostStaticPublicKey: relay.publicKey,
     hostStaticPqPublicKey: null,
     identityAdmitted: config.identityAdmitted,
+    ...(config.dialDemand && { dialDemand: config.dialDemand }),
     grantProvider: grants,
     auth: hostAuth(config.revalidate, () => openBearer),
     clock: null,
@@ -1557,6 +1560,99 @@ describe("RemoteSession relink on an own-leg loss", () => {
   });
 
   describe("the claim is answered with the same session id", () => {
+    class DialDemand implements RemoteDialInterest {
+      private readonly listeners = new Set<() => void>();
+      private chat: boolean;
+      held = false;
+
+      constructor(chat: boolean) {
+        this.chat = chat;
+      }
+
+      readonly read = (): "interactive" | "background" | "waiting" =>
+        this.chat ? "interactive" : this.held ? "background" : "waiting";
+
+      readonly subscribe = (listener: () => void): (() => void) => {
+        this.listeners.add(listener);
+        return () => {
+          this.listeners.delete(listener);
+        };
+      };
+
+      private notify(): void {
+        for (const callback of this.listeners) callback();
+      }
+
+      readonly request = vi.fn(() => {
+        if (this.held || this.chat) return;
+        this.held = true;
+        this.notify();
+      });
+
+      readonly release = (): void => {
+        if (!this.held) return;
+        this.held = false;
+        this.notify();
+      };
+
+      leaveChat(feedClaimed: boolean): void {
+        this.chat = false;
+        this.held = feedClaimed;
+        this.notify();
+      }
+    }
+
+    it.each(["feed", "chat"])(
+      "releases the %s claim within the readiness mask",
+      async (owner) => {
+        const dialDemand = new DialDemand(owner === "chat");
+        const fixture = await readyFixture({ ...LIVE, dialDemand });
+        const { relay, session, grants } = fixture;
+        relay.dropLeg(1006, "net");
+        await untilResumed(fixture, 1);
+        dialDemand.request.mockClear();
+        expect(dialDemand.held).toBe(false);
+        dialDemand.leaveChat(false);
+        expect(dialDemand.request).not.toHaveBeenCalled();
+        expect(session.isHostAttached()).toBe(true);
+        expect(grants).toHaveBeenCalledTimes(2);
+        expect(relay.handshakes).toBe(1);
+        expect(relay.subscribedStreams).toHaveLength(1);
+      },
+    );
+
+    it("yields a claimed slot on detach during RESUME and requests again for a new leg", async () => {
+      const dialDemand = new DialDemand(false);
+      const { relay, grants } = await readyFixture({ ...LIVE, dialDemand });
+      const decrypt = holdNextDecrypt();
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => decrypt.spy.mock.calls.length > 0, 5_000);
+      expect(relay.resumes).toHaveLength(1);
+      expect(dialDemand.held).toBe(true);
+      relay.hostDetach();
+      await until(() => !dialDemand.held);
+      decrypt.release();
+      await settleNoise();
+      expect(grants).toHaveBeenCalledTimes(2);
+      dialDemand.request.mockClear();
+      relay.dropLeg(1006, "lost while waiting for host");
+      await advanceUntil(() => grants.mock.calls.length === 3, 30_000);
+      expect(dialDemand.request).toHaveBeenCalledTimes(1);
+    });
+
+    it("yields a new feed slot when adopting a detached ordinary leg after mask expiry", async () => {
+      const dialDemand = new DialDemand(true);
+      const fixture = await readyFixture({ ...LIVE, dialDemand });
+      fixture.relay.hostDetach();
+      await step(RESUME_MASK_MS);
+      expect(fixture.session.isReady()).toBe(false);
+      dialDemand.leaveChat(true);
+      expect(dialDemand.held).toBe(false);
+      fixture.relay.hostAttach();
+      await untilResumed(fixture, 1);
+      expect(fixture.grants).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps streams held when a claim grant is unavailable inside the resume mask", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay, grants } = fixture;

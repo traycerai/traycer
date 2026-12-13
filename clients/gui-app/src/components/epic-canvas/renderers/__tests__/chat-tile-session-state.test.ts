@@ -161,6 +161,7 @@ function renderInlineEdit(dirty: boolean) {
     fallbackToGlobalMentionRoots: true,
     currentEpicId: "epic-1",
     currentChatId: "chat-1",
+    clearsLaterMessages: false,
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -304,6 +305,7 @@ describe("chatMessageEditingForInlineEdit", () => {
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
+      clearsLaterMessages: false,
       onSnapshot: vi.fn(),
       onSubmit: vi.fn(),
       onCancel: vi.fn(),
@@ -1236,6 +1238,7 @@ describe("canModifyChatMessages", () => {
     timestamp: 0,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 
   function gateState(
@@ -1741,6 +1744,7 @@ function pendingUserMessage(clientActionId: string): PendingUserMessage {
     deliveryPolicy: null,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 }
 

@@ -64,7 +64,9 @@ import {
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  draftHasWorkInFlight,
   offerDesktopLandingUndo,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -93,7 +95,8 @@ type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
 
 /**
  * `deleted: false` means nothing was removed anywhere - the caller shows no
- * toast rather than claiming a delete that did not happen. `undo` is null for
+ * `Deleted` toast rather than claiming a delete that did not happen, and says
+ * so when the draft was `busy` with work on its way in. `undo` is null for
  * a row this host does not own: a retract has no local snapshot to restore.
  * Undo returns whether it restored the local buffer.
  */
@@ -107,7 +110,11 @@ function untilCleared(
 }
 
 export type DraftRowDeleteOutcome =
-  | { readonly deleted: false }
+  | {
+      readonly deleted: false;
+      /** Work is still on its way into the draft: nothing was deleted. */
+      readonly busy?: true;
+    }
   | {
       readonly deleted: true;
       readonly undo: ((press: WritePress) => boolean) | null;
@@ -246,6 +253,20 @@ export function deleteLandingDraftRow(
   client: DraftClient,
 ): DraftRowDeleteOutcome {
   const draftId = draft.id;
+  // Undo restores what the person had: the edit the editor has not written
+  // yet is written first (`deleteLandingDraftWithUndo` reads the row after
+  // it). A draft with work still on its way into it (an upload, a dictation,
+  // a send, one waiting for a sandbox to start) is not deleted, by the same
+  // guard a close uses (`draftHasWorkInFlight`): that work would land in a
+  // draft that is gone, or be dropped with it, and Undo could not bring it
+  // back.
+  draftRuntimeRegistry.flush(draftId);
+  const stored = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  if (draftHasWorkInFlight(stored ?? draft)) {
+    return { deleted: false, busy: true };
+  }
   const removeLocal = (): void =>
     useLandingDraftStore.getState().deleteDraft(draftId);
   // With no resolved host there is nowhere to route a delete or a retract, and
@@ -280,9 +301,15 @@ export function deleteLandingDraftRow(
 }
 
 function deleteLandingDraftWithUndo(
-  draft: LandingDraftTab,
+  listed: LandingDraftTab,
   remove: () => void,
 ): DraftRowDeleteOutcome {
+  // The row as stored now, with the edit the delete just wrote: what Undo
+  // puts back.
+  const draft =
+    useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === listed.id) ?? listed;
   const key = accountPreferencesServedByMainProcess()
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
@@ -324,7 +351,7 @@ function deleteLandingDraftWithUndo(
 
 /**
  * Re-install a deleted start-page draft under a FRESH id, keeping its prior
- * `closed` state. The old id carries a retirement receipt (`deleteDraft` ->
+ * `closed` state and its marker (`intro`). The old id carries a retirement receipt (`deleteDraft` ->
  * `retireLandingDraft`), so re-creating under it would silently no-op - a
  * constraint of the retirement plane, not a preference.
  */
@@ -349,6 +376,9 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    // And the environment it was started under: a New task or New factory
+    // comes back as one, so it stays on this device and sends where it did.
+    ...(draft.intro === undefined ? {} : { intro: draft.intro }),
     // The deleted row is gone: memory is the last copy of it.
     durability: "in-memory",
   });

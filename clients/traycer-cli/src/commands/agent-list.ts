@@ -54,6 +54,7 @@ export function buildAgentListCommand(opts: {
         detail: opts.compact ? "compact" : "full",
         page: null,
         renderRowId: undefined,
+        rowDescription: undefined,
       }),
       exitCode: 0,
     };

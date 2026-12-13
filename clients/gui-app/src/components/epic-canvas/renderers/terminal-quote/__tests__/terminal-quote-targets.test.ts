@@ -269,7 +269,7 @@ describe("resolveTerminalQuoteChatTargets", () => {
       }),
     ]);
 
-    expect(untitledTitles(withChild)).toEqual(["Kickoff", "Untitled agent"]);
+    expect(untitledTitles(withChild)).toEqual(["Kickoff", "Untitled worker"]);
   });
 
   it("names an untitled thread of a bot a thread", () => {

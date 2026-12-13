@@ -70,6 +70,7 @@ export interface HostRequestSubmission<
   readonly method: Method;
   readonly params: RequestOfMethod<Registry, Method>;
   readonly callerContract?: HostCallerContract;
+  readonly copyReadRetryId?: string | undefined;
   readonly authority: HostRequestAuthority;
   readonly authorityDomain: HostRequestAuthorityDomain;
   readonly signal: AbortSignal | undefined;
@@ -147,7 +148,11 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       submission.userId,
       submission.callerContract,
     );
-    const key = keys.queueKey;
+    const key = copyReadQueueKey(
+      keys,
+      submission.method,
+      submission.copyReadRetryId,
+    );
     const mode = keys.mode;
     const waiter = createWaiter<ResponseOfMethod<Registry, Method>>(
       submission.signal,
@@ -567,6 +572,25 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     if (queue.active === null && queue.queued.length === 0) {
       this.queues.delete(key);
     }
+  }
+}
+
+// A second observer can keep a stalled read alive after the first retries.
+// Preserve the authority prefix for host transitions and never fork a write.
+function copyReadQueueKey(
+  keys: { readonly mode: RpcSchedulingMode; readonly queueKey: string },
+  method: string,
+  retryId: string | undefined,
+): string {
+  if (retryId === undefined || keys.mode !== "latest") return keys.queueKey;
+  switch (method) {
+    case "epic.resolveCloudChatHead":
+    case "epic.readCloudChatPart":
+    case "epic.listCloudChatPayloads":
+    case "epic.chatReplicaRead":
+      return `${keys.queueKey}:${retryId}`;
+    default:
+      return keys.queueKey;
   }
 }
 

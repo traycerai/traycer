@@ -2102,6 +2102,7 @@ function wireAppLifecycle(
         check: async () => (await attempt.run(() => true)) === true,
         seal: async () => (await attempt.seal())?.release,
         restorePresentation: attempt.restorePresentation,
+        windowJoined: attempt.windowJoined,
       };
     },
     // Never START a new host mutation this late - only drain whatever

@@ -2,7 +2,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
 import type {
   TaskListBadgeColor,
-  TaskListGroupInput,
+  TaskListEnvironmentOption,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -16,6 +16,7 @@ import {
   confirmProvisionalNewTasks,
   type IntroDraftSpec,
 } from "./intro-drafts";
+import { newTaskSpecIn } from "./intro-draft-list";
 
 /**
  * What only the task list can do: start a factory under the environments
@@ -26,7 +27,8 @@ import {
  * (`startNewTask`).
  */
 export interface TaskListActions {
-  readonly startNewFactory: () => void;
+  /** Under `environmentId`, or with `null` where the list's ticks say. */
+  readonly startNewFactory: (environmentId: string | null) => void;
   /** Bring `taskId` forward, opening it if it is not open. */
   readonly openTask: (taskId: string) => void;
   /** The colour a new factory in an environment takes, from the list as drawn. */
@@ -59,6 +61,8 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
  */
 interface NewTaskTarget {
   readonly spec: IntroDraftSpec;
+  /** The task list's environments, where a new task can be asked to start. */
+  readonly environments: readonly TaskListEnvironmentOption[];
   readonly navigate: UseNavigateResult<string>;
   /**
    * Whether `spec` is read from the answered environment directory. A new
@@ -150,22 +154,45 @@ export function __resetNewTaskActionsForTesting(): void {
   useNewTaskTargetStore.setState({ current: null });
 }
 
-/** `replace`: the new task takes the place of the entry being left. */
+/**
+ * `replace`: the new task takes the place of the entry being left.
+ * `environmentId`: the task list environment it starts in, or `null` for the
+ * list's first ticked one.
+ */
 export interface NewTaskOptions {
   readonly replace: boolean;
+  readonly environmentId: string | null;
 }
 
 function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
-  openIntroDraft(target.navigate, target.spec, options, !target.answered);
-  // A folded category draws only its selected task, so the draft's row needs it open.
-  useSideTabStripStore.getState().setCategoryFolded("tasks", false);
+  let spec = target.spec;
+  if (options.environmentId !== null) {
+    const named = target.environments.find(
+      (environment) => environment.id === options.environmentId,
+    );
+    // A place the person picked that the list no longer has opens nothing,
+    // rather than somewhere they did not pick.
+    if (named === undefined) return;
+    spec = newTaskSpecIn(named);
+  }
+  // Only the window's default is a guess before the directory answers; a
+  // place the person picked stays theirs.
+  const provisional = options.environmentId === null && !target.answered;
+  openIntroDraft(
+    target.navigate,
+    spec,
+    { replace: options.replace },
+    provisional,
+  );
+  // A folded section draws only its selected task, so the draft's row needs it open.
+  useSideTabStripStore.getState().setSectionFolded(spec.environment.id, false);
 }
 
 /**
  * Open the person's new task: a draft whose bot speaks first, under the
- * task list's first ticked environment. It opens at once, so what is typed
- * straight after reaches it; asked for before the app shell has published
- * where it starts, it opens as soon as it has.
+ * environment asked for, else the task list's first ticked one. It opens at
+ * once, so what is typed straight after reaches it; asked for before the app
+ * shell has published where it starts, it opens as soon as it has.
  */
 export function startNewTask(options: NewTaskOptions): void {
   const target = useNewTaskTargetStore.getState().current;
@@ -193,9 +220,13 @@ export function markNewDraftAsNewTask(draftId: string): void {
 // A window landing on a new draft from outside these controls is a new task.
 onNewDraftOpened(markNewDraftAsNewTask);
 
-/** Open the person's new factory: a draft whose bot asks what it should keep doing. */
-export function startNewFactory(): void {
-  currentActions()?.startNewFactory();
+/**
+ * Open the person's new factory: a draft whose bot asks what it should keep
+ * doing, under `environmentId`, or with `null` where the task list's ticks
+ * say.
+ */
+export function startNewFactory(environmentId: string | null): void {
+  currentActions()?.startNewFactory(environmentId);
 }
 
 /**
@@ -226,60 +257,22 @@ export function useListedTaskFactoryBadgeColor(
 }
 
 /**
- * Add a bot to `taskId`: a new tab in its bots pane, whose bot greets the
- * person until their first message. Works wherever the task is open, with or
- * without the task list; a task that is not open is opened through the list.
+ * Add a bot to `taskId`: a new tab in its bots pane, whose bot opens empty
+ * and runs nothing until the person's first message. Works wherever the task
+ * is open, with or without the task list; a task that is not open is opened
+ * through the list.
+ * Returns whether an open, unused new bot was focused at once
+ * ({@link createTaskBot}); `false` while a create or the task is on its way.
  */
-export function startNewBot(taskId: string): void {
+export function startNewBot(taskId: string): boolean {
   currentActions()?.openTask(taskId);
+  let focusedOpenBot = false;
   whenTaskTab(taskId, () => {
     whenTaskSession(taskId, () => {
-      createTaskBot(taskId);
+      focusedOpenBot = createTaskBot(taskId);
     });
   });
-}
-
-/**
- * Ask whether `taskId` should become a factory. The dialog is drawn by the
- * task's own surface, once the task is open.
- */
-export function openFactoryOffer(taskId: string): void {
-  currentActions()?.openTask(taskId);
-  whenTaskTab(taskId, (tabId) => {
-    useFactoryOfferStore.setState({ target: { taskId, tabId } });
-  });
-}
-
-/** The factory offer showing, and the task tab that draws it. */
-export const useFactoryOfferStore = create<{
-  readonly target: { readonly taskId: string; readonly tabId: string } | null;
-}>()(() => ({ target: null }));
-
-export function closeFactoryOffer(): void {
-  useFactoryOfferStore.setState({ target: null });
-}
-
-/**
- * Whether a task can become a factory at all: only a row a read names a task.
- * A factory cannot be a task kept only on this computer, which the host
- * refuses, nor a phase.
- */
-export function factoryOfferApplies(row: TaskListGroupInput): boolean {
-  return row.kind === "task" && !row.homeLocal && row.taskType === "epic";
-}
-
-/**
- * The row's "Make this task a factory", or `null` where the task cannot
- * become one. Whether its computer can make it one is said by the offer,
- * which the task's own computer answers once it is open.
- */
-export function makeTaskAFactoryAction(
-  row: TaskListGroupInput,
-): (() => void) | null {
-  if (!factoryOfferApplies(row)) return null;
-  return () => {
-    openFactoryOffer(row.id);
-  };
+  return focusedOpenBot;
 }
 
 /** How long a task may take to get its tab, or its session, before the gesture is dropped. */

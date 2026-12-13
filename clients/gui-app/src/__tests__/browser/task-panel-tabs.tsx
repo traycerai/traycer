@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -7,6 +7,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
 import type {
   ChatSearchMessageMatch,
+  ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -20,9 +21,21 @@ import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
-  useTaskPanelStore,
+  drawerPanelForTaskPanelView,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import {
+  railFromPanelIdOrder,
+  railRegionForLeftPanelId,
+} from "@/lib/layout/rail";
+import { isRailPanelId, LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -35,7 +48,9 @@ import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
+  fixtureTreeSlice,
   mountFixturePage,
+  type FixtureTreeEntry,
   openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
@@ -47,14 +62,27 @@ import "@/index.css";
  * The real `TaskPanel` over a task of one bot, in the two places it is drawn:
  * the desktop column (a fixed-width panel), and, with `?drawer=1`, the phone's
  * drawer (`TaskPanelDrawerContext` set, inside `data-mobile-shell-touch-scope`,
- * as `MobileTaskPanelDrawer` provides). `window.__taskPanelProbe.showView`
- * shows a view, a More one included, and `?view=<tab>` opens on one. The task
+ * as `MobileTaskPanelDrawer` provides). `window.__taskPanelProbe.showPanel`
+ * shows a rail panel, a More one included, and `?view=<view>` opens on the
+ * panel the drawer shows for that view. `?rail=artifacts-first` puts Artifacts
+ * ahead of Bots in the rail, `?hide=<panel>,<panel>` switches panels off in
+ * the layout (so they sit under More), `?theme=dark` draws the dark theme,
+ * `?panel=<panel>` opens on a rail panel, `?showall=1` shows File Tree too and
+ * `?rail=reversed` reverses the rail. The task
  * holds two artifacts (their rows show a time and a menu), one skill and one
  * running terminal (the Open tab).
  */
 interface TaskPanelProbe {
   readonly ready: true;
-  readonly showView: (view: TaskPanelView) => void;
+  readonly showPanel: (panelId: string) => void;
+  /** Puts the rail in reverse order, whatever panel is shown. */
+  readonly reverseRail: () => void;
+  /** How many times the drawer's close ran (a row's tap, the panel's own X). */
+  readonly closeCount: () => number;
+  /** Draws the drawer again after a close, as opening it from the header does. */
+  readonly reopenDrawer: () => void;
+  /** The tiles the task's canvas holds, as `type:id`. */
+  readonly openedTiles: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -67,6 +95,14 @@ const EPIC_ID = "task-panel-tabs-epic";
 const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "task-panel-tabs-owner";
 const NOW = Date.now();
+// The person the task's threads are "mine" for.
+useAuthStore.setState({
+  profile: {
+    userId: OWNER_ID,
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -74,11 +110,18 @@ const queryClient = new QueryClient({
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
+// `?search=1.1` is a host that searches a bot's replies to the person.
+const SEARCH_MINOR =
+  new URLSearchParams(window.location.search).get("search") === "1.1" ? 1 : 0;
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
-  "chat.search": { major: 1, minor: 0 },
+  "chat.search": { major: 1, minor: SEARCH_MINOR },
+  // Agent rows offer Archive only where the host can archive.
+  "epic.setChatArchived": { major: 1, minor: 0 },
+  // A thread's menu offers Share with task where the host can change it.
+  "epic.setCloudChatVisibility": { major: 1, minor: 1 },
 });
-/** Chats the task does not hold, enough to overflow a phone's drawer. */
+/** Archived threads the search finds by message, enough to overflow a phone's drawer. */
 const MANY_HITS = 15;
 
 function manyMatches(): ChatSearchMessageMatch[] {
@@ -102,39 +145,66 @@ function manyMatches(): ChatSearchMessageMatch[] {
   }));
 }
 
+function botMatch(
+  best: ChatSearchMessageMatch["best"],
+): ChatSearchMessageMatch {
+  return {
+    epicId: EPIC_ID,
+    ownerUserId: OWNER_ID,
+    chatId: "task-panel-tabs-bot",
+    title: "Release helper",
+    lifecycleState: "active",
+    updatedAt: NOW - 60_000,
+    matchCount: 1,
+    best,
+    messages: [],
+  };
+}
+
 function chatSearchMatches(
   query: string,
   tiers: ReadonlyArray<ChatSearchTier> | null,
+  roleFilter: ChatSearchRoleFilter,
 ): ChatSearchMessageMatch[] {
-  // Other chats are searched in all text, the request that names no tiers.
-  if (query.includes("many")) return tiers === null ? manyMatches() : [];
+  // What the bot said to the person is answered to the request that asks for
+  // the person's conversation, replies included.
+  if (query.includes("shipped")) {
+    if (roleFilter !== "person" || !(tiers?.includes("reply") ?? false)) {
+      return [];
+    }
+    return [
+      botMatch({
+        messageId: "task-panel-tabs-reply",
+        tier: "reply",
+        createdAt: NOW - 20_000,
+        interAgent: false,
+        truncated: false,
+        snippet: {
+          text: "The release shipped to every region",
+          highlights: [{ start: 12, end: 19 }],
+        },
+      }),
+    ];
+  }
+  // A thread is searched in the person's own words, the request that names tiers.
+  if (query.includes("many")) return tiers === null ? [] : manyMatches();
   // A bot is searched in the person's own words, so its hit is answered to
   // the request that asks for them.
   if (!query.includes("needle") || !(tiers?.includes("user") ?? false)) {
     return [];
   }
   return [
-    {
-      epicId: EPIC_ID,
-      ownerUserId: OWNER_ID,
-      chatId: "task-panel-tabs-bot",
-      title: "Release helper",
-      lifecycleState: "active",
-      updatedAt: NOW - 60_000,
-      matchCount: 1,
-      best: {
-        messageId: "task-panel-tabs-message",
-        tier: "user",
-        createdAt: NOW - 30_000,
-        interAgent: false,
-        truncated: false,
-        snippet: {
-          text: "needle appears in this release note",
-          highlights: [{ start: 0, end: 6 }],
-        },
+    botMatch({
+      messageId: "task-panel-tabs-message",
+      tier: "user",
+      createdAt: NOW - 30_000,
+      interAgent: false,
+      truncated: false,
+      snippet: {
+        text: "needle appears in this release note",
+        highlights: [{ start: 0, end: 6 }],
       },
-      messages: [],
-    },
+    }),
   ];
 }
 
@@ -142,7 +212,11 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "chat.search": (params) => ({
     chatMatches: [],
     chatNextCursor: null,
-    messageMatches: chatSearchMatches(params.query, params.tiers),
+    messageMatches: chatSearchMatches(
+      params.query,
+      params.tiers,
+      params.roleFilter,
+    ),
     messageNextCursor: null,
     indexState: "complete",
   }),
@@ -223,14 +297,26 @@ const SESSION = openFixtureSessionAtHost(
 );
 handleHostIds.set(SESSION, HOST_ID);
 
-function artifact(id: string, title: string, age: number): ArtifactProjection {
+interface ArtifactShape {
+  readonly age: number;
+  readonly kind: ArtifactProjection["kind"];
+  readonly parentId: string | null;
+  readonly layout: "folder" | "file";
+}
+
+function artifact(
+  id: string,
+  title: string,
+  shape: ArtifactShape,
+): ArtifactProjection {
+  const { age, kind, parentId, layout } = shape;
   return {
     id,
-    kind: "spec",
+    kind,
     title,
-    layout: "file",
+    layout,
     folderName: id,
-    parentId: null,
+    parentId,
     artifactRoomId: `${id}-room`,
     createdAt: NOW - age,
     updatedAt: NOW - age,
@@ -240,21 +326,111 @@ function artifact(id: string, title: string, age: number): ArtifactProjection {
 }
 
 const ARTIFACTS = [
-  artifact("task-panel-tabs-plan", "Release plan", 3_600_000),
-  artifact("task-panel-tabs-notes", "Rollout notes", 7_200_000),
+  artifact("task-panel-tabs-plan", "Release plan", {
+    age: 3_600_000,
+    kind: "spec",
+    parentId: null,
+    layout: "folder",
+  }),
+  artifact("task-panel-tabs-notes", "Rollout notes", {
+    age: 7_200_000,
+    kind: "spec",
+    parentId: null,
+    layout: "folder",
+  }),
   // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
   // Artifacts leaves out.
   {
-    ...artifact("task-panel-tabs-skill", "SKILL.md", 10_800_000),
+    ...artifact("task-panel-tabs-skill", "SKILL.md", {
+      age: 10_800_000,
+      kind: "spec",
+      parentId: null,
+      layout: "folder",
+    }),
     relativePath: "skills/greeter/SKILL.md",
   },
 ];
+
+// `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
+// ticket's sub-item) and a title too long for a row, and two bots that each
+// hold a worker, for the drawer's Artifacts and Bots trees.
+const WITH_TREE =
+  new URLSearchParams(window.location.search).get("tree") === "1";
+const TREE_ARTIFACTS = [
+  artifact("task-panel-tabs-ticket", "Ship checklist", {
+    age: 3_000_000,
+    kind: "ticket",
+    parentId: "task-panel-tabs-plan",
+    layout: "folder",
+  }),
+  artifact("task-panel-tabs-sub", "Verify the staging build", {
+    age: 2_900_000,
+    kind: "ticket",
+    parentId: "task-panel-tabs-ticket",
+    layout: "folder",
+  }),
+  artifact(
+    "task-panel-tabs-long",
+    "A very long artifact title that has to be cut well before the row's controls begin",
+    { age: 9_000_000, kind: "spec", parentId: null, layout: "folder" },
+  ),
+];
+const TREE_CHATS = {
+  "task-panel-tabs-bot-docs": chatProjection("task-panel-tabs-bot-docs", {
+    title: "Docs helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 110_000,
+    updatedAt: NOW - 55_000,
+  }),
+  "task-panel-tabs-worker": chatProjection("task-panel-tabs-worker", {
+    title: "Run the migration",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    parentId: "task-panel-tabs-bot",
+    chatKind: "agent",
+    createdAt: NOW - 100_000,
+    updatedAt: NOW - 50_000,
+  }),
+  "task-panel-tabs-worker-docs": chatProjection("task-panel-tabs-worker-docs", {
+    title: "Write the changelog",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    parentId: "task-panel-tabs-bot-docs",
+    chatKind: "agent",
+    createdAt: NOW - 90_000,
+    updatedAt: NOW - 45_000,
+  }),
+};
 
 // `?thread=1` adds a thread of the bot and an agent the thread started, for the
 // Bots search; without it the Threads tab is empty, as its copy specs need.
 const WITH_THREAD =
   new URLSearchParams(window.location.search).get("thread") === "1";
+// `?many=0` leaves out the archived search-overflow threads.
+const WITH_MANY =
+  new URLSearchParams(window.location.search).get("many") !== "0";
+const MANY_THREAD_CHATS = Object.fromEntries(
+  Array.from({ length: MANY_HITS }, (_, index) => {
+    const id = `task-panel-tabs-many-${index}`;
+    return [
+      id,
+      chatProjection(id, {
+        title: `Many hit ${index}`,
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "thread",
+        threadOf: "task-panel-tabs-bot",
+        archivedAt: NOW - 10_000,
+        createdAt: NOW - 70_000 - index,
+        updatedAt: NOW - 60_000 - index,
+      }),
+    ];
+  }),
+);
 const THREAD_CHATS = {
+  ...(WITH_MANY ? MANY_THREAD_CHATS : {}),
   "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
     title: "Review thread",
     hostId: HOST_ID,
@@ -275,31 +451,83 @@ const THREAD_CHATS = {
   }),
 };
 
+// `?archived=1` adds an archived thread of the bot and shows what was archived,
+// for the Bots panel's archived thread rows.
+const WITH_ARCHIVED =
+  new URLSearchParams(window.location.search).get("archived") === "1";
+const ARCHIVED_CHATS = {
+  "task-panel-tabs-archived-thread": chatProjection(
+    "task-panel-tabs-archived-thread",
+    {
+      title: "Old review thread",
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      chatKind: "thread",
+      threadOf: "task-panel-tabs-bot",
+      createdAt: NOW - 45_000,
+      updatedAt: NOW - 35_000,
+      archivedAt: NOW - 10_000,
+    },
+  ),
+};
+
+const SEEDED_ARTIFACTS = WITH_TREE
+  ? [...ARTIFACTS, ...TREE_ARTIFACTS]
+  : ARTIFACTS;
+const SEEDED_CHATS = {
+  "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
+    title: "Release helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 120_000,
+    updatedAt: NOW - 60_000,
+  }),
+  ...(WITH_TREE ? TREE_CHATS : {}),
+  ...(WITH_THREAD ? THREAD_CHATS : {}),
+  ...(WITH_ARCHIVED ? ARCHIVED_CHATS : {}),
+};
+
+const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
+  ...SEEDED_ARTIFACTS.filter(
+    (entry) => entry.relativePath?.startsWith("skills/") !== true,
+  ).map((entry): FixtureTreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: entry.kind,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
+  ...Object.values(SEEDED_CHATS).map((entry): FixtureTreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: "chat",
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
+];
+
 SESSION.store.setState({
   artifacts: {
-    allIds: ARTIFACTS.map((entry) => entry.id),
-    byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
+    allIds: SEEDED_ARTIFACTS.map((entry) => entry.id),
+    byId: Object.fromEntries(
+      SEEDED_ARTIFACTS.map((entry) => [entry.id, entry]),
+    ),
   },
   chats: {
-    allIds: [
-      "task-panel-tabs-bot",
-      ...(WITH_THREAD
-        ? ["task-panel-tabs-thread", "task-panel-tabs-agent"]
-        : []),
-    ],
-    byId: {
-      "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
-        title: "Release helper",
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        chatKind: "bot",
-        createdAt: NOW - 120_000,
-        updatedAt: NOW - 60_000,
-      }),
-      ...(WITH_THREAD ? THREAD_CHATS : {}),
-    },
+    allIds: Object.keys(SEEDED_CHATS),
+    byId: SEEDED_CHATS,
   },
+  tree: fixtureTreeSlice(TREE_ENTRIES),
 });
+
+if (WITH_ARCHIVED) {
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+}
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // `?font=15` sets the root font to the app's default 15px interface size, in
@@ -311,20 +539,132 @@ if (ROOT_FONT_PX !== null) {
 
 const OPENING_VIEW = new URLSearchParams(window.location.search).get("view");
 if (OPENING_VIEW !== null) {
-  useTaskPanelStore
+  useLeftPanelStore
     .getState()
-    .showView(VIEW_TAB_ID, OPENING_VIEW as TaskPanelView);
+    .setActivePanelId(
+      VIEW_TAB_ID,
+      drawerPanelForTaskPanelView(OPENING_VIEW as TaskPanelView),
+    );
+}
+const PAGE_PARAMS = new URLSearchParams(window.location.search);
+const OPENING_PANEL = PAGE_PARAMS.get("panel");
+if (OPENING_PANEL !== null && isRailPanelId(OPENING_PANEL)) {
+  useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, OPENING_PANEL);
+}
+function setRailOrder(order: ReadonlyArray<string>): void {
+  useLayoutStore.setState({
+    arrangement: {
+      ...useLayoutStore.getState().arrangement,
+      rail: railFromPanelIdOrder(order),
+    },
+  });
+}
+if (PAGE_PARAMS.get("rail") === "reversed") {
+  setRailOrder([...LEFT_PANEL_IDS].reverse());
+}
+// `?showall=1` shows File Tree too, which the shipped layout leaves off, for
+// the rail's twelve panels.
+if (PAGE_PARAMS.get("showall") === "1") {
+  useLayoutStore.getState().setRegionValues("railFileTree", {
+    shown: "shown",
+  });
+}
+// `?lastopen=1` leaves two artifact tiles open on the phone, one on screen and
+// the other with no room: the drawer heads its list with that one.
+if (PAGE_PARAMS.get("lastopen") === "1") {
+  const tile = (artifactId: string, name: string, instanceId: string) => ({
+    id: artifactId,
+    instanceId,
+    type: "spec" as const,
+    name,
+    hostId: HOST_ID,
+  });
+  const onScreen = tile("task-panel-tabs-notes", "Rollout notes", "inst-notes");
+  const lastOpen = tile("task-panel-tabs-plan", "Release plan", "inst-plan");
+  useEpicCanvasStore.setState({
+    canvasByTabId: {
+      [VIEW_TAB_ID]: {
+        root: {
+          kind: "pane",
+          id: "pane-A",
+          tabInstanceIds: [onScreen.instanceId, lastOpen.instanceId],
+          activeTabId: onScreen.instanceId,
+          previewTabId: null,
+          activationHistory: [onScreen.instanceId],
+        },
+        activePaneId: "pane-A",
+        tilesByInstanceId: {
+          [onScreen.instanceId]: onScreen,
+          [lastOpen.instanceId]: lastOpen,
+        },
+        sizesByGroupId: {},
+      },
+    },
+  });
+  useEpicCanvasStore.getState().setMobileSecondaryTile(VIEW_TAB_ID, {
+    instanceId: lastOpen.instanceId,
+    transient: false,
+  });
+}
+if (PAGE_PARAMS.get("rail") === "artifacts-first") {
+  const order = [
+    "artifacts",
+    ...LEFT_PANEL_IDS.filter((id) => id !== "artifacts"),
+  ];
+  useLayoutStore.setState({
+    arrangement: {
+      ...useLayoutStore.getState().arrangement,
+      rail: railFromPanelIdOrder(order),
+    },
+  });
+}
+for (const panelId of (PAGE_PARAMS.get("hide") ?? "").split(",")) {
+  if (!isRailPanelId(panelId)) continue;
+  useLayoutStore.getState().setRegionValues(railRegionForLeftPanelId(panelId), {
+    shown: "hidden",
+  });
+}
+if (PAGE_PARAMS.get("theme") === "dark") {
+  useSettingsStore.getState().setTheme("dark");
 }
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 
+function openedTiles(): ReadonlyArray<string> {
+  const tiles: string[] = [];
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (canvas === undefined) continue;
+    for (const ref of Object.values(canvas.tilesByInstanceId)) {
+      if (ref !== undefined) tiles.push(`${ref.type}:${ref.id}`);
+    }
+  }
+  return tiles;
+}
+
+let closeCount = 0;
+
 export function Panel(): ReactNode {
+  // The drawer's own close: the real drawer unmounts its panel, so the fixture
+  // does too and leaves a marker the specs can wait on.
+  const [drawerOpen, setDrawerOpen] = useState(true);
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
-      showView: (view) => {
-        useTaskPanelStore.getState().showView(VIEW_TAB_ID, view);
+      reverseRail: () => {
+        setRailOrder([...LEFT_PANEL_IDS].reverse());
       },
+      showPanel: (panelId) => {
+        if (isRailPanelId(panelId)) {
+          useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, panelId);
+        }
+      },
+      closeCount: () => closeCount,
+      reopenDrawer: () => {
+        setDrawerOpen(true);
+      },
+      openedTiles,
     };
     return () => {
       window.__taskPanelProbe = undefined;
@@ -351,13 +691,19 @@ export function Panel(): ReactNode {
       </div>
     );
   }
+  if (!drawerOpen) return <div data-testid="task-panel-drawer-closed" />;
   return (
     <div
       data-testid="task-panel-column"
       data-mobile-shell-touch-scope=""
       className="flex h-full w-[87%] flex-col overflow-hidden bg-background pb-safe-bottom"
     >
-      <TaskPanelDrawerContext value={() => undefined}>
+      <TaskPanelDrawerContext
+        value={() => {
+          closeCount += 1;
+          setDrawerOpen(false);
+        }}
+      >
         {panel}
       </TaskPanelDrawerContext>
     </div>

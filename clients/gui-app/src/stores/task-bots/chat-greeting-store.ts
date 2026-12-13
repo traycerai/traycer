@@ -11,6 +11,13 @@ import {
 export type ChatGreetingScript = "task" | "factory" | "bot";
 
 /**
+ * Whether the bot greeted with the fixed greeting (`fixed`), drawn above the
+ * person's first message, or with nothing (`none`): a bot added to a task
+ * opens empty.
+ */
+export type ChatGreetingMode = "fixed" | "none";
+
+/**
  * A chat whose bot greeted the person before their first message. Only the
  * device that started the chat knows it; anywhere else the chat starts at its
  * first message.
@@ -18,6 +25,7 @@ export type ChatGreetingScript = "task" | "factory" | "bot";
 export interface ChatGreeting {
   readonly taskId: string;
   readonly script: ChatGreetingScript;
+  readonly mode: ChatGreetingMode;
   /** When the bot greeted. */
   readonly at: number;
   /** When this device recorded it. */
@@ -64,12 +72,14 @@ export function recordChatGreeting(input: {
   readonly chatId: string;
   readonly taskId: string;
   readonly script: ChatGreetingScript;
+  readonly mode: ChatGreetingMode;
   readonly at: number;
   readonly opensInTabId: string | null;
 }): void {
   const greeting: ChatGreeting = {
     taskId: input.taskId,
     script: input.script,
+    mode: input.mode,
     at: input.at,
     recordedAt: Date.now(),
     opensInTabId: input.opensInTabId,
@@ -87,6 +97,24 @@ export function markChatGreetingOpened(chatId: string): void {
     byChatId: {
       ...state.byChatId,
       [chatId]: { ...greeting, opensInTabId: null },
+    },
+  }));
+}
+
+/**
+ * Bot `chatId` of task `taskId` was found empty on its own live session: an
+ * added bot that greeted with the fixed greeting no longer shows it there, so
+ * none is drawn above its first message. Another task's chat under the same
+ * id keeps its record.
+ */
+export function markEmptyBotUngreeted(taskId: string, chatId: string): void {
+  const greeting = readChatGreeting(chatId);
+  if (greeting === null || greeting.taskId !== taskId) return;
+  if (greeting.script !== "bot" || greeting.mode === "none") return;
+  useChatGreetingStore.setState((state) => ({
+    byChatId: {
+      ...state.byChatId,
+      [chatId]: { ...greeting, mode: "none" },
     },
   }));
 }
@@ -181,6 +209,8 @@ function persistedGreeting(value: unknown): ChatGreeting | null {
   const at: unknown = Reflect.get(value, "at");
   const recordedAt: unknown = Reflect.get(value, "recordedAt");
   const opensInTabId: unknown = Reflect.get(value, "opensInTabId");
+  const mode: unknown = Reflect.get(value, "mode");
+  const greetingStarted: unknown = Reflect.get(value, "greetingStarted");
   if (
     typeof taskId !== "string" ||
     (script !== "task" && script !== "factory" && script !== "bot") ||
@@ -192,9 +222,24 @@ function persistedGreeting(value: unknown): ChatGreeting | null {
   return {
     taskId,
     script,
+    mode: persistedMode(mode, greetingStarted),
     at,
     recordedAt,
     // An entry that names no tab waits to open in none.
     opensInTabId: typeof opensInTabId === "string" ? opensInTabId : null,
   };
+}
+
+/**
+ * An entry that names no mode greeted with the fixed greeting. One that asked
+ * for a live greeting draws the fixed one only where its host said it started
+ * none; otherwise its transcript holds what it greeted with.
+ */
+function persistedMode(
+  mode: unknown,
+  greetingStarted: unknown,
+): ChatGreetingMode {
+  if (mode === "none") return "none";
+  if (mode === "live") return greetingStarted === false ? "fixed" : "none";
+  return "fixed";
 }

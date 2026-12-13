@@ -160,6 +160,7 @@ function createPendingUserMessage(
     timestamp: 1000,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 }
 
@@ -316,6 +317,7 @@ describe("chat-queue-reconciler", () => {
         timestamp: 1000,
         restore: { content: CONTENT_2, browserAnnotations: [] },
         restoreWorktreeIntent: null,
+        hostAcknowledged: false,
       };
       const input: ReconcileQueueInput = {
         acceptedActions: {},
@@ -401,6 +403,7 @@ describe("chat-queue-reconciler", () => {
             timestamp: 1000,
             restore: { content: CONTENT_2, browserAnnotations: [] },
             restoreWorktreeIntent: null,
+            hostAcknowledged: false,
           },
         ],
         queue: {
@@ -846,6 +849,7 @@ describe("chat-queue-reconciler", () => {
             timestamp: 1000,
             restore: { content: CONTENT_2, browserAnnotations: [] },
             restoreWorktreeIntent: null,
+            hostAcknowledged: false,
           },
         ],
         messages: [confirmedMessage],
@@ -1470,6 +1474,7 @@ describe("chat-queue-reconciler", () => {
                 browserAnnotations: annotations,
               },
               restoreWorktreeIntent: null,
+              hostAcknowledged: false,
             },
           ],
         }),
@@ -1559,6 +1564,7 @@ describe("chat-queue-reconciler", () => {
         timestamp: 1000,
         restore: { content: CONTENT_2, browserAnnotations: [] },
         restoreWorktreeIntent: null,
+        hostAcknowledged: false,
       };
       const result = reconcileTurnSettled(
         true,

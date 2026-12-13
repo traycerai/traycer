@@ -1,6 +1,6 @@
 /**
  * Sentences inside a chat tile that name the chat by the kind the tile
- * provides: a bot, a thread, an agent, and "agent" with no tile around them.
+ * provides: a bot, a thread, a worker, and "agent" with no tile around them.
  */
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,7 +19,7 @@ afterEach(cleanup);
 const KINDS = [
   ["bot", "bot"],
   ["thread", "thread"],
-  ["agent", "agent"],
+  ["agent", "worker"],
   ["chat", "agent"],
 ] as const satisfies ReadonlyArray<readonly [ChatTitleKind, string]>;
 

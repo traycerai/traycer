@@ -1,3 +1,5 @@
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
+
 /**
  * IPC mirror of the shared `NotificationShowOutcome` union: what the main
  * process did with a `notifications.show` request. `undeliverable` means the
@@ -68,6 +70,8 @@ export interface DesktopNotificationFeedOccurrence {
   readonly originHostId: string | null;
   readonly epicId: string | null;
   readonly chatId: string | null;
+  /** The picture the system notification shows; `null` keeps it plain. */
+  readonly senderMark: NotificationSenderMark | null;
 }
 
 export interface DesktopNotificationFeedDisplay {

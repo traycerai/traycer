@@ -5994,10 +5994,11 @@ export function planTranscriptHydration(
       fromOrdinal: Math.max(0, window.rowCount - EAGER_TAIL_ROW_COUNT),
       toOrdinal: window.rowCount,
     });
-    // The LAST gap: it is the one that reaches the end of the transcript, and
-    // therefore the one that ends the wait.
+    // An incomplete final row is excluded from the gaps until the index
+    // changes. Fetching earlier gaps cannot end that wait and can loop if
+    // the budget keeps evicting them. Only fetch those on actual demand.
     const lastTailGap = tailGaps.at(-1);
-    if (lastTailGap !== undefined) return lastTailGap;
+    if (lastTailGap?.toOrdinal === window.rowCount) return lastTailGap;
   }
   const requiredGap = firstRequiredGap(window, required);
   if (requiredGap !== null) return requiredGap;

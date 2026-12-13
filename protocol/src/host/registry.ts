@@ -48,6 +48,7 @@ import {
   chatSubscribeV153,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -741,14 +742,18 @@ import {
 import { hostGetRuntimeCapabilitiesV10 } from "@traycer/protocol/host/runtime-capabilities/contracts";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
-import { chatSearchV10 } from "@traycer/protocol/host/chat-search/contracts";
 import {
-  chatContinueHereV10,
+  chatSearchUpgradeV10ToV11,
+  chatSearchV10,
+  chatSearchV11,
+} from "@traycer/protocol/host/chat-search/contracts";
+import {
+  chatContinueHereV11,
+  chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
   botListChangedV10,
-  botMemorySubscribeV10,
   botSubscribeV10,
   botSubscribeV11,
   botSubscribeV12,
@@ -765,6 +770,7 @@ import {
   draftsListUpgradeV10ToV20,
   draftsListUpgradeV20ToV21,
   draftsListDowngradeV21ToV10,
+  draftsMutateWholeV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -786,6 +792,7 @@ import {
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
+  hostSandboxResourcesV10,
   hostSandboxUsageSummaryV10,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
@@ -941,9 +948,10 @@ import {
   epicFetchArtifactAttachmentUpgradeV10ToV11,
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
+  epicListChatRecordsUpgradeV110ToV111,
+  epicListChatRecordsV111,
   epicSetChatAppearanceV10,
-  epicGetChatMemoryV10,
-  epicSetChatMemoryV10,
+  epicSetChatDescriptionV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1496,6 +1504,7 @@ import {
   hostChatRecordsSubscribeV17,
   hostChatRecordsSubscribeV18,
   hostChatRecordsSubscribeV19,
+  hostChatRecordsSubscribeV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -8304,6 +8313,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "host.usage.sandboxResources": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxResourcesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "host.usage.sandboxSummary": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8906,9 +8928,17 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
+        // The `reply` tier and the `person` role filter. Response growth is
+        // emission-gated: a 1.0 request cannot name `reply` and the default
+        // corpus does not hold it, so no 1.0 caller is sent a `reply` hit.
+        1: {
+          contract: chatSearchV11,
+          upgradeFromPreviousVersion: chatSearchUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -8919,9 +8949,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
+      latestMinor: 1,
+      versions: {
+        1: { contract: chatContinueHereV11, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.give": {
+    degrade: { kind: "unsupported" },
+    1: {
       latestMinor: 0,
       versions: {
-        0: { contract: chatContinueHereV10, upgradeFromPreviousVersion: null },
+        0: { contract: chatGiveV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -9042,6 +9082,11 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
     },
   },
+} as const;
+
+// Keep each inferred literal below the declaration emitter's serialization
+// limit (TS7056). The split preserves every method's exact contract type.
+const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.gui.listModels": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10207,17 +10252,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
 } as const;
 
-// The tail of the base literal, cut out for one reason only: `.d.ts` emission.
-// `HostRpcRegistryDefinition` names these consts from an EXPORTED type
-// position, and a single literal holding every non-editing method exceeds
-// TS7056's declaration-serialization ceiling. Two nodes, each under it, keep
-// the definition FULLY precise - no method slot is widened, unlike
-// `hostStreamRpcRegistry`, whose weight sits in one indivisible method.
-//
-// Where the cut falls carries no meaning: move methods between the two freely,
-// and add a third literal if either crosses the ceiling again. The
-// `_NoOverlappingHostRpcMethods` assertion below is what keeps a method from
-// silently existing in more than one of them.
 const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // The signed-in user's environments, personal first then each team,
   // proxied from the cloud. An optional capability, never a floor method -
@@ -10522,27 +10556,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional (non-floor) capabilities: a chat's memory text, owner only. An
-  // old peer answers E_HOST_UNSUPPORTED for these calls alone.
-  "epic.getChatMemory": {
+  // Optional (non-floor) capability: a bot's description, owner only. An old
+  // peer answers E_HOST_UNSUPPORTED and the app leaves the field disabled.
+  "epic.setChatDescription": {
     1: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: epicGetChatMemoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.setChatMemory": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicSetChatMemoryV10,
+          contract: epicSetChatDescriptionV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11261,7 +11282,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unchanged.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11280,6 +11301,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV110,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
           // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
+        },
+        11: {
+          contract: epicListChatRecordsV111,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
+          // No `responseGrowthProjectionGated`: zod strips the optional description for a 1.10 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -14329,6 +14355,16 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
  * methods, none on the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
+  "drafts.mutateWhole": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsMutateWholeV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.upsert": {
     degrade: { kind: "unsupported" },
     1: {
@@ -15886,12 +15922,8 @@ type HostRpcNotificationMethodMap = {
   };
 };
 
-// The six local literals and the profile sync family must not declare the
-// same method. Nothing about the merge
-// below would tell you if they did: the spread silently keeps the LAST
-// occurrence, while the intersection claims a method that has two
-// contradictory version lines - so a duplicate would compile, type-check, and
-// then dispatch against whichever literal happened to be spread last.
+// A duplicate method would let the last spread silently override an earlier
+// definition while the intersection type still promises both contracts.
 //
 // `AssertNever` fails the moment this resolves to anything but `never`, and the
 // error names the offending method. It is consumed by
@@ -15910,14 +15942,26 @@ type HostRpcEnvironmentMethods = typeof ENVIRONMENT_RPC_METHODS;
 type HostRpcEnvironmentRedesignMethods =
   typeof ENVIRONMENT_REDESIGN_RPC_METHODS;
 
+type HostRpcBaseMethods = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
+  typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION &
+  typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION;
+
 type DuplicateHostRpcMethodNames =
+  | Extract<
+      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      | keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION
+      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+    >
+  | Extract<
+      keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
+      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+    >
   | Extract<
       keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
       | keyof HostRpcProfileMethods
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15929,8 +15973,7 @@ type DuplicateHostRpcMethodNames =
       keyof HostRpcEnvironmentRedesignMethods,
       | keyof HostRpcEnvironmentMethods
       | keyof HostRpcProfileMethods
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15941,8 +15984,7 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof HostRpcEnvironmentMethods,
       | keyof HostRpcProfileMethods
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15952,8 +15994,7 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof HostRpcProfileMethods,
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15963,8 +16004,7 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15973,36 +16013,27 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION,
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_NOTIFICATION_METHODS
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_NOTIFICATION_METHODS
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
     >
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
@@ -16011,14 +16042,6 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
       keyof typeof HOST_RPC_NOTIFICATION_METHODS
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
     >
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
@@ -16027,10 +16050,6 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION,
       keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_NOTIFICATION_METHODS
     >
   | Extract<
       keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION,
@@ -16044,9 +16063,7 @@ type DuplicateHostRpcMethodNames =
 /**
  * The definition every consumer sees.
  *
- * Eight of the nine local literals, the profile sync family and the two
- * environment families contribute
- * their own precise `typeof`. The
+ * Each family contributes its precise `typeof` except notifications. The
  * notification literal contributes `HostRpcNotificationMethodMap` instead:
  * its post-v1 minors carry the large protocol Zod unions that tip declaration
  * emit over TS7056's serialization ceiling, so those slots are manually named
@@ -16060,8 +16077,7 @@ type DuplicateHostRpcMethodNames =
  * `Record<never, never>` is `{}` while the key sets stay disjoint, so the
  * duplicate intersection is a no-op in the healthy case.
  */
-type HostRpcRegistryDefinition = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
-  typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION &
+type HostRpcRegistryDefinition = HostRpcBaseMethods &
   HostRpcProfileMethods &
   HostRpcEnvironmentMethods &
   HostRpcEnvironmentRedesignMethods &
@@ -16076,6 +16092,7 @@ type HostRpcRegistryDefinition = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
 
 const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_REGISTRY_BASE_DEFINITION,
+  ...HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
   ...PROFILE_SYNC_LINK_RPC_METHODS,
   ...ENVIRONMENT_RPC_METHODS,
   ...ENVIRONMENT_REDESIGN_RPC_METHODS,
@@ -17054,7 +17071,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // chat row, optional keys a @1.8 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17064,6 +17081,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         8: { contract: hostChatRecordsSubscribeV18 },
         9: { contract: hostChatRecordsSubscribeV19 },
+        10: { contract: hostChatRecordsSubscribeV110 },
       },
     },
   },
@@ -17277,7 +17295,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe`, `bot.listChanged` and `bot.memory.subscribe` stay
+  // `bot.subscribe` and `bot.listChanged` stay
   // registered because released hosts advertise them on `/stream`. No client
   // in this tree opens them. See `bot/contracts.ts`.
   "bot.subscribe": {
@@ -17329,16 +17347,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       versions: {
         0: {
           contract: botListChangedV10,
-        },
-      },
-    },
-  },
-  "bot.memory.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botMemorySubscribeV10,
         },
       },
     },
@@ -17397,7 +17405,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 55,
+      latestMinor: 56,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17645,6 +17653,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         54: { contract: chatSubscribeV154 },
         // @1.55: the previous-run retirement hold on snapshots and turn state.
         55: { contract: chatSubscribeV155 },
+        // @1.56: 1.55's schema; the host handles reactions. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+        56: { contract: chatSubscribeV156 },
       },
     },
   },

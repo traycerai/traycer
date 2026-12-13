@@ -1510,11 +1510,11 @@ describe("useLandingDraftStore", () => {
   it("tabSourceRefs omit closed drafts so they stay out of the strip", () => {
     const { createDraft, setDraftContent, closeDraft } =
       useLandingDraftStore.getState();
-    const kept = createDraft(null);
-    setDraftContent(kept, textContent("open"), null);
     const hidden = createDraft(null);
     setDraftContent(hidden, textContent("hidden"), null);
     closeDraft(hidden);
+    const kept = createDraft(null);
+    setDraftContent(kept, textContent("open"), null);
     const draftRefs = tabSourceRefs().filter((ref) => ref.kind === "draft");
     expect(draftRefs.map((ref) => ref.id)).toEqual([kept]);
   });
@@ -1563,8 +1563,15 @@ describe("useLandingDraftStore", () => {
     const a = createDraft(null);
     const b = createDraft(null);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(b);
+
+    // `a` was flagged closed on this device by opening `b`, so it cannot be
+    // put in front.
     setActiveDraft(a);
-    expect(useLandingDraftStore.getState().activeDraftId).toBe(a);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(b);
+
+    useLandingDraftStore.getState().clearActiveDraft();
+    setActiveDraft(b);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(b);
   });
 
   it("clearActiveDraft clears the active marker without removing drafts", () => {
@@ -1818,6 +1825,7 @@ describe("useLandingDraftStore", () => {
         settings: null,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
+        closedOnThisDevice: true,
       },
       {
         id: "draft-window-b",
@@ -1918,6 +1926,9 @@ describe("useLandingDraftStore", () => {
           ...row,
           settings: null,
           workspaceSeedPending: true,
+          // The chosen draft is in front; the first one is closed on this
+          // device.
+          ...(row.id === followsId ? { closedOnThisDevice: true } : {}),
         }),
       ),
     );

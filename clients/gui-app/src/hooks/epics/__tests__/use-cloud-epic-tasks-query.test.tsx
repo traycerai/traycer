@@ -41,6 +41,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import * as cloudEpicTasksCache from "@/lib/cloud-epic-tasks-query/cache";
 import { removeDeletedEpicsFromCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import {
   type ComputerLocalHomeHistoryRow,
   completeLocalHistoryRead,
@@ -245,7 +246,7 @@ describe("useCloudEpicTasksQuery", () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     // The T18 cases below flip `useAuthStore` back and forth (unverified <->
     // signed-in) within the SAME describe run. This file otherwise relies on
     // every other test's hook staying mounted with steady, never-revisited
@@ -255,6 +256,7 @@ describe("useCloudEpicTasksQuery", () => {
     // shared `mockHostClient.request` mock.
     cleanup();
     resetNegotiatedManifests();
+    await viewReplicaStore.evict({ kind: "identity-retired" });
   });
 
   it("fetches all matching cursor pages and deduplicates their tasks", async () => {

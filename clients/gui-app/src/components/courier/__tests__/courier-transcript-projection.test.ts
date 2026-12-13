@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  botGreetingMessageId,
+  COURIER_PERSON_RECIPIENT,
+} from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
+  courierLiftedSendCard,
   courierSegmentTime,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
@@ -201,6 +207,49 @@ describe("projectCourierTranscript: what an exchange draws", () => {
   });
 });
 
+describe("courierLiftedSendCard", () => {
+  it("names the subagent card a lifted send came from, the outermost one when they nest, and none for the bot's own send", () => {
+    const projectedSends = projectCourierTranscript({
+      messages: exchange([
+        sendToPerson({
+          id: "send-own",
+          message: "Own.",
+          status: "completed",
+          parentId: null,
+        }),
+        subagent("scout", null, [
+          sendToPerson({
+            id: "send-found",
+            message: "Found it.",
+            status: "completed",
+            parentId: "scout",
+          }),
+          subagent("tester", "scout", [
+            sendToPerson({
+              id: "send-pass",
+              message: "The tests pass.",
+              status: "completed",
+              parentId: "tester",
+            }),
+          ]),
+        ]),
+      ]),
+      judgingApprovalIds: new Set(),
+    }).flatMap((row) => (row.role === "assistant" ? row.segments : []));
+
+    expect(
+      projectedSends.map((segment) => [
+        segment.id,
+        courierLiftedSendCard(segment),
+      ]),
+    ).toEqual([
+      ["send-own", null],
+      ["send-found", "scout"],
+      ["send-pass", "scout"],
+    ]);
+  });
+});
+
 function approvalOf(approved: boolean | null): ApprovalSegment {
   return {
     id: "approval-1",
@@ -307,5 +356,183 @@ describe("projectCourierTranscript: the agent's own prose", () => {
       },
     ]);
     expect(courierSegmentTime(segments[0])).toBe(1);
+  });
+});
+
+describe("projectCourierTranscript: a new bot's greeting turn", () => {
+  const FAILED: MessageSegment = {
+    id: "failed",
+    kind: "error",
+    message: "The model could not be reached.",
+    recoverable: false,
+    code: null,
+    failure: null,
+    hostTimestamp: null,
+  };
+  const UNCHECKED_WARNING: MessageSegment = {
+    id: "shell-gate-unchecked:c1",
+    kind: "provider_notice",
+    status: "completed",
+    noticeKind: "harness_message",
+    tone: "warning",
+    title: "Command ran unchecked",
+    message: "Traycer did not check this command before it ran: python",
+    details: [],
+    receipt: null,
+    parentId: null,
+  };
+
+  /** The greeting instruction, the bot's turn, then the person's reply and its answer. */
+  function greetingChat(
+    greetingTurn: ReadonlyArray<MessageSegment>,
+  ): ReadonlyArray<ChatMessage> {
+    return [
+      {
+        ...makeMessage(0, "user"),
+        id: botGreetingMessageId("chat-1"),
+        content: "Greet the person.",
+        agentSenderInfo: {
+          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+          senderTitle: null,
+          expectReply: false,
+          responseId: null,
+        },
+      },
+      {
+        ...makeMessage(1, "assistant"),
+        segments: [...greetingTurn],
+        manualRungAnchorId: FAILED.id,
+        completedAt: 2,
+      },
+      { ...makeMessage(2, "user"), content: "hello" },
+      {
+        ...makeMessage(3, "assistant"),
+        segments: [FAILED],
+        manualRungAnchorId: FAILED.id,
+        completedAt: 4,
+      },
+    ];
+  }
+
+  it("drops the greeting row and a greeting turn that carries only an error, and keeps the same error in a later turn", () => {
+    expect(drawn(greetingChat([FAILED]))).toEqual([
+      "person: hello",
+      "failed: error",
+    ]);
+  });
+
+  it("keeps the unchecked-command warning of a failed greeting turn and drops its error", () => {
+    expect(drawn(greetingChat([FAILED, UNCHECKED_WARNING]))).toEqual([
+      "shell-gate-unchecked:c1: provider_notice",
+      "person: hello",
+      "failed: error",
+    ]);
+  });
+
+  it("treats a row under the greeting's reserved id that Traycer did not send as an ordinary row, dropping nothing for it", () => {
+    const [greeting, ...rest] = greetingChat([FAILED]);
+
+    expect(drawn([{ ...greeting, agentSenderInfo: null }, ...rest])).toEqual([
+      "person: Greet the person.",
+      "failed: error",
+      "person: hello",
+      "failed: error",
+    ]);
+  });
+
+  it("keeps a greeting turn that sent the person something, without the greeting row", () => {
+    expect(
+      drawn(
+        greetingChat([
+          sendToPerson({
+            id: "send-hello",
+            message: "Hi, I'm here.",
+            status: "completed",
+            parentId: null,
+          }),
+          FAILED,
+        ]),
+      ),
+    ).toEqual([
+      "send-hello: Hi, I'm here.",
+      "failed: error",
+      "person: hello",
+      "failed: error",
+    ]);
+  });
+
+  it("keeps only the first message of a greeting turn stopped before its question: no greeting row, no question card, no error", () => {
+    const stopped: ChatMessage = {
+      ...makeMessage(1, "assistant"),
+      segments: [
+        sendToPerson({
+          id: "send-hello",
+          message: "Hi Sam, I'm here.",
+          status: "completed",
+          parentId: null,
+        }),
+      ],
+      completedAt: 2,
+      stopped: {
+        stoppedAt: 2,
+        reason: null,
+        turnHadOutput: true,
+        turnReplySegments: [],
+      },
+    };
+
+    expect(drawn([greetingChat([])[0], stopped])).toEqual([
+      "send-hello: Hi Sam, I'm here.",
+    ]);
+  });
+});
+
+describe("projectCourierTranscript: a person's reaction", () => {
+  const reactionRow: ChatMessage = {
+    ...makeMessage(5, "user"),
+    structuredContent: personReactionContent({
+      onMessageId: "record-1",
+      onBlockId: "send-1",
+      emoji: "👍",
+    }),
+  };
+
+  it("is never a bubble: the row is dropped and its neighbours stay", () => {
+    const send = sendToPerson({
+      id: "send-1",
+      message: "The tests pass.",
+      status: "completed",
+      parentId: null,
+    });
+    const messages = [...exchange([MAIN_TEXT, send]), reactionRow];
+
+    expect(drawn(messages)).toEqual([
+      "person: what changed?",
+      "send-1: The tests pass.",
+    ]);
+    expect(projected(messages).map((row) => row.id)).not.toContain(
+      reactionRow.id,
+    );
+  });
+
+  it("is dropped when it is a cleared reaction too", () => {
+    const cleared: ChatMessage = {
+      ...reactionRow,
+      structuredContent: personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "send-1",
+        emoji: null,
+      }),
+    };
+
+    expect(projected([cleared])).toEqual([]);
+  });
+
+  it("does not drop a typed message from the person", () => {
+    expect(
+      projected([{ ...makeMessage(6, "user"), content: "thanks" }]).map(
+        (row) => row.content,
+      ),
+    ).toEqual(["thanks"]);
   });
 });

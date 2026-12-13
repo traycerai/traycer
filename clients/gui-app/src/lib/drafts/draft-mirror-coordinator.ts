@@ -12,6 +12,7 @@ import {
 } from "./draft-mirror-write-lifetime";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -96,8 +97,10 @@ import {
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
+  landingDraftOpenHere,
   landingRowIsForeign,
   reopenLandingDraftView,
+  replacingLandingDraft,
   resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
   useLandingDraftStore,
@@ -504,6 +507,15 @@ const retiredStashIdsThisSession = new Set<string>();
 export function bindLandingAdoptionHost(hostId: string | null): void {
   landingAdoptionHostId = hostId;
   if (hostId !== null) resolvePendingLandingDraftViews(hostId);
+}
+
+/** A pool list can finish after the viewer who requested it has left. */
+export function setPoolDraftsCloudScopeId(
+  viewerUserId: string,
+  scopeId: string | null,
+): void {
+  if (viewerUserId !== useAuthStore.getState().contextMetadata?.userId) return;
+  setCloudScopeId(POOL_HOST_ID, scopeId);
 }
 
 export function draftsCloudScopeId(hostId: string): string | null {
@@ -1120,7 +1132,7 @@ function rememberInheritableLandingTab(draftId: string): void {
     useLandingDraftStore.getState();
   const row =
     drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
-  if (row === undefined || row.closed) {
+  if (row === undefined || !landingDraftOpenHere(row)) {
     inheritableLandingTabs.delete(draftId);
     return;
   }
@@ -1150,26 +1162,30 @@ function rekeyLandingTabInPlace(
   const ancestor =
     drafts.find((draft) => draft.id === document.supersedes) ??
     omittedDrafts.get(document.supersedes);
-  if (ancestor === undefined || ancestor.closed) return false;
+  if (ancestor === undefined || !landingDraftOpenHere(ancestor)) return false;
   let replaced: TabRef | null;
   try {
-    replaced = tabCommandCoordinator.replaceDraftWithDocument({
-      previousDraftId: ancestor.id,
-      nextDraftId: document.draftId,
-      installNext: () => {
-        // A document the store rejects (retired, or older than the row's
-        // current revision) installs nothing, and the command must not
-        // re-key the tab onto a row that never materialised.
-        if (!applyLandingHostDocument(document, document.portable.content)) {
-          return false;
-        }
-        // The strip item now names the successor, which must be open: a
-        // foreign row's `closed` is this device's view (the ancestor's was
-        // open), an own row on the placement follows the host's value.
-        reopenLandingDraftView(document.draftId);
-        return true;
-      },
-    });
+    // The successor and its ancestor are one draft, open together until the
+    // ancestor is retired.
+    replaced = replacingLandingDraft(() =>
+      tabCommandCoordinator.replaceDraftWithDocument({
+        previousDraftId: ancestor.id,
+        nextDraftId: document.draftId,
+        installNext: () => {
+          // A document the store rejects (retired, or older than the row's
+          // current revision) installs nothing, and the command must not
+          // re-key the tab onto a row that never materialised.
+          if (!applyLandingHostDocument(document, document.portable.content)) {
+            return false;
+          }
+          // The strip item now names the successor, which must be open: a
+          // foreign row's `closed` is this device's view (the ancestor's was
+          // open), an own row on the placement follows the host's value.
+          reopenLandingDraftView(document.draftId);
+          return true;
+        },
+      }),
+    );
   } catch (error: unknown) {
     // The transaction refused mid-flight (the successor could not be
     // installed, or a listener moved the ancestor underneath it): the
@@ -1205,7 +1221,7 @@ function inheritLandingTab(
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);
-  } else if (!ancestor.closed) {
+  } else if (landingDraftOpenHere(ancestor)) {
     // Open here but with no strip item to re-key (a surface outside the
     // strip): the successor is activated the same way.
     view = { active: activeDraftId === ancestor.id };
@@ -2361,6 +2377,7 @@ useAuthStore.subscribe((state, previous) => {
   const previousAccountId = previous.contextMetadata?.userId ?? null;
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
+  if (cloudScopeIdByHost.delete(POOL_HOST_ID)) notifyCloudScopeListeners();
   endCloudDraftReadScope();
   if (!landingDraftsUseDesktopProjection()) return;
   // Preserve reading claims until their own effect cleans up. Expiring
@@ -2570,6 +2587,7 @@ export async function applyIncomingDraftDocument(
 export async function ingestCloudDraftSummary(
   input: {
     readonly hostId: string;
+    readonly poolClient?: VersionedHostRequester<HostRpcRegistry>;
     readonly summary: CloudChatSummary;
     readonly document: DraftDocument;
   } & (
@@ -2593,6 +2611,14 @@ export async function ingestCloudDraftSummary(
     browserOwnerIsCurrent !== null || stillCurrent();
   if (!desktopReadMaySettle()) return;
   if (input.summary.ownerHostId === input.hostId) return;
+  // A computer can acquire its mirror while a pool read is in flight.
+  const ownerIsLive = () =>
+    input.hostId === POOL_HOST_ID &&
+    hasDraftMirrorSession(input.summary.ownerHostId);
+  if (ownerIsLive()) {
+    releaseCloudDraftHeadRead(input.summary);
+    return;
+  }
   // A host-bound surface is never a replica here. `applyComposerHostDocument`
   // keys on the target's task and chat, so ingesting another host's
   // chat-composer draft
@@ -2647,7 +2673,7 @@ export async function ingestCloudDraftSummary(
     input.document,
     stashImages,
     null,
-    browserOwnerIsCurrent ?? stillCurrent,
+    () => !ownerIsLive() && (browserOwnerIsCurrent ?? stillCurrent)(),
   );
   if (!desktopReadMaySettle()) return;
   // What the guard remembers about this head. An installed landing head is
@@ -2698,6 +2724,7 @@ export async function ingestCloudDraftSummary(
  */
 async function recoverCloudStashImages(input: {
   readonly hostId: string;
+  readonly poolClient?: VersionedHostRequester<HostRpcRegistry>;
   readonly summary: CloudChatSummary;
   readonly document: DraftDocument;
 }): Promise<ReadonlyMap<string, ImageBlob> | null> {
@@ -2707,7 +2734,7 @@ async function recoverCloudStashImages(input: {
   if (hashes.length === 0) return null;
   // The ingesting host's requester, for the reason the sibling states: the
   // cloud read is a byte pipe through whatever host this device runs.
-  const client = sessionClients.get(input.hostId);
+  const client = input.poolClient ?? sessionClients.get(input.hostId);
   if (client === undefined) return null;
   // One account check ahead of every record below: the registry refuses a
   // source from another account per record, with a line each, and a row of
@@ -2836,6 +2863,7 @@ function nextStashImageFallbackHost(
  */
 function recoverIngestedCloudDraftImages(input: {
   readonly hostId: string;
+  readonly poolClient?: VersionedHostRequester<HostRpcRegistry>;
   readonly summary: CloudChatSummary;
   readonly document: DraftDocument;
 }): void {
@@ -2843,10 +2871,8 @@ function recoverIngestedCloudDraftImages(input: {
   if (document.kind !== "landing" && document.kind !== "new-chat") return;
   const hashes = blobHashesOfDocument(document);
   if (hashes.length === 0) return;
-  // The INGESTING host's requester: the cloud read is a byte pipe through
-  // whatever host this device runs, and this is the one we know is mounted -
-  // every site that runs the cloud ingest acquires this mirror alongside it.
-  const client = sessionClients.get(input.hostId);
+  // The pool reads the directory directly and has no mirror session.
+  const client = input.poolClient ?? sessionClients.get(input.hostId);
   if (client === undefined) return;
   // Already recorded when this host was on the row's host set at the settle
   // just above (it ingested an earlier head of the row); one record per host

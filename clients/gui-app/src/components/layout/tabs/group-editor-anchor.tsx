@@ -1,5 +1,17 @@
-import { type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import {
+  useMemo,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  readNativeKeyboardInsetPx,
+  subscribeNativeKeyboardState,
+} from "@/lib/native-keyboard";
+import type { SafeAreaInsets } from "@/lib/safe-area-insets";
 import {
   Popover,
   PopoverAnchor,
@@ -29,6 +41,7 @@ export function GroupEditorAnchor(props: {
   const { groupId, group } = props;
   const placement = useColumnOverlayPlacement("row");
   const { open, setOpen } = useGroupEditor(groupId);
+  const collisionPadding = useKeyboardCollisionPadding();
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor
@@ -54,6 +67,7 @@ export function GroupEditorAnchor(props: {
       <PopoverContent
         side={placement?.side}
         align={placement?.align ?? "start"}
+        collisionPadding={collisionPadding}
         className="w-fit max-w-xs"
       >
         <TabGroupEditor
@@ -65,6 +79,32 @@ export function GroupEditorAnchor(props: {
       </PopoverContent>
     </Popover>
   );
+}
+
+/**
+ * The device insets with the keyboard's strip added at the bottom, where the
+ * keyboard covers the page without shrinking what the editor is placed in: the
+ * installed iOS app, which overlays it and writes its height. The editor's
+ * name field brings the keyboard up under a phone's list, and the editor, its
+ * buttons included, keeps clear of it, above the row when there is no room
+ * below it any more. A browser needs nothing here: placement already measures
+ * the visual viewport, which the keyboard shrinks.
+ */
+function useKeyboardCollisionPadding(): SafeAreaInsets {
+  const insets = useSafeAreaCollisionPadding();
+  const overlaid = useSyncExternalStore(
+    subscribeNativeKeyboardState,
+    readNativeKeyboardInsetPx,
+    noKeyboard,
+  );
+  return useMemo(
+    () => (overlaid > insets.bottom ? { ...insets, bottom: overlaid } : insets),
+    [overlaid, insets],
+  );
+}
+
+function noKeyboard(): number {
+  return 0;
 }
 
 function opensEditor(

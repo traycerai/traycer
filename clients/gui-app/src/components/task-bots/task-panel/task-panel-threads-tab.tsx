@@ -1,15 +1,26 @@
+import {
+  SidebarChatSharingContext,
+  useChatSharingValue,
+} from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { ManagedThreadRow } from "./thread-row-manage";
 import { useId, type ReactNode } from "react";
 import { Lock } from "lucide-react";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import {
   CHAT_POWERS_ROW_LINE,
   SET_ASIDE_REPORT_CONTEXT,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { Button } from "@/components/ui/button";
-import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
+import {
+  openThread,
+  threadPreviewLine,
+  threadPreviewTitle,
+} from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import {
@@ -34,7 +45,7 @@ import {
   inMyThreads,
   panelTimeLabel,
   threadUnread,
-  unreadFirst,
+  newestStartedFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
@@ -48,8 +59,25 @@ const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   all: "All threads",
 };
 
-/** The task's threads, grouped by the bot each branched from. */
+/**
+ * Its rows' sharing entries read the task's sharing facts, resolved once for
+ * the list.
+ */
 export function TaskPanelThreadsTab(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+}): ReactNode {
+  const chatSharing = useChatSharingValue(props.epicId);
+  return (
+    <SidebarChatSharingContext.Provider value={chatSharing}>
+      <ThreadsTabBody {...props} />
+    </SidebarChatSharingContext.Provider>
+  );
+}
+
+/** The task's threads, grouped by the bot each branched from. */
+function ThreadsTabBody(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
@@ -60,23 +88,23 @@ export function TaskPanelThreadsTab(props: {
   // `CourierBubbleLine` does.
   const tap = useIsMobileViewport();
   const byChatId = useThreadReadStore((state) => state.byChatId);
+  const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
   const now = useSampledNow();
   const groups = props.bots
     .map((bot) => ({
       bot,
-      threads: unreadFirst(
-        readState,
+      threads: newestStartedFirst(
         filter === "mine"
-          ? bot.threads.filter((thread) => inMyThreads(readState, thread))
+          ? bot.threads.filter((thread) => inMyThreads(thread, viewerId))
           : bot.threads,
       ),
     }))
     .filter((group) => group.threads.length > 0);
-  const region = usePanelNodeReveal<HTMLDivElement>(groups);
+  const region = usePanelNodeReveal<HTMLDivElement>(groups, "threads");
   const listId = useId();
   // A teammate's threads are listed under All threads only: the person
-  // follows none of them.
+  // started none of them.
   const teammateThreads = useTeammateThreadsListed();
   const teammateGroupsShown = filter === "all" && teammateThreads;
   return (
@@ -112,7 +140,7 @@ export function TaskPanelThreadsTab(props: {
             text={
               props.bots.some((bot) => bot.threads.length > 0) ||
               teammateThreads
-                ? "You don't follow any threads in this task. All threads shows the rest."
+                ? "No threads here. All threads shows the rest."
                 : `No threads yet. Start one with + Thread on a bot, or ${tap ? "tap" : "hover"} a message and choose Create thread.`
             }
             action={null}
@@ -121,6 +149,17 @@ export function TaskPanelThreadsTab(props: {
           groups.map(({ bot, threads }) => (
             <div key={bot.chat.id} className="flex flex-col">
               <PanelGroupHeading
+                lead={
+                  <TaskChatMark
+                    chat={{
+                      chatId: bot.chat.id,
+                      ownerUserId: null,
+                      hostId: bot.chat.hostId,
+                    }}
+                    className="size-3.5"
+                    fallback={null}
+                  />
+                }
                 label={displayTitle(bot.chat.title, "bot")}
                 count={threads.length}
                 add={null}
@@ -171,8 +210,11 @@ function ThreadRow(props: {
       hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
+  const newestText = threadPreviewTitle(
+    useMentionNamesInText(threadPreviewLine(newest?.text ?? ""), "dropped"),
+  );
   const inFront = useInFrontOnCanvas([thread.chat.id]);
-  const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
+  const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const drag = useTaskPanelChatDrag({
     epicId: props.epicId,
     viewTabId: props.tabId,
@@ -211,25 +253,38 @@ function ThreadRow(props: {
   }
   const readOnly = powers !== "full";
   return (
-    <PanelRow
-      drag={drag}
-      testId="task-panel-threads-row"
-      nodeId={thread.chat.id}
-      lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
-      title={title}
-      bold={props.unread}
-      subtitle={threadRowSubtitle(powers, newest, bot.chat.title)}
-      right={
-        <>
-          {thread.needsYou ? <PanelNeedsYouDot /> : null}
-          <span>{props.time}</span>
-        </>
-      }
-      active={inFront}
-      onClick={() => {
-        openThread(props.epicId, thread.chat.id);
-      }}
-    />
+    <ManagedThreadRow
+      epicId={props.epicId}
+      tabId={props.tabId}
+      chatId={thread.chat.id}
+      chatTitle={thread.chat.title}
+      displayTitle={title}
+      className=""
+    >
+      <PanelRow
+        notice={null}
+        subtitleLines="two"
+        drag={drag}
+        testId="task-panel-threads-row"
+        nodeId={thread.chat.id}
+        lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
+        title={title}
+        bold={props.unread}
+        subtitle={threadRowSubtitle(powers, newest, newestText, bot.chat.title)}
+        right={
+          // The row's "…" takes this place while it shows: on hover or focus,
+          // and always where a finger points, beside it.
+          <span className="flex items-center gap-1.5 transition-opacity group-hover/tree-item:opacity-0 group-focus-within/tree-item:opacity-0 pointer-coarse:me-8 pointer-coarse:group-hover/tree-item:opacity-100 pointer-coarse:group-focus-within/tree-item:opacity-100">
+            {thread.needsYou ? <PanelNeedsYouDot /> : null}
+            <span>{props.time}</span>
+          </span>
+        }
+        active={inFront}
+        onClick={() => {
+          openThread(props.epicId, thread.chat.id);
+        }}
+      />
+    </ManagedThreadRow>
   );
 }
 
@@ -237,19 +292,23 @@ function ThreadRow(props: {
 function threadRowSubtitle(
   powers: ChatPowers,
   newest: CourierThreadNewest | null,
+  newestText: string,
   botTitle: string,
 ): string | null {
   if (powers !== "full") return CHAT_POWERS_ROW_LINE[powers];
-  return newest === null ? null : newestLine(newest, botTitle);
+  return newest === null ? null : newestLine(newest, newestText, botTitle);
 }
 
 /**
- * The newest message, credited to whoever the summary knows wrote it: the
- * person, or the bot. A teammate's message carries no name, rather than the
- * bot's.
+ * The newest message as `text`, its preview, credited to whoever the summary
+ * knows wrote it: the person, or the bot. A teammate's message carries no
+ * name, rather than the bot's.
  */
-function newestLine(newest: CourierThreadNewest, botTitle: string): string {
-  const text = threadTitleFromText(newest.text);
+function newestLine(
+  newest: CourierThreadNewest,
+  text: string,
+  botTitle: string,
+): string {
   if (newest.author === "you") return `You: ${text}`;
   if (newest.author === "bot")
     return `${displayTitle(botTitle, "bot")}: ${text}`;

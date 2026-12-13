@@ -325,8 +325,8 @@ describe("settings search", () => {
     ).toBe(false);
   });
 
-  it("reaches the Agent office default view row, group breadcrumb included", () => {
-    // The row used to sit under its own Agent office group; it is now a row
+  it("reaches the Worker office default view row, group breadcrumb included", () => {
+    // The row used to sit under its own Worker office group; it is now a row
     // of Appearance ▸ Tasks. A typo in its anchor or a group id that does
     // not resolve would still compile and render. This proves the entry the
     // page actually produced.
@@ -335,13 +335,23 @@ describe("settings search", () => {
     );
     const results = searchSettings("office default view", DESKTOP);
     expect(results[0].entry.kind).toBe("setting");
-    expect(results[0].entry.label).toBe("Agent office default view");
+    expect(results[0].entry.label).toBe("Worker office default view");
     expect(results[0].entry.group).toBe("Tasks");
+
+    // The legacy name still finds the renamed row.
+    expect(landingFor("agent office", DESKTOP)).toBe(
+      "appearance#appearance-agent-office-default-view",
+    );
+    expect(searchSettings("agent office", DESKTOP)[0].entry.label).toBe(
+      "Worker office default view",
+    );
 
     // "layout" is a keyword, not a word the label contains - the same
     // distinction "finds a setting by a word its label does not contain"
     // makes above, pinned for this row specifically.
-    expect(labelsFor("layout", DESKTOP)).toContain("Agent office default view");
+    expect(labelsFor("layout", DESKTOP)).toContain(
+      "Worker office default view",
+    );
   });
 
   it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
@@ -364,7 +374,7 @@ describe("settings search", () => {
     expect(searchSettings("Effect strength", DESKTOP)[0].entry).toMatchObject({
       section: "appearance",
       kind: "group",
-      label: "Wallpaper",
+      label: "Start page",
       anchor: "appearance-start-page",
     });
   });
@@ -457,6 +467,7 @@ describe("settings search", () => {
 
       expect(launchesFor("minimap", NARROW_BROWSER)).toContain("minimap");
       for (const label of [
+        "Tab overflow",
         "Readings on agent rows",
         "Reading width",
         "Status bar on small screens",
@@ -492,23 +503,12 @@ describe("settings search", () => {
         "Voice input",
         "Prevent sleep while running",
         "Customize layout",
+        "Tab overflow",
         "Readings on agent rows",
         "Reading width",
       ]) {
         expect(labelsFor(label, DESKTOP), label).toContain(label);
         expect(labelsFor(label, MOBILE), label).not.toContain(label);
-      }
-    });
-
-    it("offers Tab overflow in no shell, as the form draws its row in none", () => {
-      for (const context of [
-        DESKTOP,
-        { ...DESKTOP, phoneLayout: true },
-        MOBILE,
-      ]) {
-        expect(labelsFor("Tab overflow", context)).not.toContain(
-          "Tab overflow",
-        );
       }
     });
 

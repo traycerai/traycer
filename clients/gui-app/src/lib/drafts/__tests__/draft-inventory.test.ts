@@ -21,6 +21,13 @@ import type {
 } from "@/stores/home/landing-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import type { DraftDocument } from "@traycer/protocol/host";
+import {
+  composerDocument,
+  landingDocument,
+  newChatDocument,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 
 const EMPTY_WORKSPACE: LandingDraftWorkspaceSnapshot = {
   folders: [],
@@ -133,6 +140,9 @@ function list(input: {
   >;
   readonly openChatDraftKeys?: ReadonlySet<string>;
   readonly liveSessionHostIds?: ReadonlySet<string>;
+  readonly poolDrafts?: ReadonlyArray<DraftDocument>;
+  readonly poolScopeId?: string | null;
+  readonly poolServes?: boolean;
 }): ReadonlyArray<DraftInventoryRow> {
   return listDraftInventory({
     scope: input.scope,
@@ -142,6 +152,9 @@ function list(input: {
     newChat: input.newChat ?? {},
     openChatDraftKeys: input.openChatDraftKeys ?? new Set(),
     liveSessionHostIds: input.liveSessionHostIds ?? new Set(["host-a"]),
+    poolDrafts: input.poolDrafts,
+    poolScopeId: input.poolScopeId,
+    poolServes: input.poolServes,
   });
 }
 
@@ -257,7 +270,7 @@ describe("chat rows", () => {
     ).toEqual(new Set(["draft-here", "draft-there"]));
   });
 
-  it("hides a row whose owner host has no draft mirror session", () => {
+  it("excludes the local copy when the owning computer has no mirror session", () => {
     const composer = {
       [chatDraftKey(epic1Chat("chat-live"))]: chatDraft({
         draftId: "draft-live",
@@ -579,5 +592,180 @@ describe("draftInventoryOwnerHostIds", () => {
     } finally {
       unbindNewChatDraftHost("epic-9", "host-c");
     }
+  });
+});
+
+describe("pool rows", () => {
+  const chatPool = composerDocument("pool-chat", 1, {
+    epicId: "epic-1",
+    chatId: "chat-1",
+  });
+  const newChatPool = newChatDocument("pool-new", 1, "epic-2");
+
+  it("uses published chat and new-chat text in place of offline mirrors", () => {
+    const rows = list({
+      scope: LANDING_SCOPE,
+      filter: "all",
+      composer: {
+        [chatDraftKey(epic1Chat("chat-1"))]: chatDraft({
+          draftId: chatPool.draftId,
+          ownerHostId: OWNER_HOST_ID,
+        }),
+      },
+      newChat: {
+        "epic-2": newChatPatch({
+          draftId: newChatPool.draftId,
+          ownerHostId: OWNER_HOST_ID,
+        }),
+      },
+      poolDrafts: [chatPool, newChatPool],
+    });
+    expect(rows).toMatchObject([
+      {
+        id: "pool-chat",
+        kind: "chat",
+        chatId: "chat-1",
+        chatTitle: "Refactor the parser",
+        preview: "listed",
+        foreign: true,
+      },
+      {
+        id: "pool-new",
+        kind: "new-chat",
+        epicId: "epic-2",
+        epicTitle: "Parser work",
+        preview: "listed",
+        foreign: true,
+      },
+    ]);
+  });
+
+  it("keeps pool rows out of the start-page picker", () => {
+    expect(
+      list({
+        scope: LANDING_SCOPE,
+        filter: "current",
+        poolDrafts: [chatPool, landingDocument("pool-landing", 1, "x")],
+      }),
+    ).toEqual([]);
+  });
+
+  describe("ordinary landing drafts", () => {
+    const landingPool = landingDocument("pool-landing", 1, "from the pool");
+    const poolInput = {
+      scope: LANDING_SCOPE,
+      filter: "all",
+      poolDrafts: [landingPool],
+      poolScopeId: "scp_test",
+      poolServes: true,
+    } as const;
+
+    it("lists an offline computer's landing draft as a replica", () => {
+      expect(list(poolInput)).toMatchObject([
+        {
+          id: "pool-landing",
+          kind: "landing",
+          preview: "from the pool",
+          foreign: true,
+          ownerHostId: OWNER_HOST_ID,
+          poolDraft: landingPool,
+          poolScopeId: "scp_test",
+        },
+      ]);
+    });
+
+    it("lists only the local landing draft unless the pool serves", () => {
+      const tab = landingTab({
+        id: "pool-landing",
+        ownerHostId: OWNER_HOST_ID,
+        generation: 1,
+        syncedGeneration: 1,
+      });
+      const rows = list({ ...poolInput, poolServes: false, landing: [tab] });
+      expect(rows.map((row) => row.preview)).toEqual(["landing pool-landing"]);
+      expect(rows[0]).not.toHaveProperty("poolDraft");
+      expect(list({ ...poolInput, poolServes: false })).toEqual([]);
+    });
+
+    it("keeps a local tab that is not a clean copy from this owner", () => {
+      const tabs = [
+        landingTab({ id: "pool-landing", ownerHostId: "host-other" }),
+        landingTab({ id: "pool-landing", ownerHostId: null }),
+        landingTab({
+          id: "pool-landing",
+          ownerHostId: OWNER_HOST_ID,
+          generation: 2,
+          syncedGeneration: 1,
+        }),
+      ];
+      for (const tab of tabs) {
+        const rows = list({ ...poolInput, landing: [tab] });
+        expect(rows.map((row) => row.preview)).toEqual([
+          "landing pool-landing",
+        ]);
+        expect(rows[0]).not.toHaveProperty("poolDraft");
+      }
+    });
+
+    it("keeps the local tab while its computer is live, and lists nothing from the pool alone", () => {
+      const live = new Set([OWNER_HOST_ID]);
+      const rows = list({
+        ...poolInput,
+        landing: [
+          landingTab({ id: "pool-landing", ownerHostId: OWNER_HOST_ID }),
+        ],
+        liveSessionHostIds: live,
+      });
+      expect(rows.map((row) => row.preview)).toEqual(["landing pool-landing"]);
+      expect(list({ ...poolInput, liveSessionHostIds: live })).toEqual([]);
+    });
+
+    it("shows a clean replica of the same owner from the pool document, keeping its open flag", () => {
+      const rows = list({
+        ...poolInput,
+        landing: [
+          landingTab({
+            id: "pool-landing",
+            ownerHostId: OWNER_HOST_ID,
+            generation: 1,
+            syncedGeneration: 1,
+            closed: false,
+          }),
+        ],
+      });
+      expect(rows).toMatchObject([
+        { preview: "from the pool", open: true, poolDraft: landingPool },
+      ]);
+    });
+  });
+
+  it("lets a live computer's own row win, and drops the pool copy once it is live", () => {
+    const composer = {
+      [chatDraftKey(epic1Chat("chat-1"))]: chatDraft({
+        draftId: "pool-chat",
+        ownerHostId: OWNER_HOST_ID,
+        content: doc("local text"),
+      }),
+    };
+    const live = list({
+      scope: LANDING_SCOPE,
+      filter: "all",
+      composer,
+      poolDrafts: [chatPool],
+      liveSessionHostIds: new Set([OWNER_HOST_ID]),
+    });
+    expect(live.map((row) => [row.id, row.preview])).toEqual([
+      ["pool-chat", "local text"],
+    ]);
+    expect(live[0]).not.toHaveProperty("poolDraft");
+    // Live computer, no local buffer: the live mirror speaks, not the pool.
+    expect(
+      list({
+        scope: LANDING_SCOPE,
+        filter: "all",
+        poolDrafts: [chatPool],
+        liveSessionHostIds: new Set([OWNER_HOST_ID]),
+      }),
+    ).toEqual([]);
   });
 });

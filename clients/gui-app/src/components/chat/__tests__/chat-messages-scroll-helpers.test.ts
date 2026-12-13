@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { LegendListRef } from "@legendapp/list/react";
 import type {
   ChatMessage as ChatMessageModel,
@@ -121,6 +122,7 @@ describe("chatTimelineLocationForMessage", () => {
       rowsOf([user("a", 1), assistant("b", 2)]),
     );
     expect(chatTimelineLocationForMessage("b", indexById, true)).toEqual({
+      rowKey: "b",
       index: 1,
       viewOffset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
       animated: true,
@@ -383,6 +385,33 @@ describe("selectActiveUserMessageId", () => {
     expect(selectActiveUserMessageId(leadingAssistant, "lead", false)).toBe(
       "u0",
     );
+  });
+});
+
+describe("selectActiveUserMessageId and a person's reaction", () => {
+  const reaction: ChatMessageModel = {
+    ...user("reaction", 4),
+    structuredContent: personReactionContent({
+      onMessageId: "record-1",
+      onBlockId: "block-1",
+      emoji: "👍",
+    }),
+  };
+  const messages: ReadonlyArray<ChatMessageModel> = [
+    user("u0", 1),
+    assistant("a0", 2),
+    user("u1", 3),
+    reaction,
+  ];
+
+  it("is never the reaction row, at the bottom or with the viewport on it", () => {
+    expect(selectActiveUserMessageId(messages, "reaction", true)).toBe("u1");
+    expect(selectActiveUserMessageId(messages, "reaction", false)).toBe("u1");
+    expect(selectActiveUserMessageId(messages, null, false)).toBe("u1");
+  });
+
+  it("is null when the only user row is a reaction", () => {
+    expect(selectActiveUserMessageId([reaction], "reaction", true)).toBeNull();
   });
 });
 

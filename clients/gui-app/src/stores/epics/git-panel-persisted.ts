@@ -1,5 +1,5 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
-import { type PersistMigration } from "@/lib/persist/migrate-on-read";
+import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 
 export interface GitPanelEpicState {
   readonly selectedRepo: GitPanelSelectedRepo | null;

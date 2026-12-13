@@ -9,6 +9,7 @@ import {
   type Mock,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -22,6 +23,7 @@ import type {
   GetTaskContextsResponse,
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { CREATE_RACE_WINDOW_MS } from "@/lib/epics/session-created-epics";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   hostQueryKeys,
@@ -44,10 +46,14 @@ import {
   taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListGroupInput,
+  type TaskListModel,
 } from "../task-list-grouping";
 import { useTaskListRows } from "../task-list-tab-rows";
-import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
+import { newTaskSpec } from "@/components/task-bots/intro-draft-list";
 import { useTaskListEnvironments } from "../use-task-list-environments";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
  * A task kept only on one computer is filed under THAT computer, by what that
@@ -103,6 +109,7 @@ const world = vi.hoisted(() => {
     online: new Set<string>(),
     labels: new Map<string, string>(),
     listing: [] as readonly unknown[],
+    directoryReady: true,
     binding: {} as object,
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
@@ -143,6 +150,7 @@ interface FakeHost {
   readonly factories: Set<string>;
   /** The tasks it names but will not say anything about (the cloud denied it). */
   readonly denies: Set<string>;
+  readonly teams: Set<string>;
   readonly request: Mock<
     (method: string, params: unknown) => Promise<GetTaskContextsResponse>
   >;
@@ -192,6 +200,7 @@ function fakeHost(hostId: string): FakeHost {
   const keeps = new Set<string>();
   const factories = new Set<string>();
   const denies = new Set<string>();
+  const teams = new Set<string>();
   const mode = { older: false, failNext: false, hang: false, failing: false };
   const undecided = new Set<string>();
   const request = vi.fn(
@@ -209,9 +218,15 @@ function fakeHost(hostId: string): FakeHost {
       // does not keep must still not move it.
       const tasks: GetTaskContextsResponse["tasks"] = {};
       for (const id of ids.filter((id) => !undecided.has(id))) {
+        const task = listTaskLight(id, undefined);
         tasks[id] = denies.has(id)
           ? { status: "unknown", reason: "denied" }
-          : { status: "found", task: listTaskLight(id, undefined) };
+          : {
+              status: "found",
+              task: teams.has(id)
+                ? { ...task, ownerEnvironmentId: TEAM.environmentId }
+                : task,
+            };
       }
       const taskKindByTaskId = Object.fromEntries(
         ids.map((id) => [
@@ -236,6 +251,7 @@ function fakeHost(hostId: string): FakeHost {
     undecided,
     factories,
     denies,
+    teams,
     request,
     client: {
       getActiveHostId: () => hostId,
@@ -304,11 +320,30 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async () => {
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => HOST_B,
 }));
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: { environments: DIRECTORY } }),
-}));
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useEnvironmentListQuery: () => {
+      useSyncExternalStore(world.subscribe, () => world.version);
+      return {
+        data: world.directoryReady ? { environments: DIRECTORY } : undefined,
+      };
+    },
+  };
+});
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
   useRereadEnvironmentListOnFocus: () => undefined,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useNavigate: () => () => undefined,
+}));
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  navigateToTabIntent: () => {
+    useLandingDraftStore.getState().createDraft(null);
+  },
 }));
 
 interface OpenTab {
@@ -371,6 +406,7 @@ function TaskListGroups(props: {
   const { rows, facts } = useTaskListRows({
     ...strip,
     introDrafts: NO_DRAFTS,
+    activeItemId: null,
     environments,
     tickedIds,
   });
@@ -381,18 +417,11 @@ function TaskListGroups(props: {
     tickedIds,
     openTaskId: null,
   });
-  const newTargets = useNewConversationTargets({
-    model,
-    environments,
-    tickedIds,
-  });
+  const newTask = newTaskSpec(environments, tickedIds);
   useLayoutEffect(() => {
     commits.push({
       viewerId: facts.viewerId,
-      keys: model.categories
-        .flatMap((category) => category.sections)
-        .filter((section) => section.rows.length > 0)
-        .map((section) => section.key),
+      keys: filedLanes(model).map((lane) => lane.key),
     });
   });
   return (
@@ -400,24 +429,22 @@ function TaskListGroups(props: {
       <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
       <output
         data-testid="new-task-target"
-        data-host-id={newTargets.task.environment.hostId ?? ""}
+        data-host-id={newTask.environment.hostId ?? ""}
       >
-        {newTargets.task.environment.id}
+        {newTask.environment.id}
       </output>
-      {model.categories
-        .flatMap((category) => category.sections)
-        .map((section) => (
-          <ul
-            key={section.key}
-            data-testid="task-list-group"
-            data-key={section.key}
-            aria-label={section.heading ?? ""}
-          >
-            {section.rows.map((row) => (
-              <li key={row.id}>{row.id}</li>
-            ))}
-          </ul>
-        ))}
+      {filedLanes(model).map((lane) => (
+        <ul
+          key={lane.key}
+          data-testid="task-list-group"
+          data-key={lane.key}
+          aria-label={lane.heading}
+        >
+          {lane.rows.map((row) => (
+            <li key={row.id}>{row.id}</li>
+          ))}
+        </ul>
+      ))}
       <HostLocalTasksProbes
         taskIdsByHost={facts.unkindedIdsByHost}
         userId={facts.viewerId}
@@ -502,12 +529,52 @@ function renderList(
  * tech, and the list behind it is what is read.
  */
 function filedGroups(): ReadonlyArray<readonly [string, readonly string[]]> {
+  return filedUnder("aria-label").map(
+    ([heading, ids]) => [heading ?? "", ids] as const,
+  );
+}
+
+/**
+ * The lanes of a model that hold a row: each section's factories, then its
+ * tasks, keyed `<kind>:<section key>`, factories of every section first.
+ */
+function filedLanes<Row extends TaskListGroupInput>(
+  model: TaskListModel<Row>,
+): ReadonlyArray<{
+  readonly key: string;
+  readonly heading: string;
+  readonly rows: readonly Row[];
+}> {
+  const lane = (
+    kind: "factory" | "task",
+    section: TaskListModel<Row>["sections"][number],
+  ) => ({
+    key: `${kind}:${section.key}`,
+    heading: section.heading,
+    rows: kind === "factory" ? section.factories : section.tasks,
+  });
+  return [
+    ...model.sections.map((section) => lane("factory", section)),
+    ...model.sections.map((section) => lane("task", section)),
+  ].filter((candidate) => candidate.rows.length > 0);
+}
+
+/** Each group that holds a task: its section key and its tasks' ids. */
+function filedKeyed(): ReadonlyArray<
+  readonly [string | null, readonly string[]]
+> {
+  return filedUnder("data-key");
+}
+
+function filedUnder(
+  attribute: "aria-label" | "data-key",
+): ReadonlyArray<readonly [string | null, readonly string[]]> {
   return screen
     .queryAllByTestId("task-list-group")
     .map(
       (group) =>
         [
-          group.getAttribute("aria-label") ?? "",
+          group.getAttribute(attribute),
           within(group)
             .queryAllByRole("listitem", { hidden: true })
             .map((item) => item.textContent),
@@ -595,7 +662,7 @@ async function answeredNotLocalByA(
   connect(HOST_A, "Ada's Mac");
   const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
   await waitFor(() => {
-    expect(filedGroups()).toEqual([["Personal", [task]]]);
+    expect(filedKeyed()).toEqual([["task:personal", [task]]]);
   });
   expect(heldRead(USER_1, HOST_A, task)?.local).toBe(false);
   return rerender;
@@ -611,6 +678,7 @@ beforeEach(() => {
     world.online.clear();
     world.labels.clear();
     world.listing = [];
+    world.directoryReady = true;
   });
   connect(HOST_B, "Bo's PC");
   signIn(USER_1);
@@ -624,9 +692,228 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useHostLocalTasksStore.setState(
+    useHostLocalTasksStore.getInitialState(),
+    true,
+  );
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   queryClient.clear();
   localStorage.clear();
   useAuthStore.getState().setSignedOut();
+});
+
+describe("a new task syncing to its environment", () => {
+  it("starts a new task in the confirmed team while the directory is pending", () => {
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: TEAM.ownerId, slug: "acme", avatarUrl: null }],
+    });
+    world.change(() => {
+      world.directoryReady = false;
+    });
+    const factory = useLandingDraftStore
+      .getState()
+      .createDraftWithId("confirmed-factory", null);
+    useLandingDraftStore.getState().setDraftIntro(factory, {
+      kind: "factory",
+      environment: {
+        id: TEAM.environmentId,
+        bucket: "team",
+        ownerId: TEAM.ownerId,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 1,
+      accountId: USER_1,
+      hostId: HOST_A,
+    });
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: [
+        TASK_LIST_PERSONAL_ID,
+        localEnvironmentId(HOST_B),
+      ],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NewTaskActionHost />
+        <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+      </QueryClientProvider>,
+    );
+    act(() => startNewTask({ replace: false, environmentId: null }));
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    expect(
+      drafts.find((draft) => draft.id === activeDraftId)?.intro,
+    ).toMatchObject({
+      provisional: true,
+      environment: {
+        id: TEAM.environmentId,
+        bucket: "team",
+        ownerId: TEAM.ownerId,
+      },
+    });
+    act(() => useLandingDraftStore.getState().deleteDraft(factory));
+    expect(
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+    ).toEqual([activeDraftId]);
+    openSwitcher();
+    expect(switcherEntries()).toContain(TEAM.label);
+  });
+
+  it("keeps the team's placement after its creating host answers nonlocal with an unbound tab", async () => {
+    const task = "team-cloud-answer";
+    connect(HOST_A, "Pro").teams.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: TEAM.ownerId,
+      environmentId: TEAM.environmentId,
+    });
+    renderList([{ epicId: task, hostId: null }]);
+    await waitFor(() =>
+      expect(useHostLocalTasksStore.getState().syncingTasks.has(task)).toBe(
+        false,
+      ),
+    );
+    expect(heldRead(USER_1, HOST_A, task)?.local).toBe(false);
+    expect(askedOf(HOST_B).flat()).not.toContain(task);
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+  });
+
+  it("keeps a personal task in Personal from opening through a local answer and cloud listing", async () => {
+    const task = "new-personal";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: null,
+      environmentId: null,
+    });
+
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    expect(groupKeys()).toEqual(["task:personal"]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
+    });
+
+    act(() => {
+      world.change(() => {
+        world.listing = [listTaskLight(task, "cloud")];
+      });
+    });
+    expect(groupKeys()).toEqual(["task:personal"]);
+    expect(
+      commits.every(
+        (commit) =>
+          commit.keys.length === 1 && commit.keys[0] === "task:personal",
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps the selected team while the directory loads and the tab binds to the creating host", async () => {
+    const task = "new-team-before-directory";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER_1, userName: "U", email: "u@example.com" },
+        { userId: USER_1, username: "U" },
+        [{ teamId: TEAM.ownerId, slug: "acme", avatarUrl: null }],
+      );
+    world.change(() => {
+      world.directoryReady = false;
+    });
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: TEAM.ownerId,
+      environmentId: TEAM.environmentId,
+    });
+    const rerender = renderList([{ epicId: task, hostId: null }]);
+    await waitFor(() =>
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true),
+    );
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+    act(() => {
+      world.change(() => {
+        world.directoryReady = true;
+      });
+      rerender([{ epicId: task, hostId: HOST_A }]);
+    });
+    expect(
+      commits.every(
+        ({ keys }) =>
+          keys.length === 1 && keys[0] === `task:${TEAM.environmentId}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("returns a stale syncing task to its computer after the create race window", async () => {
+    const task = "stale-sync";
+    connect(HOST_A, "Pro").keeps.add(task);
+    const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
+    await waitFor(() =>
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true),
+    );
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+          teamId: null,
+          environmentId: null,
+        });
+        rerender([{ epicId: task, hostId: null }]);
+      });
+      expect(groupKeys()).toEqual(["task:personal"]);
+      act(() => {
+        vi.advanceTimersByTime(CREATE_RACE_WINDOW_MS);
+      });
+      expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns to the computer when a still-local task stops syncing", async () => {
+    const task = "paused-sync";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: null,
+      environmentId: null,
+    });
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
+    });
+    expect(groupKeys()).toEqual(["task:personal"]);
+
+    act(() => useHostLocalTasksStore.getState().endTaskSync(USER_1, task));
+
+    expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+  });
+
+  it("uses the team target until an authoritative cloud listing places the task in Personal", async () => {
+    const task = "new-team";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: TEAM.ownerId,
+      environmentId: TEAM.environmentId,
+    });
+
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
+    });
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+
+    act(() => {
+      world.change(() => {
+        world.listing = [listTaskLight(task, "cloud")];
+      });
+    });
+    await waitFor(() => expect(groupKeys()).toEqual(["task:personal"]));
+    expect(
+      commits.every(
+        (commit) =>
+          commit.keys.length === 1 &&
+          (commit.keys[0] === `task:${TEAM.environmentId}` ||
+            commit.keys[0] === "task:personal"),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("a task kept only on one computer, seen from the app on another", () => {
@@ -843,7 +1130,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     });
     expect(heldRead(USER_1, HOST_A, "epic-a1")?.local).toBe(true);
   });
@@ -908,7 +1195,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     rerender([{ epicId: "epic-a1", hostId: HOST_A }]);
 
     await laterOn();
-    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     for (const commit of commits) {
       expect(commit.keys).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
     }
@@ -977,7 +1264,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       world.listing = [listTaskLight("epic-a1", "cloud")];
     });
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     });
 
     world.change(() => {
@@ -985,7 +1272,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
 
     await laterOn();
-    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
   });
 
   it("takes a host's later answer whole: a denial drops the factory row it gave before", async () => {
@@ -1038,7 +1325,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     );
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     });
   });
 
@@ -1151,9 +1438,9 @@ describe("which computers the list shows", () => {
     useSideTabStripStore.setState({ excludedEnvironmentIds: othersThanA });
     connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
-    // The one group ticked: the list draws no heading over it.
+    // The one group ticked: its section is the one drawn.
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     openSwitcher();
 
@@ -1164,7 +1451,7 @@ describe("which computers the list shows", () => {
     expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual(
       othersThanA,
     );
-    expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+    expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
 
     useSideTabStripStore.setState({
       excludedEnvironmentIds: [...othersThanA, localEnvironmentId(HOST_A)],
@@ -1317,16 +1604,134 @@ describe("a computer's group, as the list lays it out", () => {
       tickedIds: new Set(environments.map((environment) => environment.id)),
       openTaskId: null,
     });
-    const tasks = model.categories.find((category) => category.kind === "task");
     expect(
-      tasks?.sections.map((section) => [
+      model.sections.map((section) => [
         section.heading,
-        section.rows.map((listed) => listed.id),
+        section.tasks.map((listed) => listed.id),
       ]),
     ).toEqual([
       ["Personal", ["mine"]],
       ["Ada's Mac", ["only-there"]],
     ]);
+  });
+
+  describe("the headings over its groups", () => {
+    const environments = taskListEnvironments(
+      [PERSONAL, TEAM],
+      [{ hostId: HOST_A, label: "Ada's Mac" }],
+    );
+    const everyId = new Set(environments.map((environment) => environment.id));
+    const mine = row("mine", {
+      homeLocal: false,
+      localHostId: null,
+      accessType: "direct",
+      permissionUserId: USER_1,
+      creatorId: USER_1,
+    });
+    const inTeam = (id: string, kind: "task" | "factory") => ({
+      ...row(id, {
+        homeLocal: false,
+        localHostId: null,
+        accessType: undefined,
+        permissionUserId: undefined,
+        creatorId: USER_1,
+      }),
+      kind,
+      ownerEnvironmentId: TEAM.environmentId,
+    });
+    const shared = row("shared", {
+      homeLocal: false,
+      localHostId: null,
+      accessType: "direct",
+      permissionUserId: USER_2,
+      creatorId: USER_2,
+    });
+    const onComputer = row("only-there", {
+      homeLocal: true,
+      localHostId: HOST_A,
+      accessType: undefined,
+      permissionUserId: undefined,
+      creatorId: null,
+    });
+
+    function sections(
+      rows: readonly TaskListGroupInput[],
+      tickedIds: ReadonlySet<string>,
+      openTaskId: string | null,
+    ): readonly (readonly [string, readonly string[]])[] {
+      return groupTaskList({
+        rows,
+        environments,
+        viewerId: USER_1,
+        tickedIds,
+        openTaskId,
+      }).sections.map(
+        (section) =>
+          [
+            section.heading,
+            [...section.factories, ...section.tasks].map((listed) => listed.id),
+          ] as const,
+      );
+    }
+
+    it("draws a section for every ticked environment, empty or not, with Personal's name over it", () => {
+      expect(sections([mine], everyId, null)).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", []],
+        ["Ada's Mac", []],
+      ]);
+    });
+
+    it("lists a team's factory before a task of it", () => {
+      expect(
+        sections([inTeam("t", "task"), inTeam("f", "factory")], everyId, null),
+      ).toEqual([
+        ["Personal", []],
+        ["acme", ["f", "t"]],
+        ["Ada's Mac", []],
+      ]);
+    });
+
+    it("puts Shared with me last, and only while it holds a row", () => {
+      expect(sections([mine, shared], everyId, null)).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", []],
+        ["Ada's Mac", []],
+        ["Shared with me", ["shared"]],
+      ]);
+      expect(
+        sections([mine], everyId, null).map(([name]) => name),
+      ).not.toContain("Shared with me");
+    });
+
+    it("keeps a computer's group with its tasks under the computer's name", () => {
+      expect(sections([onComputer], everyId, null)).toContainEqual([
+        "Ada's Mac",
+        ["only-there"],
+      ]);
+    });
+
+    it("draws only the ticked environments, and the open task's unticked one holding just that row", () => {
+      expect(
+        sections([mine, inTeam("t", "task")], new Set(["personal"]), "t"),
+      ).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", ["t"]],
+      ]);
+    });
+
+    it("leaves an unticked environment out when its task is not the open one", () => {
+      expect(
+        sections([mine, inTeam("t", "task")], new Set(["personal"]), null),
+      ).toEqual([["Personal", ["mine"]]]);
+    });
+
+    it("draws Personal over the open Personal task when the switcher shows only a team", () => {
+      expect(sections([mine], new Set([TEAM.environmentId]), "mine")).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", []],
+      ]);
+    });
   });
 
   it("says The host, as a host's heading does, while the computer has no name", async () => {

@@ -10,6 +10,10 @@ import {
   type NotificationPayload,
 } from "@/lib/notifications/payload";
 import type { NotificationChimeEventType } from "@/lib/notifications/notification-chime";
+import {
+  parseHostNotificationChatSender,
+  type HostNotificationChatSender,
+} from "@traycer/protocol/host/notifications/payloads";
 
 const ENVELOPE_KIND = "notificationActivation";
 const ENVELOPE_VERSION = 1;
@@ -34,6 +38,10 @@ export interface NotificationActivationEnvelopeV1 {
   /** Active host id captured at emission time for a host-sourced row; `null`
    * for app-local/global rows, which carry no host binding. */
   readonly originHostId: string | null;
+  /** Who one chat's notification is from, so a relayed toast can draw its
+   * mark without the row; `null` for a batch, a row that says nothing, and
+   * an envelope from a build before senders. */
+  readonly sender: HostNotificationChatSender | null;
 }
 
 export function buildNotificationActivationEnvelope(input: {
@@ -41,6 +49,7 @@ export function buildNotificationActivationEnvelope(input: {
   readonly feed: NotificationActivationEnvelopeFeed;
   readonly chimeEventType: NotificationChimeEventType;
   readonly originHostId: string | null;
+  readonly sender: HostNotificationChatSender | null;
 }): NotificationActivationEnvelopeV1 {
   return {
     kind: ENVELOPE_KIND,
@@ -49,6 +58,7 @@ export function buildNotificationActivationEnvelope(input: {
     feed: input.feed,
     chimeEventType: input.chimeEventType,
     originHostId: input.originHostId,
+    sender: input.sender,
   };
 }
 
@@ -118,6 +128,7 @@ function parseEnvelopeV1(
     feed,
     chimeEventType,
     originHostId,
+    sender: parseHostNotificationChatSender(value),
   };
 }
 

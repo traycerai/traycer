@@ -27,6 +27,7 @@ import { SandboxKeepDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { WorktreeOwnerMetadataTooltip } from "@/components/worktree/worktree-owner-metadata";
 import { AgentRoleHoverContent } from "@/components/epic-canvas/sidebar/agent-role-badges";
 import { AgentHostSection } from "@/components/epic-canvas/sidebar/agent-host-section";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useAgentHostProjection } from "@/hooks/epic/use-agent-host-projection";
 
 export interface AgentHoverTooltipProps {
@@ -94,19 +95,29 @@ function agentRoleHoverContent(
  */
 function fallbackTooltipLabel(
   nodeName: string,
+  mark: ReactNode | null,
   roleContent: ReactNode | null,
   extraContent: ReactElement | null,
 ): ReactNode {
+  const heading =
+    mark === null ? (
+      <span className="break-words">{nodeName}</span>
+    ) : (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {mark}
+        <span className="min-w-0 break-words">{nodeName}</span>
+      </span>
+    );
   if (roleContent !== null || extraContent !== null) {
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="break-words">{nodeName}</span>
+        {heading}
         {roleContent}
         {extraContent}
       </div>
     );
   }
-  return nodeName;
+  return mark === null ? nodeName : heading;
 }
 
 export function AgentHoverTooltip(props: AgentHoverTooltipProps): ReactNode {
@@ -190,13 +201,24 @@ function AgentHoverTooltipContent(
     );
   }
   if (hostSection !== null) {
+    const headerMark =
+      ownerKind === "terminal-agent" ? null : (
+        <OpenTaskChatMark
+          epicId={epicId}
+          chat={{ chatId: nodeId, ownerUserId: null, hostId }}
+          className="size-3.5"
+          mascotSize={14}
+          fallback={null}
+        />
+      );
     return (
       <HoverCard
         trigger={props.trigger}
         content={
           <div className="w-full max-w-md">
-            <div className="border-b border-border/70 px-3 py-2 text-ui-sm font-medium break-words">
-              {nodeName}
+            <div className="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-ui-sm font-medium break-words">
+              {headerMark}
+              <span className="min-w-0 flex-1 break-words">{nodeName}</span>
             </div>
             {hostSection}
             {supplemental === null ? null : (
@@ -219,6 +241,16 @@ function AgentHoverTooltipContent(
       />
     );
   }
+  const tooltipMark =
+    ownerKind === "terminal-agent" ? null : (
+      <OpenTaskChatMark
+        epicId={epicId}
+        chat={{ chatId: nodeId, ownerUserId: null, hostId }}
+        className="size-3"
+        mascotSize={12}
+        fallback={null}
+      />
+    );
   // Never a bare trigger: a row without roles or owner metadata still exposes
   // its FULL name on hover - sidebar rows and graph nodes truncate, and the
   // tooltip is the only place the complete title is readable (upstream pinned
@@ -230,7 +262,12 @@ function AgentHoverTooltipContent(
   return (
     <HoverCard
       trigger={props.trigger}
-      content={fallbackTooltipLabel(nodeName, roleContent, extraContent)}
+      content={fallbackTooltipLabel(
+        nodeName,
+        tooltipMark,
+        roleContent,
+        extraContent,
+      )}
       appearance="tooltip"
       semantics={{ role: "tooltip" }}
       side={side}

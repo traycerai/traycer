@@ -134,6 +134,8 @@ export const CLI_ERROR_CODES = {
   // `--force`. Also used when the host refuses an RPC during shutdown; that
   // refusal keeps its shutdown message and is not retried.
   HOST_BUSY: "E_HOST_BUSY",
+  // Stopping the host would kill the caller before it could relaunch it.
+  HOST_FORCE_INSIDE_HOST_TREE: "E_HOST_FORCE_INSIDE_HOST_TREE",
   // A durable schema-v2 update attempt owns the mutation boundary. This is
   // deliberately NOT HOST_BUSY: retrying with --force can override a live
   // workload's cooperative stop, but it can never override attempt
@@ -361,6 +363,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
+    CLI_ERROR_CODES.HOST_FORCE_INSIDE_HOST_TREE,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
     // A second home on one machine: a state the person chose, refused with
     // its own sentence, not a broken service.

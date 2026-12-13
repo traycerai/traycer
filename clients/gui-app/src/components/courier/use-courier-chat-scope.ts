@@ -3,14 +3,10 @@ import { useShallow } from "zustand/react/shallow";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  censusOf,
-  classifiableChat,
-  isSettledBot,
-  taskArtifactIds,
-} from "@/lib/bots-in-tasks";
+import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
 import { createsThreads } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 const BOT_NAME_FALLBACK = "Bot";
 
@@ -75,19 +71,16 @@ function botFactsOf(
   if (!Object.hasOwn(chats, chatId)) return null;
   const chat = chats[chatId];
   const botChatId = chat.threadOf ?? chatId;
-  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : chat;
+  // A thread whose bot the task has not loaded is not its own bot: its title
+  // names the thread, so the bot goes unnamed until its chat arrives.
+  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
   return {
     botChatId,
-    botName: bot.title.length === 0 ? BOT_NAME_FALLBACK : bot.title,
-    botHostId: bot.hostId ?? sessionHostId,
+    botName: botTitle ?? BOT_NAME_FALLBACK,
+    botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:
       chat.threadOf === undefined &&
-      isSettledBot(
-        classifiableChat(chat),
-        censusOf({
-          chatIds: s.chats.allIds,
-          artifactIds: taskArtifactIds(s),
-        }),
-      ),
+      isSettledBot(classifiableChat(chat), taskChatCensus(s)),
   };
 }

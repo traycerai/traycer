@@ -220,6 +220,7 @@ describe("parked browser session notification routing", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: "chat-1",
     });
     // A row that cannot name its tile is not a deep link.
     expect(
@@ -231,6 +232,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       }),
     ).toBe(true);
   });
@@ -252,6 +254,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -283,6 +286,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -337,6 +341,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -382,6 +387,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -425,6 +431,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -475,6 +482,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -544,6 +552,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -574,6 +583,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -617,6 +627,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -652,6 +663,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       },
       1_000,
       { originHostId: "host-a", effectiveHostId: "host-a" },
@@ -669,6 +681,7 @@ describe("parked browser session notification routing", () => {
         epicId: "epic-1",
         sessionId: "session-9",
         tabId: "browser-tab-3",
+        requestingChatId: undefined,
       }),
     ).toBe(true);
   });

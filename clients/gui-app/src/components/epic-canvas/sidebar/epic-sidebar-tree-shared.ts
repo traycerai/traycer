@@ -4,40 +4,14 @@
  */
 
 import type { CSSProperties } from "react";
-import type { TargetAndTransition, Transition } from "motion/react";
 import type { TicketStatus } from "@traycer/protocol/common/registry";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
-import { useReducedMotion } from "@/lib/animation/status-animation-clock";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SIDEBAR_NODE_REVEAL_VISIBILITY_MS } from "@/stores/epics/sidebar-node-reveal-store";
 
 export const INDENT_PX = 16;
 export const BASE_PAD_LEFT = 8;
-
-/**
- * The motion props of one chat-tree row, local or cloud: a position-only
- * layout animation so the row slides when rows around it come and go, a short
- * exit, and one shared timing. Every row in the tree takes these, because a
- * row that snaps to its new place while its neighbours slide is drawn through
- * by them for the length of the transition.
- *
- * Reduced motion is read live, so a preference flipped while rows are mounted
- * reaches the next layout change; the motion library's own hook holds the
- * value it read at mount.
- */
-export function useTreeRowMotion(): {
-  readonly layout: "position" | false;
-  readonly exit: TargetAndTransition | undefined;
-  readonly transition: Transition;
-} {
-  const shouldReduceMotion = useReducedMotion();
-  return {
-    layout: shouldReduceMotion ? false : "position",
-    exit: shouldReduceMotion ? undefined : { opacity: 0, x: -8 },
-    transition: { duration: 0.16, ease: "easeOut" },
-  };
-}
 
 /** Same visual treatment and lifetime as a communication-graph transcript jump. */
 export const SIDEBAR_REVEAL_HIGHLIGHT_CLASS =
@@ -96,20 +70,6 @@ export const EMPTY_PRE_ACK_LIST: ReadonlyArray<{
 }> = [];
 
 /**
- * Reveal-on-hover styling for panel section header action buttons (filter,
- * selection, collapse-all). Hidden until the `group/panel-section` is hovered
- * or a child is focused, so the header stays quiet at rest. The filter trigger
- * layers its own active-state override so an applied filter remains visible.
- *
- * Disabled shadcn buttons carry `disabled:opacity-50`, which would otherwise
- * pin these controls visible at rest because the pseudo-class outranks the base
- * `opacity-0`. The disabled overrides keep them hidden until the section is
- * revealed, then show them dimmed to signal that they are unavailable.
- */
-export const PANEL_HEADER_ACTION_REVEAL_CLASS =
-  "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/panel-section:opacity-100 group-focus-within/panel-section:opacity-100 disabled:group-hover/panel-section:opacity-50 disabled:group-focus-within/panel-section:opacity-50";
-
-/**
  * Reveal-on-hover styling for a tree row's inline "+" add control. Hidden at
  * rest, shown when the `group/tree-item` row is hovered / focused or the menu
  * is open - mirroring the "⋯" more-menu trigger beside it.
@@ -124,9 +84,15 @@ export const PANEL_HEADER_ACTION_REVEAL_CLASS =
  *
  * While a child create is pending the control instead stays pinned visible (at
  * the base 50% dim) so its inline spinner reads as progress regardless of hover.
+ * So does it on a surface that reveals row controls (touch has no hover).
  */
-export function rowAddControlRevealClass(addChildIsPending: boolean): string {
-  if (addChildIsPending) return "transition-opacity disabled:opacity-50";
+export function rowAddControlRevealClass(
+  addChildIsPending: boolean,
+  revealed: boolean,
+): string {
+  if (addChildIsPending || revealed) {
+    return "transition-opacity disabled:opacity-50";
+  }
   return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50";
 }
 
@@ -222,11 +188,28 @@ export function nodePadRightClass(
 ): string {
   if (!canEdit) return "pr-2";
   if (showAdd) {
-    if (revealed) return "pr-14";
+    if (revealed) return "pr-18";
     return "pr-2 group-hover/tree-item:pr-14 group-focus-within/tree-item:pr-14 group-has-[[data-state=open]]/tree-item:pr-14";
   }
-  if (revealed) return "pr-8";
+  if (revealed) return "pr-9";
   return "pr-2 group-hover/tree-item:pr-8 group-focus-within/tree-item:pr-8 group-has-[[data-state=open]]/tree-item:pr-8";
+}
+
+/**
+ * A row control's size: 24px on both, with a hit area as tall as the row and
+ * 36px wide where the row reveals its controls (touch), whose hit areas
+ * then must not meet. `nodePadRightClass` reserves the room for either.
+ */
+export function rowControlSize(revealed: boolean): "icon-xs-row" | "icon-xs" {
+  return revealed ? "icon-xs-row" : "icon-xs";
+}
+
+/**
+ * Where a row's second control (add child, archive) sits: left of the "…",
+ * clear of its 36px hit area on touch.
+ */
+export function rowSecondControlClass(revealed: boolean): string {
+  return revealed ? "right-10" : "right-7";
 }
 
 /**

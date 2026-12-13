@@ -41,7 +41,7 @@ const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
   "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
 /** The task's own computer when a case puts the chat on another. */
 const TASK_HOST = "host-task";
@@ -52,6 +52,7 @@ const directory = vi.hoisted(() => ({ older: new Set<string>() }));
 vi.mock("@/lib/bots-in-tasks/older-computer-version", () => ({
   useHostReportsOlderTraycer: (hostId: string | null): boolean =>
     hostId !== null && directory.older.has(hostId),
+  useHostReportsCurrentTraycer: (): boolean => false,
 }));
 
 /** The clone action this banner wires: what it was given, and what it answers. */

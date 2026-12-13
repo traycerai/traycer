@@ -220,14 +220,14 @@ describe("the layout payloads survive the analytics sanitizer", () => {
       ...DEFAULT_LAYOUT_SNAPSHOT,
       basePreset: "compact",
       overrides: {
-        // Visibility (twice: mic, and railAgents now that the seven plain
+        // Visibility (twice: mic, and railTerminals now that the plain
         // rail panels default to shown rather than carrying the tri-state
         // rule), RegionSize, RailVisibility's one non-default member left on
         // a panel that still has one (railComments), ModelStyle, ContextStyle,
         // AmountMode, a boolean leaf and the one list leaf.
         mic: { shown: "hidden" },
         runningAgents: { shown: "hidden", size: "chip" },
-        railAgents: { shown: "hidden" },
+        railTerminals: { shown: "hidden" },
         railComments: { shown: "hidden" },
         model: { style: "bars-text", reasoningControl: "list" },
         contextUsage: {
@@ -252,7 +252,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
 
     expect(properties.layout_model_style).toBe("bars-text");
     expect(properties.layout_model_reasoning_control).toBe("list");
-    expect(properties.layout_rail_agents_shown).toBe("hidden");
+    expect(properties.layout_rail_terminals_shown).toBe("hidden");
     expect(properties.layout_rail_comments_shown).toBe("hidden");
     expect(properties.layout_context_usage_style).toBe("ring");
     expect(properties.layout_context_usage_pinned_fields).toBe("changed");

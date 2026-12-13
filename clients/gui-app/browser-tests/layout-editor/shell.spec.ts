@@ -1997,7 +1997,7 @@ const ACTIVE_ROW_AGENTS_PROBE = `(() => {
     row: box(row),
     title: box(tab?.firstElementChild ?? null),
     words: box(words),
-    wordsText: (words?.textContent ?? "").trim(),
+    wordsText: (words?.textContent ?? "").trim() || (words?.querySelector('[role="img"][aria-label]')?.getAttribute("aria-label") ?? ""),
     toggle: box(row?.querySelector('[data-testid="task-row-panel-toggle"]') ?? null),
   };
 })()`;
@@ -2126,7 +2126,7 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   });
   // Opens the Sidebar area (the two-level form) with no row selected, so
   // the Panels list exists in the document to be read.
-  await probe(page, 'openAreaOf("railAgents")');
+  await probe(page, 'openAreaOf("railBots")');
   await waitUntil(
     page,
     `document.querySelector(${JSON.stringify(ARTIFACTS_ROW)}) !== null`,
@@ -2134,12 +2134,18 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   await waitForFiniteAnimations(page);
   const violations = violationLog();
   const rail = await page.evaluate<RailGroupRead | null>(RAIL_GROUP_PROBE);
-  if (rail === null || rail.groups.length !== 1) {
+  // The shipped rail stacks Bots with Artifacts, and Terminals with Browsers
+  // (and Simulators where a task has one): the case is about the group that
+  // holds Artifacts, whichever others the rail draws.
+  const group =
+    rail?.groups.find(
+      (entry) => entry.id?.includes("railArtifacts") === true,
+    ) ?? null;
+  if (rail === null || group === null) {
     violations.add(
-      `${String(rail?.groups.length ?? 0)} groups on the rail, expected the one stacked pair`,
+      `no group on the rail holds Artifacts (groups: ${rail === null ? "no rail" : rail.groups.map((entry) => entry.id ?? "?").join(", ")})`,
     );
   } else {
-    const group = rail.groups[0];
     // The count is the pair's two members, painted on the icon's own box.
     if (group.count === null || group.count.text !== "2") {
       violations.add(
@@ -2274,7 +2280,7 @@ async function assertDividerRowDrags(page: Page): Promise<void> {
     dock: "right",
     session: true,
   });
-  await probe(page, 'openAreaOf("railAgents")');
+  await probe(page, 'openAreaOf("railBots")');
   await waitUntil(
     page,
     `document.querySelector(${JSON.stringify(SIDEBAR_PANELS)}) !== null`,

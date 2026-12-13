@@ -73,7 +73,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   startPage: {
     kind: "group",
     search: { anchor: "appearance-start-page" },
-    label: "Wallpaper",
+    label: "Start page",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -101,7 +101,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   // The effect rows exist only once a wallpaper is chosen, and Tint only for
   // the effect it adjusts. Strength applies to all three.
   // With no row of their own to land on, their names are found through the
-  // Wallpaper group rather than the page: a page result opens Appearance on
+  // Start page group rather than the page: a page result opens Appearance on
   // Themes, where none of these is.
   wallpaperEffect: {
     kind: "row",
@@ -131,7 +131,31 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: [],
   },
-
+  showGreeting: {
+    kind: "row",
+    group: "startPage",
+    search: { anchor: "appearance-show-greeting" },
+    label: "Show greeting",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["welcome", "hello", "home"],
+  },
+  showRecentTasks: {
+    kind: "row",
+    group: "startPage",
+    search: { anchor: "appearance-show-recent-tasks" },
+    label: "Show tasks on the start page",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "history",
+      "current tasks",
+      "pinned",
+      "in progress",
+      "open tabs",
+      "home",
+    ],
+  },
   // App-wide chrome: zoom, the pointer cursor, and how panels move and read.
   // Motion and readability used to be a group of its own beside this one; the
   // two are one area of the page now, so its vocabulary folds in here.
@@ -354,11 +378,11 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: ["whitespace", "spaces", "indentation"],
   },
-  // What sits inside a task: which agent office view a task opens in, and how
+  // What sits inside a task: which worker office view a task opens in, and how
   // its chats, agents, terminals and artifacts are colored. Its OWN area
   // rather than rows under Interface: Interface is app-wide chrome - zoom, the
   // pointer cursor, how panels move - and a default that only a task's
-  // comm-graph tile reads would be misfiled there. Agent office and Icon
+  // comm-graph tile reads would be misfiled there. Worker office and Icon
   // colors were each a heading over one row.
   tasks: {
     kind: "group",
@@ -369,6 +393,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: [
       "office",
+      "workers",
       "agents",
       "comm graph",
       "task canvas",
@@ -383,13 +408,13 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     kind: "row",
     group: "tasks",
     search: { anchor: "appearance-agent-office-default-view" },
-    label: "Agent office default view",
+    label: "Worker office default view",
     description: "For tasks you have not chosen a view in.",
     availableWhen: alwaysAvailable,
     // The view NAMES are deliberately not listed: they come from the office
     // view registry, and a second copy here would drift from it the moment a
     // view is added or renamed. "Auto" is the choice, not a view.
-    keywords: ["office", "view", "auto", "floor", "layout", "default"],
+    keywords: ["office", "agent", "view", "auto", "floor", "layout", "default"],
   },
   artifactIconColors: {
     kind: "row",

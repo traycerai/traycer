@@ -70,7 +70,7 @@ import {
   useEpicLeftPanelStore,
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { useActiveEpicArtifactId } from "@/stores/epics/canvas/store";
 import {
   getLeftPanelDefinition,
@@ -280,7 +280,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // The icon the pointer was over when the menu opened, or null for empty rail
   // space. Set on the button's own contextmenu after the rail's capture-phase
   // reset, so both land in the same render as Radix opening the menu.
-  const [contextPanelId, setContextPanelId] = useState<LeftPanelId | null>(
+  const [contextPanelId, setContextPanelId] = useState<RailPanelId | null>(
     null,
   );
   const handleRailContextMenuCapture = useCallback((): void => {
@@ -322,6 +322,28 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     if (orientation !== "horizontal") return;
     return () => clearRailNaturalWidthPx(tabId);
   }, [orientation, tabId, clearRailNaturalWidthPx]);
+  // The lit icon is how a person closes the column, and the rail scrolls
+  // sideways once its icons outgrow a column capped at half the window. A
+  // panel opened from elsewhere (the collapsed strip, the palette, a reveal)
+  // could leave its icon past the rail's edge, so the lit icon is brought
+  // into the rail's view whenever the rail mounts, the shown panel changes,
+  // the icons change, or the rail or an icon is resized. The focus stays
+  // where it is.
+  useLayoutEffect(() => {
+    if (orientation !== "horizontal") return;
+    const rail = horizontalRailRef.current;
+    if (rail === null) return;
+    const reveal = (): void => revealActiveRailButton(rail);
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(rail);
+    for (const button of rail.querySelectorAll("button")) {
+      observer.observe(button);
+    }
+    return () => {
+      observer.disconnect();
+    };
+  }, [orientation, items, displayedPanelId, collapsed, dividersEditing]);
   const setRailRootRef = useMemo(
     () => mergeRefs<HTMLDivElement>(railDropRef, horizontalRailRef),
     [railDropRef],
@@ -339,7 +361,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // middle-band preview can be read as a join or nothing (L-181).
   const dragSource = useLeftPanelRailDragSource(tabId);
   const dropCueFor = (
-    targetPanelId: LeftPanelId,
+    targetPanelId: RailPanelId,
   ): Exclude<RailStackJoin, "same"> | null => {
     if (dragSource === null || previewPositionFor(targetPanelId) !== "combine")
       return null;
@@ -357,7 +379,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // next to it. The icon used to light on `isOver` alone, which said "into
   // this one" for all three.
   const previewPositionFor = (
-    panelId: LeftPanelId,
+    panelId: RailPanelId,
   ): LeftPanelRailDropPosition | null =>
     railPanelDropPreview?.kind === "left-panel-rail" &&
     railPanelDropPreview.panelId === panelId
@@ -369,7 +391,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // and clicking the lit icon has to collapse the column the way clicking a
   // lit icon always does rather than silently re-selecting it.
   const handleClick = useCallback(
-    (panelId: LeftPanelId) => {
+    (panelId: RailPanelId) => {
       if (panelId === displayedPanelId) {
         toggleMainCollapsed(tabId);
         return;
@@ -386,7 +408,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // drawing every member at once, never shows. Opening the stack lands on a
   // member that is already open, so it changes no section either.
   const handleGroupClick = useCallback(
-    (members: ReadonlyArray<LeftPanelId>) => {
+    (members: ReadonlyArray<RailPanelId>) => {
       if (members.some((member) => member === displayedPanelId)) {
         toggleMainCollapsed(tabId);
         return;
@@ -595,6 +617,23 @@ function RailPanelDropLine(props: { readonly orientation: RailOrientation }) {
   );
 }
 
+/**
+ * Scrolls the horizontal rail, and only the rail, so its lit icon is wholly
+ * inside it with the rail's own padding beside it. Nothing moves when the
+ * icon is already in view or no icon is lit.
+ */
+function revealActiveRailButton(rail: HTMLElement): void {
+  const button = rail.querySelector<HTMLElement>('[aria-current="true"]');
+  if (button === null) return;
+  const railBox = rail.getBoundingClientRect();
+  const box = button.getBoundingClientRect();
+  const style = getComputedStyle(rail);
+  const start = railBox.left + (Number.parseFloat(style.paddingLeft) || 0);
+  const end = railBox.right - (Number.parseFloat(style.paddingRight) || 0);
+  if (box.left < start) rail.scrollLeft -= start - box.left;
+  else if (box.right > end) rail.scrollLeft += box.right - end;
+}
+
 interface RailPanelButtonProps {
   readonly tabId: string;
   readonly panel: LeftPanelMetadataDefinition;
@@ -609,7 +648,7 @@ interface RailPanelButtonProps {
   readonly dropCue: Exclude<RailStackJoin, "same"> | null;
   readonly onClick: () => void;
   /** Reports the panel under the pointer to the rail-wide context menu. */
-  readonly onContextMenu: (panelId: LeftPanelId) => void;
+  readonly onContextMenu: (panelId: RailPanelId) => void;
 }
 
 function RailPanelButton(props: RailPanelButtonProps) {
@@ -687,7 +726,7 @@ function RailPanelButton(props: RailPanelButtonProps) {
 export interface RailButtonProps {
   readonly buttonRef: (element: HTMLElement | null) => void;
   readonly handleListeners: DraggableSyntheticListeners;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly label: string;
   readonly orientation: RailOrientation;
   readonly active: boolean;

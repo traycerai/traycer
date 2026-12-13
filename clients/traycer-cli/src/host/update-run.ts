@@ -107,6 +107,7 @@ import {
   runDesktopStagedApply,
   runLocalAttemptExecutorSegment,
   type DesktopStagedApply,
+  type RunStagedHostApply,
   type RunHostInstallInAttempt,
   type AdvanceExecutorSegment,
   NO_UPDATE_EXECUTOR_FAULTS,
@@ -139,10 +140,10 @@ import { currentInstallPlatform } from "../installer/install";
 export function runStagedHostApplyWithAttempt(
   options: WithCliUpdateContenderOptions,
   desktopStaged: DesktopStagedApply | null,
-  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+  apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   return desktopStaged === null
-    ? withCliUpdateContender(options, apply)
+    ? withCliUpdateContender(options, (capability) => apply(capability, false))
     : runDesktopStagedApply(options, desktopStaged, apply);
 }
 
@@ -1003,7 +1004,7 @@ async function recordReturnedAttempt(
 // The dispatch contract (Plan D11, D16)
 // ---------------------------------------------------------------------------
 
-function triggerFromEnvironment(
+export function triggerFromEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): HostUpdateTrigger {
   const raw = env[TRIGGER_ENV_VAR];
@@ -1609,7 +1610,7 @@ async function selectClaim(
     throw cliError({
       code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
       message: "a host update attempt is in progress",
-      details: { environment: args.environment },
+      details: { environment: args.environment, phase: record.phase },
       exitCode: 75,
     });
   }
@@ -4157,6 +4158,16 @@ async function activationArm(
 // Parks and the evidence loop
 // ---------------------------------------------------------------------------
 
+function queuedUpdateMessage(
+  target: string,
+  staged: string | null,
+  action: "Force update…" | "Restart",
+): string {
+  const stage =
+    staged === null || staged === target ? "" : ` Host ${staged} stays staged.`;
+  return `The update to ${target} is queued until the host finishes its work.${stage} To view it or choose ${action}, open Settings → this host → Updates in the Traycer app.`;
+}
+
 async function parkForWork(
   input: RunArmInput,
   writer: AttemptRecordWriter,
@@ -4173,10 +4184,11 @@ async function parkForWork(
   const staged = refresh.staged?.record.version ?? null;
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
-    message:
-      staged === null
-        ? `${busy.message} Host ${input.claim.record.targetVersion} downloads again on the next update once the host is idle, or now with --force.`
-        : `${busy.message} Host ${staged} stays staged; it installs on the next update once the host is idle, or now with --force.`,
+    message: queuedUpdateMessage(
+      input.claim.record.targetVersion,
+      staged,
+      "Force update…",
+    ),
     details: { stagedVersion: staged },
     exitCode: busy.exitCode,
   });
@@ -4198,12 +4210,16 @@ async function parkForActivation(
   // very read the PARK write recorded, under the same lock span the busy
   // decision was made in (#1752 round 14). One whose evidence cannot be read
   // is not promised as installing.
-  if (refresh.staged === null || !refresh.staged.evidenceReadable) return busy;
-  const staged = refresh.staged.record.version;
+  if (refresh.staged?.evidenceReadable === false) return busy;
+  const staged = refresh.staged?.record.version ?? null;
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
-    message: `${busy.message} Host ${staged} stays staged; it installs on the next update once the host is idle, or now with --force.`,
-    details: { stagedVersion: staged },
+    message: queuedUpdateMessage(
+      input.claim.record.targetVersion,
+      staged,
+      "Restart",
+    ),
+    details: staged === null ? busy.details : { stagedVersion: staged },
     exitCode: busy.exitCode,
   });
 }

@@ -239,7 +239,7 @@ function makeInput(): StripTabItemInput {
 function BareRow(props: { readonly input: StripTabItemInput }) {
   const { rootRef, ...item } = useStripTabItem(props.input);
   return (
-    <StripTabContextMenu item={item} input={props.input} leadingItems={null}>
+    <StripTabContextMenu item={item} input={props.input}>
       <div ref={rootRef} {...item.dragListeners} {...item.rootProps}>
         {item.rename.isEditing ? (
           <StripTabTitleInput item={item} tab={props.input.tab} className="" />

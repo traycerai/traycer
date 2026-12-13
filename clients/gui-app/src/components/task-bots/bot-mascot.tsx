@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   BotMascotFrame,
-  type IdentityAvatarSize,
+  type BotMascotSize,
 } from "@/components/task-bots/bot-mascot-frame";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -15,7 +15,7 @@ import { chatMascot, MASCOT_AT_REST } from "@/lib/task-bots/mascot-mark";
 export function BotMascot(props: {
   readonly chatId: string;
   readonly appearance: ChatAppearance | null;
-  readonly size?: IdentityAvatarSize;
+  readonly size?: BotMascotSize;
 }): ReactElement {
   const mascot = chatMascot(props.chatId, props.appearance);
   return (
@@ -29,8 +29,9 @@ export function BotMascot(props: {
 }
 
 /**
- * The mascot for a chat tab. A thread draws its bot's mascot, and a row
- * with no saved look draws the one its id determines.
+ * A bot's mascot by its chat id, where a bot is named beside a thread: a
+ * thread's id draws its bot's, and a row with no saved look draws the one its
+ * id determines. Tabs draw their faces through `TaskChatTabIcon`.
  */
 export function TaskChatTabMascot(props: {
   readonly chatId: string;

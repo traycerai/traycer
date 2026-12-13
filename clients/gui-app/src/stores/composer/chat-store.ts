@@ -51,6 +51,7 @@ import type {
   ProviderNoticeReceipt,
   ProviderNoticeTone,
   ToolCallManagedCommand,
+  ToolCallPersonReaction,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
@@ -244,6 +245,11 @@ export interface ToolSegment {
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
   quotedPersonMessage?: ToolCallQuotedPersonMessage;
+  // The bot's reaction to one of the person's messages, on the `traycer_react`
+  // call the host accepted (`chat.subscribe@1.53`). Absent for every other
+  // call and from an older host. Never a send: no reader of a bot's message to
+  // the person sees it.
+  readonly personReaction?: ToolCallPersonReaction;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent
@@ -818,6 +824,14 @@ export interface FoldedBackgroundEvent {
   readonly ending: BackgroundEventEnding;
 }
 
+/**
+ * The `statusLabel` of a person's message the host has and no turn has taken
+ * yet: in the host's queue, waiting for a safe point in a running turn or for
+ * the next one, or a send of this device's the host has acknowledged. A copy
+ * the host has not acknowledged yet says "Sending".
+ */
+export const WAITING_STATUS_LABEL = "Sent";
+
 export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;
@@ -1037,6 +1051,13 @@ export interface ChatMessage {
    * Absent on a single-record turn and on every other row.
    */
   turnMessageIds?: ReadonlyArray<string>;
+  /**
+   * Which record holds each of the turn's sends to the person, by tool block
+   * id, on a turn folded from several records: a person's reaction names the
+   * record its bubble's send is in (`onMessageId`). Absent on a single-record
+   * turn, where every send is in `persistentMessageId`, and on every other row.
+   */
+  sendRecordIds?: ReadonlyMap<string, string>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;
@@ -1045,6 +1066,16 @@ export interface ChatMessage {
   runState: ChatMessageRunState | null;
   sessionAnchor: ChatSessionAnchor | null;
   steerBadge: ChatMessageSteerBadge | null;
+}
+
+/**
+ * Whether this row is a person's send the host has stored no message for
+ * yet: a local copy, or a message the host holds for a turn to take - the
+ * user rows with a label of their own, "Sending" or `WAITING_STATUS_LABEL`.
+ * Its time is not a stored message's.
+ */
+export function isUnstoredLocalSend(message: ChatMessage): boolean {
+  return message.role === "user" && message.statusLabel !== null;
 }
 
 export interface ChatMessageInput {

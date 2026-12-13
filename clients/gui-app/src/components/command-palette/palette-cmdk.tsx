@@ -111,12 +111,12 @@ function AgentTreeItemLabel(props: {
 }) {
   const row = props.item.agentTreeRow;
   if (row === undefined) return <SubpageItemLabel label={props.item.label} />;
-  let statusLabel = "Agent idle";
+  let statusLabel = "Worker idle";
   let icon = (
     <MessageSquare aria-hidden className="size-3.5 text-muted-foreground" />
   );
   if (row.activity === "turn") {
-    statusLabel = "Agent in progress";
+    statusLabel = "Worker in progress";
     icon = (
       <span className="inline-flex text-primary">
         <AgentSpinningDots
@@ -127,7 +127,7 @@ function AgentTreeItemLabel(props: {
       </span>
     );
   } else if (row.activity === "background") {
-    statusLabel = "Agent working in background";
+    statusLabel = "Worker working in background";
     icon = (
       <StatusGlyph
         status="background"
@@ -722,7 +722,7 @@ interface OpenerRootViewProps {
   readonly onSelect: (item: CommandItemShape) => void;
 }
 
-/** The full "Agents → New agent (Chat)" trail a deep row represents. */
+/** The full "Workers → New agent (messages)" trail a deep row represents. */
 function deepRowName(
   path: ReadonlyArray<string>,
   label: string,
@@ -734,7 +734,7 @@ function deepRowName(
 }
 
 /**
- * Deep-row label: the sub-page path dimmed ("Agents → "), then the leaf label
+ * Deep-row label: the sub-page path dimmed ("Workers → "), then the leaf label
  * through `SubpageItemLabel` so file-path labels keep their directory dimming.
  * The row carries an explicit `aria-label` (see `deepRowName`) because the
  * separators here are split across elements and styled with a flex `gap` - the
@@ -773,7 +773,7 @@ interface OpenerDeepRowsProps {
  * One sub-page's rows for the deep view, recursing into nested sub-pages.
  * Recursion is per-component (one `useItems` hook call each), so a dynamic
  * number of nested sub-pages stays rules-of-hooks safe. The path segments are
- * appended to the row's keywords so combined queries like "agents new" match.
+ * appended to the row's keywords so combined queries like "workers new" match.
  */
 function OpenerDeepRows(props: OpenerDeepRowsProps) {
   const { subpage, ctx, path, onSelect } = props;
@@ -828,7 +828,7 @@ interface OpenerDeepViewProps {
 /**
  * Flattened deep matches for the opener root: every sub-page leaf, any number
  * of levels down, rendered with its full category path so a root query like
- * "create" surfaces "Agents → New agent (Chat)" without drilling in. Mounted
+ * "create" surfaces "Workers → New agent (messages)" without drilling in. Mounted
  * only while a query is typed (the empty-query root shows categories alone);
  * cmdk's filter owns which rows actually show.
  */

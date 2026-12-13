@@ -23,6 +23,12 @@ declare global {
         readonly blockId?: string;
       }>;
       readonly landings: () => ReadonlyArray<string>;
+      readonly requestJump: (target: {
+        readonly kind: string;
+        readonly messageId?: string;
+        readonly snippet?: string;
+        readonly at?: number;
+      }) => void;
     };
   }
 }
@@ -77,7 +83,7 @@ function blockOf(page: Page, blockId: string): Locator {
 }
 
 function rowOf(page: Page, messageId: string): Locator {
-  return page.locator(`[data-message-id="${messageId}"]`);
+  return page.locator(`${SCROLLER} [data-message-id="${messageId}"]`);
 }
 
 async function topOf(target: Locator): Promise<number> {
@@ -140,6 +146,47 @@ async function expectLandedAndHeld(page: Page, row: Locator): Promise<void> {
   expect(Math.abs((await topOf(row)) - landedTop)).toBeLessThanOrEqual(1);
   expect(await distanceFromEnd(page)).toBeGreaterThan(400);
   expect(await inView(page, row)).toBe(true);
+}
+
+async function scrollTopOf(page: Page): Promise<number> {
+  return page.evaluate((selector) => {
+    const node = document.querySelector(selector);
+    if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+    return node.scrollTop;
+  }, SCROLLER);
+}
+
+/**
+ * A keyboard jump hands focus to the bubble it landed on, so the next Tab
+ * goes to that bubble's own Reply, not to the top of the conversation, and
+ * the list does not move under the reader.
+ */
+async function expectFocusLandedOn(page: Page, root: Locator): Promise<void> {
+  const bubble = root.locator('[tabindex="-1"]').first();
+  await expect(bubble).toBeFocused();
+  const before = await scrollTopOf(page);
+
+  await page.keyboard.press("Tab");
+  await nextFrames(page, 10);
+
+  const onItsReply = await bubble.evaluate((node, selector) => {
+    const scroller = node.closest(selector);
+    if (scroller === null) throw new Error("no scroller");
+    const replies = [...scroller.querySelectorAll("button")].filter(
+      (button) =>
+        button.getAttribute("aria-label") === "Reply" ||
+        button.textContent.trim() === "Reply",
+    );
+    const next = replies.find(
+      (button) =>
+        (node.compareDocumentPosition(button) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    );
+    return next !== undefined && next === document.activeElement;
+  }, SCROLLER);
+  expect(onItsReply).toBe(true);
+  expect(Math.abs((await scrollTopOf(page)) - before)).toBeLessThanOrEqual(1);
 }
 
 function escapeRegExp(value: string): string {
@@ -218,7 +265,9 @@ for (const layout of LAYOUTS) {
       ]);
     });
 
-    test("Enter on a focused strip does the same", async ({ page }) => {
+    test("Enter on a focused strip does the same, and focus lands on the middle send", async ({
+      page,
+    }) => {
       await openFixture(page);
       const strip = stripOf(page, PERSON_STRIP_TEXT);
       await strip.focus();
@@ -227,9 +276,10 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+      await expectFocusLandedOn(page, blockOf(page, MIDDLE_SEND_ID));
     });
 
-    test("Enter on the bot's focused strip lands on the person's message", async ({
+    test("Enter on the bot's focused strip lands on the person's message, and focus with it", async ({
       page,
     }) => {
       await openFixture(page);
@@ -240,6 +290,7 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, rowOf(page, PERSON_QUESTION_ROW));
+      await expectFocusLandedOn(page, rowOf(page, PERSON_QUESTION_ROW));
     });
 
     test("a strip keeps the same size at rest, on hover and with focus", async ({
@@ -282,3 +333,97 @@ for (const layout of LAYOUTS) {
     });
   });
 }
+
+// A bot's record drawn as two rows around work the bots view does not draw
+// (`?split=1`): the first holds the send to the person, the trailing one only
+// private prose. Opening a search hit on the send must land on the send.
+test.describe("a jump to a bot's message in a record drawn as two rows", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  const SPLIT_SEND_ROW = "message-11";
+  const SPLIT_TRAILING_ROW = "message-900";
+  const SPLIT_SEND_ID = "send-split";
+  const SPLIT_RECORD = "record-split";
+
+  async function openSplit(page: Page, mode = "1"): Promise<void> {
+    await page.goto(`${fixture("courier-quote-jump")}?split=${mode}`);
+    await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
+    await expect(page.locator(SCROLLER)).toBeVisible();
+    await nextFrames(page, 4);
+  }
+
+  test("a person-reply jump lands on the send, with the prose not drawn", async ({
+    page,
+  }) => {
+    await openSplit(page);
+    await page.evaluate(
+      ([messageId, snippet]) => {
+        window.__quoteJumpProbe?.requestJump({
+          kind: "person-reply",
+          messageId,
+          snippet,
+          at: snippet.indexOf("shipped"),
+        });
+      },
+      [SPLIT_RECORD, "The release shipped to every region"],
+    );
+    await page.waitForFunction(
+      () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
+    );
+    await nextFrames(page, SETTLE_FRAMES);
+
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([SPLIT_SEND_ROW]);
+    await expect(blockOf(page, SPLIT_SEND_ID)).toBeInViewport();
+    await expect(
+      blockOf(page, SPLIT_SEND_ID).getByText(
+        "The release shipped to every region",
+      ),
+    ).toBeVisible();
+    await expect(page.getByText("Private working notes")).toHaveCount(0);
+  });
+
+  test("a person-reply jump lands on the completed retry after a steer, and the refused send is not drawn", async ({
+    page,
+  }) => {
+    await openSplit(page, "retry");
+    await page.evaluate(
+      ([messageId, snippet]) => {
+        window.__quoteJumpProbe?.requestJump({
+          kind: "person-reply",
+          messageId,
+          snippet,
+          at: snippet.indexOf("shipped"),
+        });
+      },
+      [SPLIT_RECORD, "The release shipped to every region"],
+    );
+    await page.waitForFunction(
+      () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
+    );
+    await nextFrames(page, SETTLE_FRAMES);
+
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([SPLIT_TRAILING_ROW]);
+    await expect(blockOf(page, "send-retry")).toBeInViewport();
+    await expect(blockOf(page, "send-errored")).toHaveCount(0);
+  });
+
+  test("a plain message jump to the same record lands on its trailing row", async ({
+    page,
+  }) => {
+    await openSplit(page);
+    await page.evaluate((messageId) => {
+      window.__quoteJumpProbe?.requestJump({ kind: "message", messageId });
+    }, SPLIT_RECORD);
+    await page.waitForFunction(
+      () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
+    );
+
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([SPLIT_TRAILING_ROW]);
+  });
+});

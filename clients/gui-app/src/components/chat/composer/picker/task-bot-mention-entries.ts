@@ -5,12 +5,12 @@ import {
 } from "@/components/task-bots/chat-rows";
 import {
   botsForPane,
-  censusOf,
   classifiableChat,
   settledTaskChatRole,
-  taskArtifactIds,
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
@@ -35,7 +35,7 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
 
 type TaskChatsState = Pick<
   OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts"
+  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
 >;
 
 /**
@@ -56,10 +56,7 @@ export function taskBotMentionEntries(input: {
 }): TaskBotMentionEntries {
   const { state, epicId, epicTitle, currentChatId } = input;
   if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   const rows = state.chats.allIds.flatMap((id) => {
     const chat = chatRow(state.chats.byId, id);
     return chat === null ? [] : [chat];
@@ -111,11 +108,63 @@ export function taskBotMentionEntries(input: {
 }
 
 /**
+ * One chat of the open task as the @-menu's row for it, for a chat dragged
+ * onto a message box: a bot named as the Bots category names it, a thread as
+ * the Threads category does, any other chat as the Agents category does.
+ * `null` where the menu of `currentChatId`'s box offers no such bot or
+ * thread: the chat itself, and the box's own bot.
+ */
+export function taskChatMentionEntry(input: {
+  readonly state: TaskChatsState;
+  readonly epicId: string;
+  readonly epicTitle: string;
+  readonly chatId: string;
+  readonly currentChatId: string | null;
+}): EpicChatMentionEntry | null {
+  const { state, epicId, epicTitle, chatId, currentChatId } = input;
+  if (chatId === currentChatId) return null;
+  const chat = chatRow(state.chats.byId, chatId);
+  if (chat === null) return null;
+  const census = taskChatCensus(state);
+  const kind = chatTitleKind(chat, census);
+  if (kind === "bot") {
+    if (
+      currentChatId !== null &&
+      owningBotId(state.chats.byId, currentChatId, census) === chatId
+    ) {
+      return null;
+    }
+    return chatMentionEntry(chat, {
+      epicId,
+      epicTitle,
+      label: displayTitle(chat.title, "bot"),
+      description: epicTitle,
+    });
+  }
+  const botId = threadParentId(chat);
+  const bot = botId === null ? null : chatRow(state.chats.byId, botId);
+  if (kind === "thread" && bot !== null) {
+    return chatMentionEntry(chat, {
+      epicId,
+      epicTitle,
+      label: threadDisplayTitle(chat.title, null),
+      description: displayTitle(bot.title, "bot"),
+    });
+  }
+  return chatMentionEntry(chat, {
+    epicId,
+    epicTitle,
+    label: displayTitle(chat.title, kind),
+    description: epicTitle,
+  });
+}
+
+/**
  * The bot a chat belongs to: the chat itself for a bot, a thread's bot, and
  * for an agent the bot (or thread's bot) it was started under. `null` for a
  * chat in no bot, or whose rows are not all loaded.
  */
-function owningBotId(
+export function owningBotId(
   chats: Readonly<Record<string, ChatProjection>>,
   chatId: string,
   census: TaskChatCensus,
