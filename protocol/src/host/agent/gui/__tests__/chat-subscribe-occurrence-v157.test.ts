@@ -12,13 +12,13 @@ import {
 } from "./chat-subscribe-frame-fixtures";
 
 /**
- * A person's row carries `occurrenceId` from `chat.subscribe@1.58`. Lines 1.43
- * through 1.57 bind the frozen user row, which drops the key, and the host
+ * A person's row carries `occurrenceId` from `chat.subscribe@1.57`. Lines 1.43
+ * through 1.56 bind the frozen user row, which drops the key, and the host
  * deletes it for them before the frame is sent.
  */
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
-const FROZEN_MINORS = Array.from({ length: 15 }, (_, index) => 43 + index);
+const FROZEN_MINORS = Array.from({ length: 14 }, (_, index) => 43 + index);
 const envelope = {
   hasBinaryPayload: false,
   epicId: "epic-1",
@@ -74,18 +74,18 @@ function parsedRow(parsed: Record<string, unknown>): Record<string, unknown> {
   return asRecord(messages[0]);
 }
 
-describe("chat.subscribe@1.58 occurrenceId on a person's row", () => {
+describe("chat.subscribe@1.57 occurrenceId on a person's row", () => {
   const channels = [
     ["range", rangeFrame(userRow("occ-1"))],
     ["messageAccepted", messageAcceptedFrame(userRow("occ-1"))],
   ] as const;
 
-  it.each(channels)("keeps it on a %s frame at 1.58", (_name, frame) => {
-    expect(parsedRow(parseAt(58, frame)).occurrenceId).toBe("occ-1");
+  it.each(channels)("keeps it on a %s frame at 1.57", (_name, frame) => {
+    expect(parsedRow(parseAt(57, frame)).occurrenceId).toBe("occ-1");
   });
 
   it.each(channels)(
-    "drops it from a %s frame on every frozen line 1.43 to 1.57",
+    "drops it from a %s frame on every frozen line 1.43 to 1.56",
     (_name, frame) => {
       for (const minor of FROZEN_MINORS) {
         const row = parsedRow(parseAt(minor, frame));
@@ -105,18 +105,18 @@ describe("projectChatServerFrameForVersion and occurrenceId", () => {
     ["messageAccepted", messageAcceptedFrame],
   ];
 
-  it.each(frames)("removes it below 1.58 from %s", (_name, build) => {
+  it.each(frames)("removes it below 1.57 from %s", (_name, build) => {
     const projected = projectChatServerFrameForVersion(
       build(userRow("occ-1")),
-      { major: 1, minor: 57 },
+      { major: 1, minor: 56 },
     );
     expect(asRecord(rowsOf(projected)[0])).toEqual(userRow(undefined));
   });
 
-  it.each(frames)("returns %s unchanged at 1.58", (_name, build) => {
+  it.each(frames)("returns %s unchanged at 1.57", (_name, build) => {
     const frame = build(userRow("occ-1"));
     expect(
-      projectChatServerFrameForVersion(frame, { major: 1, minor: 58 }),
+      projectChatServerFrameForVersion(frame, { major: 1, minor: 57 }),
     ).toBe(frame);
   });
 
@@ -125,7 +125,7 @@ describe("projectChatServerFrameForVersion and occurrenceId", () => {
     const plain = userRow(undefined);
     const assistantFrame = rangeFrame(assistant);
     const plainFrame = rangeFrame(plain);
-    const negotiated = { major: 1, minor: 57 };
+    const negotiated = { major: 1, minor: 56 };
     const assistantOut = projectChatServerFrameForVersion(
       assistantFrame,
       negotiated,
@@ -144,8 +144,8 @@ describe("chat.subscribe server-frame surface", () => {
     ).includes("occurrenceId");
   }
 
-  it("names occurrenceId at 1.58 and not at 1.57", () => {
-    expect(surfaceMentions(58)).toBe(true);
-    expect(surfaceMentions(57)).toBe(false);
+  it("names occurrenceId at 1.57 and not at 1.56", () => {
+    expect(surfaceMentions(57)).toBe(true);
+    expect(surfaceMentions(56)).toBe(false);
   });
 });
