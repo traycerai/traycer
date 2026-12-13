@@ -99,7 +99,12 @@ async function expectNoWorkerRow(page: Page): Promise<void> {
   for (const id of WORKERS) {
     await expect(rowOf(page, id), id).toHaveCount(0);
   }
-  await expect(page.getByTestId("side-tab-failed-chip")).toHaveCount(0);
+  // A failed worker marks its bot's row, never a row of its own.
+  await expect(
+    page
+      .getByTestId("side-tab-failed-chip")
+      .and(page.locator(':not([data-testid="task-panel-bot-row"] *)')),
+  ).toHaveCount(0);
   await expect(page.getByText("Without a bot")).toHaveCount(0);
 }
 
@@ -128,6 +133,16 @@ for (const form of [
           .getByTestId("thread-mark"),
       ).toBeVisible();
       await expectNoWorkerRow(page);
+      // The failed worker's bot marks one Failed label (the chip, or its icon
+      // where the marks fold); the other bot has none.
+      const label =
+        '[data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]';
+      await expect(
+        rowOf(page, DOCS_BOT).getByTestId("bot-state-marks").locator(label),
+      ).toHaveCount(1);
+      await expect(
+        rowOf(page, RELEASE_BOT).getByTestId("bot-state-marks").locator(label),
+      ).toHaveCount(0);
       await expect(page.getByTestId("task-panel-archived-bot-row")).toHaveCount(
         0,
       );
