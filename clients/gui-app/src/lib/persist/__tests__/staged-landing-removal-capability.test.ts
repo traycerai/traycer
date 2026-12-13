@@ -31,9 +31,7 @@ describe("staged landing source-removal capability", () => {
     main.setSignedIn("user-a", "user-a@example.com");
     const clock = new ManualSendsClock();
     // The window state is built without following the accounts yet.
-    const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
-      main.service, main.directory, clock, session, () => () => undefined,
-    );
+    const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows([main.service, main.directory, clock, session], () => () => undefined);
     cleanups.push(() => ledger.close());
     const images = new DraftImageStore({
       directory: join(main.directory, "draft-images"),

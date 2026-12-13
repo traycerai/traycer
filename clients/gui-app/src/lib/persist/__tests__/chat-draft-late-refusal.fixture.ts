@@ -515,10 +515,7 @@ async function attachAccountAwareImageLedger(
   );
   harness.preferences = main;
   const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
-    main.service,
-    directory,
-    clock,
-    session,
+    [main.service, directory, clock, session],
     (windows) => windows.followAccounts(main.admissions),
   );
   harness.retirements = ledger;
@@ -537,10 +534,7 @@ async function openVerifiedChatWithMainAuth(harness: RecoveryHarness): Promise<{
   const main = await DesktopStateTestMain.createWithSession(session);
   harness.preferences = main;
   const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
-    main.service,
-    main.directory,
-    new ManualSendsClock(),
-    session,
+    [main.service, main.directory, new ManualSendsClock(), session],
     (windows) => windows.followAccounts(main.admissions),
   );
   harness.retirements = ledger;
