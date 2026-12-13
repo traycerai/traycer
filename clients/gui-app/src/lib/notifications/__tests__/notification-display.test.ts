@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
@@ -898,6 +899,55 @@ describe("host channel emission focus gate", () => {
 
     expect(target.showNotification).toHaveBeenCalledOnce();
     expect(target.playChime).toHaveBeenCalledOnce();
+  });
+
+  it("carries the sender's mark on a displayed occurrence, and none without a sender", async () => {
+    const target = displayTarget();
+    const withSender = (
+      entry: HostNotificationEntry,
+      sender: HostNotificationChatSender | null,
+    ): HostNotificationEntry =>
+      sender === null || entry.payload.kind !== "chat"
+        ? entry
+        : { ...entry, payload: { ...entry.payload, sender } };
+
+    await displayHostChannelEmission(
+      [
+        withSender(hostEntry("mark-bot", "chat-1", null), {
+          chatKind: "bot",
+          hostId: "stream-host-1",
+          bot: {
+            chatId: "docs-bot",
+            title: "Docs bot",
+            appearance: { mark: null, color: "#2563eb" },
+          },
+        }),
+      ],
+      target,
+      "stream-host-1",
+    );
+    await displayHostChannelEmission(
+      [hostEntry("mark-none", "chat-2", null)],
+      target,
+      "stream-host-1",
+    );
+
+    expect(target.showNotification).toHaveBeenCalledTimes(2);
+    const [withMark, withoutMark] = target.showNotification.mock.calls.map(
+      ([input]) => input.feedOccurrences,
+    );
+    expect(withMark).toEqual([
+      expect.objectContaining({
+        senderMark: {
+          kind: "bot",
+          botChatId: "docs-bot",
+          appearance: { mark: null, color: "#2563eb" },
+        },
+      }),
+    ]);
+    expect(withoutMark).toEqual([
+      expect.objectContaining({ senderMark: null }),
+    ]);
   });
 
   it("keeps cloud focus suppression scoped to the row's origin host", async () => {

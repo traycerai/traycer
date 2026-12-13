@@ -8127,6 +8127,7 @@ exit 1
       chatId: "chat-b",
       chimeEventType: "done" as const,
       userId: null,
+      senderMark: null,
     };
     const display = {
       title: "B",
@@ -8200,6 +8201,7 @@ exit 1
       chatId: null,
       chimeEventType: "done" as const,
       userId: null,
+      senderMark: null,
     });
     const show = (feedOccurrences: unknown) =>
       handler(
@@ -8288,6 +8290,103 @@ exit 1
     expect(await showLegacy()).toBe("undeliverable");
     expect(await show(null)).toBe("undeliverable");
     expect(await show(undefined)).toBe("undeliverable");
+    bridge.dispose();
+  });
+
+  it("notificationShow reads each occurrence's sender mark, and rejects a malformed one", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState: new PerWindowState(null),
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.notificationShow,
+    );
+    if (handler === undefined) throw new Error("notificationShow missing");
+    const webContents = Object.assign(new EventEmitter(), { id: 101 });
+    const event = { sender: webContents, senderFrame: { parent: null } };
+    const withMark = (key: string, senderMark?: unknown) => ({
+      key,
+      title: `t-${key}`,
+      body: `b-${key}`,
+      payload: { key },
+      replaceKey: `r-${key}`,
+      feedSource: "host" as const,
+      originHostId: "host-1",
+      epicId: `epic-${key}`,
+      chatId: null,
+      chimeEventType: "done" as const,
+      userId: null,
+      ...(senderMark === undefined ? {} : { senderMark }),
+    });
+    const show = (occurrence: unknown) =>
+      handler(event, "Traycer", "body", null, null, null, "host", null, [
+        occurrence,
+      ]);
+    const invalid = {
+      ...INVOKE_FAILURE,
+      displayMessage: "notifications.show requires a valid sender mark",
+    };
+
+    const bot = {
+      kind: "bot",
+      botChatId: "chat-1",
+      appearance: {
+        mark: { kind: "mascot", shape: "cat" },
+        color: "#ff0000",
+      },
+    };
+    const botWithoutAppearance = {
+      kind: "bot",
+      botChatId: "chat-2",
+      appearance: null,
+    };
+    for (const [index, senderMark] of [
+      bot,
+      botWithoutAppearance,
+      { kind: "thread" },
+      { kind: "agent" },
+    ].entries()) {
+      expect(await show(withMark(`mark-${index}`, senderMark))).toMatchObject({
+        display: {
+          feedOccurrences: [{ key: `mark-${index}`, senderMark }],
+        },
+      });
+    }
+    // An older renderer sends no mark; an explicit null is the same.
+    expect(await show(withMark("mark-absent"))).toMatchObject({
+      display: { feedOccurrences: [{ senderMark: null }] },
+    });
+    expect(await show(withMark("mark-null", null))).toMatchObject({
+      display: { feedOccurrences: [{ senderMark: null }] },
+    });
+
+    for (const [index, senderMark] of [
+      { kind: "robot" },
+      "thread",
+      { botChatId: "chat-1" },
+      { kind: "bot", botChatId: "", appearance: null },
+      { kind: "bot", appearance: null },
+      { kind: "bot", botChatId: "chat-1", appearance: { color: 5 } },
+      { kind: "bot", botChatId: "chat-1" },
+    ].entries()) {
+      await expect(
+        show(withMark(`bad-${index}`, senderMark)),
+      ).resolves.toMatchObject(invalid);
+    }
     bridge.dispose();
   });
 
