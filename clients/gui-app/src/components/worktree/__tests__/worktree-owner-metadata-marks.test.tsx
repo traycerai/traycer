@@ -115,7 +115,7 @@ describe("WorktreeOwnerMetadataTooltip title bar", () => {
   });
 
   it("draws the bot's saved look", () => {
-    expectSavedLook(openTitleBar(BOT_ID, "chat"));
+    expectSavedLook(openTitleBar(BOT_ID, "chat"), 14);
   });
 
   it("shows no chat mark for a terminal agent", () => {

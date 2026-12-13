@@ -1616,7 +1616,7 @@ describe("BrowsersPanelBody", () => {
     });
 
     it("draws the driving bot's saved look", () => {
-      expectSavedLook(renderDriven([BOT_ID]));
+      expectSavedLook(renderDriven([BOT_ID]), 14);
     });
 
     it("keeps the Bot glyph for a driver the task does not place", () => {

@@ -95,11 +95,13 @@ function renderNode(
 ): HTMLElement {
   const handle = warmMarkTask(EPIC_ID, MARK_HOST_ID);
   return render(
-    <MarkTask handle={handle}>
-      <ReactFlowProvider>
-        <CommGraphAgentNodeView {...nodeProps(data)} />
-      </ReactFlowProvider>
-    </MarkTask>,
+    <WithTestQueryClient>
+      <MarkTask handle={handle}>
+        <ReactFlowProvider>
+          <CommGraphAgentNodeView {...nodeProps(data)} />
+        </ReactFlowProvider>
+      </MarkTask>
+    </WithTestQueryClient>,
   ).container;
 }
 
@@ -108,7 +110,7 @@ describe("a graph node of a chat agent", () => {
     const root = renderNode(localData(BOT_ID));
 
     expect(markCounts(root)).toEqual(BOT_MARK);
-    expectSavedLook(root);
+    expectSavedLook(root, 14);
   });
 
   it("wears the thread mark for a thread", () => {
@@ -190,7 +192,7 @@ describe("the detail panel header of a chat agent", () => {
     const root = renderPanel(agent(BOT_ID));
 
     expect(markCounts(root)).toEqual(BOT_MARK);
-    expectSavedLook(root);
+    expectSavedLook(root, 14);
   });
 
   it("wears the thread mark for a thread", () => {

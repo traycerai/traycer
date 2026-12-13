@@ -3,6 +3,7 @@ import { expect } from "vitest";
 import { render } from "@testing-library/react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
 import {
   chatProjection,
   warmEpic,
@@ -116,8 +117,11 @@ export const WORKER_MARK: MarkCounts = { mascots: [], thread: 0, worker: 1 };
 export function mascotMarkup(
   chatId: string,
   appearance: ChatAppearance | null,
+  size: BotMascotSize,
 ): string {
-  const drawn = render(<BotMascot chatId={chatId} appearance={appearance} />);
+  const drawn = render(
+    <BotMascot chatId={chatId} appearance={appearance} size={size} />,
+  );
   const markup =
     drawn.container.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML ??
     "";
@@ -127,12 +131,12 @@ export function mascotMarkup(
 
 /**
  * The bot's mascot inside `root` draws the bot's saved look, and not the
- * figure its chat id alone would draw.
+ * figure its chat id alone would draw, at the surface's slot `size`.
  */
-export function expectSavedLook(root: ParentNode): void {
+export function expectSavedLook(root: ParentNode, size: BotMascotSize): void {
   const drawn = root.querySelector(
     `[data-testid="bot-mascot-${BOT_ID}"] svg[data-slot="bot-mascot"]`,
   )?.innerHTML;
-  expect(drawn).toBe(mascotMarkup(BOT_ID, OWN_LOOK));
-  expect(drawn).not.toBe(mascotMarkup(BOT_ID, null));
+  expect(drawn).toBe(mascotMarkup(BOT_ID, OWN_LOOK, size));
+  expect(drawn).not.toBe(mascotMarkup(BOT_ID, null, size));
 }

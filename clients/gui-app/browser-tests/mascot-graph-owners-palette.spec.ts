@@ -6,10 +6,14 @@ import { OPEN_HOVER_CARD } from "./support/hover-card.ts";
 // The bot's mascot and the chat marks on the communication graph, the PR
 // owners, the browser driver actions and the command palette, laid out by real
 // Chrome in the dark theme (fixture:
-// `src/__tests__/browser/mascot-graph-owners-palette.tsx`): a bot's mascot is
-// 16px, a thread's and a worker's mark 14px (16px in the phone's driver
-// action), each centred on its label and kept inside the node, chip, row or
-// button that holds it, on a desktop and a phone viewport. The palette is its
+// `src/__tests__/browser/mascot-graph-owners-palette.tsx`): a bot's mascot
+// keeps the slot size its surface already had, and a thread's and a worker's
+// mark the same: 14px on the graph node and detail header, the PR owner
+// overflow rows, the hover card's host header and the desktop driver action;
+// 12px on the PR owner label and chips and the plain hover tooltip; 16px in
+// the phone's driver action and the palette. Each is centred on its label and
+// kept inside the node, chip, row or button that holds it, on a desktop and a
+// phone viewport. The palette is its
 // own page (`?mode=palette`), since its dialog portals.
 
 const BOT = 'svg[data-slot="bot-mascot"]';
@@ -96,10 +100,6 @@ function item(page: Page, name: string, which: string): Locator {
   return surface(page, name).locator(`[data-item="${which}"]`);
 }
 
-function markSize(kind: Kind): number {
-  return kind === "bot" ? 16 : 14;
-}
-
 async function expectNoPageOverflow(page: Page): Promise<void> {
   const overflow = await page.evaluate(
     () =>
@@ -123,7 +123,7 @@ async function expectGraph(page: Page): Promise<void> {
       where: `n28 node ${kind}`,
       scope: node,
       mark: MARK[kind],
-      size: markSize(kind),
+      size: 14,
       label: node.locator("span.truncate"),
       container: node.locator('button[data-testid^="comm-graph-node-"]'),
     });
@@ -133,7 +133,7 @@ async function expectGraph(page: Page): Promise<void> {
       where: `n29 header ${kind}`,
       scope: header,
       mark: MARK[kind],
-      size: markSize(kind),
+      size: 14,
       label: header.locator("span.min-w-0.truncate"),
       container: header,
     });
@@ -150,7 +150,7 @@ async function expectPrOwners(page: Page): Promise<void> {
       where: `n26 label ${kind}`,
       scope: label,
       mark: MARK[kind],
-      size: markSize(kind),
+      size: 12,
       label: label.locator("span.truncate"),
       container: label.locator("span").first(),
     });
@@ -166,7 +166,7 @@ async function expectPrOwners(page: Page): Promise<void> {
       where: `n26 chip ${kind}`,
       scope: chip,
       mark: MARK[kind],
-      size: markSize(kind),
+      size: 12,
       label: chip.locator("span.truncate"),
       container: chip,
     });
@@ -179,7 +179,7 @@ async function expectPrOwners(page: Page): Promise<void> {
     where: "n26 unopenable chip",
     scope: unopenable,
     mark: BOT,
-    size: 16,
+    size: 12,
     label: unopenable.locator("span.truncate"),
     container: unopenable,
   });
@@ -192,6 +192,11 @@ async function expectPrOwners(page: Page): Promise<void> {
   const list = page.locator('[data-testid="pr-owner-overflow-list"]');
   const rows = list.locator('[data-testid="pr-owner-row"]');
   await expect(rows).toHaveCount(5);
+  // The popover zooms in on open; measure once it has settled.
+  await list.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+  );
+  await nextFrames(page, 2);
   const kinds: Kind[] = [];
   for (let index = 0; index < 5; index += 1) {
     const row = rows.nth(index);
@@ -201,7 +206,7 @@ async function expectPrOwners(page: Page): Promise<void> {
       where: `n26 overflow row ${String(index)}`,
       scope: row,
       mark: MARK[kind],
-      size: markSize(kind),
+      size: 14,
       label: row.locator("span.truncate"),
       container: row,
     });
@@ -244,11 +249,14 @@ async function expectHovers(page: Page): Promise<void> {
     await trigger.hover();
     const card = page.locator(OPEN_HOVER_CARD);
     await expect(card, hover.which).toHaveCount(1);
+    await card.evaluate((el) =>
+      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+    );
     await expectMark({
       where: `n31 ${hover.which}`,
       scope: card,
       mark: MARK[hover.kind],
-      size: markSize(hover.kind),
+      size: hover.which.startsWith("card-") ? 14 : 12,
       label: card.getByText(hover.title, { exact: true }),
       container: card,
     });
@@ -281,7 +289,7 @@ async function expectBrowserDrivers(page: Page): Promise<void> {
       where: `n27 desktop ${tab}`,
       scope: desktopButton,
       mark: MARK[kind],
-      size: markSize(kind),
+      size: 14,
       label: null,
       container: desktopButton,
     });
@@ -377,8 +385,8 @@ test("each bot's mascot leads its label in the command palette's Bots group", as
   await expect(rows).toHaveCount(2);
   await nextFrames(page, 3);
 
-  for (const [index, name] of ["Release helper", "Planning helper"].entries()) {
-    const row = rows.nth(index);
+  for (const name of ["Release helper", "Planning helper"]) {
+    const row = group.getByRole("option").filter({ hasText: name });
     const label = row.getByText(name, { exact: true });
     await expect(row.locator(BOT), name).toHaveCount(1);
     const mascot = row.locator(BOT);

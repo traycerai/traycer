@@ -99,6 +99,7 @@ describe("PrOwnerLabel", () => {
         MARK_HOST_ID,
         <PrOwnerLabel owner={owner(BOT_ID)} className={undefined} />,
       ),
+      12,
     );
   });
 
@@ -137,7 +138,7 @@ describe("PrOwnerBadges chips", () => {
   it("draw the bot's saved look on an openable chip", () => {
     renderIn(MARK_HOST_ID, badges([owner(BOT_ID)], null));
 
-    expectSavedLook(screen.getByTestId("pr-owner-badge"));
+    expectSavedLook(screen.getByTestId("pr-owner-badge"), 12);
   });
 
   it.each(MARKED)(
@@ -185,7 +186,7 @@ describe("PrOwnerBadges overflow rows", () => {
     };
 
     expect(markCounts(byLabel("Release helper"))).toEqual(BOT_MARK);
-    expectSavedLook(byLabel("Release helper"));
+    expectSavedLook(byLabel("Release helper"), 14);
     expect(markCounts(byLabel("Changelog thread"))).toEqual(THREAD_MARK);
     expect(markCounts(byLabel("Test fixer"))).toEqual(WORKER_MARK);
     const orphan = byLabel("Orphan chat");

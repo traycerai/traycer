@@ -121,7 +121,7 @@ describe("a Bots row of the command palette", () => {
 
     const row = rowOf("Release helper");
     expect(markCounts(row).mascots).toEqual([`bot-mascot-${BOT_ID}`]);
-    expectSavedLook(row);
+    expectSavedLook(row, "xs");
     const mascot = row.querySelector(`[data-testid="bot-mascot-${BOT_ID}"]`);
     expect(mascot?.nextElementSibling?.textContent).toBe("Release helper");
   });

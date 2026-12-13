@@ -124,7 +124,7 @@ describe("the fallback label", () => {
       hostId: null,
     });
 
-    expectSavedLook(await openTooltip());
+    expectSavedLook(await openTooltip(), 12);
   });
 
   it("keeps the mark above the roles and the caller's content", async () => {
@@ -185,7 +185,7 @@ describe("the host card's header", () => {
   });
 
   it("draws the bot's saved look", async () => {
-    expectSavedLook(await openCard(BOT_ID, "chat"));
+    expectSavedLook(await openCard(BOT_ID, "chat"), 14);
   });
 
   it("draws no chat mark for a terminal agent", async () => {
