@@ -667,6 +667,7 @@ describe("returnPendingSandboxSend", () => {
 
   it("puts a setup task stopped in the background in Drafts with its origin and opener target", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    // Like the Web Locks API, the grant runs after the requesting call returns.
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
@@ -674,7 +675,7 @@ describe("returnPendingSandboxSend", () => {
           _name: string,
           _options: LockOptions,
           callback: () => Promise<void>,
-        ) => callback(),
+        ) => Promise.resolve().then(callback),
       },
     });
     let release: (() => void) | null = null;
