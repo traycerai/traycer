@@ -75,12 +75,14 @@ export function isWaitingPersonSend(
 
 /**
  * In a bot's or a thread's chat shown as its conversation, the queue panel
- * draws ONLY while the queue, or an item in it, is paused. Nothing merely
- * waiting or in transit ever enters `panel`, whatever its kind or status (a
- * person's send, an agent's prompt, a Slack prompt, or a host delivery such
- * as shell output or a port forward). The person's non-paused messages go to
- * `waiting` so the transcript draws them as sent bubbles. Any other chat, and
- * the Detailed view, keeps its whole queue in the panel.
+ * draws ONLY paused items and non-person, non-draining items held by a paused
+ * queue. Nothing merely waiting or in transit ever enters `panel`, whatever
+ * its kind or status (a person's send, an agent's prompt, a Slack prompt, or
+ * a host delivery such as shell output or a port forward). The person's
+ * non-paused typed messages stay in `waiting` (even while `queue.status` is
+ * `"paused"`, such as an optimistic send before the host parks it) so the
+ * transcript keeps drawing them as sent bubbles. Any other chat, and the
+ * Detailed view, keeps its whole queue in the panel.
  */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -90,22 +92,13 @@ export function splitWaitingPersonSends(
   readonly panel: OpenChatQueueState;
 } {
   if (!steerByDefault) return { waiting: NO_WAITING_SENDS, panel: queue };
-  if (queue.status === "paused") {
-    const waiting = queue.items.filter(
-      (item): item is OpenChatQueuedPromptItem =>
-        isDrainingQueueItem(item) && isWaitingPersonSend(item),
-    );
-    const panelItems = queue.items.filter((item) => !isDrainingQueueItem(item));
-    return {
-      waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
-      panel:
-        panelItems.length === queue.items.length
-          ? queue
-          : { ...queue, items: panelItems },
-    };
-  }
+  const queueIsPaused = queue.status === "paused";
   const waiting = queue.items.filter(isWaitingPersonSend);
-  const panelItems = queue.items.filter(isPausedQueueItem);
+  const panelItems = queue.items.filter((item) =>
+    queueIsPaused
+      ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
+      : isPausedQueueItem(item),
+  );
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
     panel:
