@@ -38,12 +38,14 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   moveSideStripLongListTask,
   seedSideStripIdleGroup,
   seedSideStripLongList,
+  seedSideStripMarks,
   seedSideStripPairs,
   seedSideStripSections,
   seedSideStripTabs,
@@ -155,6 +157,12 @@ const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
   new URLSearchParams(window.location.search).get("agents") === "waiting";
+/** `?tasks=marks`: the task list with every combination of marks a row holds. */
+const MARKS =
+  new URLSearchParams(window.location.search).get("tasks") === "marks";
+/** `?theme=dark` draws the page dark. */
+const DARK =
+  new URLSearchParams(window.location.search).get("theme") === "dark";
 const LONG_TITLES =
   new URLSearchParams(window.location.search).get("titles") === "long";
 /** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
@@ -191,6 +199,7 @@ function seedScene(): void {
   }
   if (IDLE_GROUP) seedSideStripIdleGroup();
   else if (PAIRS) seedSideStripPairs();
+  else if (MARKS) seedSideStripMarks();
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
   else seedSideStripSections(LONG_TITLES);
@@ -323,7 +332,7 @@ export function StripFixture(): ReactNode {
     </div>
   );
   // The sections scene's prompts and finished tasks are cloud-feed rows.
-  return SECTIONS_SCENE ? (
+  return SECTIONS_SCENE || MARKS ? (
     <NotificationFeedModeContext.Provider value="cloud">
       {shell}
     </NotificationFeedModeContext.Provider>
@@ -402,6 +411,7 @@ function buildRouter() {
   });
 }
 
+if (DARK) useSettingsStore.getState().setTheme("dark");
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(RAIL);

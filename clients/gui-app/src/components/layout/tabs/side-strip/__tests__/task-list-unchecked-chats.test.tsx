@@ -27,9 +27,7 @@ import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
-const counts = vi.hoisted(
-  () => new Map<string, { needsYou: number | null }>(),
-);
+const counts = vi.hoisted(() => new Map<string, { needsYou: number | null }>());
 const queryClient = new QueryClient();
 const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 

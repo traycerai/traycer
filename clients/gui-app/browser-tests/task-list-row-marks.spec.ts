@@ -1,0 +1,326 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// A Tasks-list row holds up to three marks together, left to right: the agent
+// meter, the Needs you label, the Failed label, and its time only when none
+// shows. In real Chrome: nothing is clipped at the desktop's 1280, on the
+// phone's 390 (the list in its drawer, each row's marks inside the card
+// opener) and in a list only 192 wide, where the labels fold to their glyphs,
+// the meter is never cut and the name keeps a readable floor.
+//
+// The fixture is the real strip's task list with one task for each
+// combination (`?tasks=marks`). Pictures: dark, at 1280 and 390, are attached;
+// TASK_LIST_ROW_MARKS_SHOTS_DIR=<dir> also writes them into <dir>.
+
+const SHOTS_DIR = process.env.TASK_LIST_ROW_MARKS_SHOTS_DIR;
+const ROWS = [
+  "turn",
+  "background",
+  "both",
+  "many",
+  "needs",
+  "failed",
+  "meter",
+  "everything",
+  "quiet",
+] as const;
+type RowId = (typeof ROWS)[number];
+/** What each row holds, left to right. */
+const MARKS: Readonly<Record<RowId, ReadonlyArray<string>>> = {
+  turn: ["meter"],
+  background: ["meter"],
+  both: ["meter"],
+  many: ["meter"],
+  needs: ["needs-you"],
+  failed: ["failed"],
+  meter: ["meter", "needs-you"],
+  everything: ["meter", "needs-you", "failed"],
+  quiet: [],
+};
+const PIPS: Readonly<Record<RowId, ReadonlyArray<string>>> = {
+  turn: ["turn"],
+  background: ["background"],
+  both: ["turn", "background", "background"],
+  many: ["turn", "turn", "turn", "background"],
+  needs: [],
+  failed: [],
+  meter: ["turn"],
+  everything: ["turn", "turn", "background"],
+  quiet: [],
+};
+
+function listUrl(query: string): string {
+  return `${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`;
+}
+
+async function openList(page: Page, widthPx: number): Promise<void> {
+  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+  await page.evaluate((width) => {
+    window.__sideTabStripProbe?.setWidth(width);
+  }, widthPx);
+  await page.mouse.move(1, 1);
+  await nextFrames(page, 6);
+}
+
+function rowOf(page: Page, id: RowId): Locator {
+  return page.locator("[data-task-list-row]").filter({
+    has: page.getByTestId(`tab-epic-fixture-${id}`),
+  });
+}
+
+interface Reading {
+  readonly parts: ReadonlyArray<string>;
+  readonly pips: ReadonlyArray<string>;
+  readonly more: string | null;
+  readonly fit: string | null;
+  /** Every drawn part lies inside the row and inside the marks' box. */
+  readonly clipped: ReadonlyArray<string>;
+  readonly markBoxCut: boolean;
+  readonly nameWidth: number;
+  readonly nameNatural: number;
+  readonly hasTime: boolean;
+  readonly foldedWordsKept: boolean;
+  readonly chips: number;
+  readonly glyphs: number;
+}
+
+function read(row: Locator): Promise<Reading> {
+  return row.evaluate((rowElement) => {
+    const marks = rowElement.querySelector('[data-testid="task-row-marks"]');
+    const drawn = (root: Element, selector: string): HTMLElement[] =>
+      Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
+        (part) => part.closest("[inert]") === null,
+      );
+    const rowBox = rowElement.getBoundingClientRect();
+    const name = rowElement.querySelector<HTMLElement>(
+      '[data-testid="task-list-row-name"]',
+    );
+    const nameText = name?.querySelector<HTMLElement>(".header-tab-title-text");
+    const base = {
+      nameWidth: name?.getBoundingClientRect().width ?? 0,
+      nameNatural: nameText?.scrollWidth ?? 0,
+      hasTime: /\b\d+[smhd]\b|\bnow\b/.test(rowElement.textContent),
+    };
+    if (!(marks instanceof HTMLElement)) {
+      return {
+        ...base,
+        parts: [],
+        pips: [],
+        more: null,
+        fit: null,
+        clipped: [],
+        markBoxCut: false,
+        foldedWordsKept: true,
+        chips: 0,
+        glyphs: 0,
+      };
+    }
+    const markBox = marks.getBoundingClientRect();
+    const tags: Array<[string, string]> = [
+      ["meter", '[data-testid="side-tab-meter"]'],
+      ["needs-you", '[data-testid="task-row-needs-you-label"]'],
+      ["failed", '[data-testid="side-tab-failed-chip"]'],
+      ["failed", '[data-testid="task-row-failed-glyph"]'],
+    ];
+    const found: Array<{ readonly name: string; readonly left: number }> = [];
+    const clipped: string[] = [];
+    for (const [label, selector] of tags) {
+      for (const part of drawn(marks, selector)) {
+        const box = part.getBoundingClientRect();
+        found.push({ name: label, left: box.left });
+        if (
+          box.left < markBox.left - 0.5 ||
+          box.right > markBox.right + 0.5 ||
+          box.left < rowBox.left - 0.5 ||
+          box.right > rowBox.right + 0.5
+        ) {
+          clipped.push(label);
+        }
+      }
+    }
+    found.sort((a, b) => a.left - b.left);
+    const needs = drawn(marks, '[data-testid="task-row-needs-you-label"]').at(
+      0,
+    );
+    const failedGlyph = drawn(
+      marks,
+      '[data-testid="task-row-failed-glyph"]',
+    ).at(0);
+    const folded = marks.getAttribute("data-marks-fit") === "glyphs";
+    const wordsKept =
+      !folded ||
+      ((needs === undefined ||
+        (needs.textContent.includes("Needs you") &&
+          Array.from(needs.querySelectorAll("span")).every(
+            (part) =>
+              part.textContent !== "Needs you" ||
+              part.classList.contains("sr-only"),
+          ))) &&
+        (failedGlyph === undefined ||
+          failedGlyph.textContent.includes("Failed")));
+    return {
+      ...base,
+      parts: found.map((part) => part.name),
+      pips: drawn(marks, "[data-pip]").map(
+        (pip) => pip.getAttribute("data-pip") ?? "",
+      ),
+      more:
+        drawn(marks, '[data-testid="side-tab-meter-more"]').at(0)
+          ?.textContent ?? null,
+      fit: marks.getAttribute("data-marks-fit"),
+      clipped,
+      markBoxCut: marks.scrollWidth > marks.clientWidth + 1,
+      foldedWordsKept: wordsKept,
+      chips: drawn(marks, '[data-testid="side-tab-failed-chip"]').length,
+      glyphs: drawn(marks, '[data-testid="task-row-failed-glyph"]').length,
+    };
+  });
+}
+
+const FORMS = [
+  { name: "1280", width: 1280, height: 800, list: 256, query: "", fold: false },
+  {
+    name: "390",
+    width: 390,
+    height: 800,
+    list: 322,
+    query: "&drawer=1",
+    fold: false,
+  },
+  { name: "192", width: 1280, height: 800, list: 192, query: "", fold: true },
+] as const;
+
+for (const form of FORMS) {
+  test.describe(`task rows' marks at ${form.name}`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      deviceScaleFactor: 1,
+    });
+
+    test.beforeEach(async ({ page }) => {
+      await page.goto(listUrl(form.query));
+      await openList(page, form.list);
+    });
+
+    test("each row holds its marks in order, with its dots, and nothing is clipped", async ({
+      page,
+    }) => {
+      for (const id of ROWS) {
+        const reading = await read(rowOf(page, id));
+        expect(reading.parts, `${id}: its marks`).toEqual(MARKS[id]);
+        expect(reading.pips, `${id}: its dots`).toEqual(PIPS[id]);
+        expect(reading.clipped, `${id}: parts outside the row`).toEqual([]);
+        expect(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
+        expect(reading.hasTime, `${id}: a time beside its marks`).toBe(
+          MARKS[id].length === 0 ? reading.hasTime : false,
+        );
+        expect(reading.foldedWordsKept, `${id}: folded words kept`).toBe(true);
+      }
+      expect((await read(rowOf(page, "many"))).more).toBe("+2");
+    });
+
+    test("the name keeps its floor beside the marks", async ({ page }) => {
+      for (const id of ROWS) {
+        const reading = await read(rowOf(page, id));
+        const floor = Math.min(96, reading.nameNatural);
+        expect(
+          reading.nameWidth,
+          `${id}: the name is ${String(reading.nameWidth)} wide`,
+        ).toBeGreaterThanOrEqual(floor - 1);
+      }
+    });
+
+    test(
+      form.fold
+        ? "the labels fold to their glyphs, keeping their words unseen, and the meter stays whole"
+        : "the labels are drawn in full",
+      async ({ page }) => {
+        for (const id of ["meter", "everything", "needs", "failed"] as const) {
+          const reading = await read(rowOf(page, id));
+          expect(reading.fit, `${id}: its fit`).toBe(
+            form.fold ? "glyphs" : "full",
+          );
+          if (MARKS[id].includes("failed")) {
+            expect(reading.chips, `${id}: the Failed chip`).toBe(
+              form.fold ? 0 : 1,
+            );
+            expect(reading.glyphs, `${id}: the failure glyph`).toBe(
+              form.fold ? 1 : 0,
+            );
+          }
+        }
+        expect((await read(rowOf(page, "everything"))).pips).toEqual(
+          PIPS.everything,
+        );
+      },
+    );
+  });
+}
+
+test.describe("in the phone's drawer", () => {
+  test.use({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
+
+  test("the marks sit inside the card opener, which they describe", async ({
+    page,
+  }) => {
+    await page.goto(listUrl("&drawer=1"));
+    await openList(page, 322);
+
+    const opener = rowOf(page, "everything").getByTestId(
+      "task-list-row-card-opener",
+    );
+    await expect(opener).toHaveAttribute("aria-label", "Show its card");
+    const marks = opener.getByTestId("task-row-marks");
+    await expect(marks).toHaveCount(1);
+    const id = await marks.getAttribute("id");
+    expect(id).not.toBeNull();
+    await expect(opener).toHaveAttribute("aria-describedby", id ?? "");
+    const box = await opener.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(34);
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(34);
+  });
+});
+
+for (const form of [
+  { name: "1280", width: 1280, height: 800, list: 256, query: "" },
+  { name: "390", width: 390, height: 800, list: 322, query: "&drawer=1" },
+] as const) {
+  test.describe(`task rows in dark at ${form.name}`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      colorScheme: "dark",
+      deviceScaleFactor: 1,
+    });
+
+    test("the list of every combination is drawn dark", async ({
+      page,
+    }, testInfo) => {
+      await page.goto(listUrl(`&theme=dark${form.query}`));
+      await openList(page, form.list);
+      expect(
+        await page.evaluate(() =>
+          document.documentElement.classList.contains("dark"),
+        ),
+        "the page is drawn dark",
+      ).toBe(true);
+      for (const id of ROWS) {
+        await expect(rowOf(page, id)).toBeVisible();
+      }
+      const shot = await page.screenshot();
+      await testInfo.attach(`task-rows-dark-${form.name}`, {
+        body: shot,
+        contentType: "image/png",
+      });
+      if (SHOTS_DIR !== undefined) {
+        await mkdir(SHOTS_DIR, { recursive: true });
+        await writeFile(
+          path.join(SHOTS_DIR, `task-rows-dark-${form.name}.png`),
+          shot,
+        );
+      }
+    });
+  });
+}
