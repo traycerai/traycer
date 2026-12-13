@@ -8,8 +8,15 @@ import {
 import * as Sentry from "@sentry/node";
 import { resolveCliVersion } from "../cli-version";
 import type { Environment } from "../runner/environment";
-import { destroySentryTransportRequests } from "../sentry-transport";
-import { hostCrashThrottlePath } from "../store/paths";
+import {
+  crashReportSpoolDir,
+  isSandboxHostDataDir,
+} from "@traycer/protocol/config/crash-report-spool";
+import {
+  destroySentryTransportRequests,
+  spoolSentryEnvelopesTo,
+} from "../sentry-transport";
+import { hostCrashThrottlePath, hostHomeDir } from "../store/paths";
 import {
   HEAP_SPACE_NAMES,
   isWindowsExternalTerminationExit,
@@ -962,6 +969,20 @@ export async function settleHostCrashThrottleWrites(): Promise<void> {
 }
 
 /**
+ * On a sandbox (the image marks the host data directory), the supervisor's
+ * reports have no path out of their own: the team's egress policy judges the
+ * process's direct sends. Point the CLI's Sentry transport at the host's
+ * spool instead, which the host delivers through its own transport. On any
+ * other computer this leaves the transport alone. Never throws.
+ */
+function armSandboxReportSpool(environment: Environment): void {
+  const dataDir = hostHomeDir(environment);
+  if (isSandboxHostDataDir(dataDir)) {
+    spoolSentryEnvelopesTo(crashReportSpoolDir(dataDir));
+  }
+}
+
+/**
  * Called when a supervisor starts: take the throttle state the previous
  * supervisor left, so a count it left open is sent when its window ends even
  * if this one never sees a crash. This resolves once what it sent has been
@@ -976,6 +997,7 @@ export async function resumeHostCrashReports(
   environment: Environment,
 ): Promise<void> {
   try {
+    armSandboxReportSpool(environment);
     const entry = hostCrashThrottleFor(environment);
     await entry.load();
     await entry.settled();
@@ -1011,6 +1033,7 @@ export async function reportHostCrashToSentry(
     identity = null;
   }
   try {
+    armSandboxReportSpool(telemetry.environment);
     const entry = hostCrashThrottleFor(telemetry.environment);
     await entry.load();
     entry.throttle.report(buildHostCrashEvent(telemetry, identity));

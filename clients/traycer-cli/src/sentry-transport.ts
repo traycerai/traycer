@@ -3,6 +3,8 @@ import * as http from "node:http";
 import type { RequestOptions as HttpRequestOptions } from "node:http";
 import * as https from "node:https";
 import type { RequestOptions as HttpsRequestOptions } from "node:https";
+import * as Sentry from "@sentry/node";
+import { spoolCrashReport } from "@traycer/protocol/config/crash-report-spool";
 
 // Sentry's node transport owns an `http.Agent` we cannot reach, and its request
 // path installs no timeout - `req.on("error", reject)` is the only listener
@@ -99,3 +101,52 @@ export function destroySentryTransportRequests(): number {
   liveRequests.clear();
   return outstanding;
 }
+
+// Where envelopes go instead of the network, `null` for the network. Set by
+// the supervisor when it finds its host data directory is a sandbox's (see
+// `armSandboxReportSpool` in host/crash-telemetry.ts): on a sandbox the CLI
+// has no path of its own that the team's egress policy does not judge, so its
+// reports wait in the host's spool for the host to deliver.
+let envelopeSpoolDir: string | null = null;
+
+export function spoolSentryEnvelopesTo(dir: string | null): void {
+  envelopeSpoolDir = dir;
+}
+
+/**
+ * The CLI's Sentry transport: the SDK's node transport, or, while a spool is
+ * set, one that writes each request (endpoint and serialized envelope, as the
+ * network would have received them) to it. Chosen per send.
+ */
+export const cliSentryTransport: NonNullable<
+  Sentry.NodeOptions["transport"]
+> = (options) => {
+  const native = Sentry.makeNodeTransport(options);
+  const spooled = Sentry.createTransport(options, async (request) => {
+    const dir = envelopeSpoolDir;
+    if (
+      dir === null ||
+      !(await spoolCrashReport(dir, options.url, request.body, Date.now()))
+    ) {
+      throw new Error("Sentry envelope spool is unavailable");
+    }
+    return {};
+  });
+  return {
+    send: (envelope) => {
+      if (envelopeSpoolDir === null) return native.send(envelope);
+      // Only error and message events are kept: traces, profiles and
+      // sessions would crowd crash reports out of the spool's bounds.
+      return envelope[1].some((item) => item[0].type === "event")
+        ? spooled.send(envelope)
+        : Promise.resolve({});
+    },
+    flush: async (timeout) => {
+      const flushed = await Promise.all([
+        native.flush(timeout),
+        spooled.flush(timeout),
+      ]);
+      return flushed.every(Boolean);
+    },
+  };
+};
