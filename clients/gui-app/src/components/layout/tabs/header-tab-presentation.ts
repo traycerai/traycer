@@ -1,7 +1,4 @@
-import {
-  useLiveChatEpicIdsForEpics,
-  useLiveChatHostIdsForEpics,
-} from "@/lib/registries/epic-session-registry";
+import { useLiveChatEpicIdsForEpics } from "@/lib/registries/epic-session-registry";
 import {
   chatIndicatorHostScopes,
   type ChatIndicatorHostScope,
@@ -72,7 +69,6 @@ export function useHeaderTabIndicators(
   );
   const epicIds = useStableValue(derivedEpicIds, shallow);
   const chatEpicIds = useLiveChatEpicIdsForEpics(epicIds);
-  const chatHostIds = useLiveChatHostIdsForEpics(epicIds);
   const chatIds = useMemo(() => Object.keys(chatEpicIds), [chatEpicIds]);
   const epicHostIds = useMemo(() => {
     const hostIds: Map<string, ReadonlySet<string>> = new Map();
@@ -90,22 +86,18 @@ export function useHeaderTabIndicators(
     }
     return hostIds;
   }, [tabs]);
-  // Each chat is asked of its tab's host and of the host it is served from,
-  // one batch per host: a worker on another computer than its task's tab is
-  // answered by its own host, as the task's Bots panel reads it.
   const chatScopes = useMemo(
     () =>
       chatIndicatorHostScopes(
         chatIds.flatMap((chatId) => {
           const epicId = chatEpicIds[chatId];
-          const hostIds = new Set(epicHostIds.get(epicId) ?? []);
-          if (Object.hasOwn(chatHostIds, chatId)) {
-            hostIds.add(chatHostIds[chatId]);
-          }
-          return [...hostIds].map((hostId) => ({ hostId, chatId }));
+          const hostIds = epicHostIds.get(epicId);
+          return hostIds === undefined
+            ? []
+            : [...hostIds].map((hostId) => ({ hostId, chatId }));
         }),
       ),
-    [chatEpicIds, chatHostIds, chatIds, epicHostIds],
+    [chatEpicIds, chatIds, epicHostIds],
   );
   // The strip and its portalled preview observe the same batch/cache entry.
   // Epics are shared cloud entities, so their indicator scope is app-wide.

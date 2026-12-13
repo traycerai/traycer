@@ -89,6 +89,7 @@ import {
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
+import { TaskListChatIndicatorScope } from "./task-summary-bots";
 import { TaskListTabItem } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
 import { useComputerOwnedByViewer } from "./use-computer-owned-by-viewer";
@@ -275,14 +276,16 @@ export function TaskList(props: {
         "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
       )}
     >
-      {drawn.map((section, index) => (
-        <TaskListSectionBlock
-          key={section.key}
-          section={section}
-          first={index === 0}
-          context={context}
-        />
-      ))}
+      <TaskListChatIndicatorScope epicIds={openEpicIds}>
+        {drawn.map((section, index) => (
+          <TaskListSectionBlock
+            key={section.key}
+            section={section}
+            first={index === 0}
+            context={context}
+          />
+        ))}
+      </TaskListChatIndicatorScope>
       <NewConversationActionsHost targets={newTargets} />
       <TaskCardDialogsHost />
       <HostLocalTasksProbes

@@ -1,4 +1,9 @@
-import { useContext, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useContext,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   botSlotState,
   type TaskBotSummary,
@@ -6,6 +11,8 @@ import {
 import { botStateParts } from "@/components/task-bots/task-panel/task-thread-state";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
+import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useOpenTaskBots,
@@ -16,6 +23,8 @@ import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
+  useLiveChatEpicIdsForEpics,
+  useLiveChatHostIdsForEpics,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -90,10 +99,44 @@ function BotLine(props: {
 }
 
 /**
+ * The indicators of every open task's chats, each asked of the host it is
+ * served from, one batch per host, for the rows below to read their Failed
+ * from (`TaskFailedRead`). It adds to the strip's own scope, which asks the
+ * tabs' hosts: where a chat's host is its tab's, the two ask the same
+ * question once. No row asks for itself.
+ */
+export function TaskListChatIndicatorScope(props: {
+  readonly epicIds: ReadonlyArray<string>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const chatEpicIds = useLiveChatEpicIdsForEpics(props.epicIds);
+  const chatHostIds = useLiveChatHostIdsForEpics(props.epicIds);
+  const scopes = useMemo(
+    () =>
+      chatIndicatorHostScopes(
+        Object.entries(chatHostIds).map(([chatId, hostId]) => ({
+          hostId,
+          chatId,
+        })),
+      ),
+    [chatHostIds],
+  );
+  return (
+    <ChatIndicatorHostScopes
+      freshnessMode="base"
+      scopes={scopes}
+      chatEpicIds={chatEpicIds}
+    >
+      {props.children}
+    </ChatIndicatorHostScopes>
+  );
+}
+
+/**
  * Whether anything in a task shows an unread failure, for `children` to
  * draw. A task open in this window reads each of its chats as its Bots panel
- * does (`useOpenTaskFailed`), from the indicators of the strip above it,
- * which asks each chat's own host. Until that answer is known (its chat list
+ * does (`useOpenTaskFailed`), from the list's indicators
+ * (`TaskListChatIndicatorScope`), which ask each chat's own host. Until that answer is known (its chat list
  * still arriving, or a host of its chats not yet answered) a `fallback` that
  * says Failed still shows, so an unread failure does not drop out while the
  * task opens. A task with no session gets `fallback`.
