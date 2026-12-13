@@ -177,7 +177,7 @@ function settingsRowActions(props: SandboxRowActionsProps): RowActions {
   return { primary: actions.primary, menu: [...actions.menu, ...lifecycle] };
 }
 
-/** A failed action can offer a one-click retry. It needs the same permission as the menu. */
+/** Retry needs the same permission as the menu. */
 function settingsRowOperation(
   summary: SandboxSummary,
   operation: SandboxRowOperation | null,
@@ -382,13 +382,14 @@ function SandboxLifecycleRowActions(
         operation={shownOperation}
         busy={busy}
         onRetry={(pressed) => {
-          if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-            );
-          else wake(pressed);
+          if (pressed !== "destroy") return wake(pressed);
+          const request =
+            operation?.kind === "failed" ? operation.destroyRequest : undefined;
+          // A pod may have woken or changed names since the failed press.
+          // Never turn an idle-only batch retry into an unconditional Destroy.
+          if (summary.kind === "automation" && request === undefined)
+            run("destroy");
+          else destroy.mutate(request);
         }}
       />
       <SandboxSuspendDialog

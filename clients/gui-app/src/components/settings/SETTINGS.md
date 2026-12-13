@@ -1043,11 +1043,14 @@ sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
 today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper.
 Team Automations rows show the pod number from the environment's pod list.
-If the list cannot distinguish same-named pods, their sandbox ID endings
-distinguish them. Search matches the full displayed name even when a filter
+If a custom name matches a numbered label or the pod list is incomplete,
+sandbox ID endings distinguish colliding labels across the full list.
+Search matches the full displayed name even when a filter
 leaves only one pod. The row, More menu, Stop and Destroy use the same name,
 including the typed confirmation. Destroy warns that running shells end
-on awake pods even when no terminals are listed. On ordinary sandboxes,
+on awake pods even when no terminals are listed. Retrying a single pod's
+failed Destroy asks for its current name again because it may have woken
+since the last confirmation. On ordinary sandboxes,
 Destroy stays available in More during a settings repair. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or

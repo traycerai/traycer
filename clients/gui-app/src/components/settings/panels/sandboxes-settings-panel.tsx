@@ -482,36 +482,66 @@ function useTeamPodAccess(
 
 /** Slots are zero-based and can have gaps. Neither filtering nor row order
  * should change which disk a confirmation names. */
-function sandboxTargetName(
-  row: SandboxSummary,
+function nameSandboxRows(
   rows: readonly SandboxSummary[],
   configuration: SandboxPageConfiguration,
   automation: UseQueryResult<SandboxAutomationResponse | null>,
-): string {
-  const { displayName, id } = row;
-  if (configuration.kind !== "team" || row.kind !== "automation")
-    return displayName;
+): readonly NamedSandboxRow[] {
   const pods = automation.isError ? [] : automation.data?.pods;
-  const pod = pods?.find(
-    ({ sandbox }) =>
-      sandbox.id === id && sandbox.environmentId === row.environmentId,
-  );
-  if (pod) return `${displayName} (Pod ${pod.ordinal + 1})`;
+  const names = rows.map((row) => {
+    if (configuration.kind !== "team" || row.kind !== "automation")
+      return { row, targetName: row.displayName };
+    const pod = pods?.find(
+      ({ sandbox }) =>
+        sandbox.id === row.id && sandbox.environmentId === row.environmentId,
+    );
+    return {
+      row,
+      targetName: pod
+        ? `${row.displayName} (Pod ${pod.ordinal + 1})`
+        : row.displayName,
+    };
+  });
+  if (configuration.kind !== "team") return names;
 
-  // Older servers omit the pod list. Use the sandbox's own suffix, extended
-  // until unique, only when another row has the same name.
-  const peers = rows.filter(
-    (other) => other.id !== id && other.displayName === displayName,
-  );
-  if (peers.length === 0) return displayName;
+  // A custom name can be another pod's numbered label, or even its fallback.
+  // Reserve the complete list before assigning suffixes to collisions.
+  const reserved = new Set(names.map(({ targetName }) => targetName));
+  return names.map((named) => {
+    const { row, targetName } = named;
+    if (row.kind !== "automation") return named;
+    const peers = names.filter(({ row: other, targetName: label }) => {
+      if (other.id === row.id) return false;
+      // A known slot takes precedence over a matching unnumbered pod.
+      if (targetName !== row.displayName)
+        return (
+          label === targetName &&
+          (other.kind !== "automation" || label !== other.displayName)
+        );
+      return label === targetName || other.displayName === targetName;
+    });
+    if (peers.length === 0) return named;
+    const label = uniquePodName(named, peers, reserved);
+    reserved.add(label);
+    return { row, targetName: label };
+  });
+}
+
+function uniquePodName(
+  { row: { id }, targetName }: NamedSandboxRow,
+  peers: readonly NamedSandboxRow[],
+  reserved: ReadonlySet<string>,
+): string {
   let length = 6;
   while (
     length < id.length &&
-    peers.some((other) => other.id.endsWith(id.slice(-length)))
-  ) {
+    peers.some((other) => other.row.id.endsWith(id.slice(-length)))
+  )
     length += 1;
-  }
-  return `${displayName} (Pod ending in ${id.slice(-length)})`;
+  const base = `${targetName} (Pod ending in ${id.slice(-length)})`;
+  let label = base;
+  for (let i = 2; reserved.has(label); i += 1) label = `${base} (${i})`;
+  return label;
 }
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
@@ -546,15 +576,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     );
   }, [allRows, configuration, props.teamEnvironmentIds, props.teamsComplete]);
   const orderedRows = useOrderedSandboxRows(configurationRows);
-  const namedRows = orderedRows.map((row) => ({
-    row,
-    targetName: sandboxTargetName(
-      row,
-      orderedRows,
-      configuration,
-      automationQuery,
-    ),
-  }));
+  const namedRows = nameSandboxRows(
+    orderedRows,
+    configuration,
+    automationQuery,
+  );
   const [filter, setFilter] = useSandboxListFilter(namedRows, viewerUserId);
   const shown = namedRows.filter((named) =>
     matchesNamedRow(named, filter, viewerUserId),

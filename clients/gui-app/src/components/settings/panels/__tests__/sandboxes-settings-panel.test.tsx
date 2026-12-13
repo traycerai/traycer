@@ -3525,7 +3525,7 @@ describe("<SandboxesSettingsPanel />", () => {
       },
     );
 
-    describe("two pods that share the default name", () => {
+    describe("pod labels and Destroy confirmation", () => {
       const podRow = (id: string): SandboxSummary =>
         row(id, {
           kind: "automation",
@@ -3545,7 +3545,7 @@ describe("<SandboxesSettingsPanel />", () => {
       function mountPods(
         rows: readonly SandboxSummary[],
         pods: readonly SandboxPod[],
-      ): void {
+      ) {
         mocks.realActions = true;
         mocks.configurations = [{ kind: "personal" }, ACME];
         mocks.memberUserId = "u1";
@@ -3558,7 +3558,24 @@ describe("<SandboxesSettingsPanel />", () => {
           .setPick({ kind: "team", environmentId: "env-acme" });
         mocks.sandboxes = rows;
         mocks.automation = { available: true, sandbox: null, pods };
-        renderUi(<SandboxesSettingsPanel />);
+        return renderUi(<SandboxesSettingsPanel />);
+      }
+
+      async function openDestroy(
+        name: string,
+        id: string,
+      ): Promise<HTMLElement> {
+        await userEvent.click(
+          within(rowOf(id)).getByRole("button", {
+            name: `More actions for ${name}`,
+          }),
+        );
+        await userEvent.click(
+          within(
+            await screen.findByTestId("sandbox-row-menu-content"),
+          ).getByRole("menuitem", { name: "Destroy" }),
+        );
+        return screen.findByRole("dialog");
       }
 
       it("numbers each from the pod list by sandbox id, and confirms Destroy only by that name", async () => {
@@ -3626,6 +3643,84 @@ describe("<SandboxesSettingsPanel />", () => {
         );
         expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(1);
         expect(rowName(other.id)).toBe(name);
+      });
+
+      it("disambiguates a custom name matching a numbered pod on a partial list", async () => {
+        const numbered = podRow("pod-a");
+        const numberedName = "Automations (Pod 1)";
+        const renamed = { ...podRow("pod-x"), displayName: numberedName };
+        mountPods([numbered, renamed], [podAt(numbered, 0)]);
+
+        const renamedName = "Automations (Pod 1) (Pod ending in pod-x)";
+        expect(rowName(numbered.id)).toBe(numberedName);
+        expect(rowName(renamed.id)).toBe(renamedName);
+
+        const dialog = await openDestroy(renamedName, renamed.id);
+        expect(
+          within(dialog).getByText(`Destroy ${renamedName}?`),
+        ).toBeTruthy();
+        const typed = within(dialog).getByTestId(
+          "sandbox-confirm-destroy-typed",
+        );
+        const confirm = within(dialog).getByTestId("confirm-action");
+        fireEvent.change(typed, { target: { value: numberedName } });
+        expect(confirm.hasAttribute("disabled")).toBe(true);
+        fireEvent.change(typed, { target: { value: renamedName } });
+        expect(confirm.hasAttribute("disabled")).toBe(false);
+      });
+
+      it("keeps the fallback distinct from a custom name that includes the same suffix", () => {
+        const custom = {
+          ...podRow("pod-y"),
+          displayName: "Automations (Pod ending in pod-x)",
+        };
+        mountPods([podRow("pod-x"), podRow("pod-z"), custom], []);
+        expect(rowName(custom.id)).toBe(custom.displayName);
+        expect(new Set(names()).size).toBe(3);
+      });
+
+      it("asks for the current name and warns about shells before retrying Destroy after a pod wakes", async () => {
+        const binding = mocks.fallbackBinding;
+        if (binding === null) throw new Error("no fake sandbox binding");
+        binding.auth.destroySandbox.mockResolvedValueOnce(
+          refusal(503, "provider-error"),
+        );
+        mocks.report = liveSessionReport({ agents: [], terminals: [] }, true);
+        const released = podRow("pod-a");
+        const view = mountPods([released], []);
+
+        const first = await openDestroy("Automations", "pod-a");
+        await userEvent.type(
+          within(first).getByTestId("sandbox-confirm-destroy-typed"),
+          "Automations",
+        );
+        await userEvent.click(within(first).getByTestId("confirm-action"));
+        await within(rowOf("pod-a")).findByRole("button", { name: "Retry" });
+
+        mocks.sandboxes = [{ ...released, state: "awake" }];
+        view.rerender(<SandboxesSettingsPanel />);
+        await userEvent.click(
+          await within(rowOf("pod-a")).findByRole("button", { name: "Retry" }),
+        );
+
+        const reopened = await screen.findByRole("dialog");
+        expect(reopened.textContent).toContain(
+          "Destroying this pod ends any running shells.",
+        );
+        expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+        const confirm = within(reopened).getByTestId("confirm-action");
+        expect(confirm.hasAttribute("disabled")).toBe(true);
+        await userEvent.type(
+          within(reopened).getByTestId("sandbox-confirm-destroy-typed"),
+          "Automations",
+        );
+        await userEvent.click(confirm);
+        await waitFor(() => {
+          expect(binding.auth.destroySandbox.mock.calls).toEqual([
+            [released.id, false],
+            [released.id, false],
+          ]);
+        });
       });
 
       it("leaves a lone pod's name bare", () => {
