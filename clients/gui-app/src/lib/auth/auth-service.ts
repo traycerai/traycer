@@ -1753,10 +1753,13 @@ export class AuthService
 
   private recordCredentialEnd(end: DesktopCredentialEnd): void {
     const fact = this.localCredentialRemoval;
-    if (end.retired && fact !== null && fact.belongsToAccount(end.accountId) &&
-        ((this.currentBearer !== null && this.currentProfile?.userId === end.accountId &&
-          sameSignInSession(this.currentBearer, end.token)) ||
-         fact.sameKnownSession(end.accountId, end.token)))
+    if (!end.retired || fact === null || !fact.belongsToAccount(end.accountId)) return;
+    // Main retires the session named by either token.
+    const ends = (token: string): boolean =>
+      (this.currentBearer !== null && this.currentProfile?.userId === end.accountId &&
+        sameSignInSession(this.currentBearer, token)) ||
+      fact.sameKnownSession(end.accountId, token);
+    if (ends(end.token) || (end.committedToken !== null && ends(end.committedToken)))
       fact.record("removed");
   }
 
