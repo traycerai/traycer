@@ -290,7 +290,9 @@ describe("Bots cannot be switched off (T3)", () => {
 
   it("reads a saved hidden Bots as Shown, with Hidden still off", () => {
     useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
-    expect(railBots().shown).toBe("hidden");
+    // What is saved is still Hidden; only what is read is Shown.
+    expect(useLayoutStore.getState().overrides.railBots?.shown).toBe("hidden");
+    expect(railBots().shown).toBe("shown");
     render(<LiveControl regionId="railBots" />);
 
     expect(

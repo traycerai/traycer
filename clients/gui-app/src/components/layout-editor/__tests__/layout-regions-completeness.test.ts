@@ -311,10 +311,20 @@ describe("state words", () => {
     for (const id of LAYOUT_REGION_IDS) {
       // Access and Model have no Shown - never reads Hidden.
       if (!("shown" in SHIPPED_DEFAULT_VALUES[id])) continue;
+      // Bots always stays shown: a saved Hidden reads Shown (see below).
+      if (id === "railBots") continue;
       expect(regionStateWord(id, hidden, DEFAULT_ARRANGEMENT, FACTS), id).toBe(
         "Hidden",
       );
     }
+  });
+
+  it("says Shown for Bots even when it is switched off", () => {
+    const hidden = effectiveLayoutValues("default", EVERY_REGION_HIDDEN);
+
+    expect(
+      regionStateWord("railBots", hidden, DEFAULT_ARRANGEMENT, FACTS),
+    ).toBe("Shown");
   });
 
   it("reads the position out of the arrangement, not out of the values", () => {
