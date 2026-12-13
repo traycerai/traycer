@@ -766,6 +766,10 @@ for (const phone of PHONES) {
       await openTouch(page);
       const subject = await subjectOf(page, "Threaded:");
       const chip = subject.group.getByTestId("courier-thread-chip");
+      await tapBubble(subject);
+      await expect(strips(page)).toHaveCount(1);
+      const box = await boxOf(chip);
+      // Recorded from here on: the tap that showed the strip is not the one read.
       await page.evaluate(() => {
         window.__touchClicks = [];
         document.addEventListener(
@@ -774,19 +778,14 @@ for (const phone of PHONES) {
             const target =
               event.target instanceof Element ? event.target : null;
             window.__touchClicks?.push(
-              target?.closest("button")?.getAttribute("aria-label") ??
-                target
-                  ?.closest('[data-testid="courier-thread-chip"]')
-                  ?.getAttribute("data-testid") ??
-                "elsewhere",
+              target?.closest('[data-testid="courier-thread-chip"]') === null
+                ? "elsewhere"
+                : "courier-thread-chip",
             );
           },
           true,
         );
       });
-      await tapBubble(subject);
-      await expect(strips(page)).toHaveCount(1);
-      const box = await boxOf(chip);
 
       await page.touchscreen.tap(box.left + 30, box.top + 2);
 
@@ -801,6 +800,8 @@ for (const phone of PHONES) {
       await openTouch(page);
       const subject = await subjectOf(page, "Wide:");
       const pill = page.getByRole("button", { name: /Jump to latest/ });
+      // The list opens at its end; the pill stands once the reader is above it.
+      await page.locator(SCROLLER).evaluate((el) => el.scrollBy({ top: -300 }));
       await expect(pill).toBeVisible();
       // The message's foot where the pill stands, so the strip's usual place
       // below it is the pill's.

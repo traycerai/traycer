@@ -23,7 +23,9 @@ declare global {
 
 export const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
-export const ANY_BUBBLE_IN_GROUP = '[data-courier-bubble], [tabindex="-1"]';
+/** A bubble's own box: a person's frame is a tab stop (0) on a phone, off it only focusable (-1). */
+export const ANY_BUBBLE_IN_GROUP =
+  '[data-courier-bubble], [tabindex="-1"], [tabindex="0"]';
 /**
  * The element that holds a bubble and its actions. `text` is the bubble's
  * opening words; a short bubble whose words other bubbles contain is named by
@@ -105,7 +107,7 @@ export async function layoutOf(page: Page): Promise<Layout> {
   const rest = await page.evaluate((scroller) => {
     const bubbles = Array.from(
       document.querySelectorAll(
-        '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]',
+        "[data-courier-bubble], [data-user-message-display] > [tabindex]",
       ),
     ).map((el) => {
       const r = el.getBoundingClientRect();

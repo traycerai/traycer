@@ -161,14 +161,33 @@ async function scrollTopOf(page: Page): Promise<number> {
  * goes to that bubble's own Reply, not to the top of the conversation, and
  * the list does not move under the reader.
  */
-async function expectFocusLandedOn(page: Page, root: Locator): Promise<void> {
-  const bubble = root.locator('[tabindex="-1"]').first();
+async function expectFocusLandedOn(
+  page: Page,
+  root: Locator,
+  touch: boolean,
+): Promise<void> {
+  const bubble = root.locator('[tabindex="-1"], [tabindex="0"]').first();
   await expect(bubble).toBeFocused();
   const before = await scrollTopOf(page);
 
   await page.keyboard.press("Tab");
   await nextFrames(page, 10);
 
+  if (touch) {
+    // On a phone its actions are the strip over the list: Reply is in it.
+    const onReply = await page.evaluate(() => {
+      const active = document.activeElement;
+      return (
+        active?.getAttribute("aria-label") === "Reply" &&
+        document
+          .querySelector('[data-testid="courier-touch-layer"]')
+          ?.contains(active) === true
+      );
+    });
+    expect(onReply).toBe(true);
+    expect(Math.abs((await scrollTopOf(page)) - before)).toBeLessThanOrEqual(1);
+    return;
+  }
   const onItsReply = await bubble.evaluate((node, selector) => {
     const scroller = node.closest(selector);
     if (scroller === null) throw new Error("no scroller");
@@ -276,7 +295,11 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
-      await expectFocusLandedOn(page, blockOf(page, MIDDLE_SEND_ID));
+      await expectFocusLandedOn(
+        page,
+        blockOf(page, MIDDLE_SEND_ID),
+        layout.touch,
+      );
     });
 
     test("Enter on the bot's focused strip lands on the person's message, and focus with it", async ({
@@ -290,7 +313,11 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, rowOf(page, PERSON_QUESTION_ROW));
-      await expectFocusLandedOn(page, rowOf(page, PERSON_QUESTION_ROW));
+      await expectFocusLandedOn(
+        page,
+        rowOf(page, PERSON_QUESTION_ROW),
+        layout.touch,
+      );
     });
 
     test("a strip keeps the same size at rest, on hover and with focus", async ({

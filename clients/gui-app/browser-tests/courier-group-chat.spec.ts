@@ -25,7 +25,7 @@ const STRIP = '[data-testid="courier-bubble-quote"]';
 /** The column a person's message stands in, whoever wrote it. */
 const PERSON_COLUMN = "[data-user-message-display]";
 /** The bubble's frame inside that column. */
-const PERSON_BUBBLE = `${PERSON_COLUMN} > [tabindex="-1"]`;
+const PERSON_BUBBLE = `${PERSON_COLUMN} > [tabindex]`;
 /** The face column, 24px, and the gap before the bubble, 8px. */
 const FACE_COLUMN_AND_GAP_PX = 32;
 const LAST_ACTIONS = "Published. The notes";
