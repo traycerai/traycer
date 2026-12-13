@@ -8,7 +8,13 @@ import {
   MockTraycerCli,
 } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { EpicShellStatusRow } from "@/components/epic-canvas/epic-shell";
+import { EpicConnectionPill } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { EpicDurabilityRemedies } from "@/components/epic-canvas/panels/epic-durability-remedies";
+import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { EpicStatusRow } from "@/components/epic-canvas/panels/epic-status-row";
+import { EpicSweepAction } from "@/components/epic-canvas/panels/epic-sweep-action";
+import { EpicUsageEntryPoint } from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import { EpicWriteCommandsEntryPoint } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -36,8 +42,7 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * A task's status row, the shell's own `EpicShellStatusRow` with every item in
- * it real: the
+ * A task's status row, with the real row and every item in it real: the
  * connection pill at its longest label ("Offline — new edits not backed up",
  * the `unprotected` state, reached through the real store's own fields and the
  * real derivation), the write-commands entry (a refused write), "Export
@@ -264,6 +269,20 @@ export function Session(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+/** The row's items in the order `EpicShellStatusRow` draws them. */
+export function RowItems(): ReactNode {
+  const durability = useEpicDurabilityPlane();
+  return (
+    <>
+      <EpicConnectionPill epicId={EPIC_ID} durability={durability} />
+      <EpicWriteCommandsEntryPoint />
+      <EpicUsageEntryPoint epicId={EPIC_ID} />
+      <EpicDurabilityRemedies />
+      <EpicSweepAction epicId={EPIC_ID} tabId="playback-status-row-tab" />
+    </>
+  );
+}
+
 export function Fixture(): ReactNode {
   const [width, setWidth] = useState(1200);
   useEffect(() => {
@@ -271,13 +290,9 @@ export function Fixture(): ReactNode {
   }, []);
   return (
     <div data-testid="column" style={{ width }}>
-      <EpicShellStatusRow
-        snapshotLoaded
-        sessionReady
-        active
-        epicId={EPIC_ID}
-        tabId="playback-status-row-tab"
-      />
+      <EpicStatusRow>
+        <RowItems />
+      </EpicStatusRow>
     </div>
   );
 }

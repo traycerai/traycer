@@ -88,9 +88,14 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-rail", () => ({
 }));
 
 // The scope's own behaviour has a suite of its own; here it passes its
-// children through.
+// children through, and the upkeep menu is a marker the header must draw
+// once the session is ready.
 vi.mock("@/components/task-bots/task-panel/task-rail-scope", () => ({
   TaskRailScope: (props: { children: ReactNode }) => <>{props.children}</>,
+}));
+
+vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
+  TaskPanelMoreMenu: () => <div data-testid="task-panel-more-menu-stub" />,
 }));
 
 // The snapshot scope reads session-bound selectors; stub them so the live
@@ -927,6 +932,19 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(chip.style.getPropertyValue("--side-tab-tint")).toBe(
       tabAutoTint(EPIC_ID),
     );
+  });
+
+  it("draws the upkeep menu only once the session is ready", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    const view = renderColumn();
+    expect(screen.queryByTestId("task-panel-more-menu-stub")).toBeNull();
+
+    view.unmount();
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(screen.getByTestId("task-panel-more-menu-stub")).not.toBeNull();
   });
 
   it("collapses the column from the Close button", () => {
