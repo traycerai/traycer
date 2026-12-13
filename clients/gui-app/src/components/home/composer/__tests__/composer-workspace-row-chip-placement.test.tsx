@@ -78,7 +78,10 @@ describe("composer workspace row chip placement", () => {
       picker.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     // The usage cluster is a direct child of the grid row, not of the cell the
-    // picker lives in - the pinned breakdown spans the row, so it has to be.
-    expect(usage.parentElement).toBe(picker.parentElement?.parentElement);
+    // picker lives in (the picker's clip, inside the cell that also holds the
+    // view eye) - the pinned breakdown spans the row, so it has to be.
+    const cell = picker.parentElement?.parentElement;
+    expect(cell).not.toBe(usage.parentElement);
+    expect(usage.parentElement).toBe(cell?.parentElement);
   });
 });
