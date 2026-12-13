@@ -168,25 +168,6 @@ const seams = vi.hoisted(() => ({
 }));
 
 vi.mock(
-  "@/components/epic-canvas/panels/epic-connection-pill",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/epic-canvas/panels/epic-connection-pill")
-      >();
-    return {
-      ...actual,
-      EpicConnectionPill: (
-        props: Parameters<typeof actual.EpicConnectionPill>[0],
-      ) =>
-        seams.showRealConnectionPill ? (
-          <actual.EpicConnectionPill {...props} />
-        ) : null,
-    };
-  },
-);
-
-vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
     const actual =
