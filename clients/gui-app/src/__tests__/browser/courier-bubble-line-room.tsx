@@ -23,6 +23,8 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { readCourierReply } from "@/stores/courier/courier-reply-store";
 import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -63,6 +65,8 @@ declare global {
       readonly setTheme: (mode: "light" | "dark") => void;
       /** Adds a send to the running turn, as the agent's next message would. */
       readonly appendSend: () => void;
+      /** The text of the reply the message box holds, or `null`. */
+      readonly replyText: () => string | null;
     };
   }
 }
@@ -80,6 +84,17 @@ const BOT_NAME = "Release helper";
  * teammate's first message under their name.
  */
 const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
+/**
+ * `?scene=side`: a short conversation for the strip beside a bubble (one line
+ * and twelve lines of each author, a bubble with a thread chip) in a pane
+ * with a header and a composer, `?width=<px>` wide when given.
+ */
+const SIDE_SCENE =
+  new URLSearchParams(window.location.search).get("scene") === "side";
+const PANE_WIDTH = Number.parseInt(
+  new URLSearchParams(window.location.search).get("width") ?? "",
+  10,
+);
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
@@ -291,7 +306,40 @@ function quoted(id: string, at: number, message: string): ToolSegment {
   });
 }
 
+/** `count` short lines, each its own paragraph, led by `name`. */
+function lines(name: string, count: number): string {
+  return Array.from(
+    { length: count },
+    (_, i) => `${name} line ${String(i + 1)}`,
+  ).join("\n\n");
+}
+
+/** A message of several lines' worth of words, led by its own name. */
+function long(name: string): string {
+  return `${name}: ${Array.from({ length: 6 }, () => say("again")).join(" ")}`;
+}
+
+/** The bubbles of `?scene=side`, in the order the list draws them. */
+function sideConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  return [
+    personRow(0, at(0), "Own one: ok."),
+    botRow(1, at(1), [bubble("bot-one", at(1), "Bot one: done.")]),
+    personRow(2, at(2), lines("Own twelve", 12)),
+    botRow(3, at(3), [bubble("bot-twelve", at(3), lines("Bot twelve", 12))]),
+    botRow(4, at(4), [
+      bubble("threaded", at(4), "Threaded: the notes match the changelog."),
+    ]),
+    botRow(5, at(5), [bubble("wide", at(5), say("Wide"))]),
+    // Long enough to reach the widest a bubble may be, in either author's.
+    botRow(6, at(6), [bubble("cap-bot", at(6), long("Cap bot"))]),
+    personRow(7, at(7), long("Cap own")),
+    ...(GROUP ? groupRows(at(8)) : []),
+  ];
+}
+
 function conversation(): ChatMessage[] {
+  if (SIDE_SCENE) return sideConversation();
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
   const later = START + 2 * DAY_MS;
   return [
@@ -372,7 +420,7 @@ function conversation(): ChatMessage[] {
     },
     // The agent still working: three sends so far.
     runningRow(later + 4 * MINUTE_MS, 3),
-    // Sent, and waiting for the bot: its label stands in the bubble's corner.
+    // The follow-up is waiting for the bot.
     {
       ...personRow(
         WAITING_ROW_INDEX,
@@ -442,21 +490,45 @@ const SESSION = openFixtureSession({
   seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
 });
 handleHostIds.set(SESSION, HOST_ID);
+const THREAD_CHAT_ID = "courier-bubble-line-room-thread";
+const BOT_CHATS = [
+  chatProjection(CHAT_ID, {
+    title: BOT_NAME,
+    hostId: HOST_ID,
+    userId: VIEWER_ID,
+    chatKind: "bot",
+    createdAt: 1,
+    updatedAt: 1,
+  }),
+  // The viewer's thread from the "Threaded" bubble, which shows as its chip.
+  ...(SIDE_SCENE
+    ? [
+        chatProjection(THREAD_CHAT_ID, {
+          title: "Check the notes",
+          hostId: HOST_ID,
+          userId: VIEWER_ID,
+          chatKind: "thread",
+          threadOf: CHAT_ID,
+          anchorMessageId: "threaded",
+          createdAt: 2,
+          updatedAt: 2,
+        }),
+      ]
+    : []),
+];
 SESSION.store.setState({
   chats: {
-    allIds: [CHAT_ID],
-    byId: {
-      [CHAT_ID]: chatProjection(CHAT_ID, {
-        title: BOT_NAME,
-        hostId: HOST_ID,
-        userId: VIEWER_ID,
-        chatKind: "bot",
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    },
+    allIds: BOT_CHATS.map((chat) => chat.id),
+    byId: Object.fromEntries(BOT_CHATS.map((chat) => [chat.id, chat])),
   },
 });
+
+// The side scene's bot offers Create thread once its computer takes thread creation.
+if (SIDE_SCENE) {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.createChat": { major: 1, minor: 6 },
+  });
+}
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -479,6 +551,8 @@ function Conversation(): ReactNode {
       setTheme: (mode) => {
         useSettingsStore.getState().setTheme(mode);
       },
+      replyText: () =>
+        readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -561,8 +635,33 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
         <EpicViewTabContext value={VIEW_TAB_ID}>
           <TabHostContext value={HOST_ID}>
             <TombstonedProfileContext value={resolveRemovedProfile}>
-              <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+              <div
+                data-testid={SIDE_SCENE ? "chat-tile" : undefined}
+                style={
+                  Number.isFinite(PANE_WIDTH)
+                    ? { width: PANE_WIDTH }
+                    : undefined
+                }
+                className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground"
+              >
+                {SIDE_SCENE ? (
+                  <div className="flex h-10 shrink-0 items-center border-b px-3">
+                    <button type="button" data-testid="fixture-header-control">
+                      Header
+                    </button>
+                  </div>
+                ) : null}
                 <Conversation />
+                {SIDE_SCENE ? (
+                  <div className="shrink-0 border-t p-2">
+                    <textarea
+                      data-testid="fixture-composer"
+                      aria-label="Message"
+                      rows={2}
+                      className="w-full"
+                    />
+                  </div>
+                ) : null}
               </div>
             </TombstonedProfileContext>
           </TabHostContext>

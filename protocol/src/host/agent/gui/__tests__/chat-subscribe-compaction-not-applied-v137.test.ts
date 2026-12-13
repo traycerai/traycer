@@ -23,7 +23,7 @@ import {
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
 const MINORS = Object.keys(line.versions).map(Number);
-const EXPECTED_REGISTRY_HEAD = 57;
+const EXPECTED_REGISTRY_HEAD = 58;
 const LIVE_MINOR = 37;
 const FIRST_WINDOWED_MINOR = 8;
 const FIRST_TASK_OVERDUE_MINOR = 27;
@@ -319,7 +319,7 @@ function parseFrame(
 }
 
 describe("chat.subscribe@1.37 registration", () => {
-  it("binds chatSubscribeV137 above 1.36, frozen under the 1.57 head", () => {
+  it("binds chatSubscribeV137 above 1.36, frozen under the 1.58 head", () => {
     expect(line.latestMinor).toBe(EXPECTED_REGISTRY_HEAD);
     expect(line.versions[37].contract).toBe(chatSubscribeV137);
     expect(line.versions[36].contract).toBe(chatSubscribeV136);

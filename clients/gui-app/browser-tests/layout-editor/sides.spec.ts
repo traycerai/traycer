@@ -221,7 +221,7 @@ async function assertStripHits(page: Page, desktop: boolean): Promise<void> {
       ...arrows,
       ["environments", q('[data-testid="task-list-environment-switcher"]')],
       ["history", q('[data-testid="history-button"]')],
-      ["new task", q('[data-testid="header-tab-strip-scroll"] button[aria-label="New task"]')],
+      ["section +", q('[data-testid="header-tab-strip-scroll"] [data-task-list-section] button[aria-label^="New "]')],
       ["collapse", q('[data-testid="side-tab-strip-collapse"]')],
       // An ordinary task row's tab element, and apart from it a split pair's
       // member, which the list still draws as the strip's own row.

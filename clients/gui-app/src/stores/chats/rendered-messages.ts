@@ -126,6 +126,7 @@ import {
   singleSnapshotSourceBlockId,
 } from "@/lib/chat/snapshot-source-block-ids";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   buildSetupCardRows,
   type SetupCardRow,
@@ -235,7 +236,7 @@ export interface RenderedMessagesInput {
   /**
    * In a bot's or a thread's chat, the person's messages sent while a turn
    * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
-   * sent message with its status ("Sent · waiting for" its bot), where
+   * sent message marked as waiting, where
    * the queue panel used to list it. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
@@ -2381,6 +2382,18 @@ interface AssistantTurnAccumulator {
    */
   turnMessageIds: string[] | null;
   /**
+   * Which record holds each of the turn's sends to the person, once a second
+   * record folds in; `null` while the turn has one. See
+   * `ChatMessage.sendRecordIds`.
+   */
+  sendRecordIds: Map<string, string> | null;
+  /**
+   * How many of `blocks` are already mapped in `sendRecordIds`: each merge
+   * maps only the blocks the previous record brought, so a turn of many
+   * records indexes each block once.
+   */
+  sendRecordIndexedBlocks: number;
+  /**
    * The record's OWN `turnId`, not this turn's accumulator key.
    *
    * The two differ, and the difference is load-bearing: `assistantTurnKey`
@@ -3040,6 +3053,14 @@ function mergeBotRowFields(
   existing.repliesTo = existing.repliesTo ?? message.repliesTo ?? null;
 }
 
+/** A tool block that is one of the bot's messages to the person. */
+function isPersonSendBlock(block: OpenContentBlock): boolean {
+  return (
+    block.type === "tool_call" &&
+    block.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+  );
+}
+
 function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
@@ -3048,6 +3069,21 @@ function addAssistantMessageToAccumulator(
   const turnKey = assistantTurnKey(message);
   const existing = turnAccumulator.get(turnKey);
   if (existing !== undefined) {
+    // Every send to the person not mapped yet came from the record folded last:
+    // the earlier ones were mapped at their own merge.
+    const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
+    for (
+      let index = existing.sendRecordIndexedBlocks;
+      index < existing.blocks.length;
+      index += 1
+    ) {
+      const block = existing.blocks[index];
+      if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
+        sendRecordIds.set(block.blockId, existing.messageId);
+      }
+    }
+    existing.sendRecordIds = sendRecordIds;
+    existing.sendRecordIndexedBlocks = existing.blocks.length;
     ownedTurnBlocks(existing).push(...message.blocks);
     addAssistantImageProjection(
       existing,
@@ -3096,6 +3132,8 @@ function addAssistantMessageToAccumulator(
   const created: AssistantTurnAccumulator = {
     messageId: message.messageId,
     turnMessageIds: null,
+    sendRecordIds: null,
+    sendRecordIndexedBlocks: 0,
     turnId: message.turnId,
     sender: message.sender,
     startedAt: message.startedAt,
@@ -3910,6 +3948,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.sendRecordIds === null
+      ? {}
+      : { sendRecordIds: input.acc.sendRecordIds }),
     // Spread rather than set: `turnId` is absent when the record carries none,
     // and an explicit `undefined` would be a present key whose value is the
     // one thing a reader must not treat as an identity.
@@ -4350,6 +4391,8 @@ function renderLiveAssistant(
   const acc: AssistantTurnAccumulator = {
     messageId: transientLiveAssistantMessageId(liveAssistant.turnId),
     turnMessageIds: null,
+    sendRecordIds: null,
+    sendRecordIndexedBlocks: 0,
     // The live row always has a real turn id - it is what the host is
     // streaming against - so no `ts:` synthetic can reach here.
     turnId: liveAssistant.turnId,
@@ -5714,6 +5757,9 @@ const BLOCK_HANDLERS: {
     ...(block.quotedPersonMessage === undefined
       ? {}
       : { quotedPersonMessage: block.quotedPersonMessage }),
+    ...(block.personReaction === undefined
+      ? {}
+      : { personReaction: block.personReaction }),
   }),
   file_change: (block) => ({
     kind: "file_change",

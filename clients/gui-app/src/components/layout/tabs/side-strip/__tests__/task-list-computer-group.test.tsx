@@ -46,9 +46,10 @@ import {
   taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListGroupInput,
+  type TaskListModel,
 } from "../task-list-grouping";
 import { useTaskListRows } from "../task-list-tab-rows";
-import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
+import { newTaskSpec } from "@/components/task-bots/intro-draft-list";
 import { useTaskListEnvironments } from "../use-task-list-environments";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
@@ -405,6 +406,7 @@ function TaskListGroups(props: {
   const { rows, facts } = useTaskListRows({
     ...strip,
     introDrafts: NO_DRAFTS,
+    activeItemId: null,
     environments,
     tickedIds,
   });
@@ -415,18 +417,11 @@ function TaskListGroups(props: {
     tickedIds,
     openTaskId: null,
   });
-  const newTargets = useNewConversationTargets({
-    model,
-    environments,
-    tickedIds,
-  });
+  const newTask = newTaskSpec(environments, tickedIds);
   useLayoutEffect(() => {
     commits.push({
       viewerId: facts.viewerId,
-      keys: model.categories
-        .flatMap((category) => category.sections)
-        .filter((section) => section.rows.length > 0)
-        .map((section) => section.key),
+      keys: filedLanes(model).map((lane) => lane.key),
     });
   });
   return (
@@ -434,24 +429,22 @@ function TaskListGroups(props: {
       <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
       <output
         data-testid="new-task-target"
-        data-host-id={newTargets.task.environment.hostId ?? ""}
+        data-host-id={newTask.environment.hostId ?? ""}
       >
-        {newTargets.task.environment.id}
+        {newTask.environment.id}
       </output>
-      {model.categories
-        .flatMap((category) => category.sections)
-        .map((section) => (
-          <ul
-            key={section.key}
-            data-testid="task-list-group"
-            data-key={section.key}
-            aria-label={section.heading ?? ""}
-          >
-            {section.rows.map((row) => (
-              <li key={row.id}>{row.id}</li>
-            ))}
-          </ul>
-        ))}
+      {filedLanes(model).map((lane) => (
+        <ul
+          key={lane.key}
+          data-testid="task-list-group"
+          data-key={lane.key}
+          aria-label={lane.heading}
+        >
+          {lane.rows.map((row) => (
+            <li key={row.id}>{row.id}</li>
+          ))}
+        </ul>
+      ))}
       <HostLocalTasksProbes
         taskIdsByHost={facts.unkindedIdsByHost}
         userId={facts.viewerId}
@@ -539,6 +532,31 @@ function filedGroups(): ReadonlyArray<readonly [string, readonly string[]]> {
   return filedUnder("aria-label").map(
     ([heading, ids]) => [heading ?? "", ids] as const,
   );
+}
+
+/**
+ * The lanes of a model that hold a row: each section's factories, then its
+ * tasks, keyed `<kind>:<section key>`, factories of every section first.
+ */
+function filedLanes<Row extends TaskListGroupInput>(
+  model: TaskListModel<Row>,
+): ReadonlyArray<{
+  readonly key: string;
+  readonly heading: string;
+  readonly rows: readonly Row[];
+}> {
+  const lane = (
+    kind: "factory" | "task",
+    section: TaskListModel<Row>["sections"][number],
+  ) => ({
+    key: `${kind}:${section.key}`,
+    heading: section.heading,
+    rows: kind === "factory" ? section.factories : section.tasks,
+  });
+  return [
+    ...model.sections.map((section) => lane("factory", section)),
+    ...model.sections.map((section) => lane("task", section)),
+  ].filter((candidate) => candidate.rows.length > 0);
 }
 
 /** Each group that holds a task: its section key and its tasks' ids. */
@@ -720,7 +738,7 @@ describe("a new task syncing to its environment", () => {
         <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
       </QueryClientProvider>,
     );
-    act(() => startNewTask({ replace: false }));
+    act(() => startNewTask({ replace: false, environmentId: null }));
     const { drafts, activeDraftId } = useLandingDraftStore.getState();
     expect(
       drafts.find((draft) => draft.id === activeDraftId)?.intro,
@@ -1420,9 +1438,9 @@ describe("which computers the list shows", () => {
     useSideTabStripStore.setState({ excludedEnvironmentIds: othersThanA });
     connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
-    // The one group ticked: the list draws no heading over it.
+    // The one group ticked: its section is the one drawn.
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     openSwitcher();
 
@@ -1433,7 +1451,7 @@ describe("which computers the list shows", () => {
     expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual(
       othersThanA,
     );
-    expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+    expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
 
     useSideTabStripStore.setState({
       excludedEnvironmentIds: [...othersThanA, localEnvironmentId(HOST_A)],
@@ -1586,11 +1604,10 @@ describe("a computer's group, as the list lays it out", () => {
       tickedIds: new Set(environments.map((environment) => environment.id)),
       openTaskId: null,
     });
-    const tasks = model.categories.find((category) => category.kind === "task");
     expect(
-      tasks?.sections.map((section) => [
+      model.sections.map((section) => [
         section.heading,
-        section.rows.map((listed) => listed.id),
+        section.tasks.map((listed) => listed.id),
       ]),
     ).toEqual([
       ["Personal", ["mine"]],
@@ -1637,67 +1654,82 @@ describe("a computer's group, as the list lays it out", () => {
       creatorId: null,
     });
 
-    function headings(
+    function sections(
       rows: readonly TaskListGroupInput[],
       tickedIds: ReadonlySet<string>,
       openTaskId: string | null,
-    ): readonly (string | null)[] {
+    ): readonly (readonly [string, readonly string[]])[] {
       return groupTaskList({
         rows,
         environments,
         viewerId: USER_1,
         tickedIds,
         openTaskId,
-      })
-        .categories.flatMap((category) => category.sections)
-        .map((section) => section.heading);
+      }).sections.map(
+        (section) =>
+          [
+            section.heading,
+            [...section.factories, ...section.tasks].map((listed) => listed.id),
+          ] as const,
+      );
     }
 
-    it("names no group while every task is in Personal", () => {
-      expect(headings([mine], everyId, null)).toEqual([null]);
-    });
-
-    it("names both groups once a task sits in a team too", () => {
-      expect(headings([mine, inTeam("t", "task")], everyId, null)).toEqual([
-        "Personal",
-        "acme",
+    it("draws a section for every ticked environment, empty or not, with Personal's name over it", () => {
+      expect(sections([mine], everyId, null)).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", []],
+        ["Ada's Mac", []],
       ]);
     });
 
-    it("counts a factory in a team as a group beside a Personal task", () => {
-      expect(headings([mine, inTeam("f", "factory")], everyId, null)).toEqual([
-        "acme",
-        "Personal",
-      ]);
-    });
-
-    it("names Shared with me beside Personal, and not when it is alone", () => {
-      expect(headings([mine, shared], everyId, null)).toEqual([
-        "Personal",
-        "Shared with me",
-      ]);
-      expect(headings([shared], everyId, null)).toEqual([null]);
-    });
-
-    it("keeps a computer's name over its group alone while several environments show", () => {
-      expect(headings([onComputer], everyId, null)).toEqual(["Ada's Mac"]);
-    });
-
-    it("counts the open task of an unticked team as a group", () => {
+    it("lists a team's factory before a task of it", () => {
       expect(
-        headings([mine, inTeam("t", "task")], new Set(["personal"]), "t"),
-      ).toEqual(["Personal", "acme"]);
+        sections([inTeam("t", "task"), inTeam("f", "factory")], everyId, null),
+      ).toEqual([
+        ["Personal", []],
+        ["acme", ["f", "t"]],
+        ["Ada's Mac", []],
+      ]);
     });
 
-    it("names the open task's team when it is the only group and the switcher shows another environment", () => {
+    it("puts Shared with me last, and only while it holds a row", () => {
+      expect(sections([mine, shared], everyId, null)).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", []],
+        ["Ada's Mac", []],
+        ["Shared with me", ["shared"]],
+      ]);
       expect(
-        headings([inTeam("t", "task")], new Set(["personal"]), "t"),
-      ).toEqual(["acme"]);
+        sections([mine], everyId, null).map(([name]) => name),
+      ).not.toContain("Shared with me");
     });
 
-    it("names Personal over the open Personal task when the switcher shows only a team", () => {
-      expect(headings([mine], new Set([TEAM.environmentId]), "mine")).toEqual([
-        "Personal",
+    it("keeps a computer's group with its tasks under the computer's name", () => {
+      expect(sections([onComputer], everyId, null)).toContainEqual([
+        "Ada's Mac",
+        ["only-there"],
+      ]);
+    });
+
+    it("draws only the ticked environments, and the open task's unticked one holding just that row", () => {
+      expect(
+        sections([mine, inTeam("t", "task")], new Set(["personal"]), "t"),
+      ).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", ["t"]],
+      ]);
+    });
+
+    it("leaves an unticked environment out when its task is not the open one", () => {
+      expect(
+        sections([mine, inTeam("t", "task")], new Set(["personal"]), null),
+      ).toEqual([["Personal", ["mine"]]]);
+    });
+
+    it("draws Personal over the open Personal task when the switcher shows only a team", () => {
+      expect(sections([mine], new Set([TEAM.environmentId]), "mine")).toEqual([
+        ["Personal", ["mine"]],
+        ["acme", []],
       ]);
     });
   });

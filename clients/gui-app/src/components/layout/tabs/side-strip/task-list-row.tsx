@@ -1,6 +1,17 @@
-import { useId, useState, type ReactElement, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithRef,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { LayoutList, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   HoverCard,
@@ -10,11 +21,18 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
+import {
+  nameFloorFor,
+  useMarksFit,
+  useNameFloor,
+  type MarksSlack,
+} from "@/components/task-bots/task-panel/marks-fit";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
+import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
@@ -61,24 +79,20 @@ export function TaskListRow(props: {
   readonly draft: boolean;
   /** `null` while someone waits but the task's chats do not say how many. */
   readonly needsYouCount: number | null;
-  readonly workingCount: number;
+  /** The task's live agents by tier, which its meter draws. */
+  readonly agents: SideTabLiveAgents;
   /**
-   * The task has an unread failure: the classic tab chip's reading of the
-   * task (`hasUnreadNonTerminalFailure` on its indicator).
+   * Reads whether anything in the task shows an unread failure and draws
+   * with it: the row's marks sit inside what it returns.
    */
-  readonly failed: boolean;
+  readonly withFailed: (draw: (failed: boolean) => ReactNode) => ReactNode;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /**
-   * The selected row's words while nothing needs the person and nothing
-   * runs; `null` for a row with nothing to say then.
+   * The selected row's words while it shows no mark; `null` for a row with
+   * nothing to say then.
    */
   readonly idleLine: ReactNode;
-  /**
-   * How many agents the selected row's task runs, beside its working dots;
-   * `null` for a row with no count to give.
-   */
-  readonly agentCount: ReactNode;
   /** Replaces the trailing edge while the tab-number chord is held. */
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
@@ -102,22 +116,29 @@ export function TaskListRow(props: {
   readonly cardEnabled: boolean;
 }): ReactNode {
   const { frame } = props;
-  const mark = rowMark(props.needsYouCount, props.workingCount, props.failed);
   const inDrawer = useTaskListInDrawer();
-  const described = useRowStateDescription(mark, props.selected, inDrawer);
+  // What the drawer's card opener holds, which its own name leaves out.
+  const contentId = useId();
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
   const card = useRowCard();
-  const markNode = props.selected ? (
-    <SelectedRowState
-      mark={mark}
+  // The least width the marks hold, which the cell around them keeps;
+  // `null` while no label shows, when the marks keep their own width.
+  const [marksMin, setMarksMin] = useState<number | null>(null);
+  const markNode = props.withFailed((failed) => (
+    <RowState
+      onMarksMin={setMarksMin}
+      named={typeof props.title === "string"}
+      contentId={contentId}
+      selected={props.selected}
+      agents={props.agents}
+      needsYouCount={props.needsYouCount}
+      failed={failed}
+      recentAt={props.row.recentAt}
       draft={props.draft}
       idleLine={props.idleLine}
-      agentCount={props.agentCount}
     />
-  ) : (
-    <RowMark mark={mark} recentAt={props.row.recentAt} draft={props.draft} />
-  );
+  ));
   const body = (
     <div
       {...props.shell}
@@ -136,7 +157,6 @@ export function TaskListRow(props: {
       <RowEdgeMark session={props.session} color={props.accentColor} />
       <div
         {...frame}
-        aria-describedby={described.tab}
         className={cn(
           "flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
           box.frame,
@@ -151,6 +171,7 @@ export function TaskListRow(props: {
               className={box.title}
             />
             <RowTrailing
+              marksMin={marksMin}
               leaderBadge={props.leaderBadge}
               // In the drawer the close is in the card.
               close={inDrawer ? null : props.close}
@@ -158,17 +179,12 @@ export function TaskListRow(props: {
                 inDrawer ? (
                   <CardOpener
                     selected={props.selected}
+                    marksMin={marksMin}
                     open={card.open}
-                    describedBy={described.opener}
+                    describedBy={contentId}
                     onOpen={card.openFromOpener}
                   >
-                    {/* What the opener holds, which its own name leaves out. */}
-                    <span
-                      id={described.contentId}
-                      className="flex items-center"
-                    >
-                      {markNode}
-                    </span>
+                    {markNode}
                   </CardOpener>
                 ) : (
                   markNode
@@ -178,9 +194,6 @@ export function TaskListRow(props: {
           </>
         )}
       </div>
-      {/* Outside the tab element, so it describes the control and adds
-          nothing to the tab's name. */}
-      {described.words}
       {toggle === null ? null : (
         <PanelToggle
           expanded={props.panelExpanded}
@@ -217,21 +230,45 @@ function RowTitle(props: {
   readonly title: ReactNode;
   readonly className: string;
 }): ReactNode {
+  // The name's own text, whose full width the floor is read from: the outer
+  // span is only ever as wide as the row lets it be.
+  const ref = useRef<HTMLSpanElement | null>(null);
+  // The name keeps a readable floor beside the marks, which fold to their
+  // glyphs before it gives any of it up; a rename input keeps none.
+  const floor = useNameFloor(
+    ref,
+    typeof props.title === "string" ? props.title : "",
+  );
+  const kept = floor !== null && typeof props.title === "string";
   return (
     <>
       {props.row.kind === "factory" ? (
         <FactoryBadge color={props.row.badgeColor} className={undefined} />
       ) : null}
       <span
+        data-testid="task-list-row-name"
+        style={
+          kept
+            ? ({
+                "--task-name-floor": `${String(floor)}px`,
+                "--task-name-shrink": NAME_FLOOR_SHRINK,
+              } as CSSProperties)
+            : undefined
+        }
         className={cn(
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
+          kept && NAME_FLOOR_CLASS,
           props.className,
         )}
       >
         {typeof props.title === "string" ? (
           <span className="header-tab-title-text min-w-0 flex-1">
-            {props.title}
+            {/* As wide as the text alone, whatever room the name is given:
+                the floor and the room the name gives up are read from it. */}
+            <span ref={ref} data-task-row-name-text className="inline-block">
+              {props.title}
+            </span>
           </span>
         ) : (
           props.title
@@ -240,6 +277,19 @@ function RowTitle(props: {
     </>
   );
 }
+
+/**
+ * The name's floor as its flex basis (`--task-name-floor`), which it gives up
+ * only after the marks beside it have shrunk to their least width: its share
+ * of any shrinking is a thousandth of theirs, so while they can still fold,
+ * they fold. Where the line holds neither the floor nor the marks' least
+ * width (the selected row of a 192px list, with the meter and both labels),
+ * the name narrows rather than the meter being cut. `grow` restates
+ * `flex-1`'s, which a basis beside it must not drop.
+ */
+const NAME_FLOOR_CLASS =
+  "grow basis-(--task-name-floor) shrink-(--task-name-shrink)";
+const NAME_FLOOR_SHRINK = "0.001";
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
 type RowCardState = "shut" | "hover" | "opener";
@@ -294,29 +344,37 @@ function useRowCard(): {
  * focused, or the leader badge in its place.
  */
 function RowTrailing(props: {
+  /** The marks' least width, or `null` for a mark that keeps its own. */
+  readonly marksMin: number | null;
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
   readonly mark: ReactNode;
 }): ReactNode {
   if (props.leaderBadge !== null) return props.leaderBadge;
-  const { close, mark } = props;
+  const { close, mark, marksMin } = props;
   if (close === null) return mark;
   return (
     <span
       className={cn(
-        "grid shrink-0 items-center justify-items-end",
+        "grid grid-cols-[minmax(0,auto)] items-center justify-items-stretch",
+        // Marks with a label narrow down to their least width, so the labels
+        // fold; any other mark keeps its own width.
+        marksMin === null ? "shrink-0" : "min-w-0",
         SIDE_TAB_TRAILING_CLASS,
       )}
+      style={marksMin === null ? undefined : { minWidth: marksMin }}
     >
       <span
         className={cn(
-          "col-start-1 row-start-1 flex items-center",
+          "col-start-1 row-start-1 flex min-w-0 items-center justify-end",
           YIELD_TO_CLOSE_CLASS,
         )}
       >
         {mark}
       </span>
-      <span className={cn("col-start-1 row-start-1 flex", REVEAL_CLASS)}>
+      <span
+        className={cn("col-start-1 row-start-1 flex justify-end", REVEAL_CLASS)}
+      >
         <Button
           type="button"
           size="icon-sm"
@@ -406,9 +464,11 @@ const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
  */
 function CardOpener(props: {
   readonly selected: boolean;
+  /** The marks' least width, or `null` for a mark that keeps its own. */
+  readonly marksMin: number | null;
   readonly open: boolean;
-  /** The id of the row's state words, which the mark it holds stands for. */
-  readonly describedBy: string | null;
+  /** The id of what it holds: the row's marks or the selected row's words. */
+  readonly describedBy: string;
   readonly onOpen: () => void;
   readonly children: ReactNode;
 }): ReactNode {
@@ -416,16 +476,25 @@ function CardOpener(props: {
     <button
       type="button"
       aria-label="Show its card"
-      aria-describedby={props.describedBy ?? undefined}
+      aria-describedby={props.describedBy}
       aria-expanded={props.open}
       data-testid="task-list-row-card-opener"
       className={cn(
-        "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "flex h-8.5 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        props.marksMin === null ? "shrink-0" : "min-w-0",
         // The selected row's opener holds its state words, and every other
         // row's the mark alone; each is at least 34px wide so a finger can
         // take it, words or none.
         props.selected ? "min-w-8.5 px-1" : "min-w-8.5 pr-2 pl-1",
       )}
+      // Its padding beside the marks' least width, and never under 34px.
+      style={
+        props.marksMin === null
+          ? undefined
+          : {
+              minWidth: `max(2.125rem, calc(${String(props.marksMin)}px + ${props.selected ? "0.5rem" : "0.75rem"}))`,
+            }
+      }
       onPointerDown={(event) => {
         event.stopPropagation();
       }}
@@ -507,9 +576,7 @@ export function TaskListFoldMarkWords(props: {
   readonly needsYou: boolean;
   readonly working: boolean;
 }): ReactNode {
-  const words = markWords(
-    rowMark(props.needsYou ? 1 : 0, props.working ? 1 : 0, false),
-  );
+  const words = foldMarkWords(props.needsYou, props.working);
   if (words === null) return null;
   return (
     <span id={props.id} hidden>
@@ -518,94 +585,10 @@ export function TaskListFoldMarkWords(props: {
   );
 }
 
-type RowMarkKind =
-  /** `count` is `null` while the task's chats do not say how many. */
-  | { readonly kind: "needs-you"; readonly count: number | null }
-  | { readonly kind: "failed" }
-  | { readonly kind: "working" }
-  | { readonly kind: "time" };
-
-/** In the classic tab's order: needs you, then the Failed chip, then working, then time. */
-function rowMark(
-  needsYouCount: number | null,
-  workingCount: number,
-  failed: boolean,
-): RowMarkKind {
-  if (needsYouCount === null || needsYouCount > 0) {
-    return { kind: "needs-you", count: needsYouCount };
-  }
-  if (failed) return { kind: "failed" };
-  if (workingCount > 0) return { kind: "working" };
-  return { kind: "time" };
-}
-
-/**
- * How a row's state is read, once. An unselected row's dot stands for words
- * kept hidden ("Needs you", "Working"), which describe the tab, or in the
- * drawer the card opener that holds the dot. On the desktop the selected
- * row's words and the Failed chip's text are in the tab's name already. In
- * the drawer they are inside the card opener, whose own name ("Show its
- * card") leaves them out, so the opener is described by what it holds
- * (`contentId`): the selected row's words, or the chip.
- */
-function useRowStateDescription(
-  mark: RowMarkKind,
-  selected: boolean,
-  inDrawer: boolean,
-): {
-  readonly words: ReactNode;
-  readonly tab: string | undefined;
-  readonly opener: string | null;
-  readonly contentId: string;
-} {
-  const id = useId();
-  const contentId = useId();
-  const words = selected ? null : markWords(mark);
-  const hidden =
-    words === null ? null : (
-      <span id={id} hidden>
-        {words}
-      </span>
-    );
-  if (!inDrawer) {
-    return {
-      words: hidden,
-      tab: words === null ? undefined : id,
-      opener: null,
-      contentId,
-    };
-  }
-  return {
-    words: hidden,
-    tab: undefined,
-    opener: openerDescribedBy({
-      selected,
-      mark,
-      wordsId: words === null ? null : id,
-      contentId,
-    }),
-    contentId,
-  };
-}
-
-/** What describes the drawer's card opener: its own content where that says the state, else the dot's words. */
-function openerDescribedBy(input: {
-  readonly selected: boolean;
-  readonly mark: RowMarkKind;
-  readonly wordsId: string | null;
-  readonly contentId: string;
-}): string | null {
-  if (input.selected || input.mark.kind === "failed") return input.contentId;
-  return input.wordsId;
-}
-
-/**
- * What a row's dot stands for, in words: "Needs you" or "Working"; `null`
- * for a mark that says itself (the Failed chip's text) or says nothing.
- */
-function markWords(mark: RowMarkKind): string | null {
-  if (mark.kind === "needs-you") return NEEDS_YOU_WORDS;
-  if (mark.kind === "working") return WORKING_WORDS;
+/** What a section's fold mark stands for: "Needs you", else "Working". */
+function foldMarkWords(needsYou: boolean, working: boolean): string | null {
+  if (needsYou) return NEEDS_YOU_WORDS;
+  if (working) return WORKING_WORDS;
   return null;
 }
 
@@ -618,53 +601,257 @@ function knownTime(recentAt: number): boolean {
   return recentAt > 0;
 }
 
-function RowMark(props: {
-  readonly mark: RowMarkKind;
-  readonly recentAt: number;
-  readonly draft: boolean;
-}): ReactNode {
-  if (props.mark.kind === "needs-you") return <NeedsYouDot />;
-  if (props.mark.kind === "failed") return <SideTabFailedChip />;
-  if (props.mark.kind === "working") return <WorkingDots />;
-  if (props.draft) return <DraftMark />;
-  if (!knownTime(props.recentAt)) return null;
-  return <TaskListWhen at={props.recentAt} />;
+/** The meter mounts only with a live agent to draw; a floor has one too. */
+function hasLiveAgents(agents: SideTabLiveAgents): boolean {
+  return agents.turn + agents.background > 0;
 }
 
 /**
- * The selected row's state in short words, at its trailing edge: who waits on
- * the person, the Failed chip, how many agents run, or the idle line.
+ * The words of a row's Needs you label: "Needs you", or on the selected row
+ * how many conversations wait ("2 need you") where the task's chats say;
+ * `null` while nothing waits on the person.
  */
-function SelectedRowState(props: {
-  readonly mark: RowMarkKind;
+function needsYouWords(count: number | null, selected: boolean): string | null {
+  if (count !== null && count <= 0) return null;
+  if (!selected || count === null) return NEEDS_YOU_WORDS;
+  return `${String(count)} ${count === 1 ? "needs" : "need"} you`;
+}
+
+/**
+ * A row's trailing state: its marks (the agent meter, the Needs you label,
+ * the Failed label, together), or with none of them its time, or "draft";
+ * the selected row says its idle words in place of the time.
+ */
+function RowState(props: {
+  /** Told the marks' least width, or `null` while no label shows. */
+  readonly onMarksMin: (width: number | null) => void;
+  /** The name shows its text, not its rename input. */
+  readonly named: boolean;
+  /** The id the drawer's card opener is described by. */
+  readonly contentId: string;
+  readonly selected: boolean;
+  readonly agents: SideTabLiveAgents;
+  readonly needsYouCount: number | null;
+  readonly failed: boolean;
+  readonly recentAt: number;
   readonly draft: boolean;
   readonly idleLine: ReactNode;
-  readonly agentCount: ReactNode;
 }): ReactNode {
-  if (props.mark.kind === "needs-you") {
-    const { count } = props.mark;
+  const needsYou = needsYouWords(props.needsYouCount, props.selected);
+  if (hasLiveAgents(props.agents) || needsYou !== null || props.failed) {
     return (
-      <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-warning-foreground">
-        <NeedsYouDot />
-        {count === null
-          ? NEEDS_YOU_WORDS
-          : `${String(count)} ${count === 1 ? "needs" : "need"} you`}
+      <TaskRowMarks
+        onMarksMin={props.onMarksMin}
+        named={props.named}
+        id={props.contentId}
+        agents={props.agents}
+        needsYou={needsYou}
+        failed={props.failed}
+      />
+    );
+  }
+  if (props.selected && !props.draft) {
+    return (
+      <span
+        id={props.contentId}
+        className="text-ui-xs whitespace-nowrap text-muted-foreground"
+      >
+        {props.idleLine}
       </span>
     );
   }
-  if (props.mark.kind === "failed") return <SideTabFailedChip />;
-  if (props.mark.kind === "working") {
+  // A draft or a time says nothing more about the task: the drawer's opener
+  // is described by an empty target rather than an id nothing holds.
+  const empty = <span id={props.contentId} hidden />;
+  if (props.draft) {
     return (
-      <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-muted-foreground">
-        <WorkingDots />
-        {props.agentCount}
-      </span>
+      <>
+        <DraftMark />
+        {empty}
+      </>
     );
   }
-  if (props.draft) return <DraftMark />;
+  if (!knownTime(props.recentAt)) return empty;
   return (
-    <span className="text-ui-xs whitespace-nowrap text-muted-foreground">
-      {props.idleLine}
+    <>
+      <TaskListWhen at={props.recentAt} />
+      {empty}
+    </>
+  );
+}
+
+/**
+ * A task's marks, left to right: the old task list's agent meter (a filled,
+ * breathing dot per agent in a turn, a hollow one per agent in the
+ * background, at most four, then "+N"), then the Needs you label, then the
+ * Failed label. Any of them shows beside the others.
+ *
+ * When space runs short the bot row's rule holds: the meter is never cut,
+ * the labels fold to their glyphs (the dot, the failure icon), each keeping
+ * its words for a screen reader, and the marks get no narrower than the
+ * meter and the glyphs. The meter keeps its own name ("2 running, 1
+ * background").
+ */
+function TaskRowMarks(props: {
+  readonly onMarksMin: (width: number | null) => void;
+  /**
+   * The name shows its text: a rename swaps it for an input and back, and
+   * the marks then watch the name drawn now.
+   */
+  readonly named: boolean;
+  readonly id: string;
+  readonly agents: SideTabLiveAgents;
+  readonly needsYou: string | null;
+  readonly failed: boolean;
+}): ReactNode {
+  const { agents, needsYou, failed } = props;
+  const meter = hasLiveAgents(agents);
+  const labels = needsYou !== null || failed;
+  const boxRef = useRef<HTMLSpanElement | null>(null);
+  const measureRef = useRef<HTMLSpanElement | null>(null);
+  const leadRef = useRef<HTMLSpanElement | null>(null);
+  const contentKey = [
+    String(meter),
+    String(agents.turn),
+    String(agents.background),
+    agents.coverage,
+    needsYou ?? "",
+    String(failed),
+    String(props.named),
+  ].join("\n");
+  const { fit, minWidth } = useMarksFit(
+    {
+      boxRef,
+      measureRef,
+      leadRef: meter ? leadRef : null,
+      slack: NAME_SLACK,
+    },
+    contentKey,
+  );
+  const glyphs = fit === "glyphs";
+  const least = labels ? minWidth : null;
+  const { onMarksMin } = props;
+  useLayoutEffect(() => {
+    onMarksMin(least);
+    return () => {
+      onMarksMin(null);
+    };
+  }, [least, onMarksMin]);
+  return (
+    <span
+      ref={boxRef}
+      id={props.id}
+      data-testid="task-row-marks"
+      data-marks-fit={labels ? fit : undefined}
+      className={cn(
+        "relative flex items-center justify-end gap-1.5 text-ui-xs",
+        labels ? "min-w-0 overflow-hidden" : "shrink-0",
+      )}
+      style={labels && minWidth !== null ? { minWidth } : undefined}
+    >
+      {meter ? (
+        <span ref={leadRef} className="flex shrink-0">
+          <SideTabMeter agents={agents} attention={null} size="row" />
+        </span>
+      ) : null}
+      {needsYou === null ? null : (
+        <NeedsYouLabel
+          words={needsYou}
+          ask={null}
+          glyph={glyphs}
+          testId="task-row-needs-you-label"
+        />
+      )}
+      {failed ? (
+        <FailedMark glyph={glyphs} glyphTestId="task-row-failed-glyph" />
+      ) : null}
+      {labels ? (
+        <LabelsMeasure
+          measureRef={measureRef}
+          needsYou={needsYou}
+          failed={failed}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The room the row's name gives up for its marks: its width above its floor.
+ * Folded marks take only their glyphs' width and leave the rest to the name,
+ * so whether they would fit in full is their width plus this.
+ */
+const NAME_SLACK: MarksSlack = {
+  observed: (box) => {
+    const parts = rowNameOf(box);
+    return parts === null ? [] : [parts.name, parts.text];
+  },
+  read: (box) => {
+    const parts = rowNameOf(box);
+    if (parts === null) return 0;
+    return (
+      parts.name.getBoundingClientRect().width -
+      nameFloorFor(parts.text.scrollWidth)
+    );
+  },
+};
+
+/**
+ * The row's name around the marks' `box`, and its text; `null` while the
+ * name is its rename input.
+ */
+function rowNameOf(
+  box: HTMLElement,
+): { readonly name: HTMLElement; readonly text: HTMLElement } | null {
+  const name =
+    box
+      .closest("[data-task-list-row]")
+      ?.querySelector<HTMLElement>('[data-testid="task-list-row-name"]') ??
+    null;
+  const text =
+    name?.querySelector<HTMLElement>("[data-task-row-name-text]") ?? null;
+  return name === null || text === null ? null : { name, text };
+}
+
+/**
+ * The labels drawn in full and as glyphs, out of sight and one line each, so
+ * their widths can be read; the second line repeats the first, as the
+ * marks' rule has no time here to drop. Never read out and never pressed.
+ */
+function LabelsMeasure(props: {
+  readonly measureRef: RefObject<HTMLSpanElement | null>;
+  readonly needsYou: string | null;
+  readonly failed: boolean;
+}): ReactNode {
+  const { measureRef, needsYou, failed } = props;
+  const line = (glyph: boolean): ReactNode => (
+    <span className="flex w-max items-center gap-1.5 whitespace-nowrap">
+      {needsYou === null ? null : (
+        <span className="flex items-center gap-1">
+          <NeedsYouDot />
+          {glyph ? null : <span>{needsYou}</span>}
+        </span>
+      )}
+      {failed ? (
+        <span className="flex">
+          {/* The Failed chip's shape, without its test id. */}
+          {glyph ? <FailedIcon /> : <Badge variant="destructive">Failed</Badge>}
+        </span>
+      ) : null}
+    </span>
+  );
+  return (
+    <span
+      ref={measureRef}
+      aria-hidden
+      inert
+      // No width of its own and clipped, so its lines (each its own full
+      // width) add nothing to the marks' scrollable width.
+      className="pointer-events-none invisible absolute top-0 left-0 -z-10 flex w-0 flex-col overflow-hidden"
+    >
+      {line(false)}
+      {line(false)}
+      {line(true)}
     </span>
   );
 }
@@ -714,6 +901,60 @@ function PanelToggle(props: {
 export function FailedIcon(): ReactNode {
   const { Icon, className } = FAILURE_TONE;
   return <Icon aria-hidden className={cn("size-3.5 shrink-0", className)} />;
+}
+
+/**
+ * The Needs you label: the amber dot and its words, folded to the dot with
+ * the words kept for a screen reader, and what is asked, when it is known,
+ * for a screen reader alone. A surface that names what is asked gives the
+ * label its tooltip.
+ */
+export function NeedsYouLabel({
+  words,
+  ask,
+  glyph,
+  testId,
+  ...trigger
+}: {
+  /** "Needs you", or a count's words ("2 need you"). */
+  readonly words: string;
+  readonly ask: string | null;
+  readonly glyph: boolean;
+  readonly testId: string;
+} & Omit<ComponentPropsWithRef<"span">, "children" | "className">): ReactNode {
+  return (
+    <span
+      // A tooltip around the label makes it its trigger: its handlers and ref land here.
+      {...trigger}
+      data-testid={testId}
+      data-glyph={glyph ? true : undefined}
+      className="flex shrink-0 items-center gap-1 whitespace-nowrap text-warning-foreground"
+    >
+      <NeedsYouDot />
+      <span className={glyph ? "sr-only" : undefined}>{words}</span>
+      {ask === null ? null : <span className="sr-only">{`: ${ask}`}</span>}
+    </span>
+  );
+}
+
+/** The Failed chip, or folded to the failure icon with its word kept unseen. */
+export function FailedMark(props: {
+  readonly glyph: boolean;
+  readonly glyphTestId: string;
+}): ReactNode {
+  if (!props.glyph) {
+    return (
+      <span className="flex shrink-0">
+        <SideTabFailedChip />
+      </span>
+    );
+  }
+  return (
+    <span data-testid={props.glyphTestId} className="flex shrink-0">
+      <FailedIcon />
+      <span className="sr-only">Failed</span>
+    </span>
+  );
 }
 
 export function NeedsYouDot(): ReactNode {

@@ -19,6 +19,8 @@ declare global {
       readonly activeDraftIntro: () => string | null;
       readonly closeActiveDraft: () => void;
       readonly editorText: (surface: string) => string | null;
+      readonly storedText: (surface: string) => string | null;
+      readonly closedHere: (surface: string) => boolean;
       readonly heldOwnershipReads: () => number;
       readonly settleOwnershipReads: (
         outcome: "personal" | "network-error",
@@ -224,7 +226,20 @@ test("a warm window: the shortcut and 12 keys queued at once all reach the new S
 
   const surface = await newSurface(page, first);
   await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
-  expect(await textOf(page, first)).toBe("seed");
+  // The first Start Page is closed on this device only: its tab is gone, and
+  // its text stays in the stored draft, untouched by the keys.
+  expect(
+    await page.evaluate(
+      (ref) => window.__newDraftShortcut?.closedHere(ref) ?? false,
+      first,
+    ),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      (ref) => window.__newDraftShortcut?.storedText(ref) ?? null,
+      first,
+    ),
+  ).toBe("seed");
 });
 
 test("an ownership read in flight with no cached answer: every queued key arrives, the editor is focused", async ({
@@ -401,11 +416,10 @@ test("a warm window: Enter on a typed Start Page sends", async ({ page }) => {
   await expect.poll(() => createRequests(page)).toBe(1);
 });
 
-test("a warm window: the shortcut opens a new task, marked as one, with its bot's greeting", async ({
+test("a warm window: the shortcut opens a new task, marked as one, on the start page with no bot greeting", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
-  // The first page is a plain draft; the new one is drawn with the greeting.
   await expect
     .poll(() =>
       page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
@@ -420,14 +434,10 @@ test("a warm window: the shortcut opens a new task, marked as one, with its bot'
       page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
     )
     .toBe("task");
-  const greeting = page
-    .locator(`[data-surface-ref="${surface}"]`)
-    .getByTestId("intro-draft-hero");
-  await expect(greeting).toBeVisible();
-  await expect(greeting).toContainText("New bot");
-  await expect(page.getByText(/good (morning|afternoon|evening)/i)).toHaveCount(
-    0,
-  );
+  const drawn = page.locator(`[data-surface-ref="${surface}"]`);
+  await expect(drawn.locator("[data-landing-hero]")).toBeVisible();
+  await expect(drawn.locator('[data-composer-placement="top"]')).toBeVisible();
+  await expect(drawn.getByTestId("intro-draft-hero")).toHaveCount(0);
 });
 
 test("a warm window: the shortcut again goes back to the open new task and opens no second one", async ({

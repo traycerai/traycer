@@ -1,8 +1,10 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
@@ -23,12 +25,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
+import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
+import {
+  useBotDeleteOffer,
+  useIsLastBot,
+} from "@/hooks/epic/use-bot-delete-refusal";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -37,6 +44,7 @@ import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
 import {
   MASCOT_DEFAULT_COLORS,
   chatMascotColor,
@@ -145,7 +153,7 @@ const DIALOG_FORM_BOXES: FormBoxes = {
 /**
  * In the phone's sheet the heading clears the sheet's close, the fields scroll
  * between the heading and the footer so the footer stays in reach, and the
- * footer stays one row: its three small buttons fit a phone's width.
+ * footer stays one row: its four small buttons fit a phone's width.
  */
 const SHEET_FORM_BOXES: FormBoxes = {
   header: "pe-8",
@@ -171,13 +179,20 @@ function BotSettingsForm(props: {
     "epic.setChatAppearance",
   );
 
+  const descriptionSupported = useHostSupportsMethod(
+    hostId,
+    "epic.setChatDescription",
+  );
+
   const [name, setName] = useState(chat.title);
+  const [description, setDescription] = useState(chat.description ?? "");
   const [mascot, setMascot] = useState(() =>
     savedChatAppearance(chat.id, appearance),
   );
 
   const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
   const setAppearance = useEpicSetChatAppearance();
+  const setDescriptionOnHost = useEpicSetChatDescription();
   // Answers the fields whose write did not land; the form stays open on them.
   const saveFields = useMutation<
     ReadonlyArray<string>,
@@ -197,6 +212,16 @@ function BotSettingsForm(props: {
   const saving = saveFields.isPending;
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
+  const last = useIsLastBot(epicId, chat.id);
+  const deleteOffer = useBotDeleteOffer(epicId, chat);
+  const footerNoteId = useId();
+  // Why Archive or Delete is off, in the form rather than on hover, so a
+  // keyboard, a screen reader and a touch reach it too.
+  let footerNote: string | null = null;
+  if (last) footerNote = LAST_BOT_REASON;
+  else if (deleteOffer.refusal !== null) {
+    footerNote = `Delete bot: ${deleteOffer.refusal}`;
+  }
 
   const save = (): void => {
     const writes: FieldWrite[] = [];
@@ -235,6 +260,26 @@ function BotSettingsForm(props: {
             .then((answer) => answer.updated),
       });
     }
+    const trimmedDescription = description.trim();
+    if (
+      canWriteOwn &&
+      descriptionSupported &&
+      trimmedDescription !== (chat.description ?? "")
+    ) {
+      writes.push({
+        field: "Description",
+        write: () =>
+          setDescriptionOnHost
+            .mutateAsync({
+              epicId,
+              chatId: chat.id,
+              hostId,
+              description:
+                trimmedDescription.length === 0 ? null : trimmedDescription,
+            })
+            .then((answer) => answer.updated),
+      });
+    }
     saveFields.mutate(writes);
   };
 
@@ -255,6 +300,11 @@ function BotSettingsForm(props: {
           disabled={!canEditTask || saving}
           onChange={setName}
         />
+        <DescriptionField
+          description={description}
+          disabled={ownLocked || !descriptionSupported}
+          onChange={setDescription}
+        />
         <MascotField
           chatId={chat.id}
           mascot={mascot}
@@ -265,6 +315,11 @@ function BotSettingsForm(props: {
         <UnsavedNotice
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
         />
+        {canEditTask && footerNote !== null ? (
+          <p id={footerNoteId} className="text-ui-xs text-muted-foreground">
+            {footerNote}
+          </p>
+        ) : null}
       </div>
       <DialogFooter className={props.boxes.footer}>
         {canEditTask ? (
@@ -272,6 +327,9 @@ function BotSettingsForm(props: {
             epicId={epicId}
             chat={chat}
             hostId={hostId}
+            last={last}
+            deleteRefused={deleteOffer.refusal !== null}
+            describedBy={footerNote === null ? undefined : footerNoteId}
             saveDisabled={nameTaken}
             saving={saving}
             onSave={save}
@@ -291,20 +349,32 @@ function BotSettingsForm(props: {
   );
 }
 
-/** Archive bot, Cancel and Save; Archive bot opens its confirm. */
+/** Archive bot, Delete bot, Cancel and Save; Archive and Delete open their confirms. */
 function EditFooterActions(props: {
   readonly epicId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
+  readonly last: boolean;
+  readonly deleteRefused: boolean;
+  /** The note saying why Archive or Delete is off, when one is shown. */
+  readonly describedBy: string | undefined;
   readonly saveDisabled: boolean;
   readonly saving: boolean;
   readonly onSave: () => void;
 }): ReactNode {
-  const { epicId, chat, hostId, saving } = props;
+  const { epicId, chat, hostId, last, saving } = props;
   const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const last = useTaskBots().length < 2;
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   return (
     <>
+      {confirmingDelete ? (
+        <DeleteBotDialog
+          epicId={epicId}
+          bot={chat}
+          onOpenChange={setConfirmingDelete}
+          onDeleted={() => closeSettingsOf(chat.id)}
+        />
+      ) : null}
       {confirmingArchive ? (
         <ArchiveBotDialog
           epicId={epicId}
@@ -315,11 +385,25 @@ function EditFooterActions(props: {
           onArchived={() => closeSettingsOf(chat.id)}
         />
       ) : null}
-      <ArchiveBotButton
-        hostId={hostId}
-        disabled={saving}
-        onArchive={() => setConfirmingArchive(true)}
-      />
+      <div className="mr-auto flex items-center gap-2">
+        <ArchiveBotButton
+          hostId={hostId}
+          last={last}
+          describedBy={props.describedBy}
+          disabled={saving}
+          onArchive={() => setConfirmingArchive(true)}
+        />
+        <Button
+          type="button"
+          variant="destructive-ghost"
+          size="sm"
+          aria-describedby={props.describedBy}
+          disabled={props.deleteRefused || saving}
+          onClick={() => setConfirmingDelete(true)}
+        >
+          Delete bot
+        </Button>
+      </div>
       <Button
         type="button"
         variant="ghost"
@@ -386,6 +470,48 @@ function NameField(props: {
     </div>
   );
 }
+
+/**
+ * What the bot is for, in a sentence or two. Optional: a bot without one
+ * works as before. The count shows once the text nears the limit.
+ */
+function DescriptionField(props: {
+  readonly description: string;
+  readonly disabled: boolean;
+  readonly onChange: (description: string) => void;
+}): ReactNode {
+  const inputId = useId();
+  const captionId = useId();
+  const length = props.description.length;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={inputId}>Description</Label>
+      <Textarea
+        id={inputId}
+        value={props.description}
+        rows={2}
+        maxLength={CHAT_DESCRIPTION_MAX_LENGTH}
+        placeholder="What this bot is for"
+        disabled={props.disabled}
+        aria-describedby={captionId}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+      <div id={captionId} className="flex items-start justify-between gap-2">
+        <FieldCaption>
+          The bot reads this, and other agents see it when they pick a bot.
+        </FieldCaption>
+        {length >= DESCRIPTION_COUNT_FROM ? (
+          <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+            {`${String(length)}/${String(CHAT_DESCRIPTION_MAX_LENGTH)}`}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The length from which the description field shows its count. */
+const DESCRIPTION_COUNT_FROM = 400;
 
 /** The fields the last Save could not write, while the form keeps them. */
 function UnsavedNotice(props: {
@@ -583,33 +709,22 @@ function useArchiveSupported(hostId: string): boolean {
 
 function ArchiveBotButton(props: {
   readonly hostId: string;
+  readonly last: boolean;
+  readonly describedBy: string | undefined;
   readonly disabled: boolean;
   readonly onArchive: () => void;
 }): ReactNode {
   const supported = useArchiveSupported(props.hostId);
-  const last = useTaskBots().length < 2;
-  const button = (
+  return (
     <Button
       type="button"
       variant="destructive-ghost"
       size="sm"
-      className={last ? undefined : "mr-auto"}
-      disabled={last || !supported || props.disabled}
+      aria-describedby={props.describedBy}
+      disabled={props.last || !supported || props.disabled}
       onClick={props.onArchive}
     >
       Archive bot
     </Button>
-  );
-  if (!last) return button;
-  // A disabled button takes no pointer, so the reason hangs on its wrapper.
-  return (
-    <TooltipWrapper
-      label="A task needs at least one bot."
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span className="flex mr-auto">{button}</span>
-    </TooltipWrapper>
   );
 }

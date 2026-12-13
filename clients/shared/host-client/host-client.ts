@@ -122,7 +122,7 @@ export type HostClientUnsubscribe = () => void;
  * are thin wrappers over it so there is exactly one place the messenger is
  * called.
  *
- * EVERY FIELD IS REQUIRED, `null`/`undefined` included. A defaulted option here
+ * The key, budget, floor and signal are required, `null`/`undefined` included. A defaulted option here
  * would be a silent policy: a caller that forgot the key would still dispatch,
  * and the difference between "this call is replay-safe" and "nobody thought
  * about it" is precisely what must not be inferred from an absent property.
@@ -151,6 +151,8 @@ export interface HostRequestDispatchOptions {
   readonly signal: AbortSignal | undefined;
   /** Cancels dispatch and transport retries, including work queued in FIFO. */
   readonly dispatchSignal?: AbortSignal;
+  /** Local queue isolation for a manual retry of a stalled chat copy. */
+  readonly copyReadRetryId?: string | undefined;
 }
 
 export interface HostClientChangeEvent {
@@ -1101,6 +1103,7 @@ export class HostClient<
       params,
       options.signal,
       schedulingContract,
+      options.copyReadRetryId,
       (authority) => {
         const abortSignal =
           options.dispatchSignal === undefined
@@ -1239,6 +1242,7 @@ export class HostClient<
       params,
       undefined,
       undefined,
+      undefined,
       (authority) =>
         this.singleAttemptMessenger.request(method, params, {
           idempotencyKey: null,
@@ -1255,6 +1259,7 @@ export class HostClient<
     params: RequestOfMethod<Registry, Method>,
     signal: AbortSignal | undefined,
     callerContract: HostCallerContract | undefined,
+    copyReadRetryId: string | undefined,
     execute: (
       authority: HostRequestAuthority,
     ) => Promise<ResponseOfMethod<Registry, Method>>,
@@ -1293,6 +1298,7 @@ export class HostClient<
         method,
         params,
         ...(callerContract === undefined ? {} : { callerContract }),
+        copyReadRetryId,
         authority: captured.authority,
         authorityDomain: captured.authorityDomain,
         signal,

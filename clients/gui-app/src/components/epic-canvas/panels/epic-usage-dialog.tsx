@@ -367,6 +367,7 @@ function EpicUsageContentBody(
             {...taskSandboxOverviewRows(props.taskData)}
           />
           <EpicUsageDialogBody
+            epicId={props.epicId}
             hostId={props.hostId}
             query={props.query}
             windowDays={props.windowDays}
@@ -521,6 +522,7 @@ function OverviewNavigation(props: {
  * constant around it.
  */
 function EpicUsageDialogBody(props: {
+  readonly epicId: string;
   readonly hostId: string | null;
   readonly query: UsageSummaryQueryResult;
   readonly windowDays: UsageSummaryWindowDays;
@@ -560,6 +562,7 @@ function EpicUsageDialogBody(props: {
   }
   return (
     <EpicUsageLoadedBody
+      epicId={props.epicId}
       data={query.data}
       chartGroupBy={props.chartGroupBy}
       onChartGroupByChange={props.onChartGroupByChange}
@@ -619,6 +622,7 @@ function EpicUsageEmptyState(props: {
 }
 
 function EpicUsageLoadedBody(props: {
+  readonly epicId: string;
   readonly data: UsageSummaryResponse;
   readonly chartGroupBy: UsageChartGroupBy;
   readonly onChartGroupByChange: (groupBy: UsageChartGroupBy) => void;
@@ -743,6 +747,7 @@ function EpicUsageLoadedBody(props: {
           By agent
         </h3>
         <UsageChatBreakdown
+          epicId={props.epicId}
           rows={summary.chatBuckets}
           chatTitles={props.chatTitles}
         />

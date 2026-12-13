@@ -201,18 +201,25 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
 }));
+// Whether the window keeps the desktop's own menus, which leaves the phone
+// header undrawn.
+const desktopChrome = vi.hoisted(() => ({ menus: false }));
+vi.mock("@/components/layout/header/use-desktop-menu-bar-active", () => ({
+  useDesktopMenuBarActive: () => desktopChrome.menus,
+}));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => true,
   isMobileViewport: () => true,
 }));
 
-// Category bodies need the epic projection; the chats body is a row whose tap
+// Category bodies need the epic projection; the artifacts body (the first
+// category) is a row whose tap
 // goes through the REAL `useSwitcherActivate`, the rest render nothing.
-vi.mock("@/components/epic-canvas/mobile/switcher-agents-list", async () => {
+vi.mock("@/components/epic-canvas/mobile/switcher-artifacts-list", async () => {
   const { useSwitcherActivate } =
     await import("@/components/epic-canvas/mobile/use-switcher-activate");
   return {
-    SwitcherAgentsList: (props: {
+    SwitcherArtifactsList: (props: {
       readonly tabId: string;
       readonly onClose: () => void;
     }) => {
@@ -245,9 +252,6 @@ vi.mock("@/components/epic-canvas/mobile/switcher-browsers-list", () => ({
 vi.mock("@/components/epic-canvas/mobile/switcher-simulators-list", () => ({
   SwitcherSimulatorsList: () => null,
 }));
-vi.mock("@/components/epic-canvas/mobile/switcher-artifacts-list", () => ({
-  SwitcherArtifactsList: () => null,
-}));
 vi.mock("@/components/epic-canvas/mobile/switcher-comments-list", () => ({
   SwitcherCommentsList: () => null,
 }));
@@ -269,7 +273,6 @@ vi.mock(
 // File Tree is off in the shipped layout, so the switcher does not list it.
 const CATEGORY_TABS = [
   "mobile-switcher-tab-artifacts",
-  "mobile-switcher-tab-chats",
   "mobile-switcher-tab-terminals",
   "mobile-switcher-tab-browsers",
   "mobile-switcher-tab-simulators",
@@ -410,6 +413,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     shell.dispose();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
+    desktopChrome.menus = false;
     useMobileTaskPanelStore.setState({ openTabId: null });
     useMobileSwitcherStore.setState({ openTabId: null, mountCountByTabId: {} });
     useLeftPanelStore.setState({
@@ -594,13 +598,32 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   });
 
   describe("off the installed app", () => {
-    it("keeps the bar and the sheet at a 750 window", () => {
+    it("keeps the bar at a 750 window, with no sheet of its own: the task's drawer is the list", () => {
       setPhoneLayoutOnly(false);
       renderView();
       expect(screen.queryByTestId("mobile-tile-pane-header")).toBeNull();
       expect(screen.queryByTestId("mobile-tile-split")).toBeNull();
       act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
-      expect(categoryTabs(document.body)).toEqual(CATEGORY_TABS);
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
+    });
+  });
+
+  describe("the task's drawer under the desktop chrome", () => {
+    it("is drawn by the tile bar, so a swipe or a comment tap has a drawer to open", () => {
+      setPhoneLayoutOnly(false);
+      desktopChrome.menus = true;
+      const ref = { kind: "epic" as const, id: TAB_ID };
+      useTabsStore.setState({
+        items: [{ kind: "tab" as const, id: `tab:epic:${TAB_ID}`, ref }],
+        activeItemId: `tab:epic:${TAB_ID}`,
+        stripOrder: [ref],
+      });
+      renderView();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
     });
   });
 
@@ -623,13 +646,20 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       ).toBeNull();
     });
 
-    it("renders just the children and the sheet at bar", () => {
+    it("renders just the children and the task's drawer at bar", () => {
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
+      const ref = { kind: "epic" as const, id: TAB_ID };
+      useTabsStore.setState({
+        items: [{ kind: "tab" as const, id: `tab:epic:${TAB_ID}`, ref }],
+        activeItemId: `tab:epic:${TAB_ID}`,
+        stripOrder: [ref],
+      });
       const { container } = renderEmpty();
       expect(screen.getByTestId("child").parentElement).toBe(container);
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
-      act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
-      expect(categoryTabs(document.body)).toEqual(CATEGORY_TABS);
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
     });
 
     it("closes the task's panel once another task is on screen, and opens none over it", () => {

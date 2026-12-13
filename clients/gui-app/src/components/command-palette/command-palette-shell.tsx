@@ -45,6 +45,7 @@ import {
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { PinToggle } from "@/components/command-palette/pin-toggle";
 import { SubpageView } from "@/components/command-palette/palette-cmdk";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
   buildCmdkValue,
   handlePalettePageNavigation,
@@ -375,6 +376,17 @@ function GroupBlock(props: GroupBlockProps) {
             disabled={item.disabled === true}
             onSelect={() => onSelect(item)}
           >
+            {item.botMark !== undefined ? (
+              <ResolvedTaskChatMarkIcon
+                mark={{
+                  kind: "bot",
+                  chatId: item.botMark.chatId,
+                  appearance: item.botMark.appearance,
+                }}
+                className="size-4"
+                fallback={null}
+              />
+            ) : null}
             <span className="truncate">{item.label}</span>
             <PinToggle
               itemId={item.id}

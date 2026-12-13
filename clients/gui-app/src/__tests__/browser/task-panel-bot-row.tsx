@@ -6,6 +6,7 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type {
+  TaskBotState,
   TaskBotSummary,
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
@@ -19,23 +20,29 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  setWorkingAgentsOpen,
-  useWorkingAgentsOpen,
-} from "@/stores/task-bots/working-agents-open-store";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
+  fixtureTreeSlice,
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
+import { TaskHoverCard } from "@/components/layout/tabs/side-strip/task-hover-card";
+import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -49,8 +56,7 @@ import "@/index.css";
  * negotiated
  * `epic.createChat` at the version that shows each row's New thread. The
  * stores a click lands in are the product's own: the task's canvas (a bot
- * opened is a chat tile of its id), the bot settings dialog store and the
- * working-agents-open store.
+ * opened is a chat tile of its id) and the bot settings dialog store.
  *
  * `?drawer=1` draws the tabs as the phone's drawer does
  * (`TaskPanelDrawerContext` set, inside `data-mobile-shell-touch-scope`).
@@ -68,11 +74,13 @@ interface BotRowProbe {
   readonly openedChatIds: () => ReadonlyArray<string>;
   /** The bot whose settings dialog is open, or `null`. */
   readonly settingsOpenFor: () => string | null;
-  /** Whether the bot's list of workers, which its workers chip opens, is marked open. */
-  readonly agentsOpenFor: (chatId: string) => boolean;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;
+  /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
+  readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
+  /** The `?surface` bot's name, as its host settles a new one. */
+  readonly retitleSurfaceBot: (title: string) => void;
 }
 
 declare global {
@@ -93,6 +101,15 @@ const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
+/** The signed-in person: a thread row is under Mine only for the person who started it. */
+const VIEWER_ID = "bot-row-viewer";
+useAuthStore.setState({
+  profile: {
+    userId: VIEWER_ID,
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 /** A bot as its host labels it: it states `bot`, so it is open to a person. */
 function botRow(id: string, title: string): TaskChatRow {
@@ -117,32 +134,47 @@ function threadRow(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: null,
+    starterUserId: threadOf === null ? null : VIEWER_ID,
     pendingMove: false,
   };
 }
 
-const BOTS: ReadonlyArray<TaskBotSummary> = [
+const REST: TaskBotState = {
+  activity: "idle",
+  needsYou: null,
+  failed: false,
+  ownFailed: false,
+  activeWorkers: 0,
+};
+
+const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(IDLE_BOT_ID, "Release helper"),
-    state: { kind: "idle" },
+    state: REST,
     threads: [],
     archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
-    state: { kind: "working", agents: 3 },
+    state: { ...REST, activity: "working", activeWorkers: 3 },
     threads: [],
     archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
-    state: { kind: "failed" },
+    state: { ...REST, failed: true, ownFailed: true },
     threads: [],
     archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
-    state: { kind: "working", agents: 1 },
+    state: { ...REST, activity: "working", activeWorkers: 1 },
     threads: [
       {
         chat: threadRow(UNCHECKED_THREAD_ID, "Old question", UNCHECKED_BOT_ID),
@@ -152,10 +184,12 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
       },
     ],
     archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
   },
   {
     chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
-    state: { kind: "idle" },
+    state: REST,
     threads: [
       {
         chat: threadRow(
@@ -169,8 +203,102 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
       },
     ],
     archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
   },
 ];
+
+const PARAMS = new URLSearchParams(window.location.search);
+
+/**
+ * `?states` swaps the five bots for eight that read, in order: Working,
+ * Waiting, Working with Needs you, Waiting with Failed, a bot that replied
+ * (with Needs you and Failed), Idle, and a "Changelog writer" that works and
+ * one that waits, each with both labels. `&theme=dark` draws it dark.
+ *
+ * `&col=<px>` sets the width of the column the rows are drawn in.
+ *
+ * `?surface=card` and `?surface=menu` draw the task's hover card or the
+ * phone's open-tabs menu instead of the panel, over one "Changelog writer"
+ * bot that replied today (read before it moved) with an approval waiting and
+ * a failure, and `&activity=working|waiting|rest` for what it is doing. Their
+ * states come from the product's own stores, not from the page.
+ */
+const STATES = PARAMS.has("states");
+const SURFACE = PARAMS.get("surface");
+const COLUMN_WIDTH = Number(PARAMS.get("col") ?? "320");
+const SURFACE_BOT_ID = "bot-surface-changelog";
+/** `&title=<name>` retitles the surface's bot; a short one leaves its marks the room. */
+const SURFACE_TITLE = PARAMS.get("title") ?? "Changelog writer";
+if (PARAMS.get("theme") === "dark")
+  useSettingsStore.getState().setTheme("dark");
+
+const STATE_WORKING_ID = "bot-state-working";
+const STATE_WAITING_ID = "bot-state-waiting";
+const STATE_WORKING_ASKS_ID = "bot-state-working-asks";
+const STATE_WAITING_FAILED_ID = "bot-state-waiting-failed";
+const STATE_REPLIED_ID = "bot-state-replied";
+const STATE_IDLE_ID = "bot-state-idle";
+const STATE_WORKING_BOTH_ID = "bot-state-working-both";
+const STATE_WAITING_BOTH_ID = "bot-state-waiting-both";
+
+function stateBot(
+  id: string,
+  title: string,
+  state: TaskBotState,
+): TaskBotSummary {
+  return {
+    chat: botRow(id, title),
+    state,
+    threads: [],
+    archivedThreadIds: [],
+    failedHostIds: [],
+    archivedThreads: [],
+  };
+}
+
+const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
+  stateBot(STATE_WORKING_ID, "Build runner", { ...REST, activity: "working" }),
+  stateBot(STATE_WAITING_ID, "Release watcher", {
+    ...REST,
+    activity: "waiting",
+  }),
+  stateBot(STATE_WORKING_ASKS_ID, "Migration helper", {
+    ...REST,
+    activity: "working",
+    needsYou: "approval",
+  }),
+  stateBot(STATE_WAITING_FAILED_ID, "Deploy checker", {
+    ...REST,
+    activity: "waiting",
+    failed: true,
+    ownFailed: true,
+  }),
+  stateBot(STATE_REPLIED_ID, "Changelog writer", {
+    ...REST,
+    needsYou: "reply",
+    failed: true,
+    ownFailed: true,
+  }),
+  stateBot(STATE_IDLE_ID, "Release helper", REST),
+  // The longest case: a bot that works or waits and carries both labels.
+  stateBot(STATE_WORKING_BOTH_ID, "Changelog writer", {
+    ...REST,
+    activity: "working",
+    needsYou: "approval",
+    failed: true,
+    ownFailed: true,
+  }),
+  stateBot(STATE_WAITING_BOTH_ID, "Changelog writer", {
+    ...REST,
+    activity: "waiting",
+    needsYou: "approval",
+    failed: true,
+    ownFailed: true,
+  }),
+];
+
+const BOTS: ReadonlyArray<TaskBotSummary> = STATES ? STATE_BOTS : DEFAULT_BOTS;
 
 const clickedControls: string[] = [];
 document.addEventListener(
@@ -265,66 +393,173 @@ function labelledBot(id: string): ChatProjection {
 // Two of the bots, and the set-aside bot's two older threads (no stated
 // kind), carry a reason while the task's chats are updated: the status lane's
 // result names them unchecked or set aside, on this host.
-SESSION.store.setState({
-  chats: {
-    allIds: [
-      IDLE_BOT_ID,
-      WORKING_BOT_ID,
-      FAILED_BOT_ID,
-      UNCHECKED_BOT_ID,
-      SET_ASIDE_BOT_ID,
-      UNCHECKED_THREAD_ID,
-      SET_ASIDE_THREAD_ID,
-    ],
-    byId: {
-      [IDLE_BOT_ID]: labelledBot(IDLE_BOT_ID),
-      [WORKING_BOT_ID]: labelledBot(WORKING_BOT_ID),
-      [FAILED_BOT_ID]: labelledBot(FAILED_BOT_ID),
-      [UNCHECKED_BOT_ID]: chatProjection(UNCHECKED_BOT_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-      }),
-      [SET_ASIDE_BOT_ID]: chatProjection(SET_ASIDE_BOT_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-      }),
-      [UNCHECKED_THREAD_ID]: chatProjection(UNCHECKED_THREAD_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        parentId: UNCHECKED_BOT_ID,
-        threadOf: UNCHECKED_BOT_ID,
-      }),
-      [SET_ASIDE_THREAD_ID]: chatProjection(SET_ASIDE_THREAD_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        parentId: SET_ASIDE_BOT_ID,
-        threadOf: SET_ASIDE_BOT_ID,
-      }),
+/** What the surface's bot is doing, from the product's own activity store. */
+function seedSurfaceBot(): void {
+  SESSION.store.setState({
+    chats: {
+      allIds: [SURFACE_BOT_ID],
+      byId: {
+        [SURFACE_BOT_ID]: chatProjection(SURFACE_BOT_ID, {
+          title: SURFACE_TITLE,
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          chatKind: "bot",
+          createdAt: NOW - 3_600_000,
+          updatedAt: NOW - 60_000,
+        }),
+      },
     },
-  },
-  chatMigration: {
-    generation: "bot-row-generation",
-    seq: 1,
-    result: {
-      runId: 1,
-      quiet: false,
-      outcome: "done",
-      reason: null,
-      kindlessAreUpdating: false,
-      exemptChatIds: [],
-      uncheckedChatIds: [
-        { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
-        { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+    snapshotLoaded: true,
+  });
+  // The person last saw it before it moved.
+  useThreadReadStore.setState({
+    byChatId: { [SURFACE_BOT_ID]: { lastSeenAt: 1 } },
+  });
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: {
+      entries: [
+        {
+          id: "surface-approval",
+          updatedAt: NOW,
+          readAt: null,
+          kind: "approval.requested",
+          sourceRef: "surface-approval",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: EPIC_ID,
+          chatId: SURFACE_BOT_ID,
+          payload: {
+            kind: "approval",
+            epicId: EPIC_ID,
+            chatId: SURFACE_BOT_ID,
+            chatTitle: SURFACE_TITLE,
+            taskTitle: "Task",
+            approvalId: "surface-approval",
+          },
+        },
       ],
-      setAsideChatIds: [
-        { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },
-        { ownerUserId: OWNER_ID, chatId: SET_ASIDE_THREAD_ID },
-      ],
-      counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
+      nextCursor: null,
     },
-    lastFinished: null,
-  },
-});
+    summary: { unreadCount: 1, attentionCount: 0 },
+  });
+  const local = useAppLocalNotificationsStore.getState();
+  local.activateIdentity("surface-viewer");
+  local.upsert({
+    id: "surface-failed",
+    originHostId: HOST_ID,
+    updatedAt: NOW,
+    readAt: null,
+    kind: "stream.transport.error",
+    sourceRef: null,
+    payload: { kind: "chat", epicId: EPIC_ID, chatId: SURFACE_BOT_ID },
+    message: "The connection to the chat dropped",
+    detail: null,
+  });
+  const activity = PARAMS.get("activity");
+  const turn = activity === "working" ? [SURFACE_BOT_ID] : [];
+  const background = activity === "waiting" ? [SURFACE_BOT_ID] : [];
+  useAgentActivityStore.setState((state) => {
+    const byHost = new Map(state.byHost);
+    byHost.set(HOST_ID, {
+      servedBy: null,
+      connectionStatus: "open",
+      cloudSyncStatus: null,
+      byEpic: new Map([
+        [
+          EPIC_ID,
+          {
+            working: new Set([...turn, ...background]),
+            turn: new Set(turn),
+            doing: new Map<string, string>(),
+          },
+        ],
+      ]),
+      stateFrameSeenThisEpoch: true,
+      settled: true,
+    });
+    return { byHost };
+  });
+}
+
+if (SURFACE !== null) {
+  seedSurfaceBot();
+} else if (STATES) {
+  SESSION.store.setState({
+    chats: {
+      allIds: STATE_BOTS.map((bot) => bot.chat.id),
+      byId: Object.fromEntries(
+        STATE_BOTS.map((bot) => [bot.chat.id, labelledBot(bot.chat.id)]),
+      ),
+    },
+  });
+  // The person last saw this bot before it replied.
+  useThreadReadStore.setState({
+    byChatId: { [STATE_REPLIED_ID]: { lastSeenAt: 1 } },
+  });
+} else {
+  SESSION.store.setState({
+    chats: {
+      allIds: [
+        IDLE_BOT_ID,
+        WORKING_BOT_ID,
+        FAILED_BOT_ID,
+        UNCHECKED_BOT_ID,
+        SET_ASIDE_BOT_ID,
+        UNCHECKED_THREAD_ID,
+        SET_ASIDE_THREAD_ID,
+      ],
+      byId: {
+        [IDLE_BOT_ID]: labelledBot(IDLE_BOT_ID),
+        [WORKING_BOT_ID]: labelledBot(WORKING_BOT_ID),
+        [FAILED_BOT_ID]: labelledBot(FAILED_BOT_ID),
+        [UNCHECKED_BOT_ID]: chatProjection(UNCHECKED_BOT_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+        }),
+        [SET_ASIDE_BOT_ID]: chatProjection(SET_ASIDE_BOT_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+        }),
+        [UNCHECKED_THREAD_ID]: chatProjection(UNCHECKED_THREAD_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: UNCHECKED_BOT_ID,
+          threadOf: UNCHECKED_BOT_ID,
+        }),
+        [SET_ASIDE_THREAD_ID]: chatProjection(SET_ASIDE_THREAD_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: SET_ASIDE_BOT_ID,
+          threadOf: SET_ASIDE_BOT_ID,
+        }),
+      },
+    },
+    chatMigration: {
+      generation: "bot-row-generation",
+      seq: 1,
+      result: {
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        exemptChatIds: [],
+        uncheckedChatIds: [
+          { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
+          { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+        ],
+        setAsideChatIds: [
+          { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },
+          { ownerUserId: OWNER_ID, chatId: SET_ASIDE_THREAD_ID },
+        ],
+        counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
+      },
+      lastFinished: null,
+    },
+  });
+}
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 /**
@@ -336,19 +571,81 @@ const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
 
+const SETTINGS_THREAD_ID = "bot-row-idle-thread";
+const SETTINGS_WORKER_ID = "bot-row-idle-worker";
+const SETTINGS_BOT_DESCRIPTION =
+  "Reviews pull requests for the payments service and reports what needs a fix before merge.";
+
+// The dialog's Delete bot reads the task's tree: every bot is a root chat, and
+// the idle bot has a thread with a worker under it for the confirm to count.
+if (WITH_SETTINGS_DIALOG) {
+  const titles = new Map<string, string>([
+    ...BOTS.map((bot) => [bot.chat.id, bot.chat.title] as const),
+    [SETTINGS_THREAD_ID, "Changelog thread"],
+    [SETTINGS_WORKER_ID, "Notes worker"],
+  ]);
+  const entry = (id: string, parentId: string | null) => ({
+    id,
+    parentId,
+    title: titles.get(id) ?? id,
+    type: "chat" as const,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  SESSION.store.setState((state) => ({
+    chats: {
+      allIds: [...state.chats.allIds, SETTINGS_THREAD_ID, SETTINGS_WORKER_ID],
+      byId: {
+        ...state.chats.byId,
+        [IDLE_BOT_ID]: {
+          ...state.chats.byId[IDLE_BOT_ID],
+          description: SETTINGS_BOT_DESCRIPTION,
+        },
+        [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: IDLE_BOT_ID,
+          threadOf: IDLE_BOT_ID,
+          chatKind: "thread",
+        }),
+        [SETTINGS_WORKER_ID]: chatProjection(SETTINGS_WORKER_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: SETTINGS_THREAD_ID,
+        }),
+      },
+    },
+    tree: fixtureTreeSlice([
+      ...BOTS.map((bot) => entry(bot.chat.id, null)),
+      entry(SETTINGS_THREAD_ID, IDLE_BOT_ID),
+      entry(SETTINGS_WORKER_ID, SETTINGS_THREAD_ID),
+    ]),
+    chatRecordListAuthoritative: true,
+  }));
+}
+
 /** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   ...(WITH_SETTINGS_DIALOG
     ? {
-        "epic.setChatMemory": { major: 1, minor: 0 },
-        "epic.getChatMemory": { major: 1, minor: 0 },
         "epic.setChatAppearance": { major: 1, minor: 0 },
+        "epic.setChatDescription": { major: 1, minor: 0 },
         "epic.renameChat": { major: 1, minor: 1 },
       }
     : {}),
 });
-useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+const TASK_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+if (SURFACE === "menu") {
+  // The bot's chat open as a tile, which the phone's open-tabs menu lists.
+  useEpicCanvasStore.getState().openTileInTab(TASK_TAB_ID, {
+    id: SURFACE_BOT_ID,
+    instanceId: `inst-${SURFACE_BOT_ID}`,
+    type: "chat",
+    name: SURFACE_TITLE,
+    hostId: HOST_ID,
+  });
+}
 const seededCanvas = useEpicCanvasStore.getState();
 
 const DRAWER =
@@ -374,19 +671,6 @@ function openedBotIds(): ReadonlyArray<string> {
   return openedChatIds().filter((id) => BOT_IDS.has(id));
 }
 
-let agentsOpen: Readonly<Record<string, boolean>> = {};
-
-/** Mirrors the working-agents-open store through its own hook. */
-export function AgentsOpenMirror(props: {
-  readonly chatId: string;
-}): ReactNode {
-  const open = useWorkingAgentsOpen(props.chatId);
-  useEffect(() => {
-    agentsOpen = { ...agentsOpen, [props.chatId]: open };
-  }, [open, props.chatId]);
-  return null;
-}
-
 function buildProbe(): BotRowProbe {
   return {
     ready: true,
@@ -394,15 +678,94 @@ function buildProbe(): BotRowProbe {
     openedChatIds,
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
-    agentsOpenFor: (chatId) => agentsOpen[chatId],
     clickedControls: () => [...clickedControls],
+    renameSurfaceBot: (title) => {
+      SESSION.store.setState((state) => {
+        if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;
+        const chat = state.chats.byId[SURFACE_BOT_ID];
+        return {
+          chats: {
+            ...state.chats,
+            byId: { ...state.chats.byId, [SURFACE_BOT_ID]: { ...chat, title } },
+          },
+        };
+      });
+    },
+    retitleSurfaceBot: (title) => {
+      SESSION.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [SURFACE_BOT_ID]: { ...state.chats.byId[SURFACE_BOT_ID], title },
+          },
+        },
+      }));
+    },
     reset: () => {
       useEpicCanvasStore.setState(seededCanvas, true);
       closeBotSettings();
-      for (const bot of BOTS) setWorkingAgentsOpen(bot.chat.id, false);
       clickedControls.length = 0;
     },
   };
+}
+
+/** The panel, or, with `?surface`, the hover card or the phone's menu. */
+function SurfaceBody(): ReactNode {
+  if (SURFACE === "card") {
+    return (
+      <TaskListInDrawerContext value={DRAWER}>
+        <div
+          data-testid="surface-column"
+          style={{ width: COLUMN_WIDTH }}
+          className="bg-popover text-popover-foreground"
+        >
+          <TaskHoverCard
+            task={{
+              id: EPIC_ID,
+              title: "Task",
+              onOpen: () => undefined,
+              servingHostId: null,
+              tabId: TASK_TAB_ID,
+              factoryBadge: null,
+              close: {
+                label: "Close",
+                testId: "surface-close",
+                disabled: false,
+                onClose: () => undefined,
+              },
+            }}
+          />
+        </div>
+      </TaskListInDrawerContext>
+    );
+  }
+  if (SURFACE === "menu") {
+    return (
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={TASK_TAB_ID}
+        trigger={<button type="button">Open tabs</button>}
+        control={null}
+      />
+    );
+  }
+  return (
+    <>
+      <div data-testid="panel-column" style={{ width: COLUMN_WIDTH }}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          sessionHostId={HOST_ID}
+          bots={BOTS}
+          frontBotId={null}
+        />
+      </div>
+      <div className="mt-4" style={{ width: COLUMN_WIDTH }}>
+        <TaskPanelThreadsTab epicId={EPIC_ID} tabId={VIEW_TAB_ID} bots={BOTS} />
+      </div>
+    </>
+  );
 }
 
 export function BotRowFixture(): ReactNode {
@@ -427,22 +790,7 @@ export function BotRowFixture(): ReactNode {
               className="h-dvh bg-canvas p-4 text-canvas-foreground"
               data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
             >
-              <div className="w-80">
-                <TaskPanelBotsTab
-                  epicId={EPIC_ID}
-                  tabId={VIEW_TAB_ID}
-                  sessionHostId={HOST_ID}
-                  bots={BOTS}
-                  frontBotId={null}
-                />
-              </div>
-              <div className="mt-4 w-80">
-                <TaskPanelThreadsTab
-                  epicId={EPIC_ID}
-                  tabId={VIEW_TAB_ID}
-                  bots={BOTS}
-                />
-              </div>
+              <SurfaceBody />
             </div>
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (
@@ -450,9 +798,6 @@ export function BotRowFixture(): ReactNode {
               <BotSettingsDialogMount epicId={EPIC_ID} />
             </EpicViewTabContext>
           ) : null}
-          {BOTS.map((bot) => (
-            <AgentsOpenMirror key={bot.chat.id} chatId={bot.chat.id} />
-          ))}
         </SnapshotLoadingProvider>
       </EpicSessionContext>
     </FixtureProviders>

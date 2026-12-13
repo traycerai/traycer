@@ -14,8 +14,8 @@ import {
 
 // The phone's task-list drawer, as a signed-in person with a fleet of
 // long-named hosts sees it, in the browser and in the installed app's own
-// drawer surface. Its menus open over the drawer and stay on the screen, an
-// empty Factories group is its heading with a "?" that explains, not a card,
+// drawer surface. Its menus open over the drawer and stay on the screen, each
+// environment's section has a header with a "+" that starts something in it,
 // and a long title is cut with a fade.
 
 /** Whether the element at the box's centre is the locator's element or inside it. */
@@ -88,31 +88,34 @@ function defineTests(mode: Mode, phone: Phone): void {
     await expect(row).toBeFocused();
   });
 
-  test("with no factories the drawer draws no empty card, and the Factories heading's What is a factory? button opens the explainer fully on screen and Close dismisses it", async ({
+  test("each environment's section has a 34px header with a 30px + whose menu opens entirely on screen and offers a task and a factory", async ({
     page,
   }) => {
     await openDrawer(page, mode, null);
     const drawer = page.getByTestId("mobile-task-list");
-    await expect(drawer.getByText("Factories", { exact: true })).toBeVisible();
+    const section = drawer.locator("[data-task-list-section]").first();
+    const plus = section.getByRole("button", { name: /^New in / });
+    await expect(plus).toBeVisible();
+    const plusBox = await plus.boundingBox();
+    expect(plusBox).not.toBeNull();
+    if (plusBox !== null) expect(plusBox.height).toBeCloseTo(30, 0);
+    const header = await plus.locator("xpath=..").boundingBox();
+    expect(header).not.toBeNull();
+    if (header !== null) expect(header.height).toBeCloseTo(34, 0);
     await expect(drawer.getByText("No factories yet.")).toHaveCount(0);
 
-    const explain = drawer.getByRole("button", { name: "What is a factory?" });
-    await expect(explain).toBeVisible();
-    const explainBox = await explain.boundingBox();
-    expect(explainBox).not.toBeNull();
-    if (explainBox !== null) {
-      expect(explainBox.height).toBeGreaterThanOrEqual(30);
-    }
-
-    const { x, y } = await centreOf(explain);
+    const { x, y } = await centreOf(plus);
     await page.mouse.click(x, y);
-    const dialog = page.getByRole("dialog", { name: "What is a factory?" });
-    await expect(dialog).toBeVisible();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
     await nextFrames(page, 4);
-    expectOnScreen(await dialog.boundingBox(), phone);
-
-    await dialog.getByRole("button", { name: "Close", exact: true }).click();
-    await expect(dialog).toBeHidden();
+    expectOnScreen(await menu.boundingBox(), phone);
+    await expect(
+      menu.getByRole("menuitem", { name: "New task" }),
+    ).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: "New factory" }),
+    ).toBeVisible();
   });
 
   test("a long task title is cut at the row's edge with a fade, not a hard clip", async ({
@@ -154,9 +157,11 @@ function defineTests(mode: Mode, phone: Phone): void {
       await page.getByTestId("user-menu-trigger").tap();
       const menu = page.getByTestId("user-menu-content");
       await expect(menu).toBeVisible();
-      // The empty space beside the Tasks heading's + : a tap in the list.
+      // The empty space beside the first section's + : a tap in the list.
+      // By selector: an open menu hides the rest of the page from roles.
       const plus = await page
-        .locator('button[aria-label="New task"]')
+        .locator('[data-task-list-section] button[aria-label^="New "]')
+        .first()
         .boundingBox();
       expect(plus).not.toBeNull();
       if (plus === null) return;
@@ -166,21 +171,6 @@ function defineTests(mode: Mode, phone: Phone): void {
       await page.waitForTimeout(1200);
       await expect(
         page.getByRole("tooltip").filter({ hasText: PERSON_NAME }),
-      ).toHaveCount(0);
-    });
-
-    test("closing the Factories explainer leaves no label over the ? button", async ({
-      page,
-    }) => {
-      await openDrawer(page, mode, null);
-      await page.getByRole("button", { name: "What is a factory?" }).tap();
-      const dialog = page.getByRole("dialog", { name: "What is a factory?" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("button", { name: "Close", exact: true }).tap();
-      await expect(dialog).toBeHidden();
-      await page.waitForTimeout(1200);
-      await expect(
-        page.getByRole("tooltip").filter({ hasText: "What is a factory?" }),
       ).toHaveCount(0);
     });
 

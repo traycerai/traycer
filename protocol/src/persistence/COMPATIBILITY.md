@@ -821,6 +821,13 @@ agree on every block. A resume against a skeleton built without the flag (an
 older-pinned producer) disagrees on blocks holding a reaction row and fails
 safe by re-streaming from the first such block.
 
+`chat.subscribe` 1.56 changes no schema: it is 1.55's, and it says the host
+handles reactions. Hosts were released serving 1.53 to 1.55 without the host
+half, and such a host runs a person's reaction as a typed message whose text
+is the emoji. A client therefore offers a person's reaction only on 1.56 and
+later (`chatSubscribeHostHandlesPersonReaction`), and still reads reactions
+from any line that carries them. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+
 ### Agent requests (chat-sync 1.21)
 
 A `tool_call`, an `approval` and a `file_change` block may carry `request`: the id of the
@@ -862,7 +869,7 @@ existing conditional floor.
 
 An assistant text or tool-call block may carry an `externalReply` status. It
 does not raise the reader floor: older readers preserve the raw block and
-re-emit it. `chat.subscribe` 1.56 carries the external user payload in rows,
+re-emit it. `chat.subscribe` 1.57 carries the external user payload in rows,
 tails, ranges and queues, and the reply status in blocks and tool completions.
 Earlier streams project the sender into ordinary user text, render unavailable
 attachments as text and strip the reply status; their row timestamp stays the
@@ -872,6 +879,6 @@ host's admission time.
 
 An assistant tool-call block can carry a connector proposal with a catalogue
 id, reason and dismissal state. An older reader preserves the raw block and
-re-emits it, so this field adds no reader floor. `chat.subscribe` 1.57 carries
+re-emits it, so this field adds no reader floor. `chat.subscribe` 1.58 carries
 the stamp on transcript rows and tool completions. Earlier streams omit the
 stamp while retaining the other fields on the block and event.

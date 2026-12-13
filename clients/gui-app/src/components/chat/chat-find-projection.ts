@@ -17,7 +17,7 @@ import {
   deriveSubagentCollapsibleKey,
   type ChatCollapsibleKey,
 } from "@/components/chat/chat-collapsible-key";
-import { deriveInterviewReviewModel } from "@/components/chat/segments/interview-review-model";
+import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import {
   cleanSubagentNotificationText,
   subagentHasChildText,
@@ -27,7 +27,10 @@ import { importedChatMarkerLabel } from "@/components/chat/segments/imported-cha
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
-import { singleSpecialSegment } from "@/components/chat/chat-special-segment";
+import {
+  rowPaintsNothing,
+  singleSpecialSegment,
+} from "@/components/chat/chat-special-segment";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -133,6 +136,8 @@ interface ChatFindRendering {
 
 const NO_PART_CUTS: readonly string[] = [];
 
+const NO_UNITS: ReadonlyArray<ChatFindUnit> = [];
+
 export function buildChatFindRows(
   messages: ReadonlyArray<ChatMessageModel>,
   tileInstanceId: string,
@@ -147,12 +152,16 @@ export function buildChatFindRows(
   rendering: ChatFindRendering,
 ): ReadonlyArray<ChatFindRow> {
   return messages.map((message) => {
-    const units = chatFindUnitsForMessage(
-      message,
-      tileInstanceId,
-      promotedToolBlockIds,
-      rendering,
-    );
+    // A row the tile withholds (`rowPaintsNothing`: a person's reaction, which
+    // is a mark under the message it names) has no text to paint a hit on.
+    const units = rowPaintsNothing(message)
+      ? NO_UNITS
+      : chatFindUnitsForMessage(
+          message,
+          tileInstanceId,
+          promotedToolBlockIds,
+          rendering,
+        );
     return {
       messageId: message.id,
       recordIds: message.turnMessageIds ?? [

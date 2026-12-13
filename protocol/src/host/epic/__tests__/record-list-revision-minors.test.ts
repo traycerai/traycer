@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   epicListChatRecordsUpgradeV110ToV111,
-  epicListChatRecordsV110,
-  epicListChatRecordsV111,
+  epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsUpgradeV17ToV18,
+  epicListChatRecordsV111,
+  epicListChatRecordsV112,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
 } from "@traycer/protocol/host/epic/contracts";
@@ -16,8 +17,9 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV17,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
-  listChatRecordsResponseV110Schema,
+  chatRecordSummaryV112Schema,
   listChatRecordsResponseV111Schema,
+  listChatRecordsResponseV112Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -161,7 +163,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(11);
+    expect(line.latestMinor).toBe(12);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -170,7 +172,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
   });
 });
 
-describe("epic.listChatRecords@1.11 external thread metadata", () => {
+describe("epic.listChatRecords@1.12 external thread metadata", () => {
   const external = {
     provider: "slack",
     conversationId: "conversation-1",
@@ -191,13 +193,13 @@ describe("epic.listChatRecords@1.11 external thread metadata", () => {
     publicationRedirectRevision: null,
   };
 
-  it("preserves public HTTPS metadata on @1.11 and strips only external on @1.10", () => {
+  it("preserves public HTTPS metadata on @1.12 and strips only external on @1.11", () => {
     expect(externalThreadOriginSchema.parse(external)).toEqual(external);
-    const current = listChatRecordsResponseV111Schema.parse(snapshot);
+    const current = listChatRecordsResponseV112Schema.parse(snapshot);
     if (current.kind !== "snapshot") throw new Error("expected a snapshot");
     expect(current.chats[0]).toEqual(threadRow);
 
-    const previous = listChatRecordsResponseV110Schema.parse(snapshot);
+    const previous = listChatRecordsResponseV111Schema.parse(snapshot);
     if (previous.kind !== "snapshot") throw new Error("expected a snapshot");
     const { external: _external, ...legacyThreadRow } = threadRow;
     expect(previous.chats).toEqual([legacyThreadRow]);
@@ -207,25 +209,25 @@ describe("epic.listChatRecords@1.11 external thread metadata", () => {
     expect(previous.chats[0]).not.toHaveProperty("anchorAt");
   });
 
-  it("keeps external optional and registers the @1.11 list minor", () => {
+  it("keeps external optional and registers the @1.12 list minor", () => {
     const { external: _external, ...withoutExternal } = threadRow;
-    expect(chatRecordSummaryV111Schema.parse(withoutExternal)).toEqual(
+    expect(chatRecordSummaryV112Schema.parse(withoutExternal)).toEqual(
       withoutExternal,
     );
-    expect(chatRecordSummaryV110Schema.parse(threadRow)).toEqual(
+    expect(chatRecordSummaryV111Schema.parse(threadRow)).toEqual(
       withoutExternal,
     );
 
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(epicListChatRecordsV111.schemaVersion).toEqual({
+    expect(epicListChatRecordsV112.schemaVersion).toEqual({
       major: 1,
-      minor: 11,
+      minor: 12,
     });
-    expect(line.latestMinor).toBe(11);
-    expect(line.versions[10]?.contract).toBe(epicListChatRecordsV110);
+    expect(line.latestMinor).toBe(12);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
-    expect(line.versions[11]?.upgradeFromPreviousVersion).toBe(
-      epicListChatRecordsUpgradeV110ToV111,
+    expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
+    expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV111ToV112,
     );
   });
 
@@ -252,7 +254,7 @@ describe("epic.listChatRecords@1.11 external thread metadata", () => {
     expect(externalThreadOriginSchema.parse(webhookExternal)).toEqual(
       webhookExternal,
     );
-    const response = listChatRecordsResponseV111Schema.parse({
+    const response = listChatRecordsResponseV112Schema.parse({
       ...snapshot,
       chats: [webhookRow],
     });
@@ -263,14 +265,14 @@ describe("epic.listChatRecords@1.11 external thread metadata", () => {
   it("requires external metadata to remain an unanchored thread of its bot", () => {
     const { threadOf: _threadOf, ...withoutParent } = threadRow;
     expect(
-      listChatRecordsResponseV111Schema.safeParse({
+      listChatRecordsResponseV112Schema.safeParse({
         ...snapshot,
         chats: [withoutParent],
       }).success,
     ).toBe(false);
     for (const anchor of [{ anchorMessageId: "message-1" }, { anchorAt: 1 }]) {
       expect(
-        listChatRecordsResponseV111Schema.safeParse({
+        listChatRecordsResponseV112Schema.safeParse({
           ...snapshot,
           chats: [{ ...threadRow, ...anchor }],
         }).success,
@@ -280,7 +282,7 @@ describe("epic.listChatRecords@1.11 external thread metadata", () => {
 
   it("rejects external metadata on a non-thread chat kind", () => {
     expect(
-      listChatRecordsResponseV111Schema.safeParse({
+      listChatRecordsResponseV112Schema.safeParse({
         ...snapshot,
         chats: [{ ...threadRow, chatKind: "bot" }],
       }).success,
@@ -334,8 +336,56 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
+  });
+});
+
+describe("epic.listChatRecords@1.11 description", () => {
+  const botRow = {
+    ...row,
+    publicId: null,
+    threadOf: "chat-bot",
+    anchorMessageId: "message-1",
+    anchorAt: 5,
+    chatKind: "thread",
+  } as const;
+  const described = { ...botRow, description: "Triages new issues" };
+
+  it("a @1.11 row keeps the description and a @1.10 reader of the same row drops it", () => {
+    expect(chatRecordSummaryV111Schema.parse(described)).toEqual(described);
+    expect(chatRecordSummaryV110Schema.parse(described)).toEqual(botRow);
+    expect(
+      chatRecordSummaryV111Schema.safeParse({ ...botRow, description: "" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("a snapshot keeps the description per row, and a @1.10 host's rows upgrade unchanged", () => {
+    const snapshot = {
+      kind: "snapshot",
+      listStamp: stamp,
+      chats: [described, botRow],
+      publicationRedirectRevision: null,
+    } as const;
+    const parsed = listChatRecordsResponseV111Schema.parse(snapshot);
+    expect(parsed).toEqual(snapshot);
+    const older = { ...snapshot, chats: [botRow] };
+    expect(epicListChatRecordsUpgradeV110ToV111.upgradeResponse(older)).toEqual(
+      older,
+    );
+  });
+
+  it("installs @1.11 above @1.10 with the request unchanged", () => {
+    expect(epicListChatRecordsV111.schemaVersion).toEqual({
+      major: 1,
+      minor: 11,
+    });
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
+    expect(line.versions[11]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV110ToV111,
+    );
   });
 });

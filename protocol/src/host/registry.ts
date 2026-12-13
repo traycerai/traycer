@@ -19,8 +19,6 @@ import {
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
   epicCreateChatUpgradeV15ToV16,
-  epicCreateChatV17,
-  epicCreateChatUpgradeV16ToV17,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
   epicUpdateChatRunSettingsUpgradeV11ToV12,
@@ -56,6 +54,7 @@ import {
   chatSubscribeV155,
   chatSubscribeV156,
   chatSubscribeV157,
+  chatSubscribeV158,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -747,14 +746,18 @@ import {
 import { hostGetRuntimeCapabilitiesV10 } from "@traycer/protocol/host/runtime-capabilities/contracts";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
-import { chatSearchV10 } from "@traycer/protocol/host/chat-search/contracts";
 import {
-  chatContinueHereV10,
+  chatSearchUpgradeV10ToV11,
+  chatSearchV10,
+  chatSearchV11,
+} from "@traycer/protocol/host/chat-search/contracts";
+import {
+  chatContinueHereV11,
+  chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
   botListChangedV10,
-  botMemorySubscribeV10,
   botSubscribeV10,
   botSubscribeV11,
   botSubscribeV12,
@@ -771,6 +774,7 @@ import {
   draftsListUpgradeV10ToV20,
   draftsListUpgradeV20ToV21,
   draftsListDowngradeV21ToV10,
+  draftsMutateWholeV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -951,9 +955,10 @@ import {
   epicListChatRecordsV110,
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsV111,
+  epicListChatRecordsUpgradeV111ToV112,
+  epicListChatRecordsV112,
   epicSetChatAppearanceV10,
-  epicGetChatMemoryV10,
-  epicSetChatMemoryV10,
+  epicSetChatDescriptionV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1507,6 +1512,7 @@ import {
   hostChatRecordsSubscribeV18,
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
+  hostChatRecordsSubscribeV111,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -8858,9 +8864,17 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
+        // The `reply` tier and the `person` role filter. Response growth is
+        // emission-gated: a 1.0 request cannot name `reply` and the default
+        // corpus does not hold it, so no 1.0 caller is sent a `reply` hit.
+        1: {
+          contract: chatSearchV11,
+          upgradeFromPreviousVersion: chatSearchUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -8871,9 +8885,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
+      latestMinor: 1,
+      versions: {
+        1: { contract: chatContinueHereV11, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.give": {
+    degrade: { kind: "unsupported" },
+    1: {
       latestMinor: 0,
       versions: {
-        0: { contract: chatContinueHereV10, upgradeFromPreviousVersion: null },
+        0: { contract: chatGiveV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -10062,7 +10086,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 7,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10111,13 +10135,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
-        },
-        // v1.7: `greeting`, which asks the host to start a new bot's greeting
-        // turn, and `greetingStarted` in the answer. A `@1.6` host strips the
-        // key and starts nothing; the app then shows its fixed greeting.
-        7: {
-          contract: epicCreateChatV17,
-          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -10540,27 +10557,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional (non-floor) capabilities: a chat's memory text, owner only. An
-  // old peer answers E_HOST_UNSUPPORTED for these calls alone.
-  "epic.getChatMemory": {
+  // Optional (non-floor) capability: a bot's description, owner only. An old
+  // peer answers E_HOST_UNSUPPORTED and the app leaves the field disabled.
+  "epic.setChatDescription": {
     1: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: epicGetChatMemoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.setChatMemory": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicSetChatMemoryV10,
+          contract: epicSetChatDescriptionV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11276,10 +11280,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
-  // unchanged. @1.11 adds the external conversation metadata, also optional.
+  // unchanged. @1.11 adds the bot's description and @1.12 the external
+  // conversation of a thread, each an optional added key.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11302,6 +11307,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         11: {
           contract: epicListChatRecordsV111,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
+          // No `responseGrowthProjectionGated`: zod strips the optional description for a 1.10 peer.
+        },
+        12: {
+          contract: epicListChatRecordsV112,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
+          // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -14364,6 +14375,16 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
  * methods, none on the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
+  "drafts.mutateWhole": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsMutateWholeV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.upsert": {
     degrade: { kind: "unsupported" },
     1: {
@@ -17067,11 +17088,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4
   // speaks @1.6; an older client is refused before it subscribes.
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
-  // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds
-  // external conversation metadata.
+  // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds the
+  // bot's description and @1.11 the external conversation of a thread, each an
+  // optional key an older subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17082,6 +17104,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         8: { contract: hostChatRecordsSubscribeV18 },
         9: { contract: hostChatRecordsSubscribeV19 },
         10: { contract: hostChatRecordsSubscribeV110 },
+        11: { contract: hostChatRecordsSubscribeV111 },
       },
     },
   },
@@ -17295,7 +17318,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe`, `bot.listChanged` and `bot.memory.subscribe` stay
+  // `bot.subscribe` and `bot.listChanged` stay
   // registered because released hosts advertise them on `/stream`. No client
   // in this tree opens them. See `bot/contracts.ts`.
   "bot.subscribe": {
@@ -17347,16 +17370,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       versions: {
         0: {
           contract: botListChangedV10,
-        },
-      },
-    },
-  },
-  "bot.memory.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botMemorySubscribeV10,
         },
       },
     },
@@ -17663,13 +17676,15 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         54: { contract: chatSubscribeV154 },
         // @1.55: the previous-run retirement hold on snapshots and turn state.
         55: { contract: chatSubscribeV155 },
-        // @1.56: external sender payloads and reply status.
+        // @1.56: 1.55's schema; the host handles reactions. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+        56: { contract: chatSubscribeV156 },
+        // @1.57: external sender payloads and reply status.
         [CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR]: {
-          contract: chatSubscribeV156,
-        },
-        // @1.57: connector proposal stamps.
-        [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
           contract: chatSubscribeV157,
+        },
+        // @1.58: connector proposal stamps.
+        [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV158,
         },
       },
     },

@@ -81,6 +81,10 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  readNewBotsDetailedView,
+  startNewBotInView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
@@ -388,6 +392,8 @@ interface FinalizeLandingSubmissionInput {
   readonly hostId: string;
   /** The account the Send was pressed as. */
   readonly press: WritePress;
+  /** The view new bots started in when the Send was pressed. */
+  readonly newBotDetailed: boolean;
 }
 
 /**
@@ -1035,6 +1041,7 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
+            startNewBotInView(chatId, input.newBotDetailed);
             const tabId = uuidv4();
             // Spinner anchor is the pre-generation title (empty here); it clears once
             // a non-empty title is projected or the backstop fires.
@@ -1601,12 +1608,14 @@ export function useLandingComposerActions(
       readonly client: HostClient<HostRpcRegistry>;
       readonly editorContent: JsonContent;
       readonly press: WritePress;
+      readonly newBotDetailed: boolean;
       readonly hostId: string;
       readonly plan: AttachmentsByHashPlan;
       readonly text: string;
       readonly workspaceContext: LandingWorkspaceContext;
     }) => {
-      const { attempt, editorContent, press, hostId, plan } = input;
+      const { attempt, editorContent, press, newBotDetailed, hostId, plan } =
+        input;
       // BEFORE the upload, on the eligible set: an eligible set already over
       // the cap can never come back under it, so this keeps an oversized
       // request off the wire without paying for the uploads first. The
@@ -1655,6 +1664,7 @@ export function useLandingComposerActions(
               attempt,
               hostId,
               press,
+              newBotDetailed,
             });
             return;
           }
@@ -1712,6 +1722,7 @@ export function useLandingComposerActions(
             attempt,
             hostId,
             press,
+            newBotDetailed,
           });
         })
         .catch(() => {
@@ -1752,8 +1763,10 @@ export function useLandingComposerActions(
     ): boolean => {
       const { editor } = args;
       if (editor === null) return false;
-      // Taken at the press, before any wait: the account this Send is made as.
+      // Taken at the press, before any wait: the account this Send is made as,
+      // and the view its bot starts in.
       const press = takeWritePress();
+      const newBotDetailed = readNewBotsDetailedView();
 
       const normalized = normalizeComposerContentWithSelection(
         editor.getJSON(),
@@ -1809,6 +1822,7 @@ export function useLandingComposerActions(
           attempt,
           hostId,
           press,
+          newBotDetailed,
         });
         return true;
       }
@@ -1837,6 +1851,7 @@ export function useLandingComposerActions(
           client: submitClient,
           editorContent,
           press,
+          newBotDetailed,
           hostId,
           plan,
           text,
@@ -1859,6 +1874,7 @@ export function useLandingComposerActions(
           attempt,
           hostId,
           press,
+          newBotDetailed,
         });
         return true;
       }
@@ -1915,6 +1931,7 @@ export function useLandingComposerActions(
             attempt,
             hostId,
             press,
+            newBotDetailed,
           });
         })
         .catch(() => {

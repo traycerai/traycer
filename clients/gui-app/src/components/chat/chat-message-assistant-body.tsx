@@ -39,7 +39,14 @@ import type {
 } from "@/stores/composer/chat-store";
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
-import { use, useCallback, useMemo, useRef, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
@@ -83,6 +90,10 @@ import {
   CourierBotBubble,
   CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
+import {
+  CourierBotReactionCallLine,
+  CourierSendReactions,
+} from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
@@ -101,6 +112,7 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -712,6 +724,9 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
+  const touch = useCourierTouchLine();
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -745,19 +760,23 @@ function CourierTextItem({
       />
     );
   return (
-    <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
+    <div
+      data-courier-bubble-group=""
+      className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
+    >
       {/* Stretched, not start-aligned: the bubble's width cap is a share of
           this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds just the bubble, which places the line on its edge. */}
-        <div className="relative">
+        {/* Holds just the bubble, as wide as the column: the line stands
+            beside the bubble in it, or on the bubble's edge. */}
+        <div ref={setColumn} className="relative">
           <ChatBlockNavigationAnchor blockId={id}>
-            <CourierBotBubble focusable={actions !== null}>
-              <CourierStampedBubble
-                side="bot"
-                mark={time === null ? null : { kind: "time", time }}
-                faded={false}
-              >
+            <CourierBotBubble
+              focusable={actions !== null}
+              besideActions={!touch}
+              ref={setBubble}
+            >
+              <CourierStampedBubble side="bot" stamp={time}>
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
                   findUnitId={chatFindSegmentUnitId(id)}
@@ -769,8 +788,15 @@ function CourierTextItem({
               </CourierStampedBubble>
             </CourierBotBubble>
           </ChatBlockNavigationAnchor>
-          <CourierBubbleLine place="edge" align="start" actions={actions} />
+          <CourierBubbleLine
+            place="edge"
+            align="start"
+            actions={actions}
+            bubble={bubble}
+            column={column}
+          />
         </div>
+        <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -789,7 +815,13 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine place="below" align="start" actions={actions} />
+      <CourierBubbleLine
+        place="below"
+        align="start"
+        actions={actions}
+        bubble={bubble}
+        column={column}
+      />
     </div>
   );
 }
@@ -1932,6 +1964,14 @@ export function AssistantSegment({
           <RequestQuestionCard
             stamp={segment.request}
             askedAt={segment.startedAt}
+          />
+        );
+      // The bot's reaction to the person's message: a plain line, never a card.
+      if (segment.personReaction !== undefined)
+        return (
+          <CourierBotReactionCallLine
+            messageId={segment.personReaction.messageId}
+            emoji={segment.personReaction.emoji}
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);

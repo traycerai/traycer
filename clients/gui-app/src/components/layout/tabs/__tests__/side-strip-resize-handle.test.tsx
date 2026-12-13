@@ -29,10 +29,23 @@ function noop(): void {
   // Intentionally empty.
 }
 
-function Harness(props: { readonly edge: EdgeSide }): ReactNode {
+function Harness(props: {
+  readonly edge: EdgeSide;
+  readonly minWidthPx: number | undefined;
+}): ReactNode {
   const stripRef = useRef<HTMLElement | null>(null);
   return (
-    <nav ref={stripRef} data-testid="strip">
+    <nav
+      ref={(node) => {
+        stripRef.current = node;
+        // `setProperty`, which jsdom's style declaration honours for
+        // `min-width`, so `getComputedStyle` reads the floor.
+        if (node !== null && props.minWidthPx !== undefined) {
+          node.style.setProperty("min-width", `${String(props.minWidthPx)}px`);
+        }
+      }}
+      data-testid="strip"
+    >
       <SideStripResizeHandle
         edge={props.edge}
         stripRef={stripRef}
@@ -52,8 +65,9 @@ function renderHandle(
   edge: EdgeSide,
   measuredWidth: number,
   floorPx: number,
+  minWidthPx: number | undefined,
 ): { readonly handle: HTMLElement; readonly strip: HTMLElement } {
-  render(<Harness edge={edge} />);
+  render(<Harness edge={edge} minWidthPx={minWidthPx} />);
   const strip = screen.getByTestId("strip");
   vi.spyOn(strip, "getBoundingClientRect").mockImplementation(() => {
     const inline = Number.parseFloat(strip.style.width);
@@ -114,7 +128,7 @@ describe("SideStripResizeHandle", () => {
   });
 
   it("follows the pointer on a left strip and commits the width on release", () => {
-    const { handle, strip } = renderHandle("left", 240, 0);
+    const { handle, strip } = renderHandle("left", 240, 0, undefined);
 
     drag(handle, 500, 540);
     expect(strip.style.width).toBe("280px");
@@ -129,7 +143,7 @@ describe("SideStripResizeHandle", () => {
   });
 
   it("follows the pointer inversely on a right strip", () => {
-    const { handle, strip } = renderHandle("right", 240, 0);
+    const { handle, strip } = renderHandle("right", 240, 0, undefined);
 
     drag(handle, 500, 460);
     expect(strip.style.width).toBe("280px");
@@ -138,14 +152,14 @@ describe("SideStripResizeHandle", () => {
   });
 
   it("grows a left strip on ArrowRight and a right strip on ArrowLeft", () => {
-    const left = renderHandle("left", 240, 0);
+    const left = renderHandle("left", 240, 0, undefined);
     fireEvent.keyDown(left.handle, { key: "ArrowRight" });
     expect(useSideTabStripStore.getState().widthPx).toBe(264);
     fireEvent.keyDown(left.handle, { key: "ArrowLeft" });
     expect(useSideTabStripStore.getState().widthPx).toBe(240);
     cleanup();
 
-    const right = renderHandle("right", 240, 0);
+    const right = renderHandle("right", 240, 0, undefined);
     fireEvent.keyDown(right.handle, { key: "ArrowLeft" });
     expect(useSideTabStripStore.getState().widthPx).toBe(264);
     fireEvent.keyDown(right.handle, { key: "ArrowRight" });
@@ -154,7 +168,12 @@ describe("SideStripResizeHandle", () => {
 
   it("stays on the rail when a drag from it ends short of the snap point", () => {
     useSideTabStripStore.setState({ collapsed: true });
-    const { handle } = renderHandle("left", SIDE_STRIP_RAIL_WIDTH_PX, 0);
+    const { handle } = renderHandle(
+      "left",
+      SIDE_STRIP_RAIL_WIDTH_PX,
+      0,
+      undefined,
+    );
 
     drag(handle, 100, 150);
     release(handle, 150);
@@ -164,7 +183,12 @@ describe("SideStripResizeHandle", () => {
 
   it("resets to the default width on double-click", () => {
     useSideTabStripStore.setState({ widthPx: 360, collapsed: true });
-    const { handle } = renderHandle("left", SIDE_STRIP_RAIL_WIDTH_PX, 0);
+    const { handle } = renderHandle(
+      "left",
+      SIDE_STRIP_RAIL_WIDTH_PX,
+      0,
+      undefined,
+    );
 
     fireEvent.doubleClick(handle);
 
@@ -175,7 +199,7 @@ describe("SideStripResizeHandle", () => {
   });
 
   it("clamps the stored width to 192..400", () => {
-    const { handle, strip } = renderHandle("left", 240, 0);
+    const { handle, strip } = renderHandle("left", 240, 0, undefined);
 
     drag(handle, 500, 1500);
     expect(strip.style.width).toBe(`${SIDE_STRIP_MAX_WIDTH_PX}px`);
@@ -203,7 +227,7 @@ describe("SideStripResizeHandle", () => {
   });
 
   it("previews the minimum, not the pointer, between the snap point and 192px", () => {
-    const { handle, strip } = renderHandle("left", 240, 0);
+    const { handle, strip } = renderHandle("left", 240, 0, undefined);
 
     // 240 - 90 = 150px: above the snap point, below the minimum.
     drag(handle, 500, 410);
@@ -216,7 +240,7 @@ describe("SideStripResizeHandle", () => {
 
   it("stores the width the strip rendered when its own floor is wider", () => {
     // The title row's floor under the traffic lights.
-    const { handle } = renderHandle("left", 240, 218);
+    const { handle } = renderHandle("left", 240, 218, undefined);
 
     drag(handle, 500, 460);
     release(handle, 460);
@@ -226,7 +250,7 @@ describe("SideStripResizeHandle", () => {
   });
 
   it("carries the shared ground hover/drag line, and paints over it (finding 9)", () => {
-    const { handle } = renderHandle("left", 240, 0);
+    const { handle } = renderHandle("left", 240, 0, undefined);
 
     for (const token of GROUND_RESIZE_HANDLE_LINE_CLASS.split(" ")) {
       expect(handle.classList.contains(token)).toBe(true);
@@ -238,10 +262,67 @@ describe("SideStripResizeHandle", () => {
 
   it("names the rail in the slider's value text", () => {
     useSideTabStripStore.setState({ collapsed: true });
-    const { handle } = renderHandle("left", SIDE_STRIP_RAIL_WIDTH_PX, 0);
+    const { handle } = renderHandle(
+      "left",
+      SIDE_STRIP_RAIL_WIDTH_PX,
+      0,
+      undefined,
+    );
 
     expect(handle.getAttribute("aria-valuetext")).toBe("Collapsed");
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(handle.hasAttribute("aria-valuetext")).toBe(false);
+  });
+
+  describe("with the strip's floor above the saved width", () => {
+    const FLOOR_PX = 268;
+
+    function renderAtFloor(edge: EdgeSide): HTMLElement {
+      useSideTabStripStore.setState({
+        widthPx: SIDE_STRIP_MIN_WIDTH_PX,
+        collapsed: false,
+      });
+      const { handle } = renderHandle(edge, FLOOR_PX, FLOOR_PX, FLOOR_PX);
+      return handle;
+    }
+
+    it.each([
+      ["left", "ArrowRight", "ArrowLeft"],
+      ["right", "ArrowLeft", "ArrowRight"],
+    ] as const)(
+      "on a %s strip reads the floor, grows from it, collapses below it and resets",
+      (edge, grow, shrink) => {
+        const handle = renderAtFloor(edge);
+        expect(useSideTabStripStore.getState().widthPx).toBe(192);
+        expect(handle.getAttribute("aria-valuenow")).toBe(String(FLOOR_PX));
+        expect(handle.getAttribute("aria-valuemin")).toBe(
+          String(SIDE_STRIP_RAIL_WIDTH_PX),
+        );
+
+        // The first grow changes the drawn width: 268 + 24, not 192 + 24.
+        fireEvent.keyDown(handle, { key: grow });
+        expect(useSideTabStripStore.getState().widthPx).toBe(292);
+        expect(handle.getAttribute("aria-valuenow")).toBe("292");
+
+        // Saved at the floor, one step down collapses and stores no 244.
+        useSideTabStripStore.setState({ widthPx: FLOOR_PX, collapsed: false });
+        fireEvent.keyDown(handle, { key: shrink });
+        expect(useSideTabStripStore.getState()).toMatchObject({
+          collapsed: true,
+          widthPx: FLOOR_PX,
+        });
+        expect(handle.getAttribute("aria-valuenow")).toBe(
+          String(SIDE_STRIP_RAIL_WIDTH_PX),
+        );
+
+        // A reset stores the default, which the floor still lifts to 268.
+        fireEvent.doubleClick(handle);
+        expect(useSideTabStripStore.getState()).toMatchObject({
+          widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+          collapsed: false,
+        });
+        expect(handle.getAttribute("aria-valuenow")).toBe(String(FLOOR_PX));
+      },
+    );
   });
 });

@@ -27,9 +27,7 @@ import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
-const counts = vi.hoisted(
-  () => new Map<string, { needsYou: number | null; working: number }>(),
-);
+const counts = vi.hoisted(() => new Map<string, { needsYou: number | null }>());
 const queryClient = new QueryClient();
 const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 
@@ -40,7 +38,6 @@ vi.mock("../task-list-tab-item", async (importOriginal) => {
     TaskListTabItem: (props: Parameters<typeof actual.TaskListTabItem>[0]) => {
       counts.set(props.row.id, {
         needsYou: props.needsYouCount,
-        working: props.workingCount,
       });
       return <actual.TaskListTabItem {...props} />;
     },
@@ -266,7 +263,7 @@ describe("TaskList unchecked chat regressions", () => {
     render(<TaskListMount onRender={vi.fn()} />);
     await screen.findByTestId(HEADER_STRIP_SCROLL_TEST_ID);
 
-    expect(counts.get("task-b")).toEqual({ needsYou: 0, working: 0 });
+    expect(counts.get("task-b")).toEqual({ needsYou: 0 });
 
     act(() => {
       task.setState({
@@ -277,13 +274,13 @@ describe("TaskList unchecked chat regressions", () => {
       });
     });
 
-    expect(counts.get("task-b")).toEqual({ needsYou: 1, working: 1 });
+    expect(counts.get("task-b")).toEqual({ needsYou: 1 });
 
     act(() => {
       task.setState({ chatMigration: EMPTY_CHAT_MIGRATION_SLICE });
     });
 
-    expect(counts.get("task-b")).toEqual({ needsYou: 0, working: 0 });
+    expect(counts.get("task-b")).toEqual({ needsYou: 0 });
 
     act(() => {
       task.setState((state) => ({
@@ -297,6 +294,6 @@ describe("TaskList unchecked chat regressions", () => {
       }));
     });
 
-    expect(counts.get("task-b")).toEqual({ needsYou: 1, working: 1 });
+    expect(counts.get("task-b")).toEqual({ needsYou: 1 });
   });
 });

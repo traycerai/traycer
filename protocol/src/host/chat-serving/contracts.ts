@@ -3,6 +3,8 @@ import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-s
 import {
   chatContinueHereRequestSchema,
   chatContinueHereResponseSchema,
+  chatGiveRequestSchema,
+  chatGiveResponseSchema,
   chatServingSubscribeClientFrameSchema,
   chatServingSubscribeOpenRequestSchema,
   chatServingSubscribeServerFrameSchema,
@@ -27,9 +29,16 @@ export const chatServingSubscribeV10 = defineStreamRpcContract({
  * host without it is a host that cannot continue a chat, and the app offers
  * Clone instead.
  */
-export const chatContinueHereV10 = defineRpcContract({
+export const chatContinueHereV11 = defineRpcContract({
   method: "chat.continueHere",
-  schemaVersion: { major: 1, minor: 0 } as const,
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: chatContinueHereRequestSchema,
   responseSchema: chatContinueHereResponseSchema,
+});
+
+export const chatGiveV10 = defineRpcContract({
+  method: "chat.give",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatGiveRequestSchema,
+  responseSchema: chatGiveResponseSchema,
 });

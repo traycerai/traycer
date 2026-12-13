@@ -41,14 +41,15 @@ import { panelVisibilityOverridesFromValues } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useLayoutStore } from "@/stores/layout/layout-store";
-import { showTaskPanelViewForLeftPanel } from "@/stores/task-bots/task-panel-store";
 import {
   currentMaxRailNaturalWidthPx,
   useMaxRailNaturalWidthPx,
 } from "@/stores/epics/sidebar-rail-width-store";
 import {
   isLeftPanelId,
+  isRailPanelId,
   type LeftPanelId,
+  type RailPanelId,
   type PanelVisibilityOverrideById,
 } from "@/lib/left-panel-ids";
 import {
@@ -165,7 +166,11 @@ function getFilterOrEmpty<T>(
   return Object.hasOwn(byEpicId, epicId) ? byEpicId[epicId] : empty;
 }
 
-export const DEFAULT_LEFT_PANEL_ID: LeftPanelId = "chats";
+/**
+ * The panel a tab opens on, and the one a stored panel this build no longer
+ * draws (the Workers panel, `chats`) reads as: Bots, which lists the workers.
+ */
+export const DEFAULT_LEFT_PANEL_ID: RailPanelId = "bots";
 
 // ─── Sidebar width (global) ────────────────────────────────────────────────
 // One persisted px width shared by every epic tab: the sidebar is a single
@@ -219,7 +224,7 @@ type PanelSectionWeightsByPanelId = Readonly<
 >;
 
 interface LeftPanelStore {
-  readonly activePanelIdByTabId: Readonly<Record<string, LeftPanelId>>;
+  readonly activePanelIdByTabId: Readonly<Record<string, RailPanelId>>;
   readonly mainCollapsedByTabId: Readonly<Record<string, boolean>>;
   readonly sidebarWidthPx: number;
   /**
@@ -258,11 +263,11 @@ interface LeftPanelStore {
   readonly chatSortByEpicId: Readonly<Record<string, SortMode>>;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
 
-  readonly getActivePanelId: (tabId: string) => LeftPanelId;
-  readonly setActivePanelId: (tabId: string, panelId: LeftPanelId) => void;
+  readonly getActivePanelId: (tabId: string) => RailPanelId;
+  readonly setActivePanelId: (tabId: string, panelId: RailPanelId) => void;
   readonly setActivePanelIdAndExpand: (
     tabId: string,
-    panelId: LeftPanelId,
+    panelId: RailPanelId,
   ) => void;
   readonly copyTabState: (sourceTabId: string, targetTabId: string) => void;
 
@@ -344,10 +349,10 @@ function getPersistedPanelSectionCollapsed(
 }
 
 function getPersistedActivePanelIds(
-  activePanelIdByTabId: Readonly<Record<string, LeftPanelId>>,
-): Readonly<Record<string, LeftPanelId>> {
+  activePanelIdByTabId: Readonly<Record<string, RailPanelId>>,
+): Readonly<Record<string, RailPanelId>> {
   return Object.entries(activePanelIdByTabId).reduce<
-    Record<string, LeftPanelId>
+    Record<string, RailPanelId>
   >((nextActivePanels, [tabId, panelId]) => {
     if (panelId !== "comments") {
       nextActivePanels[tabId] = panelId;
@@ -384,15 +389,30 @@ function mergeLeftPanelPersistedState(
 ): LeftPanelStore {
   if (!isRecord(persistedState)) return currentState;
   const merged: LeftPanelStore = { ...currentState, ...persistedState };
-  const activePanelIdByTabId: Record<string, LeftPanelId> = {
-    ...merged.activePanelIdByTabId,
-  };
+  const activePanelIdByTabId = storedActivePanelIds(
+    merged.activePanelIdByTabId,
+  );
   for (const [tabId, panelId] of Object.entries(
     currentState.activePanelIdByTabId,
   )) {
     if (panelId === "comments") activePanelIdByTabId[tabId] = panelId;
   }
   return { ...merged, activePanelIdByTabId };
+}
+
+/**
+ * A stored tab-to-panel map as this build draws it: a panel it no longer has
+ * on the rail (`chats`, the Workers panel) reads as the default, Bots, and an
+ * id it does not know, or a map that is not one, is dropped.
+ */
+function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
+  const byTabId: Record<string, RailPanelId> = {};
+  if (!isRecord(stored)) return byTabId;
+  for (const [tabId, panelId] of Object.entries(stored)) {
+    if (isRailPanelId(panelId)) byTabId[tabId] = panelId;
+    else if (panelId === "chats") byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
+  }
+  return byTabId;
 }
 
 /**
@@ -412,6 +432,18 @@ function mainCollapsedOf(
   tabId: string,
 ): boolean {
   return mainCollapsedByTabId[tabId] ?? defaultMainCollapsed();
+}
+
+/** `byTabId` with `targetTabId`'s record set to `record`, or removed for `null`. */
+function copiedActivePanel(
+  byTabId: Readonly<Record<string, RailPanelId>>,
+  targetTabId: string,
+  record: RailPanelId | null,
+): Readonly<Record<string, RailPanelId>> {
+  if (record !== null) return { ...byTabId, [targetTabId]: record };
+  const next = { ...byTabId };
+  delete next[targetTabId];
+  return next;
 }
 
 /** The target holding exactly the source's record: its value, or no entry. */
@@ -462,7 +494,7 @@ function currentPanelVisibilityOverrides(): PanelVisibilityOverrideById {
  * Whether the person switched `panelId` off in the layout: it has no rail
  * icon, so a reveal meant for it lands on a panel that does.
  */
-export function isLeftPanelSwitchedOff(panelId: LeftPanelId): boolean {
+export function isLeftPanelSwitchedOff(panelId: RailPanelId): boolean {
   return currentPanelVisibilityOverrides()[panelId] === false;
 }
 
@@ -530,11 +562,10 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         get().activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
 
       setActivePanelId: (tabId, panelId) => {
-        showTaskPanelViewForLeftPanel(tabId, panelId);
         set((state) => {
-          const current =
-            state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
-          if (current === panelId) return state;
+          // Recorded even when it is the default: the phone's drawer opens a
+          // task with no record on the rail's first panel instead.
+          if (state.activePanelIdByTabId[tabId] === panelId) return state;
           return {
             activePanelIdByTabId: {
               ...state.activePanelIdByTabId,
@@ -545,9 +576,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       setActivePanelIdAndExpand: (tabId, panelId) => {
-        // The phone's task drawer offers every view whatever the layout's
-        // rail settings say, so its view always follows.
-        showTaskPanelViewForLeftPanel(tabId, panelId);
         // A panel the user explicitly switched off never becomes the active
         // one: it has no rail icon, and the column would fall back to a
         // different panel than the one asked for. Only an explicit `false`
@@ -589,10 +617,21 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       copyTabState: (sourceTabId, targetTabId) => {
         if (sourceTabId === targetTabId) return;
         set((state) => {
-          const sourceActivePanelId =
-            state.activePanelIdByTabId[sourceTabId] ?? DEFAULT_LEFT_PANEL_ID;
-          const targetActivePanelId =
-            state.activePanelIdByTabId[targetTabId] ?? DEFAULT_LEFT_PANEL_ID;
+          // The active panel's RECORD is copied too: the phone's drawer opens
+          // a view with none on the rail's first panel, so a chosen Workers
+          // and no choice at all differ.
+          const sourceActivePanelId = Object.hasOwn(
+            state.activePanelIdByTabId,
+            sourceTabId,
+          )
+            ? state.activePanelIdByTabId[sourceTabId]
+            : null;
+          const targetActivePanelId = Object.hasOwn(
+            state.activePanelIdByTabId,
+            targetTabId,
+          )
+            ? state.activePanelIdByTabId[targetTabId]
+            : null;
           // The RECORD is copied, not the resolved boolean: a source whose
           // explicit choice happens to equal today's "Collapsed in new tasks"
           // fallback must still hand the duplicate that choice, or flipping
@@ -629,10 +668,11 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           }
           return {
             activePanelIdByTabId: activePanelChanged
-              ? {
-                  ...state.activePanelIdByTabId,
-                  [targetTabId]: sourceActivePanelId,
-                }
+              ? copiedActivePanel(
+                  state.activePanelIdByTabId,
+                  targetTabId,
+                  sourceActivePanelId,
+                )
               : state.activePanelIdByTabId,
             mainCollapsedByTabId: mainCollapseChanged
               ? copiedMainCollapsed(
@@ -1124,7 +1164,7 @@ export function useArtifactSort(epicId: string): SortMode {
   );
 }
 
-export function useActiveLeftPanelId(tabId: string): LeftPanelId {
+export function useActiveLeftPanelId(tabId: string): RailPanelId {
   return useLeftPanelStore(
     (s) => s.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
   );

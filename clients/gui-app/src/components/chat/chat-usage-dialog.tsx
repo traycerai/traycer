@@ -1,5 +1,5 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
-import { useMemo, useState, type ReactNode } from "react";
+import { use, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -35,7 +35,12 @@ import {
 } from "@/stores/chats/chat-usage-dialog-store";
 import { cn } from "@/lib/utils";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
+import {
+  useOpenTaskHandle,
+  useResolvedTaskChatMark,
+} from "@/components/task-bots/use-task-chat-mark";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatNoun } from "@/lib/display-title";
 
 type UsageSummaryQueryResult = UseQueryResult<
@@ -123,11 +128,31 @@ function ChatUsageDialogBody(props: {
 }): ReactNode {
   const { target, query } = props;
   const [drilldownOpen, setDrilldownOpen] = useState(false);
-  const noun = chatNoun(useChatTitleKind(target.chatId));
+  const current = use(EpicSessionContext);
+  const epicId = target.epicId ?? null;
+  const sameCurrent =
+    epicId !== null && current !== null && current.epicId === epicId;
+  const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
+  const handle = epicId === null || sameCurrent ? current : registered;
+  const mark = useResolvedTaskChatMark(handle, {
+    chatId: target.chatId,
+    ownerUserId: target.ownerUserId ?? null,
+    hostId: target.hostId,
+  });
+  const noun = chatNoun(mark?.kind ?? "chat");
 
   return (
     <UsageDialogFrame
-      title={`Usage — ${target.chatTitle}`}
+      title={
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 align-middle">
+          <ResolvedTaskChatMarkIcon
+            mark={mark}
+            className="size-4"
+            fallback={null}
+          />
+          <span className="min-w-0 truncate">Usage — {target.chatTitle}</span>
+        </span>
+      }
       description={`Cost and token usage for this ${noun}'s full history.`}
       headerControls={null}
       footer={null}

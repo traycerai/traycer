@@ -83,6 +83,8 @@ interface QuoteJumpProbe {
   readonly jumps: () => ReadonlyArray<ChatTranscriptJumpTarget>;
   /** The row ids the list was asked to land on, oldest first. */
   readonly landings: () => ReadonlyArray<string>;
+  /** Parks `target` for the tile, as the Bots search does on opening a hit. */
+  readonly requestJump: (target: ChatTranscriptJumpTarget) => void;
 }
 
 declare global {
@@ -107,6 +109,20 @@ const MIDDLE_SEND_ID = MULTI_SEND_IDS[1];
 const QUOTED_PERSON_EXCHANGE = 3;
 const SEND_TEXT = (exchange: number, part: string): string =>
   `Answer ${String(exchange)}${part}: the notes for that package are consistent with the changelog, and nothing in them needs a follow-up from you.`;
+/**
+ * `?split=1` draws one bot record as two rows around work the bots view does
+ * not draw: the first holds a send to the person, the second only private
+ * prose, as a record with a steer in it is projected. `?split=retry` instead
+ * holds a refused send of the same text in the first row, and its completed
+ * retry, after the steer, in the second.
+ */
+const SPLIT_MODE = new URLSearchParams(window.location.search).get("split");
+const SPLIT = SPLIT_MODE === "1" || SPLIT_MODE === "retry";
+const SPLIT_EXCHANGE = 5;
+const SPLIT_RECORD = "record-split";
+const SPLIT_SEND_ID = "send-split";
+const SPLIT_SEND_TEXT = "The release shipped to every region";
+const SPLIT_PROSE = "Private working notes the bots view does not draw";
 const QUESTION_TEXT = (exchange: number): string =>
   `Question ${String(exchange)}: can you check the release notes for the ${String(exchange)}th package?`;
 
@@ -179,6 +195,34 @@ function conversation(): ChatMessage[] {
       ...makeMessageAt(exchange * 2, "user", at),
       content: QUESTION_TEXT(exchange),
     });
+    if (SPLIT && exchange === SPLIT_EXCHANGE) {
+      const retry = SPLIT_MODE === "retry";
+      const first = retry
+        ? [
+            {
+              ...bubbleSend("send-errored", SPLIT_SEND_TEXT, undefined),
+              status: "errored" as const,
+            },
+          ]
+        : [bubbleSend(SPLIT_SEND_ID, SPLIT_SEND_TEXT, undefined)];
+      rows.push({
+        ...botRow(exchange * 2 + 1, at + 10, first),
+        persistentMessageId: SPLIT_RECORD,
+      });
+      rows.push({
+        ...(retry
+          ? botRow(900, at + 20, [
+              bubbleSend("send-retry", SPLIT_SEND_TEXT, undefined),
+            ])
+          : {
+              ...makeMessageAt(900, "assistant", at + 20),
+              completedAt: at + 30,
+            }),
+        content: SPLIT_PROSE,
+        persistentMessageId: SPLIT_RECORD,
+      });
+      continue;
+    }
     const sends =
       exchange === MULTI_SEND_EXCHANGE
         ? MULTI_SEND_IDS.map((id) =>
@@ -310,17 +354,6 @@ function Conversation(): ReactNode {
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
   }, []);
-  useLayoutEffect(() => {
-    window.__quoteJumpProbe = {
-      ready: true,
-      jumps: () => jumps,
-      landings: () => landings,
-    };
-    return () => {
-      window.__quoteJumpProbe = undefined;
-    };
-  }, [jumps, landings]);
-
   // What `chat-tile.tsx` provides: the jump parks a request for this tile,
   // and the value reads the rows this tile holds.
   const jump = useCallback(
@@ -330,6 +363,18 @@ function Conversation(): ReactNode {
     },
     [requestTileJump],
   );
+  useLayoutEffect(() => {
+    window.__quoteJumpProbe = {
+      ready: true,
+      jumps: () => jumps,
+      landings: () => landings,
+      requestJump: jump,
+    };
+    return () => {
+      window.__quoteJumpProbe = undefined;
+    };
+  }, [jump, jumps, landings]);
+
   const quoteJump = useChatQuoteJumpValue({
     enabled: true,
     jump,
@@ -347,6 +392,9 @@ function Conversation(): ReactNode {
       rowId = messageIdForTranscriptTarget(messages, target.messageId);
     } else if (target.kind === "block") {
       rowId = messageIdForBlock(messages, target.blockId);
+    } else if (target.kind === "person-reply") {
+      const sendId = landingBlockIdForJumpTarget(messages, target);
+      rowId = sendId === null ? null : messageIdForBlock(messages, sendId);
     }
     if (rowId === null) return;
     const landing = rowId;

@@ -27,7 +27,7 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
 
   it("is not one of the task's bots", () => {
     const bots = summarizeTaskBots({
-      chats: [bot, adopted].map(taskChatRowOf),
+      chats: [bot, adopted].map((chat) => taskChatRowOf(chat, {})),
       artifactIds: [],
       uncheckedChatIds: [],
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
@@ -83,7 +83,7 @@ describe("a chat its computer could not check, under a parent the task has not s
 
   it("is one of the task's bots", () => {
     const bots = summarizeTaskBots({
-      chats: [bot, unchecked, child].map(taskChatRowOf),
+      chats: [bot, unchecked, child].map((chat) => taskChatRowOf(chat, {})),
       artifactIds: [],
       uncheckedChatIds: ["unchecked", "child"],
       activity: EMPTY_EPIC_AGENT_ACTIVITY,

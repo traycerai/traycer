@@ -291,6 +291,16 @@ type SyncHandler = (
   ...args: unknown[]
 ) => void;
 
+/** The OS notifications main constructed; unsupported unless a case says so. */
+const nativeNotifications = vi.hoisted(() => ({
+  supported: false,
+  constructed: [] as Array<{
+    readonly title: string;
+    readonly body: string;
+    readonly icon?: unknown;
+  }>,
+}));
+
 const INVOKE_FAILURE = { runnerHostFault: { code: null, name: "Error" } };
 
 const ipcMainState = {
@@ -356,8 +366,26 @@ vi.mock("electron", () => ({
     fromWebContents: vi.fn(() => null),
     getAllWindows: vi.fn(() => liveWindows.current),
   },
-  Notification: {
-    isSupported: (): boolean => false,
+  Notification: class {
+    static isSupported(): boolean {
+      return nativeNotifications.supported;
+    }
+    constructor(options: {
+      readonly title: string;
+      readonly body: string;
+      readonly icon?: unknown;
+    }) {
+      nativeNotifications.constructed.push(options);
+    }
+    on(): this {
+      return this;
+    }
+    show(): void {}
+    close(): void {}
+  },
+  nativeImage: {
+    createFromBuffer: (png: Buffer) => ({ png, isEmpty: () => false }),
+    createFromPath: () => ({ isEmpty: () => true }),
   },
   powerSaveBlocker: {
     start: vi.fn(() => 1),
@@ -880,6 +908,8 @@ function invokeSyncWithSenderAndArgs(
 }
 
 beforeEach(() => {
+  nativeNotifications.supported = false;
+  nativeNotifications.constructed.length = 0;
   ipcMainState.handlers.clear();
   ipcMainState.syncListeners.clear();
   sentMessages.length = 0;
@@ -8127,6 +8157,7 @@ exit 1
       chatId: "chat-b",
       chimeEventType: "done" as const,
       userId: null,
+      senderMark: null,
     };
     const display = {
       title: "B",
@@ -8200,6 +8231,7 @@ exit 1
       chatId: null,
       chimeEventType: "done" as const,
       userId: null,
+      senderMark: null,
     });
     const show = (feedOccurrences: unknown) =>
       handler(
@@ -8288,6 +8320,223 @@ exit 1
     expect(await showLegacy()).toBe("undeliverable");
     expect(await show(null)).toBe("undeliverable");
     expect(await show(undefined)).toBe("undeliverable");
+    bridge.dispose();
+  });
+
+  it("notificationShow reads each occurrence's sender mark, and a mark that does not parse costs only its picture", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState: new PerWindowState(null),
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.notificationShow,
+    );
+    if (handler === undefined) throw new Error("notificationShow missing");
+    const webContents = Object.assign(new EventEmitter(), { id: 101 });
+    const event = { sender: webContents, senderFrame: { parent: null } };
+    const withMark = (key: string, senderMark: unknown) => ({
+      key,
+      title: `t-${key}`,
+      body: `b-${key}`,
+      payload: { key },
+      replaceKey: `r-${key}`,
+      feedSource: "host" as const,
+      originHostId: "host-1",
+      epicId: `epic-${key}`,
+      chatId: null,
+      chimeEventType: "done" as const,
+      userId: null,
+      ...(senderMark === undefined ? {} : { senderMark }),
+    });
+    const show = (...occurrences: unknown[]) =>
+      handler(
+        event,
+        "Traycer",
+        "body",
+        null,
+        null,
+        null,
+        "host",
+        null,
+        occurrences,
+        null,
+      );
+
+    const bot = {
+      kind: "bot",
+      botChatId: "chat-1",
+      appearance: {
+        mark: { kind: "mascot", shape: "cat" },
+        color: "#ff0000",
+      },
+    };
+    const botWithoutAppearance = {
+      kind: "bot",
+      botChatId: "chat-2",
+      appearance: null,
+    };
+    const longestId = "x".repeat(128);
+    const kept = [
+      bot,
+      botWithoutAppearance,
+      { kind: "thread" },
+      { kind: "agent" },
+      { kind: "bot", botChatId: longestId, appearance: null },
+    ];
+    for (const [index, senderMark] of kept.entries()) {
+      expect(await show(withMark(`mark-${index}`, senderMark))).toMatchObject({
+        outcome: "undeliverable",
+        display: {
+          feedOccurrences: [{ key: `mark-${index}`, senderMark }],
+        },
+      });
+    }
+    // An older renderer sends no mark; an explicit null is the same.
+    expect(await show(withMark("mark-absent", undefined))).toMatchObject({
+      display: { feedOccurrences: [{ senderMark: null }] },
+    });
+    expect(await show(withMark("mark-null", null))).toMatchObject({
+      display: { feedOccurrences: [{ senderMark: null }] },
+    });
+
+    const unreadable = [
+      { kind: "robot" },
+      "thread",
+      { botChatId: "chat-1" },
+      { kind: "bot", botChatId: "", appearance: null },
+      { kind: "bot", appearance: null },
+      { kind: "bot", botChatId: "chat-1", appearance: { color: 5 } },
+      { kind: "bot", botChatId: "chat-1" },
+      { kind: "bot", botChatId: "x".repeat(129), appearance: null },
+    ];
+    for (const [index, senderMark] of unreadable.entries()) {
+      expect(await show(withMark(`bad-${index}`, senderMark))).toMatchObject({
+        outcome: "undeliverable",
+        display: {
+          feedOccurrences: [{ key: `bad-${index}`, senderMark: null }],
+        },
+      });
+    }
+
+    // One unreadable mark does not cost its batch-mate's.
+    expect(
+      await show(
+        withMark("mixed-good", bot),
+        withMark("mixed-bad", { kind: "?" }),
+      ),
+    ).toMatchObject({
+      outcome: "undeliverable",
+      display: {
+        feedOccurrences: [
+          { key: "mixed-good", senderMark: bot },
+          { key: "mixed-bad", senderMark: null },
+        ],
+      },
+    });
+
+    // A later valid single delivery still shows its picture.
+    nativeNotifications.supported = true;
+    expect(await show(withMark("shown-bad", { kind: "?" }))).toMatchObject({
+      outcome: "presented",
+    });
+    expect(
+      await show(withMark("shown-good", { kind: "thread" })),
+    ).toMatchObject({ outcome: "presented" });
+    expect(nativeNotifications.constructed).toHaveLength(2);
+    expect(nativeNotifications.constructed[0].icon).toBeUndefined();
+    expect(nativeNotifications.constructed[1].icon).toMatchObject({
+      png: expect.any(Buffer),
+    });
+    bridge.dispose();
+  });
+
+  it("notificationShow gives a legacy (non-feed) notification the picture its ninth argument names", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState: new PerWindowState(null),
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.notificationShow,
+    );
+    if (handler === undefined) throw new Error("notificationShow missing");
+    const webContents = Object.assign(new EventEmitter(), { id: 101 });
+    const event = { sender: webContents, senderFrame: { parent: null } };
+    nativeNotifications.supported = true;
+    const showLegacy = (...rest: unknown[]) =>
+      handler(
+        event,
+        "Legacy title",
+        "Legacy body",
+        null,
+        null,
+        null,
+        "host",
+        ...rest,
+      );
+
+    expect(
+      await showLegacy(null, null, {
+        kind: "bot",
+        botChatId: "chat-1",
+        appearance: null,
+      }),
+    ).toBe("presented");
+    expect(await showLegacy(null, null, { kind: "agent" })).toBe("presented");
+    expect(await showLegacy(null, null, null)).toBe("presented");
+    expect(await showLegacy(null, null)).toBe("presented");
+    expect(await showLegacy(null, null, { kind: "?" })).toBe("presented");
+    expect(
+      await showLegacy(null, null, {
+        kind: "bot",
+        botChatId: "x".repeat(129),
+        appearance: null,
+      }),
+    ).toBe("presented");
+
+    expect(nativeNotifications.constructed).toHaveLength(6);
+    for (const options of nativeNotifications.constructed) {
+      expect(options).toMatchObject({
+        title: "Legacy title",
+        body: "Legacy body",
+      });
+    }
+    const [bot, agent, ...plain] = nativeNotifications.constructed;
+    expect(bot.icon).toMatchObject({ png: expect.any(Buffer) });
+    expect(agent.icon).toMatchObject({ png: expect.any(Buffer) });
+    expect(plain.map((options) => options.icon)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
     bridge.dispose();
   });
 

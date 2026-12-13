@@ -100,8 +100,6 @@ function buildAuthority(): TestAuthority {
   };
 }
 
-const HOST_LABELS = { labelFor: (hostId: string): string => hostId };
-
 /**
  * The composition-root effect, reduced to the two things this pins: it takes a
  * kernel from somewhere and mounts the bridge on it, disposing only the bridge
@@ -122,7 +120,6 @@ function KernelHost(props: {
     const bridge = mountSelectionAuthorityBridge({
       client,
       kernel,
-      hostLabels: HOST_LABELS,
     });
     return () => {
       bridge.dispose();

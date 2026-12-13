@@ -11,7 +11,7 @@ import type {
   ArtifactFolderBundle,
   ArtifactFolderMember,
 } from "@/lib/chat/artifact-folder-bundles";
-import { artifactDiffRenderable } from "@/lib/chat/artifact-diff-renderable";
+import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
 import { artifactOperationVerb } from "@/lib/chat/artifact-operation-verb";
 import { useIsLooseFileArtifact } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";

@@ -39,7 +39,6 @@ interface PanelDragProbe {
   readonly dragging: () => boolean;
   readonly openedChatIds: () => ReadonlyArray<string>;
   readonly settingsOpenFor: () => string | null;
-  readonly agentsOpenFor: (chatId: string) => boolean;
   readonly clickedControls: () => ReadonlyArray<string>;
   readonly archiveThread: () => void;
   readonly reset: () => void;
@@ -279,26 +278,19 @@ test("Tab, Enter and Space reach the bot row's name, gear and plus, and never dr
   expect(await openedChatIds(page)).not.toContain(BOT_ID);
 });
 
-test("Enter and Space on a working bot's state link open its agents, and never drag", async () => {
+test("a working bot's row has no state button: Tab goes from its name to its gear, then its plus", async () => {
   const page = getPage();
-  const link = page
-    .locator(
-      `[data-testid="task-panel-bot-row"][data-chat-id="${WORKING_BOT_ID}"]`,
-    )
-    .getByRole("button", { name: /show these workers$/ });
-  const agentsOpen = (): Promise<boolean> =>
-    page.evaluate(
-      (id) => window.__panelDragProbe?.agentsOpenFor(id) ?? false,
-      WORKING_BOT_ID,
-    );
+  const row = page.locator(
+    `[data-testid="task-panel-bot-row"][data-chat-id="${WORKING_BOT_ID}"]`,
+  );
+  await expect(row.getByTestId("bot-activity-word")).toHaveText("Working");
+  await expect(
+    row.getByRole("button", { name: /workers|open bot/i }),
+  ).toHaveCount(0);
 
-  await link.focus();
-  await pressWithoutDrag(page, "Enter");
-  await expect.poll(agentsOpen).toBe(true);
-
-  await page.evaluate(() => window.__panelDragProbe?.reset());
-  await expect.poll(agentsOpen).toBe(false);
-  await link.focus();
-  await pressWithoutDrag(page, "Space");
-  await expect.poll(agentsOpen).toBe(true);
+  await row.getByRole("button", { name: "Build runner", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName("Bot settings");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
 });

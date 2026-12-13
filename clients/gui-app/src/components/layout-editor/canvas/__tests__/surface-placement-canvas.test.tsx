@@ -64,11 +64,7 @@ function SurfaceCanvas(): ReactElement {
           data-testid="sidebar"
         >
           <div {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}>
-            <Region
-              regionId="railAgents"
-              instanceId={null}
-              testId="rail-agents"
-            />
+            <Region regionId="railBots" instanceId={null} testId="rail-bots" />
             <LeftPanelRailDivider
               dividerId={railDividerId(1)}
               orientation="vertical"
@@ -224,8 +220,8 @@ describe("selecting a placement surface from its own space", () => {
       within: "the sidebar",
       space: "sidebar-empty",
       surface: "sidebar",
-      pressed: "rail-agents-inner",
-      region: "railAgents",
+      pressed: "rail-bots-inner",
+      region: "railBots",
     },
   ] as const)(
     "selects the region, not the surface, from a press on a region inside $within",

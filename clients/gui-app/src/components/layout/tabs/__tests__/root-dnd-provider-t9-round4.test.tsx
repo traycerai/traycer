@@ -50,7 +50,7 @@ import type { TabRef } from "@/stores/tabs/types";
 
 const SOURCE: TabRef = { kind: "draft", id: "source" };
 const TARGET: TabRef = { kind: "epic", id: "target" };
-const UNRELATED: TabRef = { kind: "draft", id: "unrelated-x" };
+const UNRELATED: TabRef = { kind: "epic", id: "unrelated-x" };
 const SPLIT_ID = "split-source-target";
 const TILE: EpicNodeRef = {
   id: "spec-in-task",
@@ -167,10 +167,12 @@ function buildRouterWithHarness(initialPath: string, harness: () => ReactNode) {
   });
 }
 
-/** The canvas tab a tear-off drags, and the drafts the layouts below place. */
+/** The canvas tab a tear-off drags, and the tabs the layouts below place. */
 function seedCanvasTearOffSource(): EpicCanvasArtifactTabDragData {
   useLandingDraftStore.getState().createDraftWithId(SOURCE.id, null);
-  useLandingDraftStore.getState().createDraftWithId(UNRELATED.id, null);
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(UNRELATED.id, "unrelated-epic", "Unrelated");
   useEpicCanvasStore
     .getState()
     .openEpicTabWithId(TARGET.id, "target-epic", "Target");

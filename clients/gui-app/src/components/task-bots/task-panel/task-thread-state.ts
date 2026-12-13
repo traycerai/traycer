@@ -1,11 +1,13 @@
+import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import {
-  isThreadFollowed,
   isThreadUnread,
   type ThreadReadState,
 } from "@/stores/task-bots/thread-read-store";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type {
   TaskBotState,
   TaskChatRow,
+  TaskChatState,
   TaskThreadSummary,
 } from "./task-bots-model";
 import {
@@ -22,26 +24,49 @@ export function threadUnread(
   return isThreadUnread(state, thread.chat);
 }
 
-/** Whether a thread is one of "My threads": followed, until it is unfollowed. */
+/**
+ * Whether a thread is one of "My threads": the signed-in person started it,
+ * by its record. A record that names `"system"` says no person did. A record
+ * that says nothing about who started it (made before the field, a copy from
+ * another computer, a thread still being made) counts as the person's when
+ * it is theirs (`ownedByViewer`). While the person is not known yet
+ * (`viewerId` null) no thread is theirs.
+ */
 export function inMyThreads(
-  state: ReadState,
   thread: TaskThreadSummary,
+  viewerId: string | null,
 ): boolean {
-  return isThreadFollowed(state, thread.chat, thread.chat.ownedByViewer);
+  return startedByViewer(thread.chat, viewerId);
 }
 
-/** Threads in the order a list shows them: unread first, then newest. */
-export function unreadFirst(
-  state: ReadState,
+export function startedByViewer(
+  chat: Pick<TaskChatRow, "starterUserId" | "ownedByViewer">,
+  viewerId: string | null,
+): boolean {
+  if (viewerId === null) return false;
+  const starter = chat.starterUserId;
+  if (starter === null) return chat.ownedByViewer;
+  if (starter === SYSTEM_ACTOR_ID) return false;
+  return starter === viewerId;
+}
+
+/**
+ * Threads in the order a list shows them: by when each was started, newest
+ * first, so a thread keeps its place as it is written in.
+ */
+export function newestStartedFirst(
   threads: ReadonlyArray<TaskThreadSummary>,
 ): ReadonlyArray<TaskThreadSummary> {
-  const unread = (thread: TaskThreadSummary): number =>
-    isThreadUnread(state, thread.chat) ? 1 : 0;
   return [...threads].sort(
     (left, right) =>
-      unread(right) - unread(left) ||
-      right.chat.updatedAt - left.chat.updatedAt,
+      right.chat.createdAt - left.chat.createdAt ||
+      compareIds(left.chat.id, right.chat.id),
   );
+}
+
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 /**
@@ -55,23 +80,43 @@ const NEEDS_YOU_ASK = {
   request: "a request",
 } as const;
 
-/** The bot row's second line. */
-export function botStateLine(
+/** What a bot waiting on the person asks of them: "a question". */
+export function needsYouAsk(reason: NeedsYouReason): string {
+  return NEEDS_YOU_ASK[reason];
+}
+
+/** An activity's word, and when it was, where it says when. */
+export interface BotActivityParts {
+  readonly word: string;
+  readonly detail: string | null;
+}
+
+/**
+ * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
+ * or anything under it works, else its resting word, "Replied" or "Idle",
+ * with when. No count: the bot's chat shows its workers.
+ */
+export function botActivityParts(
   state: TaskBotState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
-): string {
-  const { word, detail } = botStateParts(state, bot, readState, now);
-  return detail === null ? word : `${word} · ${detail}`;
+): BotActivityParts {
+  if (state.activity === "working") return { word: "Working", detail: null };
+  if (state.activity === "waiting") return { word: "Waiting", detail: null };
+  return {
+    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    detail: panelTimeLabel(bot.updatedAt, now),
+  };
 }
 
 /**
- * A bot's state line in its two parts: the state's word, and what follows
- * it (when, or what it asks); `null` where the word stands alone.
+ * A bot's state as the selected Tasks-list row's slot says it, in two parts:
+ * the state's word, and what follows it (when, what it asks, how many
+ * workers); `null` where the word stands alone.
  */
 export function botStateParts(
-  state: TaskBotState,
+  state: TaskChatState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
@@ -91,22 +136,37 @@ export function botStateParts(
   };
 }
 
+/** "1 worker", "3 workers": the selected Tasks-list row's count. */
 export function agentCountWords(count: number): string {
   return `${String(count)} ${count === 1 ? "worker" : "workers"}`;
 }
 
-/** The hover card's word for a bot. */
+/**
+ * The hover card's activity for a bot, in two parts: "Working" or "Waiting",
+ * else "Idle", or "Replied" with when. Its Needs you and Failed labels follow
+ * it.
+ */
+export function botCardActivityParts(
+  state: TaskBotState,
+  bot: TaskChatRow,
+  readState: ReadState,
+  now: number,
+): BotActivityParts {
+  if (state.activity === "working") return { word: "Working", detail: null };
+  if (state.activity === "waiting") return { word: "Waiting", detail: null };
+  if (!botReplied(readState, bot)) return { word: "Idle", detail: null };
+  return { word: "Replied", detail: panelTimeLabel(bot.updatedAt, now) };
+}
+
+/** {@link botCardActivityParts} as one string: "Replied · 3:42 PM". */
 export function botStateWord(
   state: TaskBotState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
 ): string {
-  if (state.kind === "needs-you") return "Needs you";
-  if (state.kind === "working") return "Working";
-  if (state.kind === "failed") return "Failed";
-  if (!botReplied(readState, bot)) return "Idle";
-  return `Replied · ${panelTimeLabel(bot.updatedAt, now)}`;
+  const { word, detail } = botCardActivityParts(state, bot, readState, now);
+  return detail === null ? word : `${word} · ${detail}`;
 }
 
 /**

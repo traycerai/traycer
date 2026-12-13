@@ -183,47 +183,68 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
-  thinking: "Thinking…",
-  writingToYou: "Writing to you…",
-  messagingWorker: "Messaging a worker…",
-  messagingBot: "Messaging a bot…",
-  messagingThread: "Messaging a thread…",
-  sendingMessage: "Sending a message…",
-  reading: "Reading files…",
-  searching: "Searching…",
-  editing: "Editing files…",
-  runningCommand: "Running a command…",
-  browsing: "Browsing…",
-  usingTool: "Using a tool…",
-  runningSubagent: "Running a subagent…",
-  compacting: "Compacting…",
-  retrying: "Retrying…",
-  stopping: "Stopping…",
-  working: "Working…",
+  thinking: "Thinking",
+  writingToYou: "Writing to you",
+  messagingWorker: "Messaging a worker",
+  messagingBot: "Messaging a bot",
+  messagingThread: "Messaging a thread",
+  sendingMessage: "Sending a message",
+  reading: "Reading files",
+  searching: "Searching",
+  editing: "Editing files",
+  runningCommand: "Running a command",
+  browsing: "Browsing",
+  usingTool: "Using a tool",
+  runningSubagent: "Running a subagent",
+  compacting: "Compacting",
+  retrying: "Retrying",
+  stopping: "Stopping",
+  working: "Working",
 };
 
 /**
- * The working line: the bot's own step while its turn runs, else, while only
- * workers it started run, that it is waiting on them.
+ * The working line: the chat's own step while its turn runs, else, while
+ * workers it started work, that it is waiting on them, else nothing (the
+ * row may still hold its failed workers' chip).
  */
 export type CourierWorkingLineState =
   | { readonly kind: "bot"; readonly doing: CourierBotDoing }
-  | { readonly kind: "waiting"; readonly workers: number };
+  | { readonly kind: "waiting" }
+  | { readonly kind: "none" };
 
 export function courierWorkingLineState(input: {
   readonly working: boolean;
   readonly doing: CourierBotDoing;
   readonly workers: number;
 }): CourierWorkingLineState {
-  if (!input.working && input.workers > 0) {
-    return { kind: "waiting", workers: input.workers };
-  }
-  return { kind: "bot", doing: input.doing };
+  if (input.working) return { kind: "bot", doing: input.doing };
+  if (input.workers > 0) return { kind: "waiting" };
+  return { kind: "none" };
 }
 
-export function courierWorkingLineText(state: CourierWorkingLineState): string {
-  if (state.kind === "bot") return DOING_TEXT[state.doing];
-  return `Waiting on ${workersPhrase(state.workers)}…`;
+const WAITING_TEXT = "Waiting on workers";
+
+/**
+ * Every wording the line can show, so it can keep room for the longest and
+ * never change its width, or the row around it, from one step to the next.
+ */
+export const COURIER_WORKING_LINE_WORDINGS: ReadonlyArray<string> = [
+  ...Object.values(DOING_TEXT),
+  WAITING_TEXT,
+];
+
+/** The line's words; `null` for none. The count is the chip's to show. */
+export function courierWorkingLineText(
+  state: CourierWorkingLineState,
+): string | null {
+  switch (state.kind) {
+    case "bot":
+      return DOING_TEXT[state.doing];
+    case "waiting":
+      return WAITING_TEXT;
+    case "none":
+      return null;
+  }
 }
 
 /** "1 worker", "13 workers". */

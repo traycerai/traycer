@@ -1,7 +1,7 @@
 /**
- * The playback buttons in the real `EpicStatusRow`, through the real settings
- * and soundtrack stores, the real actions and the real session, behind a fake
- * audio device. A second window is a second store over one fake
+ * The playback buttons in `SoundtrackPlaybackControls`, through the real
+ * settings and soundtrack stores, the real actions and the real session,
+ * behind a fake audio device. A second window is a second store over one fake
  * `navigator.locks`; the singleton is this window.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { EpicStatusRow } from "@/components/epic-canvas/panels/epic-status-row";
+import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
 import { FakeLockManager } from "@/lib/soundtrack/__tests__/fake-locks";
 import {
   openedFakePorts,
@@ -108,11 +108,7 @@ async function advance(seconds: number): Promise<void> {
 }
 
 function renderRow(): void {
-  render(
-    <EpicStatusRow>
-      <span>status</span>
-    </EpicStatusRow>,
-  );
+  render(<SoundtrackPlaybackControls placement="surface" />);
 }
 
 function wishForControls(): void {
@@ -143,13 +139,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("the playback buttons in the status row", () => {
-  it("draws none by default, and keeps the row's own items", () => {
+describe("the playback buttons", () => {
+  it("draws none by default", () => {
     useSettingsStore.setState({ soundtrackEnabled: true });
     renderRow();
 
     expect(screen.queryAllByRole("button")).toEqual([]);
-    expect(screen.getByText("status")).toBeTruthy();
   });
 
   it("draws none with the option on and Music off", () => {

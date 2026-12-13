@@ -100,6 +100,7 @@ import {
   chatSubscribeV155,
   chatSubscribeV156,
   chatSubscribeV157,
+  chatSubscribeV158,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 // ─── GUI-surface catalog (`agent.gui.*`) ──────────────────────────────────
@@ -1569,4 +1570,5 @@ export {
   chatSubscribeV155,
   chatSubscribeV156,
   chatSubscribeV157,
+  chatSubscribeV158,
 };

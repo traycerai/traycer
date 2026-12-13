@@ -1,4 +1,5 @@
 import { TaskAppearancePicker } from "./task-appearance-picker";
+import { TaskLabelsSubmenu } from "./task-labels-submenu";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   DropdownMenu,
@@ -17,7 +18,6 @@ import {
   Palette,
   Pencil,
   Plus,
-  Tag,
   Ungroup,
   MoreHorizontal,
 } from "lucide-react";
@@ -66,6 +66,10 @@ export function TaskOrganizationMenu(props: {
   readonly title: string | undefined;
   readonly dropdown?: boolean;
   readonly poolLabelFallback?: boolean;
+  /** Whether the menu knows the task's kind, so its Labels offer "Factory". */
+  readonly factoryLabel: boolean;
+  /** Whether the read that says if the person may change the task failed. */
+  readonly rightsUnknown: boolean;
   /** Opens the editor on an anchor, where the menu's host has one to open; else `null`. */
   readonly onEditGroup: ((anchorId: string) => void) | null;
 }) {
@@ -102,20 +106,15 @@ export function TaskOrganizationMenu(props: {
   const canEditOrganization = organization.supported;
   return (
     <>
-      <MenuItem
-        disabled={!canEditOrganization}
-        onSelect={() =>
-          organization.openDialog({
-            kind: "labels",
-            taskId: props.taskId,
-            canEdit: props.canEdit,
-            poolFallback: props.poolLabelFallback,
-          })
-        }
-      >
-        <Tag />
-        Labels
-      </MenuItem>
+      <TaskLabelsSubmenu
+        taskId={props.taskId}
+        canEdit={props.canEdit}
+        dropdown={props.dropdown === true}
+        poolLabelFallback={props.poolLabelFallback === true}
+        factoryLabel={props.factoryLabel}
+        rightsUnknown={props.rightsUnknown}
+        canEditOrganization={canEditOrganization}
+      />
       <MenuSub>
         <MenuSubTrigger
           disabled={!canEditOrganization}
@@ -273,7 +272,13 @@ export function TaskOrganizationDropdown(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-40">
-        <TaskOrganizationMenu {...props} dropdown onEditGroup={null} />
+        <TaskOrganizationMenu
+          {...props}
+          dropdown
+          factoryLabel={false}
+          rightsUnknown={false}
+          onEditGroup={null}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -293,6 +298,8 @@ export function HistoryTaskOrganizationMenu({
       taskId={item.epicId}
       canEdit={canEdit}
       title={item.title}
+      factoryLabel={false}
+      rightsUnknown={false}
       onEditGroup={null}
     />
   );

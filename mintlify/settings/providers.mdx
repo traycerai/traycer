@@ -150,15 +150,15 @@ Your choice also applies to existing agents from their next message, not to a tu
 
 ### Native Subagents
 
-On **CLI & Args**, **Allow native subagents** is on by default. Turn it off to direct this provider's agents to delegate through [Traycer agents](/panels/agents) instead of the provider's built-in subagents. Each provider has its own setting on the host selected in Settings. If the switch is missing, update that host to a version that supports it.
+On **CLI & Args**, **Allow native subagents** is on by default. Turn it off to direct this provider's agents to delegate to [Traycer workers](/panels/agents) instead of the provider's built-in subagents. Each provider has its own setting on the host selected in Settings. If the switch is missing, update that host to a version that supports it.
 
-Traycer disables the built-in subagent tools where the provider supports it. For other providers, the agent receives instructions to use Traycer agents instead; this is not a tool-level restriction.
+Traycer disables the built-in subagent tools where the provider supports it. For other providers, the agent receives instructions to delegate to Traycer workers instead; this is not a tool-level restriction.
 
 Agents pick up the change on their next turn.
 
 ### Model List Timeout
 
-The **Model list** group on the **CLI & Args** tab sets how long Traycer waits for the provider to list its models: when you open the model picker, and when an agent creates another agent. **Timeout** offers **60 s** (the default), **90 s**, **120 s**, and **180 s**. Pick a longer one on a slow or heavily loaded machine, where a provider can take more than a minute to answer.
+The **Model list** group on the **CLI & Args** tab sets how long Traycer waits for the provider to list its models: when you open the model picker, and when an agent starts a worker. **Timeout** offers **60 s** (the default), **90 s**, **120 s**, and **180 s**. Pick a longer one on a slow or heavily loaded machine, where a provider can take more than a minute to answer.
 
 With **Same for all providers** on, the timeout is shared: changing it changes every provider whose switch is also on. Turn the switch off to give this provider its own timeout, which starts at the shared value; turn it back on to follow the shared value again.
 

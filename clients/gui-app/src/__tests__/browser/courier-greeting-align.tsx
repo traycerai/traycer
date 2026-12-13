@@ -213,7 +213,11 @@ function Conversation(): ReactNode {
             messages={messages}
             transcriptWindow={null}
           >
-            <ChatGreetingHeader chatId={CHAT_ID} hasMessages>
+            <ChatGreetingHeader
+              taskId={EPIC_ID}
+              chatId={CHAT_ID}
+              opening="other"
+            >
               <ChatMessages
                 taskTitle={BOT_NAME}
                 taskId={CHAT_ID}

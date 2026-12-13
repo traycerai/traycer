@@ -213,7 +213,10 @@ describe("dispatchAction", () => {
     const { router, calls } = buildRouter("/epics/e1");
     const fired = dispatchAction("epic.new", router);
     expect(fired).toBe(true);
-    expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({ replace: false });
+    expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({
+      replace: false,
+      environmentId: null,
+    });
     expect(calls).toHaveLength(0);
   });
 

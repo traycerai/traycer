@@ -6,8 +6,8 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
+import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
-  courierGreetingEndRowId,
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
@@ -259,7 +259,7 @@ describe("the bots view's list leaves out the rows it hides", () => {
     expect(plan(shown)).toEqual(["row:0", "hole:1"]);
   });
 
-  it("keeps the placeholder of an unloaded reaction to a send", () => {
+  it("leaves no placeholder for an unloaded reaction to a send", () => {
     const { shown } = botsView({
       window: windowOf({
         rowCount: 2,
@@ -274,7 +274,7 @@ describe("the bots view's list leaves out the rows it hides", () => {
       all: [personModel("p-0")],
     });
 
-    expect(plan(shown)).toEqual(["row:0", "hole:1"]);
+    expect(plan(shown)).toEqual(["row:0"]);
   });
 
   it("keeps the placeholder of a person's unloaded message between drawn rows", () => {

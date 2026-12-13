@@ -36,7 +36,9 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -45,6 +47,10 @@ import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import type { TabCustomizations } from "@/stores/tabs/tab-groups";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { seedPersonalTasks } from "./personal-tasks-seed";
+import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
+import { seedSideStripMarks } from "./side-tab-strip-seed";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import {
   FIXTURE_ORGANIZATION_OWNER_ID,
@@ -66,8 +72,11 @@ import "@/index.css";
  * `window.__mobileTaskListDrawerProbe.setTheme` switches mode and palette
  * through the real settings store and theme applier.
  *
+ * `?drafts=1` opens six stored drafts and opens Settings and History after
+ * the tasks.
+ *
  * `?hosts=N` (1 to 6, default 6) lists fewer hosts; `?tasks=N` (default 14)
- * opens fewer tasks. `?group=1` (low in the list) or `?group=high` (under the open task) puts three tasks in the "Work" group
+ * opens fewer tasks, and `?tasks=none` none; `?ticked=personal` ticks Personal alone. `?group=1` (low in the list) or `?group=high` (under the open task) puts three tasks in the "Work" group
  * (`fixture-group`). `?app=1` is the installed mobile app: `isMobileApp()` is
  * true and the drawer is the app's own `MobileNavDrawerSurface`, whose panel is
  * `mobile-nav-drawer`, not the Sheet.
@@ -91,7 +100,10 @@ function countParam(name: string, fallback: number, max: number): number {
 }
 
 const HOST_COUNT = countParam("hosts", 6, 6);
-const TASK_COUNT = countParam("tasks", 14, 14);
+const TASK_COUNT =
+  params.get("tasks") === "none" ? 0 : countParam("tasks", 14, 14);
+/** `?marks=1`: the tasks hold every combination of marks a row can show, in the cloud feed mode. */
+const MARKS = params.get("marks") === "1";
 const GROUP_PARAM = params.get("group");
 const GROUPED = GROUP_PARAM === "1" || GROUP_PARAM === "high";
 const GROUP_ID = "fixture-group";
@@ -101,6 +113,28 @@ const GROUP_ID = "fixture-group";
  * the open task, where there is room below the label for the whole editor.
  */
 const GROUPED_TASKS = GROUP_PARAM === "high" ? [1, 2, 3] : [6, 7, 8];
+
+// `?ticked=personal`: only Personal is ticked in the environment switcher, so the
+// list draws one section; `?ticked=pair` ticks Personal and the team "acme". With
+// `?listing=1` the open tasks are Personal's and the environment directory is answered.
+const TICKED = params.get("ticked");
+if (TICKED === "personal") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: ["local:fixture-host-workstation", "env-acme"],
+  });
+} else if (TICKED === "pair") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: ["local:fixture-host-workstation"],
+  });
+} else if (TICKED === "computer-connecting") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: [
+      "personal",
+      "env-acme",
+      "local:fixture-host-workstation",
+    ],
+  });
+}
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",
@@ -254,6 +288,26 @@ function seedTasks(): void {
     useEpicCanvasStore.getState().seedEpic(id, { tabId: id, name }, []);
     return { kind: "epic", id };
   });
+  if (TICKED === "computer-connecting") {
+    const remoteHostId = REMOTE_HOSTS[0]?.hostId ?? "fixture-host-laptop";
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("fixture-computer-draft", null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      environment: {
+        id: `local:${remoteHostId}`,
+        bucket: "local",
+        ownerId: null,
+        hostId: remoteHostId,
+      },
+      badgeColor: null,
+      openedAt: 1,
+      accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+      hostId: remoteHostId,
+    });
+    refs.unshift({ kind: "draft", id: draftId });
+  }
   const items: StripItem[] = refs.map((ref) => ({
     kind: "tab",
     id: tabItemId(ref),
@@ -274,7 +328,7 @@ function seedTasks(): void {
   useTabsStore.setState({
     version: 2,
     items,
-    activeItemId: tabItemId({ kind: "epic", id: taskId(0) }),
+    activeItemId: items[0]?.id ?? null,
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
     groups: GROUPED
@@ -320,6 +374,21 @@ useLayoutStore.setState({
   arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
 });
 seedTasks();
+if (params.get("listing") === "1") {
+  void seedPersonalTasks({
+    queryClient,
+    accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+    hostIds: [LOCAL_HOST.hostId],
+    tasks: TASK_TITLES.slice(0, TASK_COUNT).map((title, index) => [
+      taskId(index),
+      title,
+    ]),
+  });
+}
+if (params.get("drafts") === "1") seedDraftsAndSystemTabs();
+if (MARKS) seedSideStripMarks(false);
+if (params.get("theme") === "dark")
+  useSettingsStore.getState().setTheme("dark");
 if (params.get("app") === "1") setMobileApp(true);
 useMobileNavStore.getState().setOpen(true);
 
@@ -332,7 +401,7 @@ window.__mobileTaskListDrawerProbe = {
 };
 
 export function Fixture(): ReactNode {
-  return (
+  const drawer = (
     <FixtureOrganizationContext>
       <RootDndProvider>
         <TabNavigationRouteBridge />
@@ -350,6 +419,13 @@ export function Fixture(): ReactNode {
         <MobileTaskListDrawer />
       </RootDndProvider>
     </FixtureOrganizationContext>
+  );
+  return MARKS ? (
+    <NotificationFeedModeContext.Provider value="cloud">
+      {drawer}
+    </NotificationFeedModeContext.Provider>
+  ) : (
+    drawer
   );
 }
 

@@ -38,14 +38,14 @@ describe("openSource", () => {
     expect(readSyncItems(openSource.getItems(ctx(null)))).toEqual([]);
   });
 
-  it("emits exactly one Agent category, ahead of the other openers", () => {
+  it("emits exactly one Workers category, ahead of the other openers", () => {
     const items = readSyncItems(openSource.getItems(ctx("group-1")));
-    // ONE Agent category: Chat and Terminal are interfaces inside it, never
+    // ONE Workers category: Chat and Terminal are interfaces inside it, never
     // peer entity collections. The communication graph trails them as a LEAF -
     // one graph per epic, so a sub-page listing a single row would be a wasted
     // step.
     expect(items.map((item) => item.label)).toEqual([
-      "Agents",
+      "Workers",
       "Terminals",
       "Browser",
       "Mobile simulators",
@@ -53,18 +53,25 @@ describe("openSource", () => {
       "Files",
       "Diff",
       "Text search",
-      "Agent office",
+      "Worker office",
     ]);
     for (const item of items) {
       expect(item.group).toBe("open");
     }
   });
 
-  it("keeps legacy chat vocabulary reaching the Agent category", () => {
+  it("keeps legacy chat vocabulary reaching the Workers category", () => {
     const items = readSyncItems(openSource.getItems(ctx("group-1")));
-    const agents = items.find((item) => item.label === "Agents");
+    const agents = items.find((item) => item.label === "Workers");
     expect(agents).toBeDefined();
-    for (const legacy of ["chat", "chats", "agent"]) {
+    for (const legacy of [
+      "chat",
+      "chats",
+      "agent",
+      "agents",
+      "worker",
+      "workers",
+    ]) {
       expect(agents?.keywords).toContain(legacy);
     }
   });
@@ -86,6 +93,9 @@ describe("openSource", () => {
     const items = readSyncItems(openSource.getItems(ctx("group-1")));
     const commGraph = items.find((item) => item.id === "open:comm-graph");
     expect(commGraph?.subpage).toBeNull();
-    expect(commGraph?.keywords).toContain("a2a");
+    expect(commGraph?.label).toBe("Worker office");
+    for (const keyword of ["worker", "workers", "agents", "a2a"]) {
+      expect(commGraph?.keywords).toContain(keyword);
+    }
   });
 });

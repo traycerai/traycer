@@ -1,21 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import {
   DEFAULT_ARRANGEMENT,
@@ -140,23 +129,6 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
 vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
   EpicConnectionToasts: () => null,
 }));
-
-// The pill and the sweep action read the host runtime and the router; the
-// suite asks whether the shell puts them in the status row, not what they do.
-vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
-  EpicSweepAction: () => (
-    <button type="button" data-testid="epic-sweep-action" />
-  ),
-}));
-vi.mock(
-  "@/components/epic-canvas/panels/epic-connection-pill",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/epic-canvas/panels/epic-connection-pill")
-    >()),
-    EpicConnectionPill: () => <div data-testid="epic-connection-pill" />,
-  }),
-);
 
 // The live canvas is a stub that still publishes each seeded tile's real
 // slot; `RestoredCanvasGeometry` (the pre-handle canvas) stays real.
@@ -314,12 +286,12 @@ function installControlledFactory(): {
   };
 }
 
-function renderShell(queryClient: QueryClient, active: boolean) {
+function renderShell(queryClient: QueryClient) {
   return render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active={active} />
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         </TestEpicSessionTab>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -410,7 +382,6 @@ describe("<EpicShell />", () => {
 
   afterEach(() => {
     cleanup();
-    resetNegotiatedManifests();
     __getOpenEpicRegistryForTests().disposeAll();
     // RESTORED, not nulled - see `previousWorkerFactory`.
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
@@ -426,7 +397,7 @@ describe("<EpicShell />", () => {
       try {
         installControlledFactory();
         const queryClient = new QueryClient();
-        renderShell(queryClient, true);
+        renderShell(queryClient);
         await waitForSessionReady();
 
         expect(
@@ -453,55 +424,17 @@ describe("<EpicShell />", () => {
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
   });
 
-  it("draws the status row above the canvas with music only while the session is not ready", () => {
+  it("starts the canvas at the top of its column, with no row above it", () => {
     render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
 
-    const row = screen.getByTestId("epic-shell-status-row");
-    expect(canvasFrame().previousElementSibling).toBe(row);
-    expect(row.parentElement?.firstElementChild).toBe(row);
-    expect(within(row).queryByTestId("epic-connection-pill")).toBeNull();
-    expect(within(row).queryByTestId("epic-usage-entry-point")).toBeNull();
-    expect(within(row).queryByTestId("epic-sweep-action")).toBeNull();
+    expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
+    const frame = canvasFrame();
+    expect(frame.parentElement?.firstElementChild).toBe(frame);
   });
 
-  it("holds the connection pill in the status row above the canvas once the session is ready, and Usage and sweep once its snapshot loads", async () => {
-    recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
+  it("starts the canvas at the top of its column, with no row above it, once the session is ready and its snapshot has loaded", async () => {
     const controlled = installControlledFactory();
-    renderShell(new QueryClient(), true);
-    await waitForSessionReady();
-
-    const row = screen.getByTestId("epic-shell-status-row");
-    expect(row.parentElement?.firstElementChild).toBe(row);
-    const frame = screen
-      .getByTestId("tile-canvas-stub")
-      .closest("[data-epic-canvas-frame]");
-    expect(frame?.previousElementSibling).toBe(row);
-    expect(within(row).getByTestId("epic-connection-pill")).not.toBeNull();
-    expect(within(row).queryByTestId("epic-usage-entry-point")).toBeNull();
-    expect(within(row).queryByTestId("epic-sweep-action")).toBeNull();
-
-    act(() => {
-      controlled
-        .streams()[0]
-        .callbacks.onConnectionStatus("open", null, true, null);
-      controlled
-        .streams()[0]
-        .callbacks.onSnapshot(
-          buildMeta("Live Epic", "editor"),
-          buildSnapshot("Live Epic"),
-        );
-    });
-
-    expect(
-      await within(row).findByTestId("epic-usage-entry-point"),
-    ).not.toBeNull();
-    expect(within(row).getByTestId("epic-sweep-action")).not.toBeNull();
-  });
-
-  it("leaves Usage out of the status row of a task tab that is not on screen, and keeps the pill", async () => {
-    recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
-    const controlled = installControlledFactory();
-    renderShell(new QueryClient(), false);
+    renderShell(new QueryClient());
     await waitForSessionReady();
     act(() => {
       controlled
@@ -514,15 +447,17 @@ describe("<EpicShell />", () => {
           buildSnapshot("Live Epic"),
         );
     });
-
-    const row = screen.getByTestId("epic-shell-status-row");
     await waitFor(() => {
       expect(
         screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
-    expect(within(row).getByTestId("epic-connection-pill")).not.toBeNull();
-    expect(within(row).queryByTestId("epic-usage-entry-point")).toBeNull();
+
+    expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
+    const frame = screen
+      .getByTestId("tile-canvas-stub")
+      .closest("[data-epic-canvas-frame]");
+    expect(frame?.parentElement?.firstElementChild).toBe(frame);
   });
 
   it("is canvas-only: the sidebar is hoisted out of the keep-alive pane", () => {
@@ -545,7 +480,7 @@ describe("<EpicShell />", () => {
       },
     });
 
-    renderShell(queryClient, true);
+    renderShell(queryClient);
 
     controlled
       .streams()[0]
@@ -580,7 +515,7 @@ describe("<EpicShell />", () => {
       },
     });
 
-    renderShell(queryClient, true);
+    renderShell(queryClient);
 
     // The session handle publishes on a MICROTASK - `EpicSessionProvider` must
     // not hand it to consumers inside the commit that acquired it - so the
@@ -608,7 +543,7 @@ describe("<EpicShell />", () => {
       },
     });
 
-    renderShell(queryClient, true);
+    renderShell(queryClient);
     await waitFor(() => {
       expect(
         screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
@@ -647,7 +582,7 @@ describe("<EpicShell />", () => {
       },
     });
 
-    renderShell(queryClient, true);
+    renderShell(queryClient);
 
     controlled
       .streams()[0]
@@ -681,7 +616,7 @@ describe("<EpicShell />", () => {
       },
     });
 
-    renderShell(queryClient, true);
+    renderShell(queryClient);
 
     controlled
       .streams()[0]

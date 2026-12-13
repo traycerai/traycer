@@ -51,6 +51,8 @@ import {
   type HostInstallPlatform,
 } from "../manifest/host-install";
 import type { ApplyHostOutcome } from "../installer/apply";
+import { assertHostNotBusy } from "./busy-check";
+import { refuseForegroundHostRun } from "./foreground-host-run";
 import { decideUpdateExecutorCohort } from "./update-executor-cohort";
 import {
   observeAttemptRecoveryEvidence,
@@ -230,9 +232,16 @@ async function commitCliExecutorRecoveryMutation(
 export interface DesktopStagedApply {
   readonly targetVersion: string;
   readonly stageFingerprint: string;
+  readonly noService: boolean;
+  readonly force: boolean;
   readonly respectHold: boolean;
   readonly acceptStoreFormatLoss: boolean;
 }
+
+export type RunStagedHostApply = (
+  capability: UpdateMutationCapability,
+  cooperativeResume: boolean,
+) => Promise<ApplyHostOutcome>;
 
 /**
  * The staged actuator keeps its committed-swap result. Open a canonical
@@ -242,7 +251,7 @@ export interface DesktopStagedApply {
 export function runDesktopStagedApply(
   options: WithCliAttemptExecutorOptions,
   staged: DesktopStagedApply,
-  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+  apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   const { environment } = options;
   return withCliAttemptExecutor(options, (capability, context) =>
@@ -274,16 +283,30 @@ export function runDesktopStagedApply(
             exitCode: 75,
           });
         }
+        const cooperativeResume =
+          previous !== null && process.platform === "darwin" && !staged.force;
         let outcome: ApplyHostOutcome;
         try {
-          outcome = await apply(capability);
+          // The bytes-only actuator skips both checks. A terminal can take
+          // ownership after Desktop's preflight, before we hold these locks.
+          if (cooperativeResume && staged.noService) {
+            await refuseForegroundHostRun("host apply", environment, "desktop");
+            await assertHostNotBusy(environment);
+          }
+          outcome = await apply(capability, cooperativeResume);
         } catch (err) {
+          if (
+            !(err instanceof CliError) ||
+            err.code !== CLI_ERROR_CODES.HOST_BUSY
+          )
+            throw err;
+          if (cooperativeResume) {
+            throw nonterminalCliAttemptError(options.reason, "yield", previous);
+          }
           if (
             previous === null &&
             installed !== null &&
-            installGeneration !== null &&
-            err instanceof CliError &&
-            err.code === CLI_ERROR_CODES.HOST_BUSY
+            installGeneration !== null
           ) {
             await parkDesktopStagedApply(
               options,

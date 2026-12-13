@@ -358,12 +358,20 @@ export function useTaskListRows(input: {
   readonly introDrafts: readonly IntroDraft[];
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly tickedIds: ReadonlySet<string>;
+  readonly activeItemId: string | null;
 }): {
   readonly rows: readonly TaskListTabRow[];
   readonly facts: OpenTaskFacts;
 } {
-  const { tabs, stripRows, items, introDrafts, environments, tickedIds } =
-    input;
+  const {
+    tabs,
+    stripRows,
+    items,
+    introDrafts,
+    environments,
+    tickedIds,
+    activeItemId,
+  } = input;
   const openEpicIds = useMemo(() => {
     const ids = new Set<string>();
     for (const tab of tabs) {
@@ -394,8 +402,10 @@ export function useTaskListRows(input: {
         environments,
         tickedIds,
         viewerId: facts.viewerId,
+        activeItemId,
       }),
     [
+      activeItemId,
       environments,
       facts.byId,
       facts.localHostById,
@@ -447,7 +457,8 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
 }
 
 /**
- * The strip's items in strip order, each with the facts that place it.
+ * The strip items the list lists (`listsTab`), in strip order, each with the
+ * facts that place it.
  *
  * A new task keeps its destination during its first sync. Otherwise a
  * task's tab takes its task's row. One no read has a row for yet stands
@@ -468,6 +479,8 @@ export function taskListTabRows(input: {
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly tickedIds: ReadonlySet<string>;
   readonly viewerId: string | null;
+  /** The strip item in front. */
+  readonly activeItemId: string | null;
 }): readonly TaskListTabRow[] {
   const itemsById = new Map(input.items.map((item) => [item.id, item]));
   const introById = new Map(
@@ -485,7 +498,10 @@ export function taskListTabRows(input: {
     const item = itemsById.get(stripRow.itemId);
     if (item === undefined) continue;
     const memberTabs = tabsOf(item);
-    const tab = memberTabs.at(0);
+    const inFront = stripRow.itemId === input.activeItemId;
+    // A pair is placed, titled and named by its first listed member: a task
+    // split beside History is that task's row.
+    const tab = memberTabs.find((member) => listsTab(member, inFront));
     if (tab === undefined) continue;
     const placed = factsOf(tab, {
       facts: input.facts,
@@ -516,6 +532,25 @@ export function taskListTabRows(input: {
     });
   }
   return rows;
+}
+
+/**
+ * Whether the list lists `tab`: a task, the draft tab (one draft stays open,
+ * `closeExtraOpenDrafts`), and a layout session while it is in front.
+ * Settings and History are reached from their own buttons.
+ */
+function listsTab(tab: HeaderTab, inFront: boolean): boolean {
+  switch (tab.kind) {
+    case "epic":
+    case "draft":
+      return true;
+    case "sample-workspace":
+      return inFront;
+    case "history":
+    case "settings":
+    case "home":
+      return false;
+  }
 }
 
 function tabsOf(item: HeaderStripItem): readonly HeaderTab[] {

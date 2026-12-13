@@ -26,8 +26,10 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import {
   HOST_UPDATED_SERVICE_DISABLED_MESSAGE,
+  HOST_UPDATE_NOTICES,
   SERVICE_TASK_NOT_OWNED_MESSAGE,
 } from "@traycer-clients/shared/platform/host-service-notices";
+import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { MenuCommandListener } from "@/components/layout/bridges/menu-command-listener";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
@@ -1110,9 +1112,10 @@ describe("<MenuCommandListener />", () => {
     expect(management.activateInstalled).not.toHaveBeenCalled();
   });
 
-  // A disabled task the apply left off, or another Windows user's task, is a
-  // notice (warning / info) - never `toast.error` - from the native menu too.
   it.each([
+    ["a paused update", HOST_UPDATE_NOTICES.waitingForWork, toastMocks.info],
+    ["an active update", HOST_UPDATE_NOTICES.inProgress, toastMocks.info],
+    ["a locked update", HOST_UPDATE_NOTICES.lockBusy, toastMocks.info],
     [
       "a disabled task",
       HOST_UPDATED_SERVICE_DISABLED_MESSAGE,
@@ -1153,20 +1156,18 @@ describe("<MenuCommandListener />", () => {
       const runnerHost: FakeRunnerHost = Object.assign(createRunnerHost(menu), {
         hostManagement: management,
       });
+      const queryClient = makeQueryClient();
+      queryClient.setQueryData(
+        runnerQueryKeys.hostControllerStatus(management),
+        status,
+      );
       render(
-        <QueryClientProvider client={makeQueryClient()}>
+        <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={runnerHost}>
             <MenuCommandListener />
           </RunnerHostProvider>
         </QueryClientProvider>,
       );
-      await waitFor(() => {
-        expect(management.getHostControllerStatus).toHaveBeenCalled();
-      });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-
       act(() => {
         menu.emit("host.installUpdate");
       });

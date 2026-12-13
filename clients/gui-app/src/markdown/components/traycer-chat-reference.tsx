@@ -2,6 +2,7 @@ import { MessageSquare } from "lucide-react";
 import { useContext, useMemo, type ReactNode } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicChatTitleQuery } from "@/hooks/chats/use-epic-chat-title-query";
 import { useRegisteredEpicLiveAgents } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -34,9 +35,22 @@ export function TraycerChatReference(props: TraycerChatReferenceProps) {
     nodeId: chatId,
     requiresNode: true,
   });
+  const defaultIcon = <MessageSquare className="size-3.5" aria-hidden />;
+  const icon =
+    epicId === undefined || chatId === undefined ? (
+      defaultIcon
+    ) : (
+      <OpenTaskChatMark
+        epicId={epicId}
+        chat={{ chatId, ownerUserId: null, hostId: null }}
+        className="size-3.5"
+        mascotSize={14}
+        fallback={defaultIcon}
+      />
+    );
   return (
     <TraycerReferenceChip
-      icon={<MessageSquare className="size-3.5" aria-hidden />}
+      icon={icon}
       title={props["data-title"]}
       refKind="chat"
       onOpen={onOpen}

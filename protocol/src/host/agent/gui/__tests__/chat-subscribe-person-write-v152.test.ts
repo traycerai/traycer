@@ -14,6 +14,7 @@ import {
 import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR,
   CHAT_SUBSCRIBE_PERSON_WRITE_MINOR,
   CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
   chatSubscribeSupportsPersonWrite,
@@ -39,12 +40,13 @@ const REFUSAL = {
 };
 
 describe("the retirement hold on 1.55", () => {
-  it("keeps the retirement, external-message, and proposal boundaries distinct", () => {
+  it("keeps the retirement, reactions, external-message, and proposal boundaries distinct", () => {
     expect([
       CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
+      CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR,
       CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
       CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
-    ]).toEqual([55, 56, 57]);
+    ]).toEqual([55, 56, 57, 58]);
     expect(chatSubscribeV155.schemaVersion).toEqual({ major: 1, minor: 55 });
   });
 

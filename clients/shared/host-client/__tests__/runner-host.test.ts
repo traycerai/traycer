@@ -302,6 +302,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       "host",
       null,
       null,
+      null,
     );
 
     expect(host.tray.indicator).toBe("attention");

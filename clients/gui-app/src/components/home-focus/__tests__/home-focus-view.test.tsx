@@ -26,6 +26,11 @@ import { ROW_CLASS } from "@/components/home-focus/home-focus-row-style";
 import { DEFAULT_EPIC_NODE_ICON_COLORS } from "@/lib/artifacts/node-display";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
   useAuthStore,
   type AuthStatus,
   type CloudVerdictLoss,
@@ -303,7 +308,10 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
 
 /** Every task group row on the page, in document order. */
 function taskGroups(): HTMLElement[] {
@@ -2596,7 +2604,10 @@ describe("<HomeFocusView /> empty state", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     fireEvent.click(screen.getByTestId("home-focus-empty-new-task"));
-    expect(newTaskMock.startNewTask).toHaveBeenCalledWith({ replace: false });
+    expect(newTaskMock.startNewTask).toHaveBeenCalledWith({
+      replace: false,
+      environmentId: null,
+    });
     expect(tabNavigationMock.navigateToTabIntent).not.toHaveBeenCalled();
   });
 
@@ -3602,4 +3613,69 @@ describe("<HomeFocusView /> narrow host heading", () => {
       expect(caption.className).toContain("break-words");
     }
   });
+});
+
+describe("<HomeFocusView /> a task's chat marks", () => {
+  const MARK_CHATS = [
+    chatProjection("bot-1", { chatKind: "bot" }),
+    chatProjection("thread-1", { chatKind: "thread", threadOf: "bot-1" }),
+    chatProjection("worker-1", { chatKind: "agent", parentId: "bot-1" }),
+  ];
+
+  function renderTask(
+    epicId: string,
+    surface: FocusAgentRow["surface"],
+  ): HTMLElement {
+    modelMock.value = model({
+      tasks: [
+        taskRow({
+          epicId,
+          agents: MARK_CHATS.map((chat) =>
+            agentRow({ agentId: chat.id, title: chat.id, surface }),
+          ),
+        }),
+      ],
+    });
+    render(<HomeFocusView />, { wrapper: HostRuntime });
+    openEveryTask();
+    return taskGroup(epicId);
+  }
+
+  it.each([
+    ["bot-1", 'svg[data-slot="bot-mascot"]'],
+    ["thread-1", '[data-testid="thread-mark"]'],
+    ["worker-1", '[data-testid="worker-mark"]'],
+  ])(
+    "draws %s's mark in place of the agent glyph for an open task",
+    (agentId, selector) => {
+      warmEpic("epic-open", MARK_CHATS);
+      const row = chatRow(renderTask("epic-open", "chat"), agentId);
+      expect(row.querySelector(selector)).not.toBeNull();
+      expect(within(row).queryByTestId("home-focus-agent-glyph")).toBeNull();
+    },
+  );
+
+  it.each(["bot-1", "thread-1", "worker-1"])(
+    "keeps the agent glyph for %s when the task is not open here",
+    (agentId) => {
+      const row = chatRow(renderTask("epic-closed", "chat"), agentId);
+      expect(within(row).getByTestId("home-focus-agent-glyph")).not.toBeNull();
+      expect(row.querySelector('svg[data-slot="bot-mascot"]')).toBeNull();
+      expect(row.querySelector('[data-testid="thread-mark"]')).toBeNull();
+      expect(row.querySelector('[data-testid="worker-mark"]')).toBeNull();
+    },
+  );
+
+  it.each(["bot-1", "thread-1", "worker-1"])(
+    "keeps the unknown-surface glyph for %s of an open task with no stated surface",
+    (agentId) => {
+      warmEpic("epic-open", MARK_CHATS);
+      const row = chatRow(renderTask("epic-open", null), agentId);
+      const glyph = within(row).getByTestId("home-focus-agent-glyph");
+      expect(glyph.getAttribute("data-surface")).toBe("unknown");
+      expect(row.querySelector('svg[data-slot="bot-mascot"]')).toBeNull();
+      expect(row.querySelector('[data-testid="thread-mark"]')).toBeNull();
+      expect(row.querySelector('[data-testid="worker-mark"]')).toBeNull();
+    },
+  );
 });

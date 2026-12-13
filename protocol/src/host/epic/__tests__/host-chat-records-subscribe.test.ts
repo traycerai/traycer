@@ -7,12 +7,15 @@ import {
   chatRecordSummaryStreamV17Schema,
   chatRecordSummaryStreamV19Schema,
   chatRecordSummaryStreamV110Schema,
+  chatRecordSummaryStreamV111Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeServerFrameSchemaV110,
+  hostChatRecordsSubscribeServerFrameSchemaV111,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
+  hostChatRecordsSubscribeV111,
 } from "@traycer/protocol/host/epic/chat-records";
 
 const METHOD = "host.chatRecords.subscribe";
@@ -45,13 +48,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.10 adds external
-    // thread metadata to @1.9's row; @1.6 to @1.9 remain installed.
+    // The manifest names the newest installed minor: @1.11, whose chat row
+    // adds the external conversation to @1.10's; @1.6 to @1.10 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 10 });
+    ).toEqual({ major: 1, minor: 11 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -139,7 +142,61 @@ describe("host.chatRecords.subscribe@1.9", () => {
   });
 });
 
-describe("host.chatRecords.subscribe@1.10 external thread metadata", () => {
+describe("host.chatRecords.subscribe@1.10", () => {
+  const row = {
+    ...streamRow,
+    publicId: null,
+    threadOf: "chat-bot",
+    anchorMessageId: "message-1",
+    anchorAt: 5,
+    chatKind: "thread",
+  } as const;
+  const described = { ...row, description: "Triages new issues" };
+  const upsert = (record: object) => ({
+    kind: "upsert",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: streamRow.chatId,
+    revision: streamRow.revision,
+    listRevision: stamp,
+    record,
+  });
+
+  it("installs the description minor above @1.9", () => {
+    expect(hostChatRecordsSubscribeV110.schemaVersion).toEqual({
+      major: 1,
+      minor: 10,
+    });
+  });
+
+  it("keeps the description on the chat row, which a @1.9 subscriber's schema strips", () => {
+    expect(chatRecordSummaryStreamV110Schema.parse(described)).toEqual(
+      described,
+    );
+    expect(chatRecordSummaryStreamV19Schema.parse(described)).toEqual(row);
+  });
+
+  it("keeps the description through the @1.10 upsert frame and strips it from the @1.9 frame", () => {
+    const frame = upsert(described);
+    const kept = hostChatRecordsSubscribeServerFrameSchemaV110.parse(frame);
+    expect(kept.kind === "upsert" && kept.record.description).toBe(
+      "Triages new issues",
+    );
+    const stripped = hostChatRecordsSubscribeServerFrameSchemaV19.parse(frame);
+    expect(stripped.kind === "upsert" && stripped.record).not.toHaveProperty(
+      "description",
+    );
+  });
+
+  it("refuses an empty description", () => {
+    expect(
+      chatRecordSummaryStreamV110Schema.safeParse({ ...row, description: "" })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe("host.chatRecords.subscribe@1.11 external thread metadata", () => {
   const external = {
     provider: "slack",
     conversationId: "conversation-1",
@@ -163,15 +220,16 @@ describe("host.chatRecords.subscribe@1.10 external thread metadata", () => {
     record: threadRow,
   };
 
-  it("preserves external metadata on @1.10 and strips only external for @1.9", () => {
-    const current = hostChatRecordsSubscribeServerFrameSchemaV110.parse(upsert);
+  it("preserves external metadata on @1.11 and strips only external for @1.10", () => {
+    const current = hostChatRecordsSubscribeServerFrameSchemaV111.parse(upsert);
     if (current.kind !== "upsert") throw new Error("expected upsert");
     expect(current.record.external).toEqual(external);
     expect(current.record.threadOf).toBe("chat-bot");
     expect(current.record).not.toHaveProperty("anchorMessageId");
     expect(current.record).not.toHaveProperty("anchorAt");
 
-    const previous = hostChatRecordsSubscribeServerFrameSchemaV19.parse(upsert);
+    const previous =
+      hostChatRecordsSubscribeServerFrameSchemaV110.parse(upsert);
     if (previous.kind !== "upsert") throw new Error("expected upsert");
     const { external: _external, ...legacyThreadRow } = threadRow;
     expect(previous.record).toEqual(legacyThreadRow);
@@ -185,7 +243,7 @@ describe("host.chatRecords.subscribe@1.10 external thread metadata", () => {
       provider: "webhook",
       url: null,
     } as const;
-    const frame = hostChatRecordsSubscribeServerFrameSchemaV110.parse({
+    const frame = hostChatRecordsSubscribeServerFrameSchemaV111.parse({
       ...upsert,
       record: { ...threadRow, external: webhookExternal },
     });
@@ -196,14 +254,14 @@ describe("host.chatRecords.subscribe@1.10 external thread metadata", () => {
   it("requires external metadata to have a parent and null anchors", () => {
     const { threadOf: _threadOf, ...withoutParent } = threadRow;
     expect(
-      hostChatRecordsSubscribeServerFrameSchemaV110.safeParse({
+      hostChatRecordsSubscribeServerFrameSchemaV111.safeParse({
         ...upsert,
         record: withoutParent,
       }).success,
     ).toBe(false);
     for (const anchor of [{ anchorMessageId: "message-1" }, { anchorAt: 1 }]) {
       expect(
-        hostChatRecordsSubscribeServerFrameSchemaV110.safeParse({
+        hostChatRecordsSubscribeServerFrameSchemaV111.safeParse({
           ...upsert,
           record: { ...threadRow, ...anchor },
         }).success,
@@ -213,27 +271,27 @@ describe("host.chatRecords.subscribe@1.10 external thread metadata", () => {
 
   it("rejects external metadata on a non-thread chat kind", () => {
     expect(
-      hostChatRecordsSubscribeServerFrameSchemaV110.safeParse({
+      hostChatRecordsSubscribeServerFrameSchemaV111.safeParse({
         ...upsert,
         record: { ...threadRow, chatKind: "bot" },
       }).success,
     ).toBe(false);
   });
 
-  it("installs @1.10 in the stream registry while retaining @1.9", () => {
+  it("installs @1.11 in the stream registry while retaining @1.10", () => {
     const line = hostStreamRpcRegistry[METHOD][1];
-    expect(hostChatRecordsSubscribeV110.schemaVersion).toEqual({
+    expect(hostChatRecordsSubscribeV111.schemaVersion).toEqual({
       major: 1,
-      minor: 10,
+      minor: 11,
     });
-    expect(line.latestMinor).toBe(10);
-    expect(line.versions[9]?.contract).toBe(hostChatRecordsSubscribeV19);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[10]?.contract).toBe(hostChatRecordsSubscribeV110);
-    expect(chatRecordSummaryStreamV110Schema.parse(threadRow)).toEqual(
+    expect(line.versions[11]?.contract).toBe(hostChatRecordsSubscribeV111);
+    expect(chatRecordSummaryStreamV111Schema.parse(threadRow)).toEqual(
       threadRow,
     );
     const { external: _external, ...legacyThreadRow } = threadRow;
-    expect(chatRecordSummaryStreamV19Schema.parse(threadRow)).toEqual(
+    expect(chatRecordSummaryStreamV110Schema.parse(threadRow)).toEqual(
       legacyThreadRow,
     );
   });

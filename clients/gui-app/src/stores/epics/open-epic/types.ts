@@ -25,7 +25,7 @@ import type {
   ChatKind,
   ChatOldHistory,
   ChatRecordSummary,
-  ChatRecordSummaryV111,
+  ChatRecordSummaryV112,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
 
@@ -116,6 +116,11 @@ export interface ChatProjection {
    * recorded it (`chatOldHistorySchema`). Absent when the host stated nothing.
    */
   readonly oldHistory?: ChatOldHistory | undefined;
+  /**
+   * What the bot is for, as its host stores it (trimmed). Absent when it has
+   * none, and on a row from a host that predates descriptions.
+   */
+  readonly description?: string | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -203,7 +208,7 @@ export interface HeldChatRecordRow
   extends
     ChatRecordSummary,
     Pick<
-      ChatRecordSummaryV111,
+      ChatRecordSummaryV112,
       | "appearance"
       | "threadOf"
       | "anchorMessageId"
@@ -211,6 +216,7 @@ export interface HeldChatRecordRow
       | "chatKind"
       | "oldHistory"
       | "external"
+      | "description"
     > {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */

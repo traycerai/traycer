@@ -31,7 +31,7 @@ export function TaskPanelSkillsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const skills = useTaskSkills();
-  const region = usePanelNodeReveal<HTMLDivElement>(skills);
+  const region = usePanelNodeReveal<HTMLDivElement>(skills, "skills");
   const askToAddSkill = useAskToAddSkill(props);
   return (
     <div ref={region} className="flex flex-col" data-testid="task-panel-skills">

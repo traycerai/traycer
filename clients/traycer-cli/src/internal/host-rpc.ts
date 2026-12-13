@@ -490,6 +490,22 @@ export async function callHostRpcAtEndpointRequiringCapability<
   });
 }
 
+function managedRpcOpen(
+  url: URL,
+  token: string,
+  taskCapability: string | null,
+): { readonly websocketUrl: string; readonly bearer: OpenFrameBearerSource } {
+  url.pathname = MANAGED_CLI_RPC_PATH;
+  const open = encodeManagedCliOpen({ token, taskCapability });
+  return {
+    websocketUrl: url.href,
+    bearer: {
+      identity: { userId: "managed-cli" },
+      getBearerToken: () => open,
+    },
+  };
+}
+
 /** Authenticate a fresh open on the captured endpoint without sending an RPC. */
 export async function requireHostRpcCapabilityAtEndpoint(
   endpoint: HostTransportEndpoint,
@@ -500,6 +516,21 @@ export async function requireHostRpcCapabilityAtEndpoint(
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
   ) {
     throw hostNotRunningCliError();
+  }
+  const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY, false);
+  const abortSignal = new AbortController().signal;
+  if (isManagedCliAuth()) {
+    const stored = await readManagedHostCredential(endpoint, abortSignal);
+    if (!isManagedCliAuth()) throw managedUnavailable(false);
+    const { websocketUrl, bearer } = managedRpcOpen(
+      new URL(endpoint.websocketUrl),
+      stored.token,
+      null,
+    );
+    return client.requireHostCapability(
+      { endpoint: { ...endpoint, websocketUrl }, bearer, abortSignal },
+      capability,
+    );
   }
   const auth = await resolveHostAuth("required");
   if (auth === null) throw signedOutCliError();
@@ -513,9 +544,8 @@ export async function requireHostRpcCapabilityAtEndpoint(
     );
     const bearer = await session.tokens.hostBearerFor(endpoint.hostId, false);
     if (bearer === null) throw signedOutCliError();
-    const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY, false);
     await client.requireHostCapability(
-      { endpoint, bearer, abortSignal: new AbortController().signal },
+      { endpoint, bearer, abortSignal },
       capability,
     );
   } finally {
@@ -947,27 +977,23 @@ async function requestWithManagedHostAuth<
     throw managedHostStopped();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   const url = new URL(endpoint.websocketUrl);
-  url.pathname = MANAGED_CLI_RPC_PATH;
   const credential =
     method === "worktree.listBindingsForEpic" && stored.identity.kind === "team"
       ? readAgentCommandCredential(PROCESS_AGENT_ENVIRONMENT)
       : null;
-  const open = encodeManagedCliOpen({
-    token: stored.token,
-    taskCapability:
-      credential?.kind === "capability"
-        ? credential.capability.bearer.getBearerToken()
-        : null,
-  });
+  const { websocketUrl, bearer } = managedRpcOpen(
+    url,
+    stored.token,
+    credential?.kind === "capability"
+      ? credential.capability.bearer.getBearerToken()
+      : null,
+  );
   try {
     return await requestWithHostToken(
       method,
       params,
-      { ...endpoint, websocketUrl: url.href },
-      {
-        identity: { userId: "managed-cli" },
-        getBearerToken: () => open,
-      },
+      { ...endpoint, websocketUrl },
+      bearer,
       {
         revalidateExpectedBearer: async () => "rejected",
         revalidateRefusedBearer: async () => "rejected",

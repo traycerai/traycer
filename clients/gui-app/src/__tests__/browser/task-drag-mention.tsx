@@ -1022,7 +1022,6 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
             connectionStatus="open"
             fatalClose={null}
             preSnapshotRetries={null}
-            preSnapshotReloadStartedAt={null}
             onRetry={sampleNoop}
             preContent={null}
             restoreContext={RESTORE}

@@ -42,11 +42,12 @@ import type {
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
 import {
-  chatRecordSummaryStreamV110Schema,
-  chatRecordSummaryV111Schema,
-  type ChatRecordSummaryStreamV110,
+  chatRecordSummaryStreamV111Schema,
+  chatRecordSummaryV112Schema,
+  type ChatRecordSummaryStreamV111,
   type ChatRecordSummaryV18,
 } from "@traycer/protocol/host/epic/chat-records";
+import { epicListChatRecordsV112 } from "@traycer/protocol/host/epic/contracts";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
@@ -974,7 +975,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       title: "B's current external fact",
       url: "https://app.slack.com/archives/B/p2",
     } as const;
-    const h1A = chatRecordSummaryV111Schema.parse({
+    const h1A = chatRecordSummaryV112Schema.parse({
       ...chatRow({
         chatId: "chat-seed",
         ownerUserId: "env_team",
@@ -996,21 +997,21 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       chats: [h1A],
     });
     recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listChatRecords": { major: 1, minor: 11 },
+      "epic.listChatRecords": epicListChatRecordsV112.schemaVersion,
     });
 
     const store = fixture.handle.store;
     const bList = Promise.withResolvers<ChatListResponse>();
     const bDispatchSeq = { value: -1 };
-    const h1B = chatRecordSummaryV111Schema.parse({
+    const h1B = chatRecordSummaryV112Schema.parse({
       ...h1A,
       revision: 6,
       title: "B H1 r6 stream",
       external: externalB,
     });
     const { docResident: _home, evicted: _evicted, ...streamFields } = h1B;
-    const bH1Delta: ChatRecordSummaryStreamV110 =
-      chatRecordSummaryStreamV110Schema.parse({
+    const bH1Delta: ChatRecordSummaryStreamV111 =
+      chatRecordSummaryStreamV111Schema.parse({
         ...streamFields,
         head: null,
       });
@@ -1074,7 +1075,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
 
       // B's first GET is sequence-fresh, but its compatible legacy H1/r5 row
       // is rejected by the registry revision guard because the store holds r6.
-      const h1B5Legacy = chatRecordSummaryV111Schema.parse({
+      const h1B5Legacy = chatRecordSummaryV112Schema.parse({
         ...h1B,
         revision: 5,
         title: "B H1 r5 legacy list",
@@ -1106,7 +1107,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         publicationRedirectRevision: null,
         listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
         chats: [
-          chatRecordSummaryV111Schema.parse({
+          chatRecordSummaryV112Schema.parse({
             ...h1B,
             title: "B H1 r6 stream",
           }),

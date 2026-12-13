@@ -17,7 +17,6 @@ import {
   TODO_REGION,
 } from "@/components/layout-editor/regions/composer-regions";
 import {
-  RAIL_AGENTS_REGION,
   RAIL_ARTIFACTS_REGION,
   RAIL_BOTS_REGION,
   RAIL_BROWSERS_REGION,
@@ -78,7 +77,6 @@ export const LAYOUT_REGIONS: {
   model: MODEL_REGION,
   mic: MIC_REGION,
   railBots: RAIL_BOTS_REGION,
-  railAgents: RAIL_AGENTS_REGION,
   railThreads: RAIL_THREADS_REGION,
   railSkills: RAIL_SKILLS_REGION,
   railTerminals: RAIL_TERMINALS_REGION,

@@ -28,6 +28,7 @@ import type {
   DesktopNotificationForegroundDisplay,
   DesktopNotificationShowOutcome,
 } from "../ipc-contracts/notification-types";
+import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import { subscribe, type Disposable, type Listener } from "./subscribe";
 
 const MAX_BUFFERED_FOREGROUND_NOTIFICATION_DISPLAYS = 20;
@@ -103,6 +104,7 @@ export interface SupportBridgeSurface {
       feedSource: DesktopNotificationFeedSource | null,
       foregroundAppLocal: DesktopNotificationForegroundAppLocal | null,
       feedOccurrences: ReadonlyArray<DesktopNotificationFeedOccurrence> | null,
+      senderMark: NotificationSenderMark | null,
     ): Promise<DesktopNotificationShowOutcome>;
     onClick(handler: Listener<unknown>): Disposable;
     onForegroundDisplay(
@@ -188,6 +190,7 @@ export function buildSupportBridge(
         feedSource,
         foregroundAppLocal,
         feedOccurrences,
+        senderMark,
       ) =>
         invokeRunnerHost(
           RunnerHostInvoke.notificationShow,
@@ -199,6 +202,7 @@ export function buildSupportBridge(
           feedSource,
           foregroundAppLocal,
           feedOccurrences,
+          senderMark,
         ) as Promise<DesktopNotificationShowOutcome>,
       onClick: (handler) =>
         subscribe<unknown>(RunnerHostEvent.notificationClick, handler),

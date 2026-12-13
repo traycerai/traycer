@@ -1167,7 +1167,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     expect(stageOf()).toMatchObject({
       createdSandboxId: SANDBOX_ID,
       createdHostId: NEW_HOST_ID,
-      failure: { kind: "failed", code: "gone" },
+      failure: { kind: "failed", code: "gone", gone: true },
     });
   });
 
@@ -1226,7 +1226,11 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
 
     expect(listCalls).toBe(2);
     expect(auth.requests).toEqual([]);
-    expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
+    expect(stageOf().failure).toMatchObject({
+      kind: "failed",
+      code: "gone",
+      gone: true,
+    });
     expect(stageOf().clientRequestId).toBe(clientRequestId);
     expect(stageOf().step).toBe("booting");
     expect(stageOf().createAttempt).toEqual({
@@ -1686,6 +1690,7 @@ describe("runStagedSandbox settling", () => {
       kind: "failed",
       code: "PROVIDER_CREATE_FAILED",
       step: "booting",
+      gone: false,
     });
   });
 
@@ -2477,7 +2482,11 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
 
     await run(false, deps);
 
-    expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
+    expect(stageOf().failure).toMatchObject({
+      kind: "failed",
+      code: "gone",
+      gone: true,
+    });
     expect(
       usePendingSandboxSendStore.getState().sends[SEND]?.createdSandbox,
     ).toEqual({ sandboxId: SANDBOX_ID, rowSeen: true });
@@ -2608,16 +2617,20 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
 });
 
 describe("settleVerdict", () => {
-  it("fails a row the list no longer holds", () => {
+  it("fails a row the list no longer holds as gone", () => {
     expect(settleVerdict(null)).toEqual({
       kind: "failure",
-      failure: { kind: "failed", code: "gone", step: "booting" },
+      failure: { kind: "failed", code: "gone", step: "booting", gone: true },
     });
   });
 
-  it.each(["failed", "destroying", "destroyed"] as const)(
-    "fails a %s row with its failure code, or its state when it has none",
-    (state) => {
+  it.each([
+    ["failed", false],
+    ["destroying", false],
+    ["destroyed", true],
+  ] as const)(
+    "fails a %s row with its failure code, or its state when it has none, gone: %s",
+    (state, gone) => {
       expect(
         settleVerdict(row({ state, failureCode: "PROVIDER_CREATE_FAILED" })),
       ).toEqual({
@@ -2626,11 +2639,12 @@ describe("settleVerdict", () => {
           kind: "failed",
           code: "PROVIDER_CREATE_FAILED",
           step: "booting",
+          gone,
         },
       });
       expect(settleVerdict(row({ state, failureCode: null }))).toEqual({
         kind: "failure",
-        failure: { kind: "failed", code: state, step: "booting" },
+        failure: { kind: "failed", code: state, step: "booting", gone },
       });
     },
   );

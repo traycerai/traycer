@@ -216,6 +216,7 @@ vi.mock("../../service/install-lifecycle", () => ({
       stoppedBeforeSwap: false,
       postSwapAction: "none" as "restart" | "start" | "install" | "none",
       postSwapError: null as string | null,
+      postSwapDeferred: undefined as true | undefined,
       postSwapWarning: null,
     };
     return {
@@ -252,6 +253,7 @@ vi.mock("../../service/install-lifecycle", () => ({
               postSwapFailure.code === CLI_ERROR_CODES.HOST_BUSY
             ) {
               state.postSwapError = postSwapFailure.error.message;
+              state.postSwapDeferred = true;
               return;
             }
             throw postSwapFailure.error;
@@ -1195,6 +1197,7 @@ describe("applyHost", () => {
     expect(result.outcome).toBe("applied");
     if (result.outcome === "applied") {
       expect(result.postSwapError).toBe(lateBusy.message);
+      expect(result.postSwapDeferred).toBe(true);
       expect(result.runningActivated).toBe(false);
     }
 

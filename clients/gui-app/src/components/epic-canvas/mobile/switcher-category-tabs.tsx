@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { SwitcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
@@ -76,17 +76,26 @@ function fadeClassForEdges(edges: ScrollEdges): string | null {
  * never scrolls away - a "More" menu holding the panels the user turned off in
  * Settings > Layout. Rendered inside the sheet's `Tabs` root so chip selection
  * flows through Radix; a More pick goes through `onSelect`, the same handler.
- * `trailing` ends the row past More, pinned like it.
+ * A panel picked from More gets its chip at the end of the bar while it is
+ * shown, so the shown panel is always a selected tab, named on screen and
+ * naming its body. `trailing` ends the row past More, pinned like it.
  */
 export function SwitcherCategoryTabs(props: {
-  readonly categories: SwitcherCategories;
-  readonly activeCategory: LeftPanelId;
-  readonly onSelect: (id: LeftPanelId) => void;
+  readonly categories: SwitcherCategories<RailPanelId>;
+  readonly activeCategory: RailPanelId | null;
+  readonly onSelect: (id: RailPanelId) => void;
   readonly trailing: ReactNode;
 }) {
   const { categories, activeCategory, onSelect, trailing } = props;
   const listRef = useRef<HTMLDivElement>(null);
   const edges = useHorizontalScrollEdges(listRef);
+  const shownFromMore =
+    categories.more.find((definition) => definition.id === activeCategory) ??
+    null;
+  const chips =
+    shownFromMore === null
+      ? categories.bar
+      : [...categories.bar, shownFromMore];
   return (
     <div className="flex items-center">
       <TabsList
@@ -124,7 +133,7 @@ export function SwitcherCategoryTabs(props: {
         )}
         aria-label="Tab categories"
       >
-        {categories.bar.map((definition) => {
+        {chips.map((definition) => {
           const Icon = definition.icon;
           return (
             <TabsTrigger
@@ -167,13 +176,7 @@ export function SwitcherCategoryTabs(props: {
         })}
       </TabsList>
       {categories.more.length === 0 ? null : (
-        <SwitcherMoreMenu
-          panels={categories.more}
-          active={categories.more.some(
-            (definition) => definition.id === activeCategory,
-          )}
-          onSelect={onSelect}
-        />
+        <SwitcherMoreMenu panels={categories.more} onSelect={onSelect} />
       )}
       {trailing === null || trailing === undefined ? null : (
         <span className="mr-1 flex shrink-0 items-center">{trailing}</span>
@@ -185,38 +188,30 @@ export function SwitcherCategoryTabs(props: {
 /**
  * The trailing "More" entry: the panels turned off in Settings > Layout, which
  * stay reachable here because the phone has no other route to their contents.
- * Picking one selects it exactly as its chip would; while one of them is the
- * shown category, More carries the bar's active underline so the bar never
- * reads as having nothing selected.
+ * Picking one selects it exactly as its chip would. The button and its items
+ * are the 44px touch targets the bar's chips are; `min-h-[44px]` and not
+ * `min-h-11`, as the chips explain.
  */
 function SwitcherMoreMenu(props: {
-  readonly panels: SwitcherCategories["more"];
-  readonly active: boolean;
-  readonly onSelect: (id: LeftPanelId) => void;
+  readonly panels: SwitcherCategories<RailPanelId>["more"];
+  readonly onSelect: (id: RailPanelId) => void;
 }) {
-  const { panels, active, onSelect } = props;
+  const { panels, onSelect } = props;
   return (
     <DropdownMenu>
-      {/* Full bar height, so the active underline sits on the same line as
-          the triggers' own `::before` underline beside it. */}
-      <span className="relative mr-2 flex shrink-0 items-center self-stretch">
+      <span className="mr-1 flex shrink-0 items-center">
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
             variant="ghost"
-            size="icon"
+            size="icon-touch"
             aria-label="More categories"
             data-testid="mobile-switcher-more"
+            className="min-h-[44px] min-w-11"
           >
             <MoreHorizontal className="size-4" />
           </Button>
         </DropdownMenuTrigger>
-        {active ? (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-foreground"
-          />
-        ) : null}
       </span>
       <DropdownMenuContent align="end" className="w-max min-w-40">
         {panels.map((definition) => {
@@ -225,6 +220,7 @@ function SwitcherMoreMenu(props: {
             <DropdownMenuItem
               key={definition.id}
               data-testid={`mobile-switcher-more-${definition.id}`}
+              className="pointer-coarse:min-h-[44px]"
               onSelect={() => {
                 onSelect(definition.id);
               }}

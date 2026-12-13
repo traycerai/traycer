@@ -11,9 +11,11 @@ import {
   type AnalyticsDraftSurface,
 } from "@/lib/analytics";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useDeletePoolDraft } from "./use-pool-drafts";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import { isPoolDraftRow } from "@/lib/drafts/pool-drafts";
 import {
   deleteComposerDraftRow,
   deleteLandingDraftRow,
@@ -83,7 +85,7 @@ export interface DraftInventoryActions {
  *
  * `hostId` is the SURFACE's host (the control's own), which is what a landing
  * row is deleted or retracted through, exactly as History did it. Chat and
- * new-agent rows are routed through their own `ownerHostId` instead, resolved
+ * new-agent rows from live mirrors use their own `ownerHostId`, resolved
  * per row from the runtime binding: `useHostClientForHostId` cannot answer for
  * a host id that only exists once a row is clicked, and `resolveNamedHostClient`
  * is the sanctioned seam for an explicitly named host (it is what that hook
@@ -96,6 +98,7 @@ export function useDraftInventoryActions(
   const navigate = useNavigate();
   const binding = useHostBinding();
   const surfaceClient = useHostClientForHostId(hostId);
+  const { mutate: removeFromPool } = useDeletePoolDraft();
   const takeWritePress = useWritePress();
   const { copyWith } = useClipboardCopy({
     resetMs: 1500,
@@ -120,6 +123,8 @@ export function useDraftInventoryActions(
         draft_age: draftAge(row.lastTouchedAt),
         used_search: usedSearch,
       });
+      // The dialog opens a published draft in place.
+      if (isPoolDraftRow(row)) return;
       if (row.kind === "landing") {
         useReopenedLandingDraftsStore.getState().markReopened(row.id);
         openLandingDraft(navigate, row.id);
@@ -159,6 +164,29 @@ export function useDraftInventoryActions(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
       // The account the delete is made as: its Undo is that account's alone.
       const press = takeWritePress();
+      const draft_kind = draftKind(row);
+      const recordDelete = (undoOffered: boolean) => {
+        Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
+          surface,
+          draft_kind,
+          input,
+          undo_offered: undoOffered,
+          draft_age: draftAge(row.lastTouchedAt),
+        });
+        if (!undoOffered) toast("Deleted");
+      };
+      if (isPoolDraftRow(row)) {
+        // Only the cloud directory can retire a landing mirror here.
+        removeFromPool(
+          { draftId: row.id, landing: row.kind === "landing", press },
+          {
+            onSuccess: (deleted) => {
+              if (deleted && !writePressEnded(press)) recordDelete(false);
+            },
+          },
+        );
+        return;
+      }
       const outcome = deleteDraftRow(row, {
         surfaceHostId: hostId,
         surfaceClient,
@@ -168,20 +196,15 @@ export function useDraftInventoryActions(
             ? surfaceClient
             : resolveNamedHostClient(binding, row.ownerHostId),
       });
-      if (!outcome.deleted) return;
-      const undo = outcome.undo;
-      const draft_kind = draftKind(row);
-      Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
-        surface,
-        draft_kind,
-        input,
-        undo_offered: undo !== null,
-        draft_age: draftAge(row.lastTouchedAt),
-      });
-      if (undo === null) {
-        toast("Deleted");
+      if (!outcome.deleted) {
+        if (outcome.busy === true) {
+          toast("This draft is still saving. Delete it once it's done.");
+        }
         return;
       }
+      const undo = outcome.undo;
+      recordDelete(undo !== null);
+      if (undo === null) return;
       const expiry =
         outcome.expireUndo === undefined
           ? undefined
@@ -216,7 +239,7 @@ export function useDraftInventoryActions(
         },
       });
     },
-    [binding, hostId, surfaceClient, surface, takeWritePress],
+    [binding, hostId, surfaceClient, surface, takeWritePress, removeFromPool],
   );
 
   return useMemo(

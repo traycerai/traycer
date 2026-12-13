@@ -103,6 +103,7 @@ export const chatContinueHereRequestSchema = lazySchema(() =>
     epicId: z.string().min(1),
     chatId: z.string().min(1),
     operationId: z.string().uuid(),
+    force: z.boolean(),
   }),
 );
 export type ChatContinueHereRequest = z.infer<
@@ -152,3 +153,29 @@ export const chatContinueHereResponseSchema = lazySchema(() =>
 export type ChatContinueHereResponse = z.infer<
   typeof chatContinueHereResponseSchema
 >;
+
+export const chatGiveRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    chatId: z.string().min(1),
+    operationId: z.string().uuid(),
+    toHostId: z.string().min(1),
+    expectedOwnerEpoch: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(Number.MAX_SAFE_INTEGER),
+  }),
+);
+export type ChatGiveRequest = z.infer<typeof chatGiveRequestSchema>;
+
+export const chatGiveResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.enum(["giving", "given", "abandoned"]) }),
+    z.object({
+      kind: z.literal("refused"),
+      reason: z.enum(["not-owner", "another-give", "unsupported"]),
+    }),
+  ]),
+);
+export type ChatGiveResponse = z.infer<typeof chatGiveResponseSchema>;

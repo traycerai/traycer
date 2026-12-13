@@ -1043,6 +1043,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "chat.give": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "sandboxSetup.recordTaskStarted": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1414,10 +1415,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // No caller in the app since bot settings lost its Memory field; the row
-  // stays while the protocol registry still lists the method, as this table
-  // covers every method.
-  "epic.setChatMemory": {
+  // Setting a bot's description persists it (optional host capability).
+  "epic.setChatDescription": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1711,13 +1710,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
-  // No caller in the app since bot settings lost its Memory field; the row
-  // stays while the protocol registry still lists the method, as this table
-  // covers every method.
-  "epic.getChatMemory": {
-    ...LATEST_SCHEDULING,
-    poll: null,
-  },
   // The publisher's own convergence sweep is 30s, so a 45s local read is
   // responsive without asking faster than the underlying state can change.
   "epic.chatBackupStatus": {
@@ -1737,6 +1729,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // applies an upsert as a whole-document LWW, so an older body arriving last
   // would win.
   "drafts.upsert": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.mutateWhole": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the

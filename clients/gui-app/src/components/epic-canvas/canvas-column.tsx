@@ -7,9 +7,8 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * `top` stands above the canvas in the task area: the task's status row, which
- * a phone does not draw, and the row that says why some of the task's chats
- * are read-only, on a phone as on a desktop.
+ * `top` stands above the canvas in the task area, on a phone as on a desktop:
+ * the row that says why some of the task's chats are read-only.
  */
 export function CanvasColumn(props: {
   readonly top: ReactNode;

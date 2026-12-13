@@ -1,23 +1,42 @@
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { chatRow } from "@/components/task-bots/chat-rows";
-import {
-  taskChatMarkKind,
-  type TaskChatMarkKind,
-  type TaskChatTabIdentity,
-} from "@/components/task-bots/task-chat-mark";
+import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
+import {
+  useOpenTaskSessionHandle,
+  useResolvedTaskChatMark,
+  type ResolvedTaskChatMark,
+} from "@/components/task-bots/use-task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
- * What a chat of the open task wears, by {@link taskChatMarkKind}. `null`
- * outside a task.
+ * Pure mark renderer for surfaces that already resolved the mark from a shared
+ * projection or observer, adding no store subscription of its own.
  */
-function useTaskChatMarkKind(
-  chat: TaskChatTabIdentity,
-): TaskChatMarkKind | null {
-  return useMaybeEpicStore((state) => taskChatMarkKind(state, chat), null);
+export function ResolvedTaskChatMarkIcon(props: {
+  readonly mark: ResolvedTaskChatMark | null;
+  readonly className: string;
+  readonly fallback: ReactNode;
+  readonly mascotSize?: BotMascotSize;
+}): ReactNode {
+  const { mark } = props;
+  if (mark === null) return props.fallback;
+  switch (mark.kind) {
+    case "thread":
+      return <ThreadMark className={props.className} />;
+    case "bot":
+      return (
+        <BotMascot
+          chatId={mark.chatId}
+          appearance={mark.appearance}
+          size={props.mascotSize ?? "xs"}
+        />
+      );
+    case "agent":
+      return <WorkerMark className={props.className} />;
+  }
 }
 
 /**
@@ -30,16 +49,28 @@ export function TaskChatTabIcon(props: {
   readonly tab: TaskChatTabIdentity;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
+  /**
+   * Bot mascot box size; defaults to `"xs"` (16px). Pass `14` or `12` when a
+   * tab-icon surface has a smaller existing icon slot.
+   */
+  readonly mascotSize?: BotMascotSize;
 }): ReactNode {
-  switch (useTaskChatMarkKind(props.tab)) {
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(handle, props.tab);
+  if (mark === null) return props.fallback;
+  switch (mark.kind) {
     case "thread":
       return <ThreadMark className="size-3.5" />;
     case "bot":
-      return <OwnBotMascot chatId={props.tab.chatId} />;
+      return (
+        <BotMascot
+          chatId={mark.chatId}
+          appearance={mark.appearance}
+          size={props.mascotSize ?? "xs"}
+        />
+      );
     case "agent":
       return props.worker;
-    case null:
-      return props.fallback;
   }
 }
 
@@ -54,23 +85,44 @@ export function TaskChatMark(props: {
   readonly chat: TaskChatTabIdentity;
   readonly className: string;
   readonly fallback: ReactNode;
+  /**
+   * Bot mascot box size; defaults to `"xs"` (16px). Pass `14` or `12` so a
+   * bot's mascot stays at the slot's existing size without growing it.
+   */
+  readonly mascotSize?: BotMascotSize;
 }): ReactNode {
-  switch (useTaskChatMarkKind(props.chat)) {
-    case "thread":
-      return <ThreadMark className={props.className} />;
-    case "bot":
-      return <OwnBotMascot chatId={props.chat.chatId} />;
-    case "agent":
-      return <WorkerMark className={props.className} />;
-    case null:
-      return props.fallback;
-  }
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(handle, props.chat);
+  return (
+    <ResolvedTaskChatMarkIcon
+      mark={mark}
+      className={props.className}
+      fallback={props.fallback}
+      mascotSize={props.mascotSize}
+    />
+  );
 }
 
-/** A bot's own mascot, in its own look. */
-function OwnBotMascot(props: { readonly chatId: string }): ReactNode {
-  const appearance = useEpicStore(
-    (state) => chatRow(state.chats.byId, props.chatId)?.appearance ?? null,
+/**
+ * A chat's mark in task `epicId`, whether `epicId` is the surrounding task
+ * session or another task open in this window. Renders `fallback` when no
+ * open session holds `epicId` or the task does not place the chat.
+ */
+export function OpenTaskChatMark(props: {
+  readonly epicId: string | null;
+  readonly chat: TaskChatTabIdentity;
+  readonly className: string;
+  readonly fallback: ReactNode;
+  readonly mascotSize?: BotMascotSize;
+}): ReactNode {
+  const handle = useOpenTaskSessionHandle(props.epicId);
+  const mark = useResolvedTaskChatMark(handle, props.chat);
+  return (
+    <ResolvedTaskChatMarkIcon
+      mark={mark}
+      className={props.className}
+      fallback={props.fallback}
+      mascotSize={props.mascotSize}
+    />
   );
-  return <BotMascot chatId={props.chatId} appearance={appearance} />;
 }

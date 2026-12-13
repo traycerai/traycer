@@ -18,3 +18,20 @@ export const ChatRowTurnContext = createContext<string | null>(null);
 export function useChatRowTurnId(): string | null {
   return use(ChatRowTurnContext);
 }
+
+/**
+ * For the assistant row being drawn, the stored record that holds one of its
+ * sends to the person, by the send's tool block id (`sendRecordIdOf`): what a
+ * person's reaction to that bubble names. The row provides it once
+ * (`ChatMessage`); `null` outside an assistant row.
+ */
+export const ChatRowSendRecordContext = createContext<
+  ((blockId: string) => string | null) | null
+>(null);
+
+/** The record a send in the drawn row is stored in, or `null`. */
+export function useChatRowSendRecord():
+  | ((blockId: string) => string | null)
+  | null {
+  return use(ChatRowSendRecordContext);
+}

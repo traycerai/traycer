@@ -50,6 +50,7 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -65,6 +66,9 @@ import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negoti
  * bot, made long ago, holding a few classic exchanges. `?history=unfolded|
  * folded|none` is what its host states about its old conversation
  * (`oldHistory`; none = absent), `unfolded` by default.
+ *
+ * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
+ * theme.
  *
  * `window.__eyeProbe` is the driver: `hostRecordsSend` is the host after her
  * first message since the migration (the chat folds and the message and a reply
@@ -85,7 +89,7 @@ declare global {
 }
 
 const EPIC_ID = "epic-old-chat-eye";
-const CHAT_ID = "chat-old-chat-eye";
+const BOT_ID = "chat-old-chat-eye";
 const OWNER_ID = "owner-old-chat-eye";
 const HOST_ID = "host-old-chat-eye";
 
@@ -99,10 +103,13 @@ const HISTORY: HistoryParam =
     : "unfolded";
 
 const PARAMS = new URLSearchParams(window.location.search);
+/** `?thread=1`: the tile is a thread of the bot, a second chat the task lists. */
+const THREAD = PARAMS.get("thread") === "1";
+const CHAT_ID = THREAD ? "chat-old-chat-eye-thread" : BOT_ID;
 /** `?empty`: the chat's host lists no message yet, as for a new bot. */
 const EMPTY = PARAMS.has("empty");
 /** `?header=bot`: this tile is the one the phone's header is drawn for. */
-const HEADER_CHAT = PARAMS.get("header") === "bot" ? "chat-old-chat-eye" : null;
+const HEADER_CHAT = PARAMS.get("header") === "bot" ? CHAT_ID : null;
 /** `?menu`: the task menu's Detailed view row, drawn open beside the tile. */
 const MENU = PARAMS.has("menu");
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
@@ -384,36 +391,60 @@ getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 const BOT_KIND = { chatKind: "bot" } as const;
 
 // The chat as the task lists it: the viewer's own bot.
+function chatRecord(
+  chatId: string,
+  title: string,
+  revision: number,
+  extra: { readonly threadOf?: string; readonly oldHistory?: ChatOldHistory },
+) {
+  return {
+    chatId,
+    ownerUserId: OWNER_ID,
+    originHostId: HOST_ID,
+    title,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 1,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision,
+    visibility: "private" as const,
+    origin: "own" as const,
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ...extra,
+  };
+}
+
 function listChat(state: HistoryParam, revision: number): void {
-  SESSION.store.getState().applyChatRecords(
-    [
-      {
-        chatId: CHAT_ID,
-        ownerUserId: OWNER_ID,
-        originHostId: HOST_ID,
-        title: "An old bot",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        createdAt: 1,
-        updatedAt: 1,
-        archived: false,
-        archivedAt: null,
-        runSettingsSummary: null,
-        revision,
-        visibility: "private",
-        origin: "own",
-        docResident: false,
-        head: null,
-        evicted: false,
-        pendingMove: false,
-        ...BOT_KIND,
-        ...oldHistoryFor(state),
-      },
-    ],
-    null,
-  );
+  const history = oldHistoryFor(state);
+  const records = THREAD
+    ? [
+        { ...chatRecord(BOT_ID, "An old bot", revision, {}), ...BOT_KIND },
+        {
+          ...chatRecord(CHAT_ID, "A thread", revision, {
+            threadOf: BOT_ID,
+            ...history,
+          }),
+          chatKind: "thread" as const,
+        },
+      ]
+    : [
+        {
+          ...chatRecord(CHAT_ID, "An old bot", revision, history),
+          ...BOT_KIND,
+        },
+      ];
+  SESSION.store.getState().applyChatRecords(records, null);
 }
 listChat(HISTORY, 1);
+
+if (PARAMS.get("theme") === "dark")
+  useSettingsStore.getState().setTheme("dark");
 
 recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -532,7 +563,7 @@ const rootRoute = createRootRoute({
                               id: CHAT_ID,
                               instanceId: TILE_INSTANCE_ID,
                               type: "chat",
-                              name: "An old bot",
+                              name: THREAD ? "A thread" : "An old bot",
                               hostId: HOST_ID,
                             }}
                             viewTabId="tab-old-chat-eye"
@@ -550,6 +581,7 @@ const rootRoute = createRootRoute({
                                   instanceId: TILE_INSTANCE_ID,
                                 }}
                                 onSwitched={null}
+                                separatorBefore={false}
                               />
                             </DropdownMenuContent>
                           </DropdownMenu>

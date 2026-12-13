@@ -15,14 +15,14 @@ import type {
   ChatRecordOrigin,
   ChatRecordSummaryV18,
   ChatRecordSummaryV17,
-  ChatRecordSummaryV111,
+  ChatRecordSummaryV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
-  chatRecordSummaryStreamV110Schema,
+  chatRecordSummaryStreamV111Schema,
   chatRecordSummaryStreamV19Schema,
-  chatRecordSummaryV111Schema,
+  chatRecordSummaryV112Schema,
   listChatRecordsResponseV18Schema,
-  listChatRecordsResponseV111Schema,
+  listChatRecordsResponseV112Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -140,9 +140,9 @@ function envRecord(
 }
 
 function currentListRecord(
-  overrides: Partial<ChatRecordSummaryV111>,
-): ChatRecordSummaryV111 {
-  return chatRecordSummaryV111Schema.parse({
+  overrides: Partial<ChatRecordSummaryV112>,
+): ChatRecordSummaryV112 {
+  return chatRecordSummaryV112Schema.parse({
     ...record({}),
     publicId: null,
     ...overrides,
@@ -150,11 +150,11 @@ function currentListRecord(
 }
 
 function currentStreamRecord(
-  listed: ChatRecordSummaryV111,
-  overrides: Partial<ChatRecordSummaryV111>,
+  listed: ChatRecordSummaryV112,
+  overrides: Partial<ChatRecordSummaryV112>,
 ) {
   const { docResident: _docResident, evicted: _evicted, ...row } = listed;
-  return chatRecordSummaryStreamV110Schema.parse({
+  return chatRecordSummaryStreamV111Schema.parse({
     ...row,
     head: null,
     ...overrides,
@@ -428,7 +428,7 @@ describe("an environment-owned `own` row, through the record table", () => {
         title: "Release discussion updated",
         url: "https://app.slack.com/archives/C123/p789",
       } as const;
-      const response = listChatRecordsResponseV111Schema.parse({
+      const response = listChatRecordsResponseV112Schema.parse({
         kind: "snapshot",
         listStamp: null,
         chats: [
@@ -705,7 +705,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   } as const;
   const incompatibleExternalCarryCases: ReadonlyArray<{
     readonly name: string;
-    readonly target: Partial<ChatRecordSummaryV111>;
+    readonly target: Partial<ChatRecordSummaryV112>;
   }> = [
     {
       name: "a changed parent with omitted thread identity",
@@ -750,7 +750,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   /** Both ways a row says "unknown": the field is omitted, or it is null. */
   const unknownExternalShapes: ReadonlyArray<{
     readonly label: string;
-    readonly fields: Partial<ChatRecordSummaryV111>;
+    readonly fields: Partial<ChatRecordSummaryV112>;
   }> = [
     { label: "an omitted external", fields: {} },
     { label: "a null external", fields: { external: null } },
@@ -835,7 +835,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   );
 
   /** A held linked thread and the row each transport can carry for it. */
-  function heldExternalThread(): ChatRecordSummaryV111 {
+  function heldExternalThread(): ChatRecordSummaryV112 {
     return currentListRecord({
       chatId: "external-thread",
       revision: 4,
@@ -850,7 +850,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   function applyThroughTransport(
     handle: OpenedStoreForTest,
     transport: "snapshot" | "delta",
-    row: ChatRecordSummaryV111,
+    row: ChatRecordSummaryV112,
   ): void {
     if (transport === "snapshot") {
       handle.store.getState().applyChatRecords([row], null);

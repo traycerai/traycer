@@ -21,9 +21,8 @@ import {
   useLayoutRail,
 } from "@/lib/layout/rail-view";
 import {
-  isLastShownRailPanel,
-  LAST_RAIL_PANEL_REASON,
   leftPanelIdForRailRegion,
+  railPanelLockReason,
   railRegionForLeftPanelId,
   railPanelShownByValue,
   railStackOf,
@@ -31,7 +30,7 @@ import {
 } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import type { RailRegionId } from "@/lib/layout/region-id";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 import { useArrangementValue } from "@/lib/layout-overrides";
 
@@ -50,7 +49,7 @@ import { useArrangementValue } from "@/lib/layout-overrides";
  * The last SHOWN panel cannot be unchecked: the sidebar body always renders
  * some panel, so an empty rail would leave the two disagreeing with no icon to
  * click back. "Shown" is the saved value, the same input the layout form
- * reads (`isLastShownRailPanel`, T3), so the two never allow different things.
+ * reads (`railPanelLockReason`, T3), so the two never allow different things.
  *
  * It lives in a module of its own because BOTH rails draw it (L-144): the real
  * sidebar, and the sample workspace's rail, which is the one the user
@@ -65,7 +64,7 @@ import { useArrangementValue } from "@/lib/layout-overrides";
 export function RailContextMenuContent(props: {
   readonly context: LeftPanelAvailabilityContext;
   /** The panel the pointer was over, or `null` for empty rail space. */
-  readonly contextPanelId: LeftPanelId | null;
+  readonly contextPanelId: RailPanelId | null;
 }): ReactNode {
   const { context, contextPanelId } = props;
   const sidebarSide = useArrangementValue("sidebarSide");
@@ -86,15 +85,17 @@ export function RailContextMenuContent(props: {
       // SAVED values, exactly as the layout form asks it (T3), not of what this
       // task happens to draw: the layout must hold in a task with no pull
       // requests or comments, so an `auto` panel never counts as the one left.
-      const locked = isLastShownRailPanel(
+      const lockReason = railPanelLockReason(
         railRegionForLeftPanelId(definition.id),
         (regionId) => railPanelShownByValue(values, regionId),
       );
+      const locked = lockReason !== null;
       return {
         definition,
         visible,
         unchosenVisible,
         locked,
+        lockReason,
         // The forced-on hint is a fact about a live item; a locked one says
         // why it is off instead, as its description.
         hint:
@@ -115,16 +116,20 @@ export function RailContextMenuContent(props: {
       className="min-w-56"
       data-testid="epic-rail-context-menu"
     >
-      {pointedEntry !== null && !pointedEntry.locked ? (
+      {pointedEntry !== null &&
+      (!pointedEntry.locked || pointedStack !== null) ? (
         <>
-          <ContextMenuItem
-            onSelect={() =>
-              setRailVisibilityOverride(pointedEntry.definition.id, false)
-            }
-            data-testid="epic-rail-hide-pointed-panel"
-          >
-            {`Hide '${pointedEntry.definition.title}'`}
-          </ContextMenuItem>
+          {/* A locked panel (Bots, the last one shown) offers no Hide. */}
+          {pointedEntry.locked ? null : (
+            <ContextMenuItem
+              onSelect={() =>
+                setRailVisibilityOverride(pointedEntry.definition.id, false)
+              }
+              data-testid="epic-rail-hide-pointed-panel"
+            >
+              {`Hide '${pointedEntry.definition.title}'`}
+            </ContextMenuItem>
+          )}
           {/* Each member out of its stack (L-181), since the stack's one
               icon stands for all of them; out of a pair, the pair dissolves. */}
           {(pointedStack?.members ?? []).map((member) => {
@@ -168,7 +173,7 @@ export function RailContextMenuContent(props: {
           />
           <ExplainedMenuItemLabel
             label={entry.definition.title}
-            reason={entry.locked ? LAST_RAIL_PANEL_REASON : null}
+            reason={entry.lockReason}
             reasonId={entry.reasonId}
           />
           {entry.hint === null ? null : (
@@ -215,7 +220,7 @@ export function RailContextMenuContent(props: {
  * beside it; a panel the rail does not name keeps its registry place after
  * the rest.
  */
-function railOrdered<T extends { readonly id: LeftPanelId }>(
+function railOrdered<T extends { readonly id: RailPanelId }>(
   definitions: ReadonlyArray<T>,
   rail: ReadonlyArray<RailEntry>,
 ): ReadonlyArray<T> {

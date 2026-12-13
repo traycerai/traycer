@@ -125,6 +125,20 @@ function sameQuotedMessage(
   return right.kind === "message" && right.messageId === left.messageId;
 }
 
+/**
+ * Edit and Delete from here share one gate: each removes the message and
+ * every row after it, so a message offers both or neither.
+ */
+function historyRewritesFor(
+  editable: boolean,
+  onEdit: () => void,
+  onDeleteRequest: () => void,
+): Pick<ChatMessageUserActions, "onEdit" | "onDeleteRequest"> {
+  return editable
+    ? { onEdit, onDeleteRequest }
+    : { onEdit: null, onDeleteRequest: null };
+}
+
 function deliveringUserMessageActions(
   phase: ChatMessageDeliveryPhase | null,
 ): ChatMessageUserActions {
@@ -166,10 +180,8 @@ const DELIVERING_USER_MESSAGE_ACTIONS: Readonly<
 const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
- * The actions of a row the host has accepted and not started. `pending` always
- * shows its status - "Sent · waiting for" the bot in a bot's conversation,
- * "Sending" elsewhere (`userRowStatusLabel`): the model does not have the
- * prompt yet, and nothing else on screen says so.
+ * A pending row reads "Waiting" in a bot's conversation. The Detailed
+ * view keeps the delivery phase until the turn starts.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,
@@ -565,6 +577,22 @@ export function useChatMessageActions(
         : NO_EDITABLE_MESSAGES,
     [canModifyMessages, messages, profile],
   );
+  // A Delete armed on a message that no longer offers it (another person's
+  // message has loaded below it) is disarmed. While nothing can be changed
+  // the set is empty on purpose, so an armed Delete waits out that window.
+  useEffect(() => {
+    if (!canModifyMessages || confirmingDeleteMessageId === null) return;
+    if (editableMessageIds.has(confirmingDeleteMessageId)) return;
+    dispatchUi({
+      type: "setConfirmingDeleteMessageId",
+      confirmingDeleteMessageId: null,
+    });
+  }, [
+    canModifyMessages,
+    confirmingDeleteMessageId,
+    dispatchUi,
+    editableMessageIds,
+  ]);
 
   /** A pending reply an edit in flight clears once the host takes it. */
   const replyClearOnTakeRef = useRef<ReplyClearOnTake | null>(null);
@@ -1080,7 +1108,9 @@ export function useChatMessageActions(
 
   const deleteMessageSuffix = useCallback(
     (messageId: string) => {
-      if (!canModifyMessages) return;
+      // An older host does not refuse a cut holding another person's message,
+      // so a confirm that outlived the gate sends nothing.
+      if (!editableMessageIds.has(messageId)) return;
       if (chatActions.deleteMessageSuffix(messageId) !== null) {
         dispatchUi({
           type: "setConfirmingDeleteMessageId",
@@ -1088,7 +1118,7 @@ export function useChatMessageActions(
         });
       }
     },
-    [canModifyMessages, chatActions, dispatchUi],
+    [chatActions, dispatchUi, editableMessageIds],
   );
 
   // Open the fork dialog seeded to branch the source chat through
@@ -1272,17 +1302,18 @@ export function useChatMessageActions(
             dispatchUi({ type: "clearInlineEdit" });
           },
         }),
-        onEdit: editableMessageIds.has(persistentMessageId)
-          ? () => beginInlineEdit(message)
-          : null,
-        onDeleteRequest: () => {
-          liveInlineEditRef.current = null;
-          dispatchUi({ type: "clearInlineEdit" });
-          dispatchUi({
-            type: "setConfirmingDeleteMessageId",
-            confirmingDeleteMessageId: persistentMessageId,
-          });
-        },
+        ...historyRewritesFor(
+          editableMessageIds.has(persistentMessageId),
+          () => beginInlineEdit(message),
+          () => {
+            liveInlineEditRef.current = null;
+            dispatchUi({ type: "clearInlineEdit" });
+            dispatchUi({
+              type: "setConfirmingDeleteMessageId",
+              confirmingDeleteMessageId: persistentMessageId,
+            });
+          },
+        ),
         onDeleteConfirm: () => {
           deleteMessageSuffix(persistentMessageId);
         },

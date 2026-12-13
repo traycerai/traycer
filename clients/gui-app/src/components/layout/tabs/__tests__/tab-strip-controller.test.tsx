@@ -323,7 +323,6 @@ function PoolTaskMenuPresentation(props: {
       <ContextMenuTrigger>Open task menu</ContextMenuTrigger>
       <TabContextMenuContent
         tab={tab}
-        leadingItems={null}
         canClose
         canCloseOtherTabs={controller.canCloseOtherTabs}
         canOpenInNewWindow={controller.canOpenInNewWindow}

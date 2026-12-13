@@ -21,7 +21,7 @@ const SEND_WOULD_QUEUE_MINOR = 34;
 const MEMORY_CURATION_MINOR = 35;
 const NOT_APPLIED_MINOR = 37;
 const ULTRACODE_MINOR = 41;
-const EXPECTED_REGISTRY_HEAD = 57;
+const EXPECTED_REGISTRY_HEAD = 58;
 const LATEST_MINOR = line.latestMinor;
 
 const envelope = {

@@ -55,6 +55,9 @@ import {
   chatSubscribeV153,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
+  chatSubscribeV157,
+  chatSubscribeV158,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -2412,11 +2415,13 @@ describe("chat.subscribe registry membership", () => {
     // `51` carries open shells only, and shells on another host, stripped for
     // every `<=1.50` peer, `52` a send's quoted person message, stripped
     // for every `<=1.51` peer, `53` a tool call's `personReaction`, stripped
-    // for every `<=1.52` peer, and `54` the requests an agent raises,
-    // stripped for every `<=1.53` peer; `56` external messages and reply
-    // status, stripped for every `<=1.55` peer; `57` adds connector proposals,
-    // stripped for every `<=1.56` peer.
-    expect(entry[1].latestMinor).toBe(57);
+    // for every `<=1.52` peer, `54` the requests an agent raises, stripped
+    // for every `<=1.53` peer, `55` the previous-run retirement hold,
+    // stripped for every `<=1.54` peer, `56` the host half of reactions,
+    // which is 1.55's schema under a number that says so, `57` external
+    // messages and reply status, stripped for every `<=1.56` peer, and `58`
+    // connector proposals, stripped for every `<=1.57` peer.
+    expect(entry[1].latestMinor).toBe(58);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2460,6 +2465,9 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[53].contract).toBe(chatSubscribeV153);
     expect(entry[1].versions[54].contract).toBe(chatSubscribeV154);
     expect(entry[1].versions[55].contract).toBe(chatSubscribeV155);
+    expect(entry[1].versions[56].contract).toBe(chatSubscribeV156);
+    expect(entry[1].versions[57].contract).toBe(chatSubscribeV157);
+    expect(entry[1].versions[58].contract).toBe(chatSubscribeV158);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });

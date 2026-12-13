@@ -29,9 +29,18 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * indexing a renderer's `String.prototype.slice` uses.
  */
 
-/** The kind of text a message document holds; each is a separate document. */
-export const chatSearchTierSchema = lazySchema(() =>
+/** The tiers `chat.search@1.0` names. FROZEN: 1.0 is released. */
+export const chatSearchTierSchemaV10 = lazySchema(() =>
   z.enum(["user", "assistant", "notice", "card"]),
+);
+
+/**
+ * The kind of text a message document holds; each is a separate document.
+ * `reply` (`1.1`) is what a bot or a thread sent the person: the full text of
+ * each of its messages to them that was delivered, as the person reads it.
+ */
+export const chatSearchTierSchema = lazySchema(() =>
+  z.enum(["user", "assistant", "notice", "card", "reply"]),
 );
 export type ChatSearchTier = z.infer<typeof chatSearchTierSchema>;
 
@@ -53,10 +62,17 @@ export type ChatSearchScope = z.infer<typeof chatSearchScopeSchema>;
  * Whose words a body match may land on. `human` is only the prompts a person
  * typed (`user` documents not sent by another agent); `assistant` is only the
  * chat's own replies (`assistant` documents). Notices, cards and prompts
- * another agent sent into the chat match under `any` alone. Title matches
- * are unaffected.
+ * another agent sent into the chat match under `any` alone. `person` (`1.1`)
+ * is the conversation as the person reads it in a bot's or a thread's chat:
+ * the prompts a person typed and the `reply` documents. Title matches are
+ * unaffected.
  */
 export const chatSearchRoleFilterSchema = lazySchema(() =>
+  z.enum(["any", "human", "assistant", "person"]),
+);
+
+/** The role filters `chat.search@1.0` names. FROZEN: 1.0 is released. */
+export const chatSearchRoleFilterSchemaV10 = lazySchema(() =>
   z.enum(["any", "human", "assistant"]),
 );
 export type ChatSearchRoleFilter = z.infer<typeof chatSearchRoleFilterSchema>;
@@ -106,7 +122,7 @@ export const chatSearchRequestSchema = lazySchema(() =>
     scope: chatSearchScopeSchema,
     /**
      * Tiers to search. `null` is the default corpus (`user`, `assistant`,
-     * `notice`); `card` text is searched only when named.
+     * `notice`); `card` and `reply` text are searched only when named.
      */
     tiers: z.array(chatSearchTierSchema).min(1).nullable(),
     roleFilter: chatSearchRoleFilterSchema,
@@ -211,3 +227,31 @@ export const chatSearchResponseSchema = lazySchema(() =>
   }),
 );
 export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
+
+/**
+ * `chat.search@1.0`: the request and the answer with the tiers and role
+ * filters 1.0 names, before `reply` and `person`. A 1.0 request cannot name
+ * `reply`, and the default corpus does not hold it, so a host never has a
+ * `reply` hit to send a 1.0 caller.
+ */
+export const chatSearchRequestSchemaV10 = lazySchema(() =>
+  chatSearchRequestSchema.extend({
+    tiers: z.array(chatSearchTierSchemaV10).min(1).nullable(),
+    roleFilter: chatSearchRoleFilterSchemaV10,
+  }),
+);
+
+const chatSearchMessageHitSchemaV10 = lazySchema(() =>
+  chatSearchMessageHitSchema.extend({ tier: chatSearchTierSchemaV10 }),
+);
+
+export const chatSearchResponseSchemaV10 = lazySchema(() =>
+  chatSearchResponseSchema.extend({
+    messageMatches: z.array(
+      chatSearchMessageMatchSchema.extend({
+        best: chatSearchMessageHitSchemaV10,
+        messages: z.array(chatSearchMessageHitSchemaV10),
+      }),
+    ),
+  }),
+);

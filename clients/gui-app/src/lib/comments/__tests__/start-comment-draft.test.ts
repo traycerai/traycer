@@ -4,7 +4,10 @@ import StarterKit from "@tiptap/starter-kit";
 import * as Y from "yjs";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import type { DraftRange } from "@/stores/comments/comment-threads-store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LEFT_PANEL_ID,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -80,7 +83,7 @@ describe("startCommentDraft", () => {
       "comments",
     );
     expect(useLeftPanelStore.getState().getActivePanelId("tab-b")).toBe(
-      "chats",
+      DEFAULT_LEFT_PANEL_ID,
     );
   });
 

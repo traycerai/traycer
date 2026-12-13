@@ -1,73 +1,306 @@
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Eye } from "lucide-react";
+import {
+  CourierViewEyeScopeContext,
+  type ViewEyePress,
+  type ViewEyeScope,
+} from "@/components/courier/courier-view-eye-scope";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useCourierDetailedViewToggleShown } from "@/components/courier/use-courier-chat";
+import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import {
+  useCourierViewEyeShown,
+  useIsUnwrittenBot,
+} from "@/components/courier/use-courier-chat";
+import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
+  setNewBotsDetailedView,
+  setUnwrittenBotDetailedView,
   useCourierDetailedView,
+  useNewBotsDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
+/** How long the eye keeps its words after a press that switched the view. */
+export const VIEW_EYE_WORDS_AFTER_SWITCH_MS = 2000;
+
 /**
- * The eye at the top right of a bot's chat or a thread, once it holds
- * messages: it switches that chat between its conversation and Detailed view,
- * the full transcript, and is remembered for the chat on this device, so two
- * chats side by side each carry their own. In Detailed view it is a labelled
- * pill, so the person can see which view they are in and how to leave it,
- * drawn whether or not the chat holds messages yet. A
- * child agent's chat has no conversation, so no eye, and an old chat nothing
- * has been sent in since the update has none while it shows its conversation
- * (`useCourierViewSwitchOffered`). Nor does the chat the phone's header is
- * for: the task's panel drawer holds the same switch, and the eye would sit
- * over the person's own bubbles at the right edge.
+ * The chat whose view the eye under its composer switches. The eye sits at
+ * the right end of the composer's footer row (`CourierRowEye`); where nothing
+ * draws that row, the composer being replaced by a notice or a card, the
+ * dock draws a row of its own holding only the eye (`CourierBareEyeRow`), so
+ * no one is left in Detailed view with no way out.
  */
-export function CourierDetailedViewToggle(props: {
+export function CourierViewEyeScope(props: {
   readonly chatId: string;
+  readonly loaded: boolean;
   readonly hasMessages: boolean;
-}) {
-  const { chatId } = props;
-  const shown = useCourierDetailedViewToggleShown(chatId, props.hasMessages);
-  const detailed = useCourierDetailedView(chatId);
-  if (!shown) return null;
-  if (detailed) {
-    return (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label="Leave detailed view"
-        data-testid="courier-detailed-view-toggle"
-        aria-pressed
-        className="absolute top-3 right-4 z-10 rounded-full"
-        onClick={() => {
-          setCourierDetailedView(chatId, false);
-        }}
-      >
-        <Eye className="size-4" aria-hidden />
-        Detailed view
-      </Button>
-    );
-  }
-  return (
-    <TooltipWrapper
-      label="Detailed view"
-      side="bottom"
-      sideOffset={undefined}
-      align="end"
-    >
-      <Button
-        type="button"
-        variant="outline"
-        size="icon-round"
-        aria-label="Detailed view"
-        data-testid="courier-detailed-view-toggle"
-        aria-pressed={false}
-        className="absolute top-3 right-4 z-10"
-        onClick={() => {
-          setCourierDetailedView(chatId, true);
-        }}
-      >
-        <Eye className="size-4" aria-hidden />
-      </Button>
-    </TooltipWrapper>
+  readonly children: ReactNode;
+}): ReactNode {
+  const { chatId, loaded, hasMessages } = props;
+  const [rowEyes, setRowEyes] = useState(0);
+  const press = useRef<ViewEyePress>({ focusPending: false });
+  const [wordsUntil, setWordsUntil] = useState(0);
+  const scope = useMemo(
+    () => ({
+      chatId,
+      loaded,
+      hasMessages,
+      rowEyes,
+      setRowEyes,
+      press,
+      wordsUntil,
+      setWordsUntil,
+    }),
+    [chatId, loaded, hasMessages, rowEyes, wordsUntil],
   );
+  return (
+    <CourierViewEyeScopeContext value={scope}>
+      {props.children}
+    </CourierViewEyeScopeContext>
+  );
+}
+
+/**
+ * No eye anywhere under it, in the footer row or its own: a subagent's
+ * conversation is open in the chat's place, and it is not a chat of its own.
+ */
+export function CourierViewEyeSuppressed(props: {
+  readonly when: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  // Always the provider, so opening the conversation remounts nothing under it.
+  const scope = use(CourierViewEyeScopeContext);
+  return (
+    <CourierViewEyeScopeContext value={props.when ? null : scope}>
+      {props.children}
+    </CourierViewEyeScopeContext>
+  );
+}
+
+/**
+ * The eye in the composer's footer row, beside the context ring, where the
+ * chat offers the switch (`useCourierViewEyeShown`). In a bot nothing has
+ * been written in, the pick is also the view the bots made after it start in.
+ */
+export function CourierRowEye(): ReactNode {
+  const scope = use(CourierViewEyeScopeContext);
+  if (scope === null) return null;
+  return <ChatViewEye scope={scope} inRow />;
+}
+
+/**
+ * A row of its own holding only the eye, at the same right end, where the
+ * chat offers the switch and no composer footer row draws one. `hidden` where
+ * the footer row would be hidden too: a phone's one-row keyboard layout.
+ */
+export function CourierBareEyeRow(props: {
+  readonly hidden: boolean;
+  /** The frame the dock gives the row, the composer's own width and gutters. */
+  readonly frame: (row: ReactNode) => ReactNode;
+}): ReactNode {
+  const scope = use(CourierViewEyeScopeContext);
+  const shown = useCourierViewEyeShown(
+    scope?.chatId ?? "",
+    scope?.loaded ?? false,
+    scope?.hasMessages ?? false,
+  );
+  if (scope === null || props.hidden || scope.rowEyes > 0 || !shown) {
+    return null;
+  }
+  return props.frame(
+    <div data-testid="courier-bare-eye-row" className="flex justify-end">
+      <ChatViewEye scope={scope} inRow={false} />
+    </div>,
+  );
+}
+
+function ChatViewEye(props: {
+  readonly scope: ViewEyeScope;
+  readonly inRow: boolean;
+}): ReactNode {
+  const {
+    chatId,
+    loaded,
+    hasMessages,
+    setRowEyes,
+    press,
+    wordsUntil,
+    setWordsUntil,
+  } = props.scope;
+  const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
+  const detailed = useCourierDetailedView(chatId);
+  const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
+  const counted = shown && props.inRow;
+  useLayoutEffect(() => {
+    if (!counted) return;
+    setRowEyes((n) => n + 1);
+    return () => {
+      setRowEyes((n) => n - 1);
+    };
+  }, [counted, setRowEyes]);
+  if (!shown) return null;
+  return (
+    <ViewEye
+      detailed={detailed}
+      pressRef={press}
+      wordsUntil={wordsUntil}
+      setWordsUntil={setWordsUntil}
+      onSwitch={(next) => {
+        if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
+        else setCourierDetailedView(chatId, next);
+      }}
+    />
+  );
+}
+
+/**
+ * The same eye in the New task composer's footer row, before any bot exists:
+ * it picks the view the task's first bot, and every bot made after it, starts
+ * in on this device. A chat that already exists keeps its own view.
+ */
+export function NewBotsDetailedViewToggle(): ReactNode {
+  const detailed = useNewBotsDetailedView();
+  const press = useRef<ViewEyePress>({ focusPending: false });
+  const [wordsUntil, setWordsUntil] = useState(0);
+  return (
+    <ViewEye
+      detailed={detailed}
+      pressRef={press}
+      wordsUntil={wordsUntil}
+      setWordsUntil={setWordsUntil}
+      onSwitch={setNewBotsDetailedView}
+    />
+  );
+}
+
+/**
+ * The switch between a chat's conversation (the focused view) and Detailed
+ * view. At rest an eye only: plain in the focused view, pressed in Detailed
+ * view. It opens to the left to the words naming the view the person is in
+ * while the pointer is over it or it has keyboard focus, and for two seconds
+ * after a press that switched the view, so the words confirm where the press
+ * landed. Its name says what a press does. It is one button in both views,
+ * so the focus stays on it across a switch.
+ */
+function ViewEye(props: {
+  readonly detailed: boolean;
+  readonly pressRef: RefObject<ViewEyePress>;
+  /** Until when the words stay after the last press that switched. */
+  readonly wordsUntil: number;
+  readonly setWordsUntil: (until: number) => void;
+  readonly onSwitch: (detailed: boolean) => void;
+}): ReactNode {
+  const { detailed, pressRef, wordsUntil, setWordsUntil, onSwitch } = props;
+  const motion = useMotionEnabled();
+  const focusIntent = usePaneActivationFocusIntent();
+  const [hovered, setHovered] = useState(false);
+  const [focusVisible, setFocusVisible] = useState(false);
+  // An eye drawn in another's place right after a press keeps its words up to
+  // the same moment. Each press that switches restarts the two seconds.
+  const [justSwitched, setJustSwitched] = useState(
+    () => wordsUntil > Date.now(),
+  );
+  useEffect(() => {
+    const left = wordsUntil - Date.now();
+    if (left <= 0) return;
+    const timer = setTimeout(() => {
+      setJustSwitched(false);
+    }, left);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [wordsUntil]);
+  // The focus stays on the eye across a switch, whether it is this button or
+  // one drawn in its place, and the card that takes the composer's place does
+  // not take it on its next frame: the pane is told the person's focus is on
+  // a control.
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!pressRef.current.focusPending) return;
+    pressRef.current.focusPending = false;
+    // Only right after the press: a switch that left no eye hands nothing on
+    // to an eye drawn later.
+    if (wordsUntil <= Date.now()) return;
+    const node = button.current;
+    if (node === null) return;
+    node.focus({ preventScroll: true });
+    focusIntent.mark(node, node.closest('[data-testid="chat-tile"]') ?? node);
+  }, [detailed, focusIntent, pressRef, wordsUntil]);
+  const open = hovered || focusVisible || justSwitched;
+  return (
+    // Finger-sized on touch: the row gives a 24px button no slop of its own.
+    <span data-mobile-shell-touch-scope="" className="contents">
+      <Button
+        ref={button}
+        type="button"
+        variant="outline"
+        size="icon-pill"
+        aria-label={detailed ? "Leave detailed view" : "Detailed view"}
+        aria-pressed={detailed}
+        data-testid="courier-detailed-view-toggle"
+        data-open={open ? "true" : "false"}
+        // A finger's touch is no hover: on a phone the eye opens only after a
+        // tap that switched the view.
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") setHovered(true);
+        }}
+        onPointerLeave={() => {
+          setHovered(false);
+        }}
+        onFocus={(event) => {
+          setFocusVisible(focusIsVisible(event.currentTarget));
+        }}
+        // A key pressed on the eye is keyboard focus, which the browser now
+        // shows, even when the focus came by a mouse press with no new focus.
+        onKeyDown={() => {
+          setFocusVisible(true);
+        }}
+        onBlur={() => {
+          setFocusVisible(false);
+        }}
+        onClick={(event) => {
+          const from = event.currentTarget;
+          pressRef.current.focusPending =
+            from.ownerDocument.activeElement === from;
+          setWordsUntil(Date.now() + VIEW_EYE_WORDS_AFTER_SWITCH_MS);
+          onSwitch(!detailed);
+          setJustSwitched(true);
+        }}
+      >
+        <Eye className="size-3.5" aria-hidden />
+        <span
+          aria-hidden
+          data-testid="courier-detailed-view-words"
+          className={cn(
+            "grid overflow-hidden whitespace-nowrap",
+            motion &&
+              "transition-[grid-template-columns,margin] duration-150 ease-out",
+            open ? "ml-1 grid-cols-[1fr]" : "ml-0 grid-cols-[0fr]",
+          )}
+        >
+          <span className="min-w-0">
+            {detailed ? "Detailed view" : "Focused view"}
+          </span>
+        </span>
+      </Button>
+    </span>
+  );
+}
+
+function focusIsVisible(element: HTMLElement): boolean {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
 }

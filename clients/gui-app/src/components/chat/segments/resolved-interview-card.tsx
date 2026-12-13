@@ -21,7 +21,7 @@ import {
   type InterviewReviewPage,
   type InterviewReviewSearchField,
   deriveInterviewReviewModel,
-} from "@/components/chat/segments/interview-review-model";
+} from "@traycer/protocol/host/agent/gui/interview-review-model";
 import {
   InterviewDraftStatus,
   InterviewMarkdown,

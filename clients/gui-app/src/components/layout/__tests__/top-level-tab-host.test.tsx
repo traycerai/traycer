@@ -237,6 +237,9 @@ vi.mock("@/components/epic-tabs/epic-surface", async () => {
   return { EpicSurface: MockEpicSurface };
 });
 
+vi.mock("@/components/home/home-hero", () => ({
+  HomeHero: () => <div />,
+}));
 vi.mock("@/components/home/host-update-banner", () => ({
   HostUpdateBanner: () => null,
 }));
@@ -256,6 +259,9 @@ vi.mock("@/components/home/landing-appearance-wallpaper", () => ({
 }));
 vi.mock("@/components/epics/epics-list-panel", () => ({
   EpicsListPanel: () => null,
+}));
+vi.mock("@/components/home/current-tasks-section", () => ({
+  CurrentTasksSection: () => null,
 }));
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -365,6 +371,7 @@ vi.mock("@/components/home/terminal-panel/landing-terminal-panel", () => ({
 
 const EPIC_A: TabRef = { kind: "epic", id: "epic-a" };
 const EPIC_B: TabRef = { kind: "epic", id: "epic-b" };
+const EPIC_C: TabRef = { kind: "epic", id: "epic-c" };
 const DRAFT_A: TabRef = { kind: "draft", id: "draft-a" };
 const DRAFT_B: TabRef = { kind: "draft", id: "draft-b" };
 const HISTORY: TabRef = { kind: "history", id: "history" };
@@ -682,7 +689,7 @@ describe("<TopLevelTabHost />", () => {
     ["Epic/draft", EPIC_A, DRAFT_A],
     ["Epic/History", EPIC_A, HISTORY],
     ["Epic/Settings", EPIC_A, SETTINGS],
-    ["draft/draft", DRAFT_A, DRAFT_B],
+    ["draft/Epic", DRAFT_A, EPIC_A],
     ["draft/History", DRAFT_A, HISTORY],
     ["draft/Settings", DRAFT_A, SETTINGS],
     ["History/Settings", HISTORY, SETTINGS],
@@ -845,7 +852,7 @@ describe("<TopLevelTabHost />", () => {
   });
 
   it("evicts and reconstructs mixed-kind bodies while keeping an empty chooser side free", async () => {
-    const refs = [EPIC_A, DRAFT_A, HISTORY, SETTINGS, EPIC_B, DRAFT_B];
+    const refs = [EPIC_A, DRAFT_A, HISTORY, SETTINGS, EPIC_B, EPIC_C];
     seedSources(refs);
     setSingle(EPIC_A, refs);
     render(<TopLevelTabHost />);
@@ -965,10 +972,13 @@ describe("<TopLevelTabHost />", () => {
   });
 
   it("focuses a maximized terminal when its draft is reconstructed after MRU eviction", async () => {
-    const refs = Array.from({ length: 6 }, (_value, index) => ({
-      kind: "draft" as const,
-      id: `draft-${index}`,
-    }));
+    const refs: ReadonlyArray<TabRef> = [
+      { kind: "draft", id: "draft-0" },
+      ...Array.from({ length: 5 }, (_value, index) => ({
+        kind: "epic" as const,
+        id: `epic-${index + 1}`,
+      })),
+    ];
     seedSources(refs);
     setSingle(refs[0], refs);
     const terminalStore = useLandingPanelStore.getState();

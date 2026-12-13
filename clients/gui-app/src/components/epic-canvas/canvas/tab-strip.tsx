@@ -49,6 +49,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -69,9 +70,11 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
+  setUnwrittenBotDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
+import { isUnwritten } from "@/lib/bots-in-tasks/unused-chat";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
@@ -687,7 +690,11 @@ function TaskPaneMoreMenu(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {props.activeChat === null ? null : (
-          <DetailedViewMenuItem chat={props.activeChat} onSwitched={null} />
+          <DetailedViewMenuItem
+            chat={props.activeChat}
+            onSwitched={null}
+            separatorBefore={false}
+          />
         )}
         <DropdownMenuItem
           onSelect={() => {
@@ -722,13 +729,16 @@ function TaskPaneMoreMenu(props: {
  * Switches the bot's chat or the thread in front between its conversation and
  * Detailed view, as the eye in the chat does; none for any other chat, nor
  * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
- * bot or a new thread nothing has been written in yet. `onSwitched` runs
- * after the switch, for a menu drawn over the chat that should get out of
- * its way.
+ * thread nothing has been written in yet. In a bot nothing has been written
+ * in, the pick is also the view the bots made after it start in.
+ * `onSwitched` runs after the switch, for a menu drawn over the chat that
+ * should get out of its way. `separatorBefore` heads it with a separator,
+ * drawn only with the item, for a menu where it opens a group.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
   readonly onSwitched: (() => void) | null;
+  readonly separatorBefore: boolean;
 }): ReactNode {
   const { chatId } = props.chat;
   const offered = useCourierViewSwitchOffered(chatId);
@@ -736,17 +746,21 @@ export function DetailedViewMenuItem(props: {
   const blankThread = useIsBlankNewThread(props.chat);
   const emptyBot = useIsEmptyBotChat(props.chat);
   // Nothing to show yet is a reason not to go in, never one to stay.
-  if (!offered || ((blankThread || emptyBot) && !detailed)) return null;
+  if (!offered || (blankThread && !detailed)) return null;
   return (
-    <DropdownMenuItem
-      onSelect={() => {
-        setCourierDetailedView(chatId, !detailed);
-        props.onSwitched?.();
-      }}
-    >
-      <Eye aria-hidden />
-      {detailed ? "Leave detailed view" : "Detailed view"}
-    </DropdownMenuItem>
+    <>
+      {props.separatorBefore ? <DropdownMenuSeparator /> : null}
+      <DropdownMenuItem
+        onSelect={() => {
+          if (emptyBot) setUnwrittenBotDetailedView(chatId, !detailed);
+          else setCourierDetailedView(chatId, !detailed);
+          props.onSwitched?.();
+        }}
+      >
+        <Eye aria-hidden />
+        {detailed ? "Leave detailed view" : "Detailed view"}
+      </DropdownMenuItem>
+    </>
   );
 }
 
@@ -775,8 +789,9 @@ const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
 
 /**
  * Whether the chat is a bot's, not a thread, and the session its tile
- * instance selected has loaded a transcript with no row in it: the rule the
- * eye draws by. `false` while nothing is loaded, and before the tile has
+ * instance selected has loaded with nothing in it and nothing of this
+ * window's on its way (`isUnwritten`): a first message still sending is
+ * not empty. `false` while nothing is loaded, and before the tile has
  * selected a session: what is not known here is not empty.
  */
 function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
@@ -797,12 +812,7 @@ function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
     handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
     () => {
       if (handle === null) return false;
-      const session = handle.store.getState();
-      return (
-        session.snapshotLoaded &&
-        session.messages.length === 0 &&
-        session.transcriptWindow.rowCount === 0
-      );
+      return isUnwritten(handle.store.getState());
     },
   );
 }
@@ -846,10 +856,12 @@ function tabHostId(tab: EpicCanvasTileRef): string | null {
 // would then show a capability notice. Extracted out of `TabItem` to keep
 // that component's branching under the complexity budget.
 function useChatUsageMenuHandler(
+  epicId: string,
   tab: EpicCanvasTileRef,
   chatTitle: string,
 ): (() => void) | null {
   const usageChatHostId = tab.type === "chat" ? tabHostId(tab) : null;
+  const ownerUserId = tab.type === "chat" ? (tab.ownerUserId ?? null) : null;
   const usageSupported = useUsageSummarySupported(usageChatHostId);
   const openChatUsageDialog = useChatUsageDialogStore((s) => s.open);
   return useMemo(() => {
@@ -859,9 +871,19 @@ function useChatUsageMenuHandler(
         hostId: usageChatHostId,
         chatId: tab.id,
         chatTitle,
+        epicId,
+        ownerUserId,
       });
     };
-  }, [chatTitle, openChatUsageDialog, tab.id, usageChatHostId, usageSupported]);
+  }, [
+    chatTitle,
+    epicId,
+    openChatUsageDialog,
+    ownerUserId,
+    tab.id,
+    usageChatHostId,
+    usageSupported,
+  ]);
 }
 
 function TabItem(props: TabItemProps) {
@@ -1202,7 +1224,7 @@ function TabItemBody(
     if (absoluteFilePath !== null) copy(absoluteFilePath);
   }, [absoluteFilePath, copy]);
 
-  const onOpenUsage = useChatUsageMenuHandler(tab, displayTitle);
+  const onOpenUsage = useChatUsageMenuHandler(epicId, tab, displayTitle);
   const consumeNotificationEntity = useContext(NotificationConsumptionContext);
 
   const selectTab = useCallback(() => {

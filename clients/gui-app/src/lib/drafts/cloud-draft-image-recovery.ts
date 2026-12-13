@@ -20,7 +20,8 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
  *
  * ## The route
  *
- * `epic.readCloudChatPayload`, NOT `epic.readCloudChatPart`. The part reader
+ * The pool serves the viewer's draft blobs by hash with `drafts.readBlob`.
+ * Computers use `epic.readCloudChatPayload`. The part reader
  * fetches `api/chats/part` and serves shards only; the payload reader fetches
  * `api/chats/blob` by `(blobKind, sha256)`, and `image-attachment` is one of the
  * three kinds it serves. Same byte-pipe posture as every other cloud read: the
@@ -57,6 +58,11 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
  * digest mismatch is stored nowhere and returned to nobody.
  */
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
+import {
+  DRAFT_BLOB_MAX_BASE64_LENGTH,
+  DRAFT_BLOB_MAX_BYTES,
+} from "@traycer/protocol/host/drafts/schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
@@ -898,6 +904,43 @@ async function verifyAndMaybeStoreCloudImage(
   }
 }
 
+async function readPublishedImage(
+  source: CloudDraftImageSource,
+  hash: string,
+): Promise<ImageBytes | null> {
+  if (source.hostId === POOL_HOST_ID) {
+    const response = await source.client.requestWithOptions(
+      "drafts.readBlob",
+      { sha256: hash },
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: {
+          method: "drafts.readBlob",
+          version: { major: 1, minor: 1 },
+        },
+        signal: cloudDraftReadScopeSignal(),
+      },
+    );
+    if (
+      !response.ok ||
+      response.bytesBase64.length > DRAFT_BLOB_MAX_BASE64_LENGTH
+    )
+      return null;
+    const bytes = base64ToBytes(response.bytesBase64);
+    return bytes !== null && bytes.byteLength <= DRAFT_BLOB_MAX_BYTES
+      ? bytes
+      : null;
+  }
+  const { outcome } = await source.client.request("epic.readCloudChatPayload", {
+    ...source.identity,
+    ref: { kind: "image-attachment", sha256: hash },
+  });
+  return outcome.status === "ok"
+    ? decodeBoundedCloudImage(outcome.byteLength, outcome.bytesBase64)
+    : null;
+}
+
 async function readAndStoreCloudDraftImage(
   hash: string,
   source: CloudDraftImageSource,
@@ -915,23 +958,7 @@ async function readAndStoreCloudDraftImage(
   // credential. Same rule `createHostCloudChatReadPort` applies per call.
   if (!isServing()) return null;
   try {
-    const response = await source.client.request("epic.readCloudChatPayload", {
-      ...source.identity,
-      ref: { kind: "image-attachment", sha256: hash },
-    });
-    const { outcome } = response;
-    // `unavailable` (never published, or swept) and `ambiguous-identity` are
-    // both ordinary answers here, not faults: the node stays hash-only and the
-    // host's guard is the authority on whether the send may proceed.
-    if (outcome.status !== "ok") return null;
-    // Bounded BEFORE the decode, and the encoded body is bounded first: the
-    // declared length is a claim by the same party that supplied the bytes, so
-    // `atob` would expand an unbounded body before the length check could
-    // disagree. Same two ceilings the transcript payload path applies.
-    const bytes = decodeBoundedCloudImage(
-      outcome.byteLength,
-      outcome.bytesBase64,
-    );
+    const bytes = await readPublishedImage(source, hash);
     if (bytes === null) return null;
     // Re-checked immediately before the write, against the identity captured
     // at dispatch. Both halves matter: a signed-out window must not write at

@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type {
-  CreateChatRequestV17,
+  CreateChatRequestV16,
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -41,20 +41,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetChatGreeting,
-  markChatGreetingSettled,
-  markChatGreetingUnsettled,
-  readUnsettledBotCreate,
-  recordChatGreetingStarted,
   markChatGreetingOpened,
   readChatGreeting,
   recordChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
-import {
-  createsLiveGreetings,
-  LIVE_GREETING,
-  liveGreetingAsk,
-  type LiveGreetingAsk,
-} from "./live-greeting";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type {
@@ -81,6 +71,10 @@ import {
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
+import {
+  readNewBotsDetailedView,
+  startNewBotInView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { chatTitleKindIn, taskChatCensus } from "./task-chat-census";
 
 /** The bot message a thread is branched from. */
@@ -287,8 +281,6 @@ export function createBotThread(
       anchorAt:
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
-    liveGreeting: null,
-    keepsLostCreate: false,
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
@@ -434,41 +426,14 @@ export function reportThreadCreateRefusal(
 }
 
 /**
- * Profile refusals a host answers before it writes anything: a create carrying
- * a live greeting's settings that meets one is sent again without them, the
- * way a bot was added before greetings, by a host whose handler predates
- * dropping them itself.
- */
-const PRECOMMIT_PROFILE_REFUSALS: ReadonlySet<string> = new Set([
-  "signed-out-by-person",
-  "removed-by-person",
-  "host-left-environment",
-  "profile-account-changed",
-  "PROFILE_NOT_FOUND",
-  "PROFILE_DISABLED",
-  "PROFILE_NOT_READY",
-  "PROFILE_NOT_INHERITED",
-]);
-
-/**
- * New bots this window added, by chat id: their greeting is drawn while their
- * conversation loads. Never read to decide whether a bot is unused.
- */
-const freshBots = new Set<string>();
-
-/** Whether this window added the bot `chatId`. */
-export function isFreshBot(chatId: string): boolean {
-  return freshBots.has(chatId);
-}
-
-/**
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
- * computer, opened as a tab in its bots pane. Its empty chat greets the
- * person, and its first message titles it. A new bot of this device's whose
- * tab is open and unused is focused instead of making another, and one whose
- * conversation is still loading is focused and waited on. A task closed
- * before the host answers stays closed: the new bot waits as the front tab of
- * its bots pane for the task to be opened again.
+ * computer, opened as a tab in its bots pane. It opens empty, as a new thread
+ * does, and runs no turn until the person sends its first message, which
+ * titles it. A new bot of this device's whose tab is open and unused is
+ * focused instead of making another, and one whose conversation is still
+ * loading is focused and waited on. A task closed before the host answers
+ * stays closed: the new bot waits as the front tab of its bots pane for the
+ * task to be opened again.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
  * live session. Returns whether it focused such an open bot; `false` when it
@@ -492,29 +457,7 @@ export function createTaskBot(taskId: string): boolean {
   });
   if (reused) return true;
   const hostId = handle.hostId;
-  // A create not known to have settled - still in flight in a window that
-  // reloaded, or whose answer was lost - is sent again under its own id,
-  // which the host answers idempotently, rather than adding a second bot.
-  // One whose row has arrived was made, and is the task's like any other bot.
-  const unsettledId = readUnsettledBotCreate(taskId, hostId);
-  const unsettledMade =
-    unsettledId !== null &&
-    Object.hasOwn(handle.store.getState().chats.byId, unsettledId);
-  if (unsettledId !== null && unsettledMade) {
-    markChatGreetingSettled(unsettledId);
-  }
-  const chatId = unsettledId === null || unsettledMade ? uuidv4() : unsettledId;
-  // That create may have started a live greeting: it is kept as one until
-  // the chat's first snapshot says, whatever this retry asks.
-  const mayAlreadyGreetLive =
-    chatId === unsettledId && readChatGreeting(chatId)?.mode === "live";
-  // The bot greets with a turn of its own where its computer can start one;
-  // anywhere else, and when no model is known yet, with the fixed greeting.
-  const liveGreeting =
-    LIVE_GREETING.bot &&
-    createsLiveGreetings(readNegotiatedMethodVersion(hostId, "epic.createChat"))
-      ? liveGreetingAsk(taskId, hostId)
-      : null;
+  const chatId = uuidv4();
   // Recorded before the create leaves, so the bot is known as this device's
   // new bot, and the tab that asked for it opens it, even when a reload loses
   // the create's answer.
@@ -522,13 +465,13 @@ export function createTaskBot(taskId: string): boolean {
     chatId,
     taskId,
     script: "bot",
-    mode: liveGreeting === null && !mayAlreadyGreetLive ? "fixed" : "live",
+    mode: "none",
     at: Date.now(),
     opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
   });
-  // Unsettled from before it is sent until it is answered, refused for good
-  // or its row arrives: a reload meanwhile sends it again under this id.
-  markChatGreetingUnsettled(chatId, hostId);
+  // The view picked when the person asked for it, given here and nowhere
+  // else: the create's answer and a reload's reopen leave it alone.
+  startNewBotInView(chatId, readNewBotsDetailedView());
   sendTaskChatCreate({
     handle,
     key,
@@ -537,19 +480,12 @@ export function createTaskBot(taskId: string): boolean {
     title: "",
     parentId: null,
     thread: undefined,
-    liveGreeting,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     failed: () => {
       forgetChatGreeting(chatId);
     },
-    // The greeting's record stays, still unsettled, so the bot opens here if
-    // its row arrives and the next "+" sends it again otherwise.
-    keepsLostCreate: true,
-    created: (ownerUserId, greetingStarted) => {
-      markChatGreetingSettled(chatId);
-      recordChatGreetingStarted(chatId, greetingStarted);
-      freshBots.add(chatId);
+    created: (ownerUserId) => {
       markChatGreetingOpened(chatId);
       openInBotsPaneOnLeft(
         taskId,
@@ -579,10 +515,7 @@ export function openAskedNewBot(taskId: string, chatId: string): void {
   if (!Object.hasOwn(chats, chatId)) return;
   const chat = chats[chatId];
   markChatGreetingOpened(chatId);
-  markChatGreetingSettled(chatId);
   if (!chat.ownedByViewer || chat.archivedAt !== null) return;
-  // Asked for in this tab, so new: its greeting is drawn while it loads.
-  freshBots.add(chatId);
   openInBotsPaneOnLeft(
     taskId,
     taskChatTileRef({
@@ -629,8 +562,6 @@ function sendTaskChatCreate(input: {
   readonly parentId: string | null;
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
-  /** The live greeting a new bot asks for, or `null` for none. */
-  readonly liveGreeting: LiveGreetingAsk | null;
   /** Reads how the chat takes the task's folders, or `null` to let the host decide. */
   readonly workspaceMode:
     | ((
@@ -639,16 +570,7 @@ function sendTaskChatCreate(input: {
     | null;
   readonly failure: string;
   readonly failed: () => void;
-  /**
-   * A create whose outcome is unknown (no answer, or a failure that does not
-   * say nothing was written) keeps its record instead of running `failed`.
-   */
-  readonly keepsLostCreate: boolean;
-  /** `greetingStarted`: the host started the live greeting that was asked for. */
-  readonly created: (
-    ownerUserId: string | null,
-    greetingStarted: boolean,
-  ) => void;
+  readonly created: (ownerUserId: string | null) => void;
 }): void {
   const { handle, key, chatId, hostId, title, parentId, thread } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
@@ -657,19 +579,13 @@ function sendTaskChatCreate(input: {
     return;
   }
   const taskId = handle.epicId;
-  const request: CreateChatRequestV17 = {
+  const request: CreateChatRequestV16 = {
     epicId: taskId,
     parentId,
     hostId,
     title,
     chatId,
     ...(thread === undefined ? {} : { thread }),
-    ...(input.liveGreeting === null
-      ? {}
-      : {
-          settings: input.liveGreeting.settings,
-          greeting: input.liveGreeting.greeting,
-        }),
   };
   const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
   creating.add(key);
@@ -710,33 +626,19 @@ function sendTaskChatCreate(input: {
         ownerUserId,
         thread,
       });
-      // A host whose code predates the greeting answers without the key:
-      // no turn runs, and the bot greets with the fixed greeting.
-      input.created(ownerUserId, response.greetingStarted === true);
+      input.created(ownerUserId);
       releaseOnceProjected(handle, chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
     })
     .catch((error: unknown) => {
       release();
+      input.failed();
       clearPendingChatCreation(taskId, chatId);
       if (error instanceof OlderComputerError) {
-        input.failed();
         toast.error(error.message);
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
-      if (
-        input.liveGreeting !== null &&
-        PRECOMMIT_PROFILE_REFUSALS.has(hostError.code)
-      ) {
-        sendTaskChatCreate({ ...input, liveGreeting: null });
-        return;
-      }
-      if (input.keepsLostCreate && hostError.code === "RPC_ERROR") {
-        toastFromHostErrorWithDetail(hostError, input.failure);
-        return;
-      }
-      input.failed();
       // The refusals only a thread meets: an older computer, a store with no
       // column for a thread's origin, a task still being updated. Expected,
       // and nothing was written, so nothing to report.

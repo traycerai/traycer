@@ -4,6 +4,7 @@ import {
   projectNotificationFeedDisplay,
   type NotificationFeedDisplay,
   type NotificationFeedOccurrence,
+  type NotificationSenderMark,
 } from "@traycer-clients/shared/notifications/feed-delivery";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { NotificationShow } from "@/hooks/notifications/use-notifications";
@@ -18,6 +19,7 @@ import { NotificationChatMark } from "@/components/notifications/notification-ch
 import {
   notificationChatMarkKind,
   notificationChatOf,
+  notificationSenderMark,
 } from "@/components/notifications/notification-chat";
 import { toast } from "sonner";
 import {
@@ -395,6 +397,7 @@ async function displayNotificationRowsAwaitNative(
       // the v1 host emission).
       feedSource: content.row.source,
       foregroundAppLocal: options.foregroundAppLocal,
+      senderMark: toastSenderMark(content),
     });
   } catch (error) {
     if (!inboxOnly) renderNotificationToast(content, target, "focused");
@@ -425,6 +428,19 @@ function toastChatSender(
   content: NotificationToastContent,
 ): HostNotificationChatSender | null {
   return content.single ? (content.row.chatSender ?? null) : null;
+}
+
+/**
+ * The mark a system notification about one chat is drawn with, decided as
+ * the toast's icon is; `null` for a batch, a notification about no chat and
+ * a chat neither its live record nor its row's sender gives a mark.
+ */
+function toastSenderMark(
+  content: NotificationToastContent,
+): NotificationSenderMark | null {
+  if (!content.single) return null;
+  const chat = notificationChatOf(content.payload, toastChatSender(content));
+  return chat === null ? null : notificationSenderMark(chat);
 }
 
 /**
@@ -717,6 +733,7 @@ function feedOccurrenceDisplay({
     originHostId,
     epicId: entry.epicId,
     chatId: entry.chatId,
+    senderMark: toastSenderMark(content),
   };
 }
 
@@ -810,6 +827,8 @@ async function submitFeedDisplay(
     return await target.showNotification({
       ...display,
       foregroundAppLocal: null,
+      // Each occurrence carries its own.
+      senderMark: null,
     });
   } catch {
     // A host-only or remote-only arrival may never have another feed copy.
@@ -827,6 +846,7 @@ async function submitFeedDisplay(
       return await target.showNotification({
         ...retry,
         foregroundAppLocal: null,
+        senderMark: null,
       });
     } catch {
       // No shell-elected winner: only a focused renderer may sound its local

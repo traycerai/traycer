@@ -4,8 +4,7 @@ import { TileStatusIcon } from "@/components/epic-canvas/canvas/tab-strip";
 import { SwitcherListRow } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { useMobileTileReading } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTabDisplayTitle } from "@/lib/epic-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -15,6 +14,11 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * there (a diff, a file) would otherwise be out of reach after a rotation.
  * Choosing it trades places with the current tile, so the same two come back
  * side by side when the width does.
+ *
+ * It brings back that exact tab, by its pane and instance, not the first tab
+ * showing the same content: a task can hold two copies, and the trade must
+ * leave the row's tile in front. The trade happens only once that tab is in
+ * front; a tab closed meanwhile clears the slot instead, so the row goes.
  */
 export function SwitcherLastTileRow(props: {
   readonly epicId: string;
@@ -43,7 +47,7 @@ function SwitcherLastTileRowBody(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { epicId, tabId, current, last, onClose } = props;
-  const { openTile } = useEpicTileNavigation();
+  const navigateNested = useEpicNestedFocusNavigation();
   const setSecondary = useEpicCanvasStore((s) => s.setMobileSecondaryTile);
   const titleOwner = useChatTitleOwner(
     last.ref.type === "chat"
@@ -84,10 +88,26 @@ function SwitcherLastTileRowBody(props: {
         disabled={false}
         selectTestId="switcher-last-tile-select"
         onSelect={() => {
-          openTile(
-            tileIntent(last.ref, { tabId }, "explicit", "direct_ui"),
+          const shown = navigateNested(
+            epicId,
+            tabId,
+            () =>
+              useEpicCanvasStore
+                .getState()
+                .prepareSetActiveTileTabFocusTarget(
+                  tabId,
+                  last.paneId,
+                  last.ref.instanceId,
+                ),
             "user",
           );
+          if (
+            shown?.paneId !== last.paneId ||
+            shown.tileInstanceId !== last.ref.instanceId
+          ) {
+            setSecondary(tabId, null);
+            return;
+          }
           setSecondary(
             tabId,
             current === null

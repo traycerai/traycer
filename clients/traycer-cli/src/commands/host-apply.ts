@@ -24,7 +24,7 @@ import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import { readHostInstallRecord } from "../manifest/host-install";
 import { createRegistryYankLookup } from "../registry/client";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import type {
   CommandContext,
@@ -122,7 +122,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     // Set when the actuator is about to stop the host or swap its bytes, which
     // is what separates an apply that changed nothing from one that failed.
-    const progress = { disturbed: false };
+    const progress = { disturbed: false, resumedWithoutService: false };
     const home = hostHomeDir(ctx.runtime.environment);
     const facts = {
       command: "host apply" as const,
@@ -146,6 +146,9 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
           | "not-activated"
           | "failed";
         readonly desktopActivationHandoffError?: string;
+        readonly desktopActivationPreviousPid?: number;
+        readonly desktopActivationHandoffCode?: string | null;
+        readonly desktopActivationHandoffDetails?: { readonly phase: string };
         readonly desktopActivationTarget?: Extract<
           DesktopActivationHandoffOutcome,
           { readonly outcome: "armed" }
@@ -153,11 +156,17 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       } | null = null;
       if (
         reported.outcome === "applied" &&
-        args.noService &&
-        args.desktopStagedTarget !== undefined
+        args.desktopStagedTarget !== undefined &&
+        ((args.noService &&
+          (args.respectHold || progress.resumedWithoutService)) ||
+          (process.platform === "darwin" &&
+            !args.respectHold &&
+            reported.postSwapDeferred === true))
       ) {
         try {
-          // The swap child owns the cooperative restart and its busy park.
+          // A paused update or a change of service owner during a strict
+          // restart can leave only activation pending. Bind the handoff
+          // to the new installation after releasing the apply locks.
           const result = await submitDesktopActivationHandoff(
             ctx,
             reported.record.version,
@@ -177,12 +186,23 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
             ...(result.outcome === "armed"
               ? { desktopActivationTarget: result.target }
               : {}),
+            ...(result.outcome === "activated"
+              ? { desktopActivationPreviousPid: result.previousPid }
+              : {}),
           };
         } catch (err) {
           const facts = errorFacts(err);
           handoff = {
             desktopActivationHandoff: "failed",
             desktopActivationHandoffError: facts.message,
+            desktopActivationHandoffCode: facts.code,
+            ...(err instanceof CliError &&
+            err.code === CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE &&
+            typeof err.details?.phase === "string"
+              ? {
+                  desktopActivationHandoffDetails: { phase: err.details.phase },
+                }
+              : {}),
           };
           ctx.runtime.logger.warn(
             "Desktop host activation handoff did not settle after the apply",
@@ -244,7 +264,12 @@ function lastAttemptOf(reported: ApplyHostOutcome): {
       // `applied` at best, even with the start accepted: that is a request and
       // not a host seen running. Desktop, which goes on to see it, says so.
       return {
-        outcome: reported.postSwapError === null ? "applied" : "failed",
+        outcome:
+          reported.postSwapDeferred === true
+            ? "parked"
+            : reported.postSwapError === null
+              ? "applied"
+              : "failed",
         targetVersion: reported.record.version,
         code: null,
         message: reported.postSwapError,
@@ -269,15 +294,13 @@ function lastAttemptOf(reported: ApplyHostOutcome): {
 async function runHostApply(
   ctx: CommandContext,
   args: HostApplyArgs,
-  progress: { disturbed: boolean },
+  progress: { disturbed: boolean; resumedWithoutService: boolean },
 ): Promise<ApplyHostOutcome> {
   const desktopTarget = args.desktopStagedTarget;
   const fingerprint = args.expectedStageFingerprint;
-  const macLaunch =
-    process.platform === "darwin" &&
-    args.noService &&
-    args.respectHold &&
-    !args.force;
+  // A manual Mac apply may finish the exact waiting-for-work stage under
+  // the same locks as a service apply. Launch must still yield to any park.
+  const macLaunch = args.noService && args.respectHold;
   if (
     desktopTarget !== undefined &&
     (desktopTarget === "" ||
@@ -285,7 +308,7 @@ async function runHostApply(
       fingerprint === "" ||
       args.attemptAdoption !== null ||
       args.lifecycleOrigin !== "desktop" ||
-      (process.platform === "darwin" ? !macLaunch : args.noService))
+      (args.noService && (process.platform !== "darwin" || args.force)))
   ) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -338,8 +361,10 @@ async function runHostApply(
   };
   const apply = async (
     capability: UpdateMutationCapability,
+    cooperativeResume: boolean,
   ): Promise<ApplyHostOutcome> => {
-    // Finding 3: the authoritative hold check for an IMPLICIT apply, made
+    progress.resumedWithoutService = cooperativeResume && args.noService;
+    // The authoritative hold check for an IMPLICIT apply, made
     // HERE under the CLI mutation lock rather than trusting the desktop's
     // earlier preflight. A terminal downgrade that set the hold while the
     // launch apply was still staging is serialized behind this same lock,
@@ -398,10 +423,16 @@ async function runHostApply(
         command: "host apply",
         force: args.force,
         ...(args.respectHold && !args.force && !args.noService
-          ? {
-              shutdown: { shutdownMode: "require-cooperative" },
-              reportPostSwapDeferralInResult: true,
-            }
+          ? { shutdown: { shutdownMode: "require-cooperative" } }
+          : {}),
+        ...(cooperativeResume && !args.noService
+          ? { requireCooperativeResume: true }
+          : {}),
+        // A late refusal must never park a stage the swap already consumed.
+        ...((args.respectHold || desktopTarget !== undefined) &&
+        !args.force &&
+        !args.noService
+          ? { reportPostSwapDeferralInResult: true }
           : {}),
         noService: args.noService,
         expectedStageFingerprint: args.expectedStageFingerprint,
@@ -423,6 +454,8 @@ async function runHostApply(
       : {
           targetVersion: desktopTarget,
           stageFingerprint: fingerprint,
+          noService: args.noService,
+          force: args.force,
           respectHold: args.respectHold,
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         };

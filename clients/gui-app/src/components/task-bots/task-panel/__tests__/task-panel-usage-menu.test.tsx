@@ -11,7 +11,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { TaskColumnMoreMenu, TaskPanel } from "../task-panel";
+import { TaskPanel } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -28,7 +28,6 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   clearSandboxUsage,
   openSandboxUsage,
@@ -36,31 +35,12 @@ import {
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
 /**
- * The phone drawer's More menu opens the task's Usage dialog on its overview;
- * a sandbox picked in that dialog is a request the status row's Usage dialog
+ * The task panel's More menu opens the task's Usage dialog on its overview; a
+ * sandbox picked in that dialog is a request the shell's one request dialog
  * answers, so the menu's dialog gives way to it rather than stack under it.
- * The desktop column's menu offers the factory and archived bots alone. The
- * real task panel and the real shell over one real session; only the canvas
+ * The real task panel and the real shell over one real session; only the canvas
  * under the shell is a stub.
  */
-
-// Whether the open task offers "Make this task a factory": its listing and its
-// computer's support are what the real offer reads; the menu only asks.
-const factory = vi.hoisted(() => ({ offered: false }));
-
-vi.mock("@/components/task-bots/factory-offer-dialog", async () => {
-  const { DropdownMenuItem } = await import("@/components/ui/dropdown-menu");
-  return {
-    FactoryMenuItem: () =>
-      factory.offered ? (
-        <DropdownMenuItem>Make this task a factory</DropdownMenuItem>
-      ) : null,
-  };
-});
-
-vi.mock("@/components/task-bots/use-factory-offer-shown", () => ({
-  useFactoryOfferShown: () => factory.offered,
-}));
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,
@@ -82,7 +62,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => hostClient,
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient }),
+  useHostBinding: () => ({ hostClient, directory: null }),
   useAuthService: () => ({
     revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
   }),
@@ -209,8 +189,6 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/epic-canvas/panels/epic-connection-pill")
     >()),
-    // The pill reads the host runtime, which this suite does not provide.
-    EpicConnectionPill: () => null,
     // The reading of the connection, calm: the menu is drawn from it.
     EpicConnectionStatusReader: (props: {
       readonly children: (status: {
@@ -361,7 +339,6 @@ beforeEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   clearSandboxUsage();
-  factory.offered = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useLeftPanelStore.setState({
     activePanelIdByTabId: {},
@@ -439,109 +416,55 @@ describe("the task panel's More menu, Usage", () => {
   });
 });
 
-describe("the desktop column's task menu", () => {
-  /** A live task with the column's menu drawn, and its ⋯ pressed if there is one. */
-  async function renderColumnMenu(
-    archivedBot: boolean,
-  ): Promise<HTMLElement | null> {
+describe("the task panel's More menu, its groups", () => {
+  beforeEach(() => {
+    recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
+  });
+
+  async function openMenu(snapshotLoaded: boolean): Promise<HTMLElement> {
     const controlled = installControlledFactory();
     renderTask(
       <>
         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
-            <TaskColumnMoreMenu epicId={EPIC_ID} tabId={TAB_ID} />
+            <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+              <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            </SnapshotLoadingProvider>
           </EpicViewTabContext.Provider>
         </EpicSessionGate>
       </>,
     );
     await liveSession(controlled);
-    if (archivedBot) {
+    if (!snapshotLoaded) {
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error("the task has no session");
-      const bot = chatProjection("bot-archived", {
-        chatKind: "bot",
-        archivedAt: 9,
-      });
       act(() => {
-        handle.store.setState({
-          chats: { allIds: [bot.id], byId: { [bot.id]: bot } },
-        });
+        handle.store.setState({ snapshotLoaded: false });
       });
     }
-    const more = screen.queryByTestId("task-panel-more");
-    if (more === null) return null;
-    await userEvent.setup().click(more);
+    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
     return screen.findByRole("menu");
   }
 
-  function itemNames(menu: HTMLElement | null): string[] {
-    if (menu === null) throw new Error("the column menu is not drawn");
-    return Array.from(
-      menu.querySelectorAll('[role^="menuitem"]'),
-      (item) => item.textContent,
-    );
+  function separators(menu: HTMLElement): HTMLElement[] {
+    return Array.from(menu.querySelectorAll<HTMLElement>('[role="separator"]'));
   }
 
-  function switchOff(...regions: ReadonlyArray<"railBots" | "railAgents">) {
-    for (const region of regions) {
-      useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
-    }
-  }
+  it("draws one separator, last, before the music while the snapshot is not loaded", async () => {
+    const menu = await openMenu(false);
 
-  it("draws no ⋯ while the task offers no factory and holds no archived bot", async () => {
-    expect(await renderColumnMenu(false)).toBeNull();
-  });
-
-  it("offers only the factory when the task can become one", async () => {
-    factory.offered = true;
-    const menu = await renderColumnMenu(false);
-
-    expect(itemNames(menu)).toEqual(["Make this task a factory"]);
-  });
-
-  it("offers Show archived bots, and nothing of the status row, once a bot is archived", async () => {
-    factory.offered = true;
-    const menu = await renderColumnMenu(true);
-
-    expect(itemNames(menu)).toEqual([
-      "Make this task a factory",
-      "Show archived bots",
-    ]);
+    expect(separators(menu)).toHaveLength(1);
+    expect(menu.lastElementChild).toBe(separators(menu)[0]);
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
-    expect(screen.queryByTestId("epic-sweep-menu-item")).toBeNull();
   });
 
-  it("opens the Bots panel from Show archived bots", async () => {
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
-    await renderColumnMenu(true);
+  it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
+    const menu = await openMenu(true);
 
-    await userEvent
-      .setup()
-      .click(await screen.findByText("Show archived bots"));
-
-    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
-      "bots",
+    expect(separators(menu)).toHaveLength(1);
+    expect(separators(menu)[0].nextElementSibling).toBe(
+      screen.getByTestId("epic-usage-menu-item"),
     );
-  });
-
-  it("opens Agents' tree while Bots is switched off", async () => {
-    switchOff("railBots");
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
-    await renderColumnMenu(true);
-
-    await userEvent
-      .setup()
-      .click(await screen.findByText("Show archived bots"));
-
-    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
-      "chats",
-    );
-  });
-
-  it("draws no ⋯ for an archived bot while Bots and Agents are both switched off", async () => {
-    switchOff("railBots", "railAgents");
-
-    expect(await renderColumnMenu(true)).toBeNull();
   });
 });

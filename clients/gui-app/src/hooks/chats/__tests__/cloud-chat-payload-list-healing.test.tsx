@@ -206,6 +206,40 @@ describe("useCloudChatPayloadList healing", () => {
     vi.useRealTimers();
   });
 
+  it("can retry the payload list while another reader waits for the first answer", async () => {
+    const fixture = createDeferredFirstResponseFixture();
+    const read = (retryId: string | undefined) =>
+      renderHook(
+        () =>
+          useCloudChatPayloadList({
+            client: fixture.client,
+            identity: IDENTITY,
+            enabled: true,
+            recordHeadSha256: null,
+            retryId,
+          }),
+        { wrapper: fixture.Wrapper },
+      );
+    const sibling = read(undefined);
+    await waitFor(() => expect(fixture.requests.value).toBe(1));
+    const retry = read("second");
+    await waitFor(() =>
+      expect(retry.result.current.data?.outcome).toEqual({
+        status: "ok",
+        refs: [{ kind: "plan-content", sha256: PLAN_CONTENT_SHA256 }],
+      }),
+    );
+    expect(sibling.result.current.isFetching).toBe(true);
+    fixture.resolveFirst();
+    await waitFor(() =>
+      expect(sibling.result.current.data?.outcome).toEqual({
+        status: "ok",
+        refs: [],
+      }),
+    );
+    expect(fixture.requests.value).toBe(2);
+  });
+
   it("issues one request per mount and schedules nothing behind it", async () => {
     // Faked from BEFORE the render: an interval installed while the query was
     // settling would be armed on the real clock, and advancing a fake one

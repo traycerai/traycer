@@ -1,18 +1,23 @@
 import type { ReactNode } from "react";
 import { Bot } from "lucide-react";
-import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { cn } from "@/lib/utils";
 
 /**
  * Who an A2A card's message came from or went to, before the name: the
- * peer's mark when the open task holds its chat on the host that serves it
- * (a bot's mascot, a thread's mark, a worker's mark), else the agent glyph.
- * `peer` is the chat the card resolved its peer to and that chat's host, or
- * `null` when it resolved none. `glyphClassName` colours the agent glyph
- * only; a mark is never tinted.
+ * peer's mark when a task open in this window holds its chat on the host that
+ * serves it (a bot's mascot, a thread's mark, a worker's mark), else the
+ * agent glyph. `peer` is the chat the card resolved its peer to and that
+ * chat's task and host, or `null` when it resolved none. A standalone bot
+ * peer carries no appearance and keeps the glyph. `glyphClassName` colours
+ * the agent glyph only; a mark is never tinted.
  */
 export function A2APeerPicture(props: {
-  readonly peer: { readonly agentId: string; readonly hostId: string } | null;
+  readonly peer: Pick<
+    AgentMessagePeer,
+    "epicId" | "agentId" | "hostId" | "bot"
+  > | null;
   readonly glyphClassName: string;
 }): ReactNode {
   const glyph = (
@@ -27,10 +32,11 @@ export function A2APeerPicture(props: {
       aria-hidden
       data-testid="a2a-peer-picture"
     >
-      {props.peer === null ? (
+      {props.peer === null || props.peer.bot !== null ? (
         glyph
       ) : (
-        <TaskChatMark
+        <OpenTaskChatMark
+          epicId={props.peer.epicId}
           chat={{
             chatId: props.peer.agentId,
             ownerUserId: null,

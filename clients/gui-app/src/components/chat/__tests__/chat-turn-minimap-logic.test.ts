@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
@@ -586,5 +587,61 @@ describe("shouldRunChatTurnMinimapRail", () => {
     },
   ] as const)("$name", ({ input, expected }) => {
     expect(shouldRunChatTurnMinimapRail(input)).toBe(expected);
+  });
+});
+
+describe("chatTurnMinimapItems and a person's reaction", () => {
+  const reactionModel: ChatMessageModel = {
+    ...userModel("reaction-row", "👍"),
+    structuredContent: personReactionContent({
+      onMessageId: "record-1",
+      onBlockId: "block-1",
+      emoji: "👍",
+    }),
+  };
+
+  it("lists a person's typed messages and neither a loaded reaction row nor a reaction entry", () => {
+    const rows: ReadonlyArray<TranscriptListRow> = [
+      {
+        kind: "hydrated",
+        key: "typed-1",
+        ordinal: 0,
+        model: userModel("typed-1", "first question"),
+        part: null,
+      },
+      {
+        kind: "hydrated",
+        key: reactionModel.id,
+        ordinal: 1,
+        model: reactionModel,
+        part: null,
+      },
+      {
+        kind: "placeholder",
+        key: "reaction-entry",
+        ordinal: 2,
+        entry: {
+          ...skeletonEntry("reaction-entry", "user", null),
+          personReaction: true,
+        },
+        provenance: "index",
+      },
+      {
+        kind: "placeholder",
+        key: "typed-2",
+        ordinal: 3,
+        entry: skeletonEntry("typed-2", "user", "second question"),
+        provenance: "index",
+      },
+    ];
+
+    const items = chatTurnMinimapItems({
+      rows,
+      window: null,
+      senderFirst: false,
+      cache: createChatTurnMinimapItemsCache(),
+    });
+
+    expect(items.map((item) => item.messageId)).toEqual(["typed-1", "typed-2"]);
   });
 });

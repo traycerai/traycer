@@ -1,26 +1,21 @@
 /**
  * The task panel store's views.
  */
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  showTaskPanelViewForLeftPanel,
-  useTaskPanelStore,
-} from "../task-panel-store";
+import { describe, expect, it } from "vitest";
+import { drawerPanelForTaskPanelView } from "../task-panel-store";
 
-afterEach(() => {
-  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
-});
-
-describe("the task panel's views", () => {
+describe("the panel the phone's drawer shows for a requested view", () => {
   it.each([
     ["bots", "bots"],
     ["threads", "threads"],
     ["skills", "skills"],
-  ] as const)("opens the %s task panel view", (panelId, view) => {
-    showTaskPanelViewForLeftPanel("tab-new-member", panelId);
-
-    expect(useTaskPanelStore.getState().viewByTabId["tab-new-member"]).toBe(
-      view,
-    );
+    ["artifacts", "artifacts"],
+    ["changes", "git-diff"],
+    ["open", "terminals"],
+    ["files", "file-tree"],
+    ["comments", "comments"],
+    ["sharing", "sharing"],
+  ] as const)("takes %s to the %s panel", (view, panelId) => {
+    expect(drawerPanelForTaskPanelView(view)).toBe(panelId);
   });
 });

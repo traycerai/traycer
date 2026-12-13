@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SwitcherNewArtifactMenu,
-  SwitcherNewChatAction,
   SwitcherNewTerminalRow,
 } from "@/components/epic-canvas/mobile/switcher-create-actions";
 
@@ -50,34 +49,6 @@ beforeEach(() => {
   spies.terminalPickerReadDisabled = false;
 });
 afterEach(cleanup);
-
-describe("<SwitcherNewChatAction />", () => {
-  it("calls onSelect when tapped", () => {
-    const onSelect = vi.fn();
-    render(
-      <SwitcherNewChatAction
-        onSelect={onSelect}
-        isPending={false}
-        disabled={false}
-      />,
-    );
-    fireEvent.click(screen.getByTestId("switcher-new-chat"));
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("switcher-new-chat-pending")).toBeNull();
-  });
-
-  it("is disabled and shows a spinner while a create is pending", () => {
-    const onSelect = vi.fn();
-    render(
-      <SwitcherNewChatAction onSelect={onSelect} isPending disabled={false} />,
-    );
-    const button = screen.getByTestId("switcher-new-chat");
-    expect(button.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByTestId("switcher-new-chat-pending")).not.toBeNull();
-    fireEvent.click(button);
-    expect(onSelect).not.toHaveBeenCalled();
-  });
-});
 
 describe("<SwitcherNewTerminalRow />", () => {
   it("renders the terminal picker dialog only after its row is tapped, and launching it closes the sheet", () => {

@@ -61,11 +61,7 @@ import {
   TerminalsPanelActions,
   TerminalsPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-terminal-sidebar";
-import {
-  ArtifactFilterMenu,
-  ChatFilterMenu,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-filter-menu";
-import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
+import { ArtifactFilterMenu } from "@/components/epic-canvas/sidebar/epic-sidebar-filter-menu";
 import { DeletedArtifactsOpenMenuItem } from "@/components/epic-canvas/deleted-artifacts/deleted-artifacts-open-menu-item";
 import { FileTreeWorkspacePicker } from "@/components/epic-canvas/sidebar/file-tree-workspace-picker";
 import { FileTreePanelBodyForWorkspace } from "@/components/epic-canvas/sidebar/epic-sidebar-file-tree";
@@ -95,14 +91,7 @@ import { type EpicNodeRef } from "@/stores/epics/canvas/types";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
-import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
-import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
-import {
-  messageHitsTreeState,
-  showsMessageHitsSection,
-  useEpicSidebarMessageHits,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
+import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import {
   ArtifactReadLifecycleBridge,
   ArtifactTreePanelBody,
@@ -110,16 +99,22 @@ import {
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
 import { SnapshotGate } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
-import { NewConversationModalAction } from "@/components/epic-canvas/sidebar/new-conversation-modal";
-import {
-  ARTIFACT_PANEL_EXCLUDED_TYPES,
-  CHAT_PANEL_EXCLUDED_TYPES,
-} from "@/components/epic-canvas/add-node-options";
+
+import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  botDeleteBlock,
+  describeBotDeleteBlock,
+} from "@/lib/task-bots/bot-delete-guard";
+import {
+  leavingBotIds,
+  leavingBotIdsOf,
+  useBotLeavingStore,
+} from "@/stores/task-bots/bot-leaving-store";
+import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
-import { ChatsPanelSkeleton } from "@/components/epic-canvas/skeletons/chats-panel-skeleton";
 import { CommentsPanelSkeleton } from "@/components/epic-canvas/skeletons/comments-panel-skeleton";
 import { FileTreePanelSkeleton } from "@/components/epic-canvas/skeletons/file-tree-panel-skeleton";
 import { TerminalsPanelSkeleton } from "@/components/epic-canvas/skeletons/terminals-panel-skeleton";
@@ -136,7 +131,7 @@ import {
   useLocalRootCreatePending,
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type LeftPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -165,12 +160,10 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   useEpicArtifact,
-  useEpicActiveAgentIds,
   useAncestorIds,
   useEpicArtifactRecords,
   useEpicConnectionStatus,
   useEpicPermissionRole,
-  useEpicNodeHostIds,
   useEpicSnapshotMeta,
   useEpicTreeIndex,
   useRootIds,
@@ -178,10 +171,7 @@ import {
   type EpicChatProjection,
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
-import {
-  describeTreeDeleteDisclosure,
-  selectNestedAgentsKnown,
-} from "@/lib/epic-tree-cascade";
+import { describeTreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
@@ -191,23 +181,16 @@ import {
   resolveDisabledPresentation,
 } from "@/lib/disabled-presentation";
 import { displayTitle } from "@/lib/display-title";
-import {
-  useEpicArchiveChats,
-  useEpicDeleteChatInBatch,
-} from "@/hooks/epic/use-epic-chat-mutations";
+import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
   type OwnerHostBatchWriteCopy,
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  useChatArchiveSupported,
-  SET_CHAT_ARCHIVED_METHOD,
-} from "@/hooks/epic/use-chat-archive-support";
-import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
-import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
@@ -231,7 +214,6 @@ import {
 } from "@/stores/epics/panel-header-menu-store";
 import { cn } from "@/lib/utils";
 import {
-  Archive,
   CopyMinus,
   Download,
   FolderOpen,
@@ -259,10 +241,8 @@ import {
 import {
   Fragment,
   useEffect,
-  useLayoutEffect,
   useSyncExternalStore,
   useMemo,
-  useRef,
   useState,
   useCallback,
   type ComponentType,
@@ -271,15 +251,11 @@ import {
 import { SplitResizeHandle } from "@/components/epic-canvas/canvas/resize-handle";
 import {
   isSidebarBulkSelectionPanelId,
-  rootmostSelectedSidebarIds,
-  sidebarIdsStillWithinRoot,
   sidebarBulkDeleteIds,
   sidebarBulkDeleteSelectedRows,
   sidebarBulkDeleteSelectionOrder,
-  sidebarIdsWithinRoots,
   SidebarBulkSelectionProvider,
   useSidebarBulkSelection,
-  type SidebarBulkSelectionPanelId,
   type SidebarBulkSelectionValue,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
@@ -307,7 +283,6 @@ import {
   useHeaderMenuPlacement,
 } from "@/components/layout/column-edge-context";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
-const CHATS_PANEL_SKELETON = <ChatsPanelSkeleton />;
 const ARTIFACTS_PANEL_SKELETON = <ArtifactsPanelSkeleton />;
 const COMMENTS_PANEL_SKELETON = <CommentsPanelSkeleton />;
 const FILE_TREE_PANEL_SKELETON = <FileTreePanelSkeleton />;
@@ -582,34 +557,36 @@ const emptyLoadingSlots = (
  * Before the session opens they load like any panel.
  */
 const botsRailSlots = (
-  slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add">,
+  slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
-  live: { ...slots, Actions: null, Subtitle: null },
+  live: { ...slots, Subtitle: null },
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
-const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
+/** The Bots header's filter: workers, working ones, archived ones. */
+function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
+  return <BotsRailFilter epicId={props.epicId} />;
+}
+
+const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
   bots: botsRailSlots({
     Body: BotsRailBody,
     Count: BotsRailCount,
     Add: BotsRailAdd,
+    Actions: BotsPanelActions,
   }),
-  threads: botsRailSlots({ Body: ThreadsRailBody, Count: null, Add: null }),
+  threads: botsRailSlots({
+    Body: ThreadsRailBody,
+    Count: null,
+    Add: null,
+    Actions: null,
+  }),
   skills: botsRailSlots({
     Body: SkillsRailBody,
     Count: SkillsRailCount,
     Add: SkillsRailAdd,
+    Actions: null,
   }),
-  chats: {
-    live: {
-      Body: ChatsPanelBody,
-      Count: null,
-      Add: null,
-      Actions: ChatsPanelActions,
-      Subtitle: null,
-    },
-    loading: emptyLoadingSlots(ChatsLoadingPanelBody),
-  },
   terminals: {
     live: {
       Body: TerminalsPanelBody,
@@ -706,7 +683,7 @@ type LeftPanelDefinitionMode = keyof LeftPanelModeSlots;
 
 function buildLeftPanelDefinitionsById(
   mode: LeftPanelDefinitionMode,
-): ReadonlyMap<LeftPanelId, LeftPanelDefinition> {
+): ReadonlyMap<RailPanelId, LeftPanelDefinition> {
   return new Map(
     LEFT_PANEL_DEFINITIONS.map((definition) => [
       definition.id,
@@ -716,18 +693,18 @@ function buildLeftPanelDefinitionsById(
 }
 
 const EPIC_LEFT_PANEL_DEFINITIONS_BY_ID: ReadonlyMap<
-  LeftPanelId,
+  RailPanelId,
   LeftPanelDefinition
 > = buildLeftPanelDefinitionsById("live");
 
 const EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID: ReadonlyMap<
-  LeftPanelId,
+  RailPanelId,
   LeftPanelDefinition
 > = buildLeftPanelDefinitionsById("loading");
 
 function getLeftPanelDefinition(
-  definitionsById: ReadonlyMap<LeftPanelId, LeftPanelDefinition>,
-  panelId: LeftPanelId,
+  definitionsById: ReadonlyMap<RailPanelId, LeftPanelDefinition>,
+  panelId: RailPanelId,
 ): LeftPanelDefinition {
   const definition = definitionsById.get(panelId);
   if (definition === undefined) {
@@ -738,7 +715,7 @@ function getLeftPanelDefinition(
 
 /** Hands a panel's live title, body and header slots to a surface that lays them out without the rail. */
 export function EpicLeftPanelSlots(props: {
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly children: (panel: LeftPanelDefinition) => ReactNode;
 }): ReactNode {
   return props.children(
@@ -765,11 +742,11 @@ interface DisplayedPanels {
 
 function getDisplayedPanels(
   rail: ReadonlyArray<RailEntry>,
-  activePanelId: LeftPanelId,
+  activePanelId: RailPanelId,
   context: LeftPanelAvailabilityContext,
-  definitionsById: ReadonlyMap<LeftPanelId, LeftPanelDefinition>,
+  definitionsById: ReadonlyMap<RailPanelId, LeftPanelDefinition>,
 ): DisplayedPanels {
-  const isVisiblePanel = (panelId: LeftPanelId): boolean =>
+  const isVisiblePanel = (panelId: RailPanelId): boolean =>
     isLeftPanelVisible(
       getLeftPanelDefinition(definitionsById, panelId),
       context,
@@ -940,7 +917,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
 export function EpicLeftPanelLoneSection(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
 }): ReactNode {
   return (
     <LeftPanelSection
@@ -1050,7 +1027,7 @@ export function LeftPanelBody(props: {
  */
 function useLeftPanelBodyDropCue(
   tabId: string,
-  top: LeftPanelId,
+  top: RailPanelId,
 ): Exclude<RailStackJoin, "same"> | null {
   const rail = useLayoutRail();
   const source = useEpicDndStore((s) =>
@@ -1290,7 +1267,7 @@ function LeftPanelSectionContent(props: {
  */
 function PanelSectionDropLine(props: {
   readonly tabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
 }) {
   const position = useEpicDndStore((s) =>
     s.dropPreview?.kind === "left-panel-section" &&
@@ -1362,39 +1339,6 @@ function SidebarReparentPanelDropZone(props: {
   );
 }
 
-function ChatsPanelBody(props: LeftPanelBodyProps) {
-  // Asked here and placed by the tree, so the panel's one search box drives
-  // both readers - the tree's title filter and the index's message hits - off
-  // a single request, and the tree's empty state knows what the messages below
-  // it found. See `epic-sidebar-message-hits-state.ts`.
-  const hits = useEpicSidebarMessageHits({
-    epicId: props.epicId,
-    tabId: props.tabId,
-  });
-  const hitsState = messageHitsTreeState(hits.status);
-  const messageHits = {
-    state: hitsState,
-    node: showsMessageHitsSection(hitsState) ? (
-      <EpicSidebarMessageHits state={hits} />
-    ) : null,
-  };
-  return (
-    <SnapshotGate skeleton={CHATS_PANEL_SKELETON}>
-      <SidebarReparentPanelDropZone
-        epicId={props.epicId}
-        viewTabId={props.tabId}
-        panelId="chats"
-      >
-        <ChatTreePanelBody
-          epicId={props.epicId}
-          tabId={props.tabId}
-          messageHits={messageHits}
-        />
-      </SidebarReparentPanelDropZone>
-    </SnapshotGate>
-  );
-}
-
 function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   return (
     <SnapshotGate skeleton={ARTIFACTS_PANEL_SKELETON}>
@@ -1415,10 +1359,6 @@ function CommentsPanelBody(props: LeftPanelBodyProps) {
       <CommentsPanelBodyLive epicId={props.epicId} tabId={props.tabId} />
     </SnapshotGate>
   );
-}
-
-function ChatsLoadingPanelBody(): ReactNode {
-  return CHATS_PANEL_SKELETON;
 }
 
 function ArtifactsLoadingPanelBody(): ReactNode {
@@ -1674,7 +1614,7 @@ function SidebarBulkDeleteController(props: {
   const selection = useSidebarBulkSelection();
   const liveRecords = useEpicArtifactRecords();
   const tree = useEpicTreeIndex();
-  const nestedAgentsKnown = useEpicStore(selectNestedAgentsKnown);
+  const epicHandle = useOpenEpicHandle();
   const navigateNested = useEpicNestedFocusNavigation();
   const closeCanvasTab = useEpicCanvasStore((s) => s.closeCanvasTab);
   const markArtifactSelfDeleted = useEpicCanvasStore(
@@ -1700,7 +1640,6 @@ function SidebarBulkDeleteController(props: {
   const {
     pendingDeleteIds,
     deletePending,
-    panelId,
     closeDeleteDialog,
     setDeletePending,
     clearSelectedIds,
@@ -1714,7 +1653,30 @@ function SidebarBulkDeleteController(props: {
   // what it can: a partial delete of a confirmed multi-select is the worse
   // failure, because that is exactly where a user is least likely to notice
   // the one row that silently remained.
-  const blockedDeleteReason = useMemo(() => {
+  // A bot the task cannot lose is never in the batch: the whole delete is
+  // refused, naming the bot.
+  const pendingBulkDeleteIds = useMemo(
+    () =>
+      pendingDeleteIds === null
+        ? null
+        : sidebarBulkDeleteIds({
+            ids: pendingDeleteIds,
+            tree,
+            isAgentId: (id) => isAgentRecord(recordById.get(id)),
+          }),
+    [pendingDeleteIds, recordById, tree],
+  );
+  const botLeaving = useBotLeavingStore((state) => state.leaving);
+  const botBlockedReason = useEpicStore((state) => {
+    if (pendingBulkDeleteIds === null) return null;
+    const block = botDeleteBlock(
+      state,
+      pendingBulkDeleteIds,
+      leavingBotIdsOf(botLeaving, props.epicId),
+    );
+    return block === null ? null : describeBotDeleteBlock(state, block);
+  });
+  const routeBlockedReason = useMemo(() => {
     if (pendingDeleteIds === null) return null;
     const blockedTitles = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
@@ -1733,6 +1695,7 @@ function SidebarBulkDeleteController(props: {
     });
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
+  const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
 
   const confirmedArtifacts = useEpicStore((state) =>
     pendingDeleteIds !== null ? state.artifacts : null,
@@ -1747,6 +1710,25 @@ function SidebarBulkDeleteController(props: {
       tree,
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
+    const now = epicHandle.store.getState();
+    // The bots this deletes are leaving from here on, so no other bot's
+    // archive or delete counts on one of them.
+    const leavingBots = beginBotsDelete(props.epicId, now, deleteIds);
+    if (leavingBots === null) return;
+    const settleBots = (deletedIds: ReadonlySet<string>): void => {
+      for (const botId of leavingBots) {
+        settleBotDelete(
+          props.epicId,
+          botId,
+          epicHandle.store,
+          deletedIds.has(botId),
+        );
+      }
+    };
+    if (botDeleteBlock(now, deleteIds, leavingBotIds(props.epicId)) !== null) {
+      settleBots(new Set());
+      return;
+    }
     const selectedRows = sidebarBulkDeleteSelectedRows({
       ids: pendingDeleteIds,
       tree,
@@ -1764,6 +1746,7 @@ function SidebarBulkDeleteController(props: {
       return target === null ? [] : [target];
     });
     if (targets.length === 0) {
+      settleBots(new Set());
       closeDeleteDialog();
       return;
     }
@@ -1805,6 +1788,13 @@ function SidebarBulkDeleteController(props: {
                 reason: new Error("Deletion was refused."),
               }
             : result,
+        );
+        settleBots(
+          new Set(
+            targets.flatMap((target, index) =>
+              results[index].status === "fulfilled" ? [target.id] : [],
+            ),
+          ),
         );
         // In selection order, not dispatch order: the notice lists refusal
         // advice in the order it first appears in the selection.
@@ -1924,6 +1914,7 @@ function SidebarBulkDeleteController(props: {
     deleteArtifact,
     deleteChat,
     deletePending,
+    epicHandle,
     markArtifactSelfDeleted,
     navigateNested,
     pendingDeleteIds,
@@ -1943,24 +1934,13 @@ function SidebarBulkDeleteController(props: {
   // is open during a turn.
   const disclosure = useMemo(() => {
     const nodeIds = pendingDeleteIds ?? [];
-    // Only the agent arm has a readiness question to ask: an artifact's
-    // subtree is artifacts, which are doc-sourced and have no record plane to
-    // lag behind.
-    return panelId === "chats"
-      ? describeTreeDeleteDisclosure({
-          tree,
-          kind: "agent",
-          includeNestedAgents: false,
-          nodeIds,
-          nestedAgentsKnown,
-        })
-      : describeTreeDeleteDisclosure({
-          tree,
-          kind: "artifact",
-          nodeIds,
-          restoreAvailable,
-        });
-  }, [nestedAgentsKnown, panelId, pendingDeleteIds, restoreAvailable, tree]);
+    return describeTreeDeleteDisclosure({
+      tree,
+      kind: "artifact",
+      nodeIds,
+      restoreAvailable,
+    });
+  }, [pendingDeleteIds, restoreAvailable, tree]);
 
   return (
     <ConfirmDestructiveDialog
@@ -1969,11 +1949,7 @@ function SidebarBulkDeleteController(props: {
       onOpenChange={(open) => {
         if (!open) closeDeleteDialog();
       }}
-      title={describeSidebarBulkDeleteTitle(
-        panelId,
-        pendingDeleteIds,
-        recordById,
-      )}
+      title={describeSidebarBulkDeleteTitle(pendingDeleteIds, recordById)}
       description={disclosure.description}
       cascadeSummary={disclosure.cascadeSummary}
       cascadeNestedUnder={disclosure.cascadeNestedUnder}
@@ -2000,9 +1976,8 @@ function sidebarBulkDeleteCopy(
 ): OwnerHostBatchWriteCopy {
   const hasArtifacts = targets.some((target) => target.kind === "artifact");
   const hasAgents = targets.some((target) => target.kind !== "artifact");
-  // The Workers panel's own noun, as its confirmation counts the selection.
-  let noun = panelRowNoun("chats", 2);
-  let single = `Couldn't delete ${panelRowNoun("chats", 1)}.`;
+  let noun = "agents";
+  let single = "Couldn't delete agent.";
   if (hasArtifacts && hasAgents) {
     noun = "items";
     single = "Couldn't delete item.";
@@ -2031,180 +2006,7 @@ function sidebarDeleteTargetForRecord(
   return { id: record.id, kind: "artifact" };
 }
 
-interface SelectedChatArchiveAction {
-  /** The host each archive goes to answers the method; false hides the button. */
-  readonly supported: boolean;
-  /**
-   * The row's own Archive rule refuses a selected row: its computer cannot
-   * take the archive, whoever serves, or it is unadopted while Traycer cloud
-   * serves. The button is drawn disabled, with no copy of its own.
-   */
-  readonly blocked: boolean;
-  readonly pending: boolean;
-  readonly selectedHasActiveAgent: boolean;
-  readonly archiveSelected: () => void;
-}
-
-function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
-  const selection = useSidebarBulkSelection();
-  const archiveChats = useEpicArchiveChats();
-  const activeAgentIds = useEpicActiveAgentIds();
-  const tree = useEpicTreeIndex();
-  const latestTreeRef = useRef(tree);
-  useLayoutEffect(() => {
-    latestTreeRef.current = tree;
-  }, [tree]);
-  const epicId = useOpenEpicHandle().epicId;
-  const sessionHostId = useEpicSessionHostId();
-  const selectedRootIds = useMemo(
-    () =>
-      rootmostSelectedSidebarIds({
-        ids: selection.selectedVisibleIds,
-        tree,
-      }),
-    [selection.selectedVisibleIds, tree],
-  );
-  const ownerHostIds = useEpicNodeHostIds(selectedRootIds);
-  const chatsById = useChatsByIdForWriteRoute();
-  const localHostId = useReactiveLocalHostId();
-  // Each record is gated on the host its archive will be SENT to (a live
-  // stand-in when its owner is down), as the row's own control is.
-  const supported = useSyncExternalStore(subscribeRecordWriteRouting, () =>
-    (ownerHostIds.length === 0 ? [sessionHostId] : ownerHostIds).every(
-      (ownerHostId) => {
-        const hostId = readRecordWriteServingHostId(
-          ownerHostId ?? sessionHostId,
-          "epic.setChatArchived",
-          sessionHostId,
-        );
-        return (
-          hostId !== null &&
-          getNegotiatedHostMethods(hostId)?.has(SET_CHAT_ARCHIVED_METHOD) ===
-            true
-        );
-      },
-    ),
-  );
-  // Bulk Delete's rule, for the archive: an unadopted row blocks only while
-  // the cloud serves, as before on a computer.
-  const blocked = useSyncExternalStore(subscribeRecordWriteRouting, () => {
-    const servedByCloud =
-      useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
-    return selectedRootIds.some((chatId) => {
-      const route = readChatWriteRoute({
-        chatsById,
-        isChatRow: true,
-        nodeId: chatId,
-        sessionHostId,
-        method: "epic.setChatArchived",
-        readLocalHostId: () => localHostId,
-      });
-      return (
-        route === "computer-needed" ||
-        (servedByCloud && route === "unavailable")
-      );
-    });
-  });
-  const selectedHasActiveAgent =
-    sidebarIdsWithinRoots({
-      ids: [...activeAgentIds],
-      rootIds: selectedRootIds,
-      tree,
-    }).length > 0;
-  const archiveSelected = useCallback(() => {
-    if (
-      selection.panelId !== "chats" ||
-      !supported ||
-      blocked ||
-      !canMutate ||
-      archiveChats.isPending ||
-      selectedRootIds.length === 0 ||
-      selectedHasActiveAgent
-    ) {
-      return;
-    }
-    archiveChats.mutate(
-      {
-        epicId,
-        chats: selectedRootIds.map((chatId, index) => {
-          // Archiving a root hides its subtree, so its request stands for
-          // the root and every selected row beneath it at the gesture. A
-          // collaborator can move or delete one of those rows while the
-          // request is in flight; the latest tree at settlement says which it
-          // still covers.
-          const coveredIds = sidebarIdsWithinRoots({
-            ids: selection.selectedVisibleIds,
-            rootIds: [chatId],
-            tree,
-          });
-          return {
-            chatId,
-            hostId: ownerHostIds[index] ?? sessionHostId,
-            selectedRows: coveredIds.length,
-            coveredRows: () =>
-              sidebarIdsStillWithinRoot({
-                ids: coveredIds,
-                rootId: chatId,
-                tree: latestTreeRef.current,
-              }).length,
-          };
-        }),
-        archived: true,
-      },
-      {
-        onSuccess: (results) => {
-          const successfulRootIds = selectedRootIds.filter(
-            (_id, index) => results[index].status === "fulfilled",
-          );
-          // Checkboxes stay interactive while the batch is pending. Clear each
-          // successful root even if projection already removed it, plus only
-          // the descendants still beneath it in the latest committed tree.
-          // That includes collaborators' additions without clearing children
-          // they moved elsewhere while the request was in flight.
-          const latestTree = latestTreeRef.current;
-          const successfulSubtreeIds = new Set([
-            ...successfulRootIds,
-            ...sidebarIdsWithinRoots({
-              ids: Object.keys(latestTree.nodeById),
-              rootIds: successfulRootIds,
-              tree: latestTree,
-            }),
-          ]);
-          selection.clearSelectedIds([...successfulSubtreeIds]);
-          // If a collaborator moves a selected row beneath this root after
-          // the response snapshot, the later archive projection can be the
-          // event that removes the final selection. Arm that one projection
-          // path so it exits instead of leaving a zero-selected toolbar.
-          if (successfulRootIds.length > 0) {
-            selection.armSelectablePruneExit(successfulRootIds);
-          }
-        },
-      },
-    );
-  }, [
-    archiveChats,
-    blocked,
-    canMutate,
-    epicId,
-    ownerHostIds,
-    sessionHostId,
-    selectedHasActiveAgent,
-    selectedRootIds,
-    selection,
-    supported,
-    tree,
-  ]);
-  return {
-    supported,
-    blocked,
-    pending: archiveChats.isPending,
-    selectedHasActiveAgent,
-    archiveSelected,
-  };
-}
-
 function describeSidebarBulkDeleteTitle(
-  panelId: SidebarBulkSelectionPanelId,
   ids: readonly string[] | null,
   recordById: ReadonlyMap<string, EpicTreeRecord>,
 ): string {
@@ -2215,22 +2017,15 @@ function describeSidebarBulkDeleteTitle(
       ? "Delete selected item?"
       : `Delete "${record.name}"?`;
   }
-  return `Delete ${ids.length} selected ${panelRowNoun(panelId, ids.length)}?`;
+  return `Delete ${ids.length} selected ${artifactRowNoun(ids.length)}?`;
 }
 
 /**
- * Plural noun naming a panel's rows in user-facing copy.
- *
- * Deliberately NOT the panel `id`: the id is an internal identifier on the
- * compatibility boundary (`"chats"`), and interpolating it directly produced
- * "Delete 3 selected chats" - copy that silently drifts from the panel's own
- * title, so the Workers panel's rows are **workers**.
- *
- * `count` selects number: the delete button is enabled from one row, so a
- * plural-only noun produced "Delete 1 selected workers".
+ * The noun naming selected artifact rows in user-facing copy. `count` selects
+ * number: the delete button is enabled from one row, so a plural-only noun
+ * would read "Delete 1 selected artifacts".
  */
-function panelRowNoun(panelId: LeftPanelId, count: number): string {
-  if (panelId === "chats") return count === 1 ? "worker" : "workers";
+function artifactRowNoun(count: number): string {
   return count === 1 ? "artifact" : "artifacts";
 }
 
@@ -2484,22 +2279,6 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     [props.panelId, props.tabId, setPanelHeaderMenuOpen],
   );
 
-  if (props.panelId === "chats") {
-    return (
-      <NewConversationModalAction
-        epicId={props.epicId}
-        tabId={props.tabId}
-        parentId={null}
-        size="icon-sm"
-        disabled={!canMutate || addIsPending}
-        disabledTooltip={mutationDisabledHint(permissionRole, isDisconnected)}
-        triggerLabel={props.addLabel}
-        triggerTestId={props.triggerTestId}
-        actionRevealClassName=""
-      />
-    );
-  }
-
   return (
     <AddNodeDropdown
       open={artifactMenuOpen}
@@ -2534,66 +2313,6 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         )}
       </Button>
     </AddNodeDropdown>
-  );
-}
-
-function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
-  const selection = useSidebarBulkSelection();
-  const canArchive = useChatArchiveSupported();
-  const collapseAll = useCollapseAllPanelAction(props.tabId, "chats");
-  const surface = useChatTreeSurface();
-  if (selection.selectionMode) return <SidebarBulkSelectionActions />;
-  return (
-    <div className="flex items-center gap-0.5">
-      {props.mode === "search" || surface !== null ? null : (
-        <TreePanelActions
-          epicId={props.epicId}
-          tabId={props.tabId}
-          panelId="chats"
-          addLabel="Add agent"
-          menuTestId="epic-sidebar-add-chat-root-menu"
-          triggerTestId="epic-sidebar-add-chat-root"
-          itemTestId={(type) => `epic-sidebar-add-chat-root-${type}`}
-          excludeTypes={CHAT_PANEL_EXCLUDED_TYPES}
-        />
-      )}
-      {props.mode === "search" ||
-      surface === null ||
-      surface.addBot === null ? null : (
-        <SurfaceAddBotButton addBot={surface.addBot} />
-      )}
-      <ChatHeaderMoreMenu
-        epicId={props.epicId}
-        tabId={props.tabId}
-        searching={props.mode === "search"}
-        onCollapseAll={collapseAll}
-      />
-      <ChatFilterMenu
-        epicId={props.epicId}
-        tabId={props.tabId}
-        canArchive={canArchive}
-      />
-    </div>
-  );
-}
-
-/**
- * The panel's "+" on a surface that mounts the panel with its header (the
- * phone's task drawer): the Bots tab's "Add a bot", in place of the New
- * Conversation dialog the desktop opens.
- */
-function SurfaceAddBotButton(props: { readonly addBot: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="muted"
-      size="icon-sm"
-      aria-label="Add a bot"
-      data-testid="epic-sidebar-add-chat-root"
-      onClick={props.addBot}
-    >
-      <Plus className="size-4" />
-    </Button>
   );
 }
 
@@ -2650,60 +2369,6 @@ function useHeaderMenu(
     openSearch(tabId, panelId, "");
   }, [openSearch, panelId, setMenuOpen, tabId]);
   return { open, handleOpenChange, openPanelSearch };
-}
-
-function ChatHeaderMoreMenu(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly searching: boolean;
-  readonly onCollapseAll: () => void;
-}) {
-  const selection = useSidebarBulkSelection();
-  const permissionRole = useEpicPermissionRole();
-  const connectionStatus = useEpicConnectionStatus();
-  const menu = useHeaderMenu(props.tabId, "chats");
-  const selectionEnabled = selection.canSelect && connectionStatus !== "closed";
-  const placement = useHeaderMenuPlacement();
-
-  return (
-    <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
-      <PanelHeaderMoreMenuTrigger
-        label="More worker actions"
-        testId="epic-sidebar-more-chats"
-      />
-      <DropdownMenuContent
-        side={placement.side}
-        align={placement.align}
-        sideOffset={8}
-        avoidCollisions={placement.avoidCollisions}
-        className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-56"
-      >
-        {props.searching ? null : (
-          <DropdownMenuItem
-            onSelect={menu.openPanelSearch}
-            data-testid="epic-sidebar-more-search-chats"
-          >
-            <Search className="size-4" />
-            Search workers
-          </DropdownMenuItem>
-        )}
-        <CommGraphOpenMenuItem epicId={props.epicId} disabled={false} />
-        <DropdownMenuItem onSelect={props.onCollapseAll}>
-          <CopyMinus className="size-4" />
-          Collapse all
-        </DropdownMenuItem>
-        {isEditableRole(permissionRole) ? (
-          <DropdownMenuItem
-            disabled={!selectionEnabled}
-            onSelect={selection.enterSelectionMode}
-          >
-            <ListChecks className="size-4" />
-            Select workers
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 }
 
 function ArtifactHeaderMoreMenu(props: {
@@ -2800,58 +2465,6 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   );
 }
 
-function SidebarSelectedChatArchiveButton(props: {
-  readonly visible: boolean;
-  readonly selectedCount: number;
-  readonly canMutate: boolean;
-  readonly action: SelectedChatArchiveAction;
-}) {
-  if (!props.visible || !props.action.supported) return null;
-  const label =
-    props.selectedCount > 0
-      ? `Archive ${props.selectedCount} selected ${panelRowNoun("chats", props.selectedCount)}`
-      : "Archive selected workers";
-  return (
-    <TooltipWrapper
-      label={
-        props.action.selectedHasActiveAgent
-          ? "Wait for selected workers to finish"
-          : "Archive selected workers"
-      }
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span className="inline-flex">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={label}
-          data-testid="epic-sidebar-archive-selected-chats"
-          disabled={
-            props.selectedCount === 0 ||
-            !props.canMutate ||
-            props.action.blocked ||
-            props.action.pending ||
-            props.action.selectedHasActiveAgent
-          }
-          onClick={props.action.archiveSelected}
-        >
-          {props.action.pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : (
-            <Archive className="size-4" />
-          )}
-        </Button>
-      </span>
-    </TooltipWrapper>
-  );
-}
 function useBulkDeleteUnavailable(
   ids: readonly string[] | null,
   recordById: ReadonlyMap<string, EpicTreeRecord>,
@@ -2910,7 +2523,6 @@ function SidebarBulkSelectionActions() {
   const meta = useEpicSnapshotMeta();
   const canMutate =
     isEditableRole(permissionRole) && connectionStatus !== "closed";
-  const chatArchive = useSelectedChatArchive(canMutate);
   const recordById = useMemo(
     () => new Map(records.map((record) => [record.id, record])),
     [records],
@@ -2948,7 +2560,7 @@ function SidebarBulkSelectionActions() {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={!selection.canSelect || chatArchive.pending}
+        disabled={!selection.canSelect}
         onClick={
           selection.allVisibleSelected
             ? selection.deselectAllVisible
@@ -2969,65 +2581,58 @@ function SidebarBulkSelectionActions() {
             variant="ghost"
             size="icon-sm"
             aria-label="Cancel selection"
-            disabled={selection.deletePending || chatArchive.pending}
+            disabled={selection.deletePending}
             onClick={selection.cancelSelection}
           >
             <X className="size-3.5" />
           </Button>
         </span>
       </TooltipWrapper>
-      {selection.panelId === "artifacts" ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Export selected artifacts"
-              disabled={!canExportSelected || exportArtifacts.isPending}
-            >
-              {exportArtifacts.isPending ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={undefined}
-                  variant={undefined}
-                />
-              ) : (
-                <Download className="size-4" />
-              )}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side={placement.side} align={placement.align}>
-            <DropdownMenuItem
-              data-testid="epic-sidebar-export-selected-markdown"
-              disabled={!canExportSelected || exportArtifacts.isPending}
-              onSelect={() => {
-                exportSelected("markdown");
-              }}
-            >
-              Export as Markdown ZIP
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              data-testid="epic-sidebar-export-selected-pdf"
-              disabled={!canExportSelected || exportArtifacts.isPending}
-              onSelect={() => {
-                exportSelected("pdf");
-              }}
-            >
-              Export as PDF ZIP
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-      <SidebarSelectedChatArchiveButton
-        visible={selection.panelId === "chats"}
-        selectedCount={selection.selectedCount}
-        canMutate={canMutate}
-        action={chatArchive}
-      />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Export selected artifacts"
+            disabled={!canExportSelected || exportArtifacts.isPending}
+          >
+            {exportArtifacts.isPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : (
+              <Download className="size-4" />
+            )}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side={placement.side} align={placement.align}>
+          <DropdownMenuItem
+            data-testid="epic-sidebar-export-selected-markdown"
+            disabled={!canExportSelected || exportArtifacts.isPending}
+            onSelect={() => {
+              exportSelected("markdown");
+            }}
+          >
+            Export as Markdown ZIP
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            data-testid="epic-sidebar-export-selected-pdf"
+            disabled={!canExportSelected || exportArtifacts.isPending}
+            onSelect={() => {
+              exportSelected("pdf");
+            }}
+          >
+            Export as PDF ZIP
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
       <SidebarBulkDeleteButton
         selection={selection}
-        disabled={!canMutate || deleteUnavailable || chatArchive.pending}
+        disabled={!canMutate || deleteUnavailable}
         readUnavailable={readUnavailable}
       />
     </div>
@@ -3047,8 +2652,8 @@ function SidebarBulkDeleteButton(props: {
       size="icon-sm"
       aria-label={
         selection.selectedCount > 0
-          ? `Delete ${selection.selectedCount} selected ${panelRowNoun(selection.panelId, selection.selectedCount)}`
-          : `Delete selected ${panelRowNoun(selection.panelId, 0)}`
+          ? `Delete ${selection.selectedCount} selected ${artifactRowNoun(selection.selectedCount)}`
+          : `Delete selected ${artifactRowNoun(0)}`
       }
       data-testid={`epic-sidebar-delete-selected-${selection.panelId}`}
       disabled={

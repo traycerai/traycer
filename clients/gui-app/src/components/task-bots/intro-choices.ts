@@ -34,16 +34,8 @@ const shownGreetings = new Map<string, number>();
 /** The message box's prompt once "Something else" is chosen. */
 const SOMETHING_ELSE_PROMPT = "Describe what you want done";
 
-/** How long a chosen first message waits for its bot's name before it is sent without it. */
-const NAMING_WAIT_MS = 5_000;
-
 /** The composers, by key, whose greeting has "Something else" chosen. */
 const useSomethingElseStore = create<{
-  readonly keys: ReadonlySet<string>;
-}>()(() => ({ keys: new Set() }));
-
-/** The composers, by key, whose chosen first message waits for its bot's name. */
-const useNamingStore = create<{
   readonly keys: ReadonlySet<string>;
 }>()(() => ({ keys: new Set() }));
 
@@ -65,11 +57,6 @@ function setSomethingElse(key: string, chosen: boolean): void {
   if (next !== null) useSomethingElseStore.setState({ keys: next });
 }
 
-function setNaming(key: string, naming: boolean): void {
-  const next = toggledKeys(useNamingStore.getState().keys, key, naming);
-  if (next !== null) useNamingStore.setState({ keys: next });
-}
-
 /**
  * Send `text` as the first message through the composer registered under
  * `key`, or once it can take it.
@@ -81,31 +68,6 @@ export function chooseIntroChoice(key: string, text: string): void {
   if (composer === undefined || !composer.choose(text)) {
     heldChoices.set(key, { kind: "choice", text });
   }
-}
-
-/**
- * Put `text` in the box of the composer registered under `key` at once, and
- * send it as the first message once `named` settles, or after
- * `NAMING_WAIT_MS` should it not: the name is the bot's, the message is the
- * person's. Resolves once the message stops waiting for the name.
- */
-export function chooseIntroChoiceOnceNamed(
-  key: string,
-  text: string,
-  named: Promise<void>,
-): Promise<void> {
-  setNaming(key, true);
-  chooseIntroChoice(key, text);
-  return new Promise((resolve) => {
-    let timer = 0;
-    const release = (): void => {
-      window.clearTimeout(timer);
-      setNaming(key, false);
-      resolve();
-    };
-    timer = window.setTimeout(release, NAMING_WAIT_MS);
-    void named.finally(release);
-  });
 }
 
 /** Put the caret in the composer registered under `key`. */
@@ -168,11 +130,10 @@ export interface IntroSendGate {
  * Lets a greeting's choices answer through this composer. In an empty
  * composer a choice is put in and sent as the first message, through the
  * composer's own submit, once the composer can send it: `canSubmit` and, when
- * given, `sendGate` both open, and a new bot's name has arrived or stopped
- * being waited for. Typing anything else first drops the choice. A composer
- * holding only that choice, or only the choice it waits to send, holds the
- * new one alone instead. A composer holding anything else keeps it: the
- * choice is added at the caret and waits for the person's Send. What the
+ * given, `sendGate` both open. Typing anything else first drops the choice.
+ * A composer holding only that choice, or only the choice it waits to send,
+ * holds the new one alone instead. A composer holding anything else keeps it:
+ * the choice is added at the caret and waits for the person's Send. What the
  * greeting chose before this composer's editor was ready is taken once it is.
  *
  * Returns the prompt the composer shows while the greeting has "Something
@@ -251,11 +212,6 @@ export function useIntroChoiceSubmit(input: {
       return undefined;
     }
     if (!canSubmit) return undefined;
-    if (key !== null && useNamingStore.getState().keys.has(key)) {
-      return useNamingStore.subscribe((state) => {
-        if (!state.keys.has(key)) setRequested((count) => count + 1);
-      });
-    }
     if (sendGate !== null && !sendGate.open()) {
       return sendGate.subscribe(() => {
         if (sendGate.open()) setRequested((count) => count + 1);

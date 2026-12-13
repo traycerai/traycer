@@ -5,7 +5,6 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -49,14 +48,6 @@ export function useIsCourierChat(chatId: string): boolean {
       },
     );
   }, false);
-}
-
-/**
- * Whether this task's GUI chat is a thread of one of its bots; `false` for a
- * message box drawn with no task open.
- */
-export function useIsCourierThread(chatId: string): boolean {
-  return useMaybeEpicStore((s) => taskChatRole(s, chatId) === "thread", false);
 }
 
 /**
@@ -146,30 +137,73 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
 }
 
 /**
- * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
- * is offered and the chat holds messages, and always while it is in Detailed
- * view, which the pill is the way out of. Not in the tile the phone's header
- * is for, whose panel drawer holds the switch.
+ * Whether this is a bot's chat that, as loaded here, holds nothing yet: a
+ * view picked in it is also the view the bots made after it start in.
  */
-export function useCourierDetailedViewToggleShown(
+export function useIsUnwrittenBot(
   chatId: string,
+  loaded: boolean,
+  hasMessages: boolean,
+): boolean {
+  const bot = useMaybeEpicStore(
+    (s) => taskChatRole(s, chatId) === "bot",
+    false,
+  );
+  return bot && loaded && !hasMessages;
+}
+
+/**
+ * Whether the eye under this chat's composer is drawn (`CourierRowEye`, or
+ * `CourierBareEyeRow` where no footer row draws it): where the switch is
+ * offered, once the chat is loaded, and the chat holds messages or is a bot
+ * nothing has been written in yet, and always while it is in Detailed view,
+ * which the eye is the way out of. The same on a phone, the chat its header
+ * is for included: the drawer's menu holds the switch as well.
+ */
+export function useCourierViewEyeShown(
+  chatId: string,
+  loaded: boolean,
   hasMessages: boolean,
 ): boolean {
   const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
-  const headerSwitches = useMobileHeaderChatId() === chatId;
-  return offered && (hasMessages || detailed) && !headerSwitches;
+  const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
+  return offered && loaded && (hasMessages || detailed || unwrittenBot);
 }
 
 /**
- * The top inset a chat's pane keeps while `CourierDetailedViewToggle` floats
- * over it, so no message slides under the toggle; empty otherwise.
+ * Whose chat a tile shows: the computer that owns it (for a published copy
+ * the owner's computer, not the one serving the copy) and the person who owns
+ * it; `null` where the tile does not know.
  */
-export function useCourierDetailedViewToggleInset(
+export interface TileChatOwner {
+  readonly hostId: string | null;
+  readonly userId: string | null;
+}
+
+/**
+ * Whether the tile heads its chat with `CourierThreadHeader`: the open task
+ * holds the chat with the bot it is a thread of, and that record is the
+ * tile's chat. A record of another computer or another person with the same
+ * id is another chat; an owner either side does not know does not tell them
+ * apart.
+ */
+export function hasThreadHeader(
+  s: Pick<OpenEpicState, "chats">,
   chatId: string,
-  hasMessages: boolean,
-): string {
-  return useCourierDetailedViewToggleShown(chatId, hasMessages) ? "pt-12" : "";
+  owner: TileChatOwner,
+): boolean {
+  if (!Object.hasOwn(s.chats.byId, chatId)) return false;
+  const chat = s.chats.byId[chatId];
+  if (chat.threadOf === undefined) return false;
+  return (
+    sameOrUnknown(chat.hostId, owner.hostId) &&
+    sameOrUnknown(chat.userId, owner.userId)
+  );
+}
+
+function sameOrUnknown(held: string | null, expected: string | null): boolean {
+  return held === null || expected === null || held === expected;
 }
 
 /**

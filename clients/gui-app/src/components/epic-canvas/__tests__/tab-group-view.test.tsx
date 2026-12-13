@@ -41,12 +41,19 @@ import {
   chatPlacementAuthority,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
-import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatOpenExpectation,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { retryClosedChatSessions } from "@/lib/chats/chat-session-wake-retry";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import {
+  hostRefusesEpicStore,
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
@@ -140,14 +147,16 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   chatProjection,
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { readyHost } from "@/lib/chats/__tests__/mounted-surface-fixtures";
@@ -457,6 +466,10 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
         ? actual.useExistingChatSessionHandle(...args)
         : null,
     useChatSessionHandle: () => null,
+    useChatTileSessionBinding: () => ({
+      binding: null,
+      retryOwnerProbe: null,
+    }),
     // What the tile's own binding recorded (the registry's suite proves the
     // binding records it) stands in for the record where a test names one;
     // every other tile reads the real record, which holds nothing here.
@@ -496,6 +509,9 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/chats/chat-owner-pool-state")>();
   return {
     ...actual,
+    readChatOwnerPoolState: (
+      ...args: Parameters<typeof actual.readChatOwnerPoolState>
+    ) => testState.ownerPoolState ?? actual.readChatOwnerPoolState(...args),
     useChatOwnerPoolState: (hostId: string | null) => {
       const real = actual.useChatOwnerPoolState(hostId);
       return testState.ownerPoolState ?? real;
@@ -728,18 +744,25 @@ function createChatHandle(args: {
   readonly servingHostId: string;
   readonly scopeKey: string;
   readonly expectedOwnerUserId: string | null;
+  readonly beforeCreateStream?: () => void;
 }): {
   readonly handle: ChatSessionStoreHandle;
   readonly callbacks: ChatStreamCallbacks;
+  readonly callbacksAt: (index: number) => ChatStreamCallbacks;
+  readonly sent: ChatSubscribeClientFrame[];
+  readonly rangeRequests: ChatLoadRangeRequest[];
+  readonly streamCreations: () => number;
 } {
   const { instanceId, servingHostId, scopeKey, expectedOwnerUserId } = args;
-  const callbacksRef: { current: ChatStreamCallbacks | null } = {
-    current: null,
-  };
+  const callbacksByStream: ChatStreamCallbacks[] = [];
+  const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequests: ChatLoadRangeRequest[] = [];
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: CHAT.hostId,
     servingHostId,
+    readServingHostVersion: () =>
+      testState.directoryEntries.get(servingHostId)?.version ?? null,
     epicId: "epic-1",
     chatId: CHAT.id,
     userId: "clicked-owner",
@@ -751,12 +774,15 @@ function createChatHandle(args: {
       : {}),
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
-      callbacksRef.current = nextCallbacks;
+      args.beforeCreateStream?.();
+      callbacksByStream.push(nextCallbacks);
       return {
-        sendAction: () => undefined,
+        sendAction: (frame) => sent.push(frame),
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
-        requestTranscriptRange: () => undefined,
+        requestTranscriptRange: (request) => {
+          rangeRequests.push(request);
+        },
         requestResnapshot: () => undefined,
         close: () => undefined,
       };
@@ -776,11 +802,24 @@ function createChatHandle(args: {
   onTestFinished(() => {
     registry.disposeForEpic("epic-1");
   });
-  const callbacks = callbacksRef.current;
-  if (callbacks === null) {
+  const callbacks = callbacksByStream.at(0);
+  if (callbacks === undefined) {
     throw new Error("expected the chat store to open its stream factory");
   }
-  return { handle, callbacks };
+  return {
+    handle,
+    callbacks,
+    callbacksAt: (index) => {
+      const streamCallbacks = callbacksByStream.at(index);
+      if (streamCallbacks === undefined) {
+        throw new Error(`expected chat stream callback ${index}`);
+      }
+      return streamCallbacks;
+    },
+    sent,
+    rangeRequests,
+    streamCreations: () => callbacksByStream.length,
+  };
 }
 
 function createIndexUnavailableChatHandle(
@@ -870,6 +909,36 @@ function clickedOwnerPoolSnapshot(): WindowedChatSnapshot {
         interviewAnswerability: [],
         latestAssistantAuthFailureTurnKey: null,
         setupCardWindows: [],
+      },
+    },
+  };
+}
+
+function ownerRetrySnapshot(
+  sentFrame: Extract<ChatSubscribeClientFrame, { kind: "send" }>,
+): WindowedChatSnapshot {
+  const sentMessage: OpenMessage = {
+    role: "user",
+    messageId: sentFrame.messageId,
+    sender: sentFrame.sender,
+    message: {
+      kind: "user",
+      content: sentFrame.content,
+      browserAnnotations: sentFrame.browserAnnotations,
+    },
+    timestamp: 2,
+    sessionAnchor: null,
+  };
+  const initial = clickedOwnerPoolSnapshot();
+  return {
+    ...initial,
+    snapshot: {
+      ...initial.snapshot,
+      transcriptEpoch: 2,
+      rowCount: 2,
+      tail: {
+        ...initial.snapshot.tail,
+        messages: [...initial.snapshot.tail.messages, sentMessage],
       },
     },
   };
@@ -1245,6 +1314,7 @@ describe("<TabGroupView />", () => {
     cleanup();
     testState.mounts.clear();
     testState.unmounts.clear();
+    testState.renderedTileRefs.clear();
     testState.renderedTileRefs.clear();
     testState.deferredClicks.clear();
     testState.deferredRemovalClicks.clear();
@@ -3546,6 +3616,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
 describe("<TabGroupView /> Reveal in Sidebar", () => {
   afterEach(() => {
     cleanup();
+    testState.otherCloudRows.length = 0;
     testState.mounts.clear();
     testState.unmounts.clear();
     testState.missingArtifactIds.clear();
@@ -3625,7 +3696,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBe("file-tree");
   });
 
-  it("reveals a workspace file in the task panel's Files while the rail's File Tree is off", () => {
+  it("reveals a workspace file by opening the column while the rail's File Tree is off", () => {
     const tabs = [SPEC, WORKSPACE_FILE_TAB];
     seedCanvas(tabs, SPEC.instanceId);
     useEpicLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, true);
@@ -3642,7 +3713,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID]
         ?.filePath,
     ).toBe("src/lib/a.ts");
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("files");
+    // A File Tree the layout switched off is never made the active panel.
+    expect(
+      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
+    ).not.toBe("file-tree");
     expect(useEpicLeftPanelStore.getState().isMainCollapsed(VIEW_TAB_ID)).toBe(
       false,
     );
@@ -3660,7 +3734,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: SPEC.id, nonce: 1 });
+    ).toEqual({ nodeId: SPEC.id, nonce: 1, localChat: false });
     expect(
       useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
     ).toBe("artifacts");
@@ -3680,7 +3754,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: BROWSER_TAB.id, nonce: 1 });
+    ).toEqual({ nodeId: BROWSER_TAB.id, nonce: 1, localChat: false });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "browsers",
     );
@@ -3715,7 +3789,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: simulatorTab.id, nonce: 1 });
+    ).toEqual({ nodeId: simulatorTab.id, nonce: 1, localChat: false });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "simulators",
     );
@@ -3747,8 +3821,357 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1 });
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "bots",
+    );
+  });
+
+  function renderTabMenu(
+    chats: ReadonlyArray<ChatProjection>,
+    tab: EpicCanvasTileRef,
+  ): void {
+    warmEpic("epic-1", chats);
+    const session = __getOpenEpicRegistryForTests().peek("epic-1");
+    if (session === null) throw new Error("epic-1 is not warm");
+    const tabs = [SPEC, tab];
+    seedCanvas(tabs, SPEC.instanceId);
+    render(
+      <EpicSessionContext.Provider value={session}>
+        {groupView(tabs, SPEC.instanceId, true)}
+      </EpicSessionContext.Provider>,
+    );
+    fireEvent.contextMenu(screen.getByTestId(`tab-item-${tab.instanceId}`));
+  }
+
+  function renderArchivedChatTab(): void {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })],
+      CHAT,
+    );
+  }
+
+  function revealItem(): HTMLElement | null {
+    return screen.queryByRole("menuitem", { name: "Reveal in Sidebar" });
+  }
+
+  const BOT = chatProjection("bot-of-tab", { chatKind: "bot" });
+
+  it("offers no Reveal in Sidebar for a worker's tab", () => {
+    renderTabMenu(
+      [BOT, chatProjection(CHAT.id, { chatKind: "agent", parentId: BOT.id })],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for an archived chat's tab on desktop", () => {
+    renderArchivedChatTab();
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("reveals a thread's tab on its row in Threads", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    );
+
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "threads",
+    );
+  });
+
+  it("offers no Reveal in Sidebar for an archived chat's tab on a phone", () => {
+    const realMatchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string): MediaQueryList =>
+        Object.defineProperty(realMatchMedia(query), "matches", {
+          configurable: true,
+          value: true,
+        }),
+    );
+    try {
+      renderArchivedChatTab();
+
+      expect(
+        screen.queryByRole("menuitem", { name: "Reveal in Sidebar" }),
+      ).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a local archived chat's", () => {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })],
+      makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId: CHAT.id,
+        ownerUserId: "teammate-user",
+        ownerHostId: "host-B",
+        name: "Teammate's chat",
+        hostId: "host-A",
+      }),
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a live local bot's", () => {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
+      makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId: CHAT.id,
+        ownerUserId: "teammate-user",
+        ownerHostId: "host-B",
+        name: "Teammate's chat",
+        hostId: "host-A",
+      }),
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a thread nobody has written in or branched from a message", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          title: "",
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toBeUndefined();
+  });
+
+  it("offers Reveal in Sidebar for an untitled thread that branched from a message", () => {
+    renderTabMenu(
+      [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          title: "",
+          anchorMessageId: "message-1",
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).not.toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for a thread whose bot the host is still moving", () => {
+    renderTabMenu(
+      [
+        chatProjection(BOT.id, { chatKind: "bot", pendingMove: true }),
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  describe("for a set-aside thread", () => {
+    function renderSetAsideThread(): void {
+      warmEpic("epic-1", [
+        BOT,
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          userId: "user-1",
+          hostId: "host-a",
+        }),
+      ]);
+      const session = __getOpenEpicRegistryForTests().peek("epic-1");
+      if (session === null) throw new Error("epic-1 is not warm");
+      handleHostIds.set(session, "host-a");
+      session.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: "user-1", chatId: CHAT.id }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      });
+      const tabs = [SPEC, CHAT];
+      seedCanvas(tabs, SPEC.instanceId);
+      render(
+        <EpicSessionContext.Provider value={session}>
+          {groupView(tabs, SPEC.instanceId, true)}
+        </EpicSessionContext.Provider>,
+      );
+      fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
+    }
+
+    it("offers no Reveal in Sidebar on desktop", () => {
+      renderSetAsideThread();
+
+      expect(revealItem()).toBeNull();
+    });
+
+    it("offers none on a phone either", () => {
+      const realMatchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string): MediaQueryList =>
+          Object.defineProperty(realMatchMedia(query), "matches", {
+            configurable: true,
+            value: true,
+          }),
+      );
+      try {
+        renderSetAsideThread();
+
+        expect(revealItem()).toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  describe("with Threads switched off", () => {
+    beforeEach(() => {
+      useLayoutStore.getState().setRegionValues("railThreads", {
+        shown: "hidden",
+      });
+    });
+
+    it.each([
+      { whose: "the person's own thread", userId: "user-1" },
+      { whose: "a thread someone else started", userId: "teammate-user" },
+    ])("offers no Reveal in Sidebar for $whose on desktop", ({ userId }) => {
+      renderTabMenu(
+        [
+          BOT,
+          chatProjection(CHAT.id, {
+            chatKind: "thread",
+            threadOf: BOT.id,
+            userId,
+          }),
+        ],
+        CHAT,
+      );
+
+      expect(revealItem()).toBeNull();
+    });
+
+    it("still offers Reveal in Sidebar for a bot on desktop", () => {
+      renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+
+      expect(revealItem()).not.toBeNull();
+    });
+
+    it("still offers Reveal in Sidebar for a thread on a phone, whose drawer lists every panel", () => {
+      const realMatchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string): MediaQueryList =>
+          Object.defineProperty(realMatchMedia(query), "matches", {
+            configurable: true,
+            value: true,
+          }),
+      );
+      try {
+        renderTabMenu(
+          [
+            BOT,
+            chatProjection(CHAT.id, {
+              chatKind: "thread",
+              threadOf: BOT.id,
+              userId: "user-1",
+            }),
+          ],
+          CHAT,
+        );
+
+        expect(revealItem()).not.toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  it("still reveals a bot's tab on its row when a stored layout hides Bots, since Bots is always shown", () => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: { railBots: { shown: "hidden" } },
+    });
+
+    renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    );
+
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "bots",
+    );
+  });
+
+  it("reveals the bot's own row while the task lists a teammate's chat with its id", () => {
+    testState.otherCloudRows.push(
+      cloudRow(CHAT.id, "teammate-user", "host-B", false),
+    );
+    renderTabMenu(
+      [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
+      CHAT,
+    );
+
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    );
+
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
+  });
+
+  it("offers no Reveal in Sidebar for a chat tab whose chat the task does not hold", () => {
+    renderTabMenu([chatProjection("chat-other", {})], CHAT);
+
+    expect(revealItem()).toBeNull();
   });
 
   it("targets a host-bound terminal row", () => {
@@ -3772,6 +4195,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
         TERMINAL.id,
       ),
       nonce: 1,
+      localChat: false,
     });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "terminals",
@@ -3873,6 +4297,9 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     testState.directoryEntries.clear();
     testState.poolConfigured = false;
     testState.useActualChatSessionRegistry = false;
+    testState.ownerPoolState = null;
+    testState.projectedOwnerUserId = "user-1";
+    testState.tileSessionAddresses.clear();
     testState.sessionHostId = null;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -3880,7 +4307,423 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     resetChatRemoteDeletionRegistryForTesting();
     resetTileSurfaceMembershipForTesting();
     resetTileSurfaceEnvironmentRegistryForTesting();
+    resetHostOlderThanDataRefusalsForTests();
   });
+
+  it.each([
+    "automatic recovery",
+    "a failed factory",
+    "a failed probe",
+    "a wake retry on an unknown build",
+  ] as const)(
+    "retains the offscreen owner's refusal until fresh proof with %s",
+    async (recovery) => {
+      const taggedChat: EpicCanvasTileRef = {
+        ...CHAT,
+        ownerUserId: "clicked-owner",
+      };
+      const copyId = "published-chat:epic-1:clicked-owner:chat-1";
+      const unknownBuild = recovery === "a wake retry on an unknown build";
+      const initialEntry = {
+        ...remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
+        version: unknownBuild ? null : "2.0.0",
+      };
+      testState.poolConfigured = true;
+      testState.projectedOwnerUserId = "clicked-owner";
+      testState.ownerPoolState = "ready";
+      testState.useActualChatSessionRegistry = true;
+      testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
+      testState.directoryEntries.set(CHAT.hostId, initialEntry);
+      witness.set({
+        ownerHostId: CHAT.hostId,
+        state: "live",
+        catchingUp: null,
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "clicked-owner",
+          userName: "Clicked owner",
+          email: "clicked-owner@example.test",
+        },
+        contextMetadata: {
+          userId: "clicked-owner",
+          username: "Clicked owner",
+        },
+      });
+      onTestFinished(() => useAuthStore.getState().setSignedOut());
+      const beforeCreateStream = vi.fn();
+      const owner = createChatHandle({
+        instanceId: null,
+        servingHostId: CHAT.hostId,
+        scopeKey: "clicked-owner:owner-chat\u0000no-expectation",
+        expectedOwnerUserId: "clicked-owner",
+        beforeCreateStream,
+      });
+      const baseSnapshot = clickedOwnerPoolSnapshot();
+      const initialSnapshot: WindowedChatSnapshot = {
+        ...baseSnapshot,
+        snapshot: {
+          ...baseSnapshot.snapshot,
+          access: { ...baseSnapshot.snapshot.access, canAct: true },
+        },
+      };
+      const taggedView = () => (
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([taggedChat], taggedChat.instanceId, true)}
+        </ChatServingWitnessContext.Provider>
+      );
+      act(() => {
+        owner.callbacks.onConnectionStatus("open", null, null, null);
+        owner.callbacks.onWindowedSnapshot(initialSnapshot);
+      });
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const firstMount = render(taggedView());
+      await waitFor(() => {
+        expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
+          type: "chat",
+          instanceId: taggedChat.instanceId,
+        });
+      });
+
+      const content = {
+        type: "doc" as const,
+        content: [
+          {
+            type: "paragraph" as const,
+            content: [{ type: "text" as const, text: "Unacknowledged send" }],
+          },
+        ],
+      };
+      act(() => {
+        owner.handle.store.getState().sendMessage({
+          content,
+          sender: { type: "user", userId: "clicked-owner" },
+          settings: {
+            ultracode: false,
+            harnessId: "claude",
+            model: "claude-live",
+            permissionMode: "full_access",
+            reasoningEffort: "low",
+            serviceTier: null,
+            agentMode: "regular",
+            profileId: null,
+          },
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content, browserAnnotations: [] },
+        });
+      });
+      const sent = owner.sent.filter((frame) => frame.kind === "send");
+      expect(sent).toHaveLength(1);
+      const sentFrame = sent.at(0);
+      if (sentFrame === undefined) throw new Error("expected a user send");
+
+      firstMount.unmount();
+      const registry = __getChatSessionRegistryForTests();
+      act(() => {
+        registry.releaseHandle("epic-1", CHAT.id, CHAT.hostId, owner.handle);
+      });
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+
+      const fatalClose: FatalErrorDetails = {
+        code: HOST_OLDER_THAN_DATA_FATAL_CODE,
+        reason: "The host is older than the data",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      act(() => {
+        owner.callbacks.onConnectionStatus(
+          "closed",
+          { kind: "fatalError", signInVerdict: null, details: fatalClose },
+          null,
+          null,
+        );
+      });
+      const refusesInitialBuild = () =>
+        hostRefusesEpicStore({
+          hostId: CHAT.hostId,
+          epicId: "epic-1",
+          hostVersion: initialEntry.version,
+        });
+      expect(refusesInitialBuild()).toBe(true);
+      expect(owner.handle.store.getState().snapshotLoaded).toBe(true);
+      expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(1);
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+      const retainedClose = owner.handle.store.getState().fatalClose;
+      expect(retainedClose?.code).toBe(HOST_OLDER_THAN_DATA_FATAL_CODE);
+      const currentSnapshot = ownerRetrySnapshot(sentFrame);
+
+      if (unknownBuild) {
+        seedCanvas([taggedChat], taggedChat.instanceId);
+        const blocked = render(taggedView());
+        expect(blocked.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(refusesInitialBuild()).toBe(true);
+        blocked.unmount();
+
+        act(() => {
+          retryClosedChatSessions([owner.handle], "wake-resume");
+        });
+        expect(owner.streamCreations()).toBe(2);
+        const reopened = owner.callbacksAt(1);
+        act(() => {
+          reopened.onConnectionStatus("open", null, null, null);
+          owner.callbacks.onWindowedSnapshot(currentSnapshot);
+        });
+        expect(refusesInitialBuild()).toBe(true);
+        expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(
+          1,
+        );
+
+        const pendingTail: WindowedChatSnapshot = {
+          ...currentSnapshot,
+          snapshot: {
+            ...currentSnapshot.snapshot,
+            indexRevision: 2,
+            tail: { fromOrdinal: 2, messages: [], events: [] },
+          },
+        };
+        act(() => reopened.onWindowedSnapshot(pendingTail));
+        const request = owner.rangeRequests.at(-1);
+        if (request === undefined) {
+          throw new Error("expected an owner range read");
+        }
+        expect(request).toMatchObject({ epoch: 2, fromOrdinal: 0 });
+        act(() => {
+          reopened.onWindowedSnapshot({
+            ...pendingTail,
+            snapshot: {
+              ...pendingTail.snapshot,
+              indexRevision: 1,
+              queue: { status: "paused", items: [] },
+            },
+          });
+        });
+        const waiting = owner.handle.store.getState();
+        expect(waiting.transcriptWindow.indexRevision).toBe(2);
+        expect(waiting.transcriptBaselineEpoch).not.toBe(
+          waiting.connectionEpoch,
+        );
+        expect(refusesInitialBuild()).toBe(true);
+        expect(waiting.pendingUserMessages).toHaveLength(1);
+
+        const { entries } = clickedOwnerPoolSkeleton(currentSnapshot).chunk;
+        const rowIds = entries.map((entry) => entry.rowId);
+        act(() => {
+          reopened.onRange({
+            kind: "range",
+            hasBinaryPayload: false,
+            epicId: currentSnapshot.epicId,
+            chatId: currentSnapshot.chatId,
+            range: {
+              requestId: request.requestId,
+              epoch: request.epoch,
+              fromOrdinal: request.fromOrdinal,
+              rowIds,
+              messages: currentSnapshot.snapshot.tail.messages,
+              events: [],
+              rowContext: {},
+              reachedStart: true,
+              reachedEnd: true,
+            },
+          });
+        });
+        const hydrated = owner.handle.store.getState();
+        expect(hydrated.transcriptBaselineEpoch).toBe(hydrated.connectionEpoch);
+        expect(hydrated.queue.status).toBe("paused");
+        expect(hydrated.pendingUserMessages).toHaveLength(0);
+        expect(refusesInitialBuild()).toBe(false);
+
+        seedCanvas([taggedChat], taggedChat.instanceId);
+        const live = render(taggedView());
+        expect(live.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+        expect(live.queryByTestId(`tile-${copyId}`)).toBeNull();
+        expect(owner.streamCreations()).toBe(2);
+        expect(
+          owner.sent.filter((frame) => frame.kind === "send"),
+        ).toHaveLength(1);
+        return;
+      }
+
+      const upgradedEntry = { ...initialEntry, version: "2.1.0" };
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const remount = render(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+      expect(
+        remount.queryByRole("button", { name: "Retry loading chat" }),
+      ).toBeNull();
+      testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      for (const ownerState of ["holding", "connecting"] as const) {
+        testState.ownerPoolState = ownerState;
+        remount.rerender(taggedView());
+        expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(beforeCreateStream).toHaveBeenCalledTimes(1);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
+      if (recovery === "a failed factory") {
+        beforeCreateStream.mockImplementationOnce(() => {
+          throw new Error("owner stream failed to open");
+        });
+      }
+      testState.ownerPoolState = "ready";
+      remount.rerender(taggedView());
+      if (recovery === "a failed factory") {
+        await waitFor(() =>
+          expect(beforeCreateStream).toHaveBeenCalledTimes(2),
+        );
+        expect(owner.streamCreations()).toBe(1);
+        expect(owner.handle.store.getState().fatalClose).toBe(retainedClose);
+        expect(
+          remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+        ).not.toBeNull();
+        fireEvent.click(
+          remount.getByRole("button", { name: "Retry loading chat" }),
+        );
+        expect(beforeCreateStream).toHaveBeenCalledTimes(3);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
+      await waitFor(() => {
+        expect(owner.streamCreations()).toBe(2);
+      });
+      expect(
+        hostRefusesEpicStore({
+          hostId: CHAT.hostId,
+          epicId: "epic-1",
+          hostVersion: "2.1.0",
+        }),
+      ).toBe(false);
+      await waitFor(() => {
+        expect(
+          remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+        ).not.toBeNull();
+        expect(testState.renderedTileRefs.get(copyId)).toMatchObject({
+          type: "published-chat",
+          ownerUserId: "clicked-owner",
+        });
+      });
+      expect(owner.handle.store.getState().snapshotLoaded).toBe(true);
+      expect(
+        owner.handle.store
+          .getState()
+          .messages.map((message) => message.messageId),
+      ).toContain("loaded-pool-message");
+      expect(owner.handle.store.getState().messages).toHaveLength(1);
+      expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(1);
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+
+      if (recovery === "a failed probe") {
+        act(() => {
+          owner.callbacksAt(1).onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                ...fatalClose,
+                code: "CHAT_INDEX_UNAVAILABLE",
+                reason: "The chat index is unavailable",
+              },
+            },
+            null,
+            null,
+          );
+        });
+        expect(owner.handle.store.getState().fatalClose?.code).toBe(
+          "CHAT_INDEX_UNAVAILABLE",
+        );
+        expect(
+          remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+        ).not.toBeNull();
+        testState.directoryEntries.set(CHAT.hostId, initialEntry);
+        remount.rerender(taggedView());
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+        testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      }
+      for (const ownerState of ["holding", "connecting"] as const) {
+        testState.ownerPoolState = ownerState;
+        remount.rerender(taggedView());
+        expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(owner.streamCreations()).toBe(2);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
+      testState.ownerPoolState = "ready";
+      remount.rerender(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      remount.unmount();
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const proofRemount = render(taggedView());
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+      await waitFor(() => {
+        expect(
+          proofRemount.container.querySelector(
+            `[data-testid="tile-${copyId}"]`,
+          ),
+        ).not.toBeNull();
+      });
+      expect(owner.streamCreations()).toBe(2);
+      expect(beforeCreateStream).toHaveBeenCalledTimes(
+        recovery === "a failed factory" ? 3 : 2,
+      );
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+
+      let proofStream = owner.callbacksAt(1);
+      if (recovery === "a failed probe") {
+        const retry = proofRemount.getByRole("button", {
+          name: "Retry loading chat",
+        });
+        testState.ownerPoolState = "connecting";
+        fireEvent.click(retry);
+        expect(owner.streamCreations()).toBe(2);
+        testState.ownerPoolState = "ready";
+        fireEvent.click(retry);
+        expect(owner.streamCreations()).toBe(3);
+        expect(proofRemount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        const waiting = owner.handle.store.getState();
+        expect(waiting.transcriptBaselineEpoch).not.toBe(
+          waiting.connectionEpoch,
+        );
+        expect(waiting.pendingUserMessages).toHaveLength(1);
+        expect(
+          proofRemount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+        proofStream = owner.callbacksAt(2);
+      }
+      act(() => {
+        proofStream.onConnectionStatus("open", null, null, null);
+        proofStream.onWindowedSnapshot(currentSnapshot);
+      });
+      await waitFor(() => {
+        expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
+          type: "chat",
+          instanceId: taggedChat.instanceId,
+        });
+      });
+      expect(
+        proofRemount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+      ).toBeNull();
+      const proven = owner.handle.store.getState();
+      expect(proven.transcriptBaselineEpoch).toBe(proven.connectionEpoch);
+      expect(proven.pendingUserMessages).toHaveLength(0);
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+    },
+  );
 
   it("keeps the live surface for a sleeping sandbox whose chat the pool serves", async () => {
     witness.set({

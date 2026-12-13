@@ -68,6 +68,7 @@ import {
   type HostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import { HOST_UPDATE_NOTICES } from "@traycer-clients/shared/platform/host-service-notices";
 import {
   IDLE_ACTIVATION_ARMED,
   type BoundIdlePark,
@@ -1208,6 +1209,51 @@ function describeTakeoverRefusal(outcome: MutationOutcome<never>): string {
 const HOST_UPDATE_ACTIVATING_MESSAGE =
   "An update is activating - the host will restart on its own.";
 
+function isUpdateContention(err: unknown): err is TraycerCliError & {
+  readonly code:
+    | typeof HOST_UPDATE_ATTEMPT_ACTIVE_CODE
+    | typeof CLI_LOCK_BUSY_CODE;
+} {
+  return (
+    err instanceof TraycerCliError &&
+    (err.code === HOST_UPDATE_ATTEMPT_ACTIVE_CODE ||
+      err.code === CLI_LOCK_BUSY_CODE)
+  );
+}
+
+function handoffDeferralNotice(raw: Record<string, unknown>): string | null {
+  switch (raw.desktopActivationHandoffCode) {
+    case HOST_UPDATE_ATTEMPT_ACTIVE_CODE:
+      return updateAttemptNotice(raw.desktopActivationHandoffDetails);
+    case CLI_LOCK_BUSY_CODE:
+      return HOST_UPDATE_NOTICES.lockBusy;
+    case HOST_NOT_SERVICE_RUN_CODE:
+      return HOST_NOT_SERVICE_RUN_MESSAGE;
+    case HOST_RUN_UNCONFIRMED_CODE:
+      return HOST_RUN_UNCONFIRMED_DETAIL;
+    case HOST_BUSY_CODE:
+      return HOST_UPDATE_NOTICES.waitingToActivate;
+    default:
+      return null;
+  }
+}
+
+function updateAttemptNotice(details: unknown): string {
+  const phase = isPlainObject(details) ? details.phase : null;
+  log.debug("[host-controller] host operation deferred to pending update", {
+    phase,
+    attemptId: isPlainObject(details) ? details.attemptId : null,
+  });
+  switch (phase) {
+    case "waiting-for-work":
+      return HOST_UPDATE_NOTICES.waitingForWork;
+    case "waiting-to-activate":
+      return HOST_UPDATE_NOTICES.waitingToActivate;
+    default:
+      return HOST_UPDATE_NOTICES.inProgress;
+  }
+}
+
 /**
  * The parked identity a `resumed` report may name, or `null`.
  *
@@ -1989,7 +2035,7 @@ export class HostController {
       env:
         args[1] === "activation-handoff" ||
         (args[1] === "apply" &&
-          args.includes("--no-service") &&
+          (args.includes("--no-service") || process.platform === "darwin") &&
           args.includes("--desktop-staged-target"))
           ? { [DESKTOP_HOST_REMOVAL_STATE_PATH_ENV]: hostRemovalStatePath() }
           : null,
@@ -2074,10 +2120,7 @@ export class HostController {
       case "busy":
         return this.lockBusyOutcome();
       case "nonterminal-attempt":
-        return {
-          kind: "deferred",
-          message: `A host update attempt (${outcome.record.attemptId}, ${outcome.record.phase}) is active; this ${outcome.disposition} maintenance request was not run.`,
-        };
+        return this.activeUpdateAttemptOutcome<T>(outcome.record);
       case "record-fail-closed":
         return {
           kind: "failed",
@@ -2106,17 +2149,9 @@ export class HostController {
     };
   }
 
-  /**
-   * A contender refusal is durable update evidence, not an idle-check result:
-   * --force cannot make this command legal. Keep it distinct from the
-   * workload-busy branch so every CLI-backed path gives attach/yield guidance
-   * instead of advertising a retry that will deterministically be refused.
-   */
-  private activeUpdateAttemptOutcome<T>(message: string): MutationOutcome<T> {
-    return {
-      kind: "deferred",
-      message: `${message} Attach to or wait for the active host update attempt before retrying.`,
-    };
+  // Force cannot override another update. Its phase is enough for the UI.
+  private activeUpdateAttemptOutcome<T>(details: unknown): MutationOutcome<T> {
+    return { kind: "deferred", message: updateAttemptNotice(details) };
   }
 
   // ---- Platform helpers ----------------------------------------------------
@@ -2185,10 +2220,8 @@ export class HostController {
   ): Promise<void> {
     if (expectedInstallGeneration === null) return;
     // No try/catch here on purpose: a typed contender refusal propagates
-    // unchanged so the caller's central mutation classifier keeps the
-    // attach/yield guidance. Wrapping it in `Error` used to collapse an
-    // active update into a generic activation failure and advertise the
-    // wrong recovery.
+    // unchanged so the caller can distinguish a pending update from a
+    // failed activation.
     const outcome = parseStampRuntimeResult(
       await this.runBundled<unknown>([
         "host",
@@ -2335,9 +2368,7 @@ export class HostController {
     | { readonly recovered: true; readonly version: string | null }
     | {
         readonly recovered: false;
-        // Never collapse an update-attempt refusal into "host busy" here:
-        // the caller must preserve the table's attach/yield guidance, while
-        // only a real workload busy outcome offers force/retry semantics.
+        // Only a workload busy outcome can offer Force.
         readonly outcome: MutationOutcome<never>;
       }
   > {
@@ -2393,7 +2424,9 @@ export class HostController {
       await this.reloadAfterServiceCycleFailure();
       return {
         recovered: false,
-        outcome: this.withTakeoverDiagnostics(outcome, args.failedStatus),
+        outcome: isUpdateContention(err)
+          ? outcome
+          : this.withTakeoverDiagnostics(outcome, args.failedStatus),
       };
     }
     const result = parseServiceStartResult(raw);
@@ -2405,6 +2438,12 @@ export class HostController {
         args.allowParkedRegistration === true,
       );
     } catch (err) {
+      if (isUpdateContention(err)) {
+        return {
+          recovered: false,
+          outcome: await this.failedAfterServiceCycle<never>(err),
+        };
+      }
       await this.reloadAfterServiceCycleFailure();
       return {
         recovered: false,
@@ -2496,8 +2535,6 @@ export class HostController {
     // Completion helpers (notably stamp-runtime) run after a service cycle
     // and can race a newly admitted attempt. They all terminate here, so
     // classify the original typed CLI error before reducing it to a message.
-    // This preserves attach/yield guidance for E_HOST_UPDATE_ATTEMPT_ACTIVE
-    // and never offers Force for that coordination refusal.
     return this.classifyMutationSubprocessError(err, "retry-with-force");
   }
 
@@ -4178,7 +4215,12 @@ export class HostController {
           mode: request.mode,
           reason: "update-active",
         });
-        return { kind: "update-active", message };
+        return {
+          kind: "update-active",
+          message: updateAttemptNotice(
+            err instanceof TraycerCliError ? err.details : null,
+          ),
+        };
       case HOST_NOT_SERVICE_RUN_CODE:
         // Not a failure of this app or the CLI: the host is a terminal's
         // `traycer host start`, which the service stop cannot reach.
@@ -4796,7 +4838,7 @@ export class HostController {
     if (err instanceof TraycerCliError) {
       if (err.code === CLI_LOCK_BUSY_CODE) return this.lockBusyOutcome<T>();
       if (err.code === HOST_UPDATE_ATTEMPT_ACTIVE_CODE) {
-        return this.activeUpdateAttemptOutcome<T>(err.message);
+        return this.activeUpdateAttemptOutcome<T>(err.details);
       }
       if (err.code === HOST_NOT_SERVICE_RUN_CODE) {
         // The host is a person's `traycer host start` in a terminal, and the
@@ -5617,9 +5659,7 @@ export class HostController {
           ...(force ? ["--force"] : []),
           ...(respectHold ? ["--respect-hold"] : []),
         ],
-        process.platform === "linux" || process.platform === "win32"
-          ? ["--desktop-staged-target", stage.version]
-          : null,
+        ["--desktop-staged-target", stage.version],
       );
     } catch (err) {
       // The apply's refusal over a service this account cannot start again
@@ -5684,6 +5724,9 @@ export class HostController {
         message: serviceTaskNotOwnedMessage(notOwnedReason),
       };
     }
+    if (isPlainObject(raw) && raw.postSwapDeferred === true) {
+      return this.finishApplyHandoff(raw, result, respectHold);
+    }
     if (result.postSwapError !== null) {
       return this.failedStagedApplyActivation(
         `Host bytes were applied, but the background service failed to start after the swap: ${result.postSwapError}. Open Doctor or run 'traycer host doctor' to recover.`,
@@ -5694,31 +5737,52 @@ export class HostController {
     // required for that cycle regardless of whether the committed record
     // needs a runtime CAS backfill; stamping is a separate null-runtime-only
     // concern.
-    if (result.runningActivated) {
-      try {
-        await this.completeServiceStart(
-          result.stoppedBeforeSwap ? prePid : null,
-          result.runtimeVersion === null ? result.installGeneration : null,
-          result.runtimeVersion,
-          false,
-        );
-      } catch (err) {
-        return this.failedStagedApplyActivation(
-          describeError(err),
-          respectHold,
-        );
-      }
-    } else {
+    if (!result.runningActivated) {
       return this.failedStagedApplyActivation(
         "Host bytes were applied, but the background service was not started. Open Doctor or run 'traycer host doctor' to recover.",
         respectHold,
       );
     }
+    return this.completeAppliedRestart(
+      result,
+      result.stoppedBeforeSwap ? prePid : null,
+      result.runtimeVersion,
+      respectHold,
+    );
+  }
+
+  private async completeAppliedRestart(
+    result: ApplyResultShape,
+    previousPid: number | null,
+    expectedRuntime: string | null,
+    respectHold: boolean,
+  ): Promise<StagedApplyCommandOutcome> {
+    try {
+      await this.completeServiceStart(
+        previousPid,
+        result.runtimeVersion === null ? result.installGeneration : null,
+        expectedRuntime,
+        false,
+      );
+    } catch (err) {
+      if (isUpdateContention(err)) {
+        return {
+          kind: "activation-unconfirmed",
+          outcome:
+            err.code === CLI_LOCK_BUSY_CODE
+              ? await this.deferredAfterServiceCycle<ApplyStagedOk>(
+                  HOST_UPDATE_NOTICES.lockBusy,
+                )
+              : await this.failedAfterServiceCycle<ApplyStagedOk>(err),
+        };
+      }
+      return this.failedStagedApplyActivation(describeError(err), respectHold);
+    }
     return {
       kind: "ok",
       value: {
         appliedVersion: result.version ?? "",
-        runningActivated: result.runningActivated,
+        runningActivated: true,
         applied: true,
       },
     };
@@ -5751,7 +5815,7 @@ export class HostController {
           expectedStageFingerprint,
           ...(respectHold ? ["--respect-hold"] : []),
         ],
-        respectHold ? ["--desktop-staged-target", stage.version] : null,
+        ["--desktop-staged-target", stage.version],
       );
     } catch (err) {
       return this.failedStagedApplyCommand(err, stage.version, respectHold);
@@ -5799,51 +5863,8 @@ export class HostController {
       }
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
-    if (isPlainObject(raw)) {
-      if (raw.desktopActivationHandoff === "removed-by-user") {
-        return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
-      }
-      if (raw.desktopActivationHandoff === "armed") {
-        const target = readHostActivationTarget(raw.desktopActivationTarget);
-        if (
-          target !== null &&
-          target.installGeneration === result.installGeneration
-        ) {
-          this.idleActivationHandoffListener?.(target);
-        }
-        return IDLE_ACTIVATION_ARMED;
-      }
-      if (
-        raw.desktopActivationHandoff === "activated" ||
-        raw.desktopActivationHandoff === "not-activated"
-      ) {
-        const activated = raw.desktopActivationHandoff === "activated";
-        if (activated) {
-          const publication = await this.publishHandoffActivation();
-          if (publication.kind !== "ok") {
-            return { kind: "activation-unconfirmed", outcome: publication };
-          }
-        }
-        return {
-          kind: "ok",
-          value: {
-            appliedVersion: result.version ?? "",
-            applied: true,
-            runningActivated: activated,
-          },
-        };
-      }
-      if (
-        raw.desktopActivationHandoff === "failed" &&
-        typeof raw.desktopActivationHandoffError === "string"
-      ) {
-        return {
-          kind: "activation-unconfirmed",
-          outcome: await this.installedNotConverged(
-            raw.desktopActivationHandoffError,
-          ),
-        };
-      }
+    if (isPlainObject(raw) && "desktopActivationHandoff" in raw) {
+      return this.finishApplyHandoff(raw, result, respectHold);
     }
     // Bytes are committed unconditionally at this point - any busy/failure
     // from here on is POST-COMMIT (continuation: "activate").
@@ -5851,13 +5872,10 @@ export class HostController {
       if (await isHostRemovedByUser()) {
         return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
       }
-      // An explicit handoff result has already settled this activation
-      // opportunity. A bytes-only result can try the strict CLI path once,
-      // bound to the generation that the apply actually committed.
+      // A bytes-only result can try the strict CLI path once, bound to
+      // the generation that the apply actually committed.
       const handoff =
-        result.version !== null &&
-        result.installGeneration !== null &&
-        !(isPlainObject(raw) && "desktopActivationHandoff" in raw)
+        result.version !== null && result.installGeneration !== null
           ? await this.activatePackagedMacUnattended(
               result.version,
               result.installGeneration,
@@ -5902,6 +5920,96 @@ export class HostController {
         appliedVersion: result.version ?? "",
         runningActivated: activation.value.activated,
         applied: true,
+      },
+    };
+  }
+
+  // The swap committed. Only the generation-bound handoff can decide
+  // whether the old service can be restarted, even if its owner changed.
+  private async finishApplyHandoff(
+    raw: Record<string, unknown>,
+    result: ApplyResultShape,
+    respectHold: boolean,
+  ): Promise<StagedApplyCommandOutcome> {
+    if (raw.desktopActivationHandoff === "removed-by-user") {
+      return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+    }
+    if (raw.desktopActivationHandoff === "armed") {
+      const target = readHostActivationTarget(raw.desktopActivationTarget);
+      if (
+        target !== null &&
+        target.installGeneration === result.installGeneration
+      ) {
+        this.idleActivationHandoffListener?.(target);
+        if (!respectHold) {
+          return {
+            kind: "deferred",
+            message: HOST_UPDATE_NOTICES.restartWhenIdle,
+          };
+        }
+      }
+      if (respectHold) return IDLE_ACTIVATION_ARMED;
+    }
+    if (
+      raw.desktopActivationHandoff === "failed" &&
+      typeof raw.desktopActivationHandoffError === "string"
+    ) {
+      const notice = handoffDeferralNotice(raw);
+      return {
+        kind: "activation-unconfirmed",
+        outcome:
+          notice === null
+            ? await this.installedNotConverged<ApplyStagedOk>(
+                raw.desktopActivationHandoffError,
+              )
+            : await this.deferredAfterServiceCycle<ApplyStagedOk>(notice),
+      };
+    }
+    const activated = raw.desktopActivationHandoff === "activated";
+    if (activated && result.runtimeVersion === null) {
+      // "Already running" can also report activated. Only a restart the
+      // handoff drove can attest a fresh process for the runtime stamp.
+      const previousPid = raw.desktopActivationPreviousPid;
+      if (
+        typeof previousPid !== "number" ||
+        !Number.isSafeInteger(previousPid) ||
+        previousPid <= 0 ||
+        result.installGeneration === null ||
+        result.version === null
+      ) {
+        return {
+          kind: "activation-unconfirmed",
+          outcome: await this.deferredAfterServiceCycle<ApplyStagedOk>(
+            HOST_UPDATE_NOTICES.waitingToActivate,
+          ),
+        };
+      }
+      return this.completeAppliedRestart(
+        result,
+        previousPid,
+        result.version,
+        respectHold,
+      );
+    }
+    if (activated) {
+      const publication = await this.publishHandoffActivation();
+      if (publication.kind !== "ok") {
+        return { kind: "activation-unconfirmed", outcome: publication };
+      }
+    } else if (!respectHold || raw.postSwapDeferred === true) {
+      return {
+        kind: "activation-unconfirmed",
+        outcome: await this.deferredAfterServiceCycle<ApplyStagedOk>(
+          HOST_UPDATE_NOTICES.waitingToActivate,
+        ),
+      };
+    }
+    return {
+      kind: "ok",
+      value: {
+        appliedVersion: result.version ?? "",
+        applied: true,
+        runningActivated: activated,
       },
     };
   }
@@ -6245,6 +6353,12 @@ export class HostController {
         )
           return { kind: "ok", value: { activated: false } };
         try {
+          // Explicit restarts also need to exclude the previous process
+          // from readiness. Only the idle monitor binds the CLI stop to it.
+          const before =
+            origin === null
+              ? await readPidMetadataState(this.layout.pidMetadataFile)
+              : null;
           const result = await this.streamBundled<unknown>([
             "host",
             "update",
@@ -6272,14 +6386,44 @@ export class HostController {
           const lifecycle = isPlainObject(result)
             ? result.serviceLifecycle
             : null;
-          return {
-            kind: "ok",
-            value: {
-              activated:
-                isPlainObject(lifecycle) &&
-                lifecycle.postSwapAction === "restart",
-            },
-          };
+          const activated =
+            isPlainObject(lifecycle) && lifecycle.postSwapAction === "restart";
+          if (activated) {
+            const installed = await readDesktopHostInstallRecord(this.layout);
+            if (
+              installed === null ||
+              installed.version !== read.value.targetVersion ||
+              attestedInstallGenerationFromDisk(installed) !==
+                target.installGeneration
+            ) {
+              return { kind: "ok", value: { activated: false } };
+            }
+            // The CLI can verify the catalog version even when the archive
+            // omitted its runtime. Only the replacement can supply that stamp.
+            if (installed.runtimeVersion === null) {
+              if (before?.kind === "indeterminate") {
+                return this.deferredAfterServiceCycle<ActivateInstalledOk>(
+                  HOST_UPDATE_NOTICES.waitingToActivate,
+                );
+              }
+              const previousPid =
+                origin?.pid ??
+                (before?.kind === "parsed" ? before.snapshot.pid : null);
+              try {
+                await this.completeServiceStart(
+                  previousPid,
+                  target.installGeneration,
+                  installed.version,
+                  false,
+                );
+              } catch (err) {
+                return this.failedAfterServiceCycle<ActivateInstalledOk>(err);
+              }
+            } else {
+              return this.publishHandoffActivation();
+            }
+          }
+          return { kind: "ok", value: { activated } };
         } catch (err) {
           if (
             origin !== null &&

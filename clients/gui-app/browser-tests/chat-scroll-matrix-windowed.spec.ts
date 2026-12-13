@@ -59,7 +59,10 @@ function intentFrom(view: ChatScrollView): ReaderIntent {
   return intent;
 }
 
-async function pickItem(page: Page, index: number): Promise<ReaderIntent> {
+async function pickItem(
+  page: Page,
+  index: number,
+): Promise<Extract<ReaderIntent, { kind: "picked" }>> {
   const items = await page.evaluate(() => window.__chatScrollProbe.pickItems());
   const messageId = items.at(index);
   if (messageId === undefined) throw new Error(`no pick item ${String(index)}`);
@@ -249,6 +252,58 @@ test.describe("W4: minimap picks into cold turns", () => {
       await nextFrames(page, 40);
       await page.evaluate(() => window.__chatScrollProbe.stopStream());
       await expectAtRest(page, intent, "W4 pick 30 while streaming");
+    });
+  });
+
+  test("a streaming pick holds its landing as the target range hydrates", async ({
+    page,
+  }) => {
+    await openAtRest(page, "");
+    await withTimeline(page, async () => {
+      // An earlier viewport has already loaded the reply below the pick.
+      // It can hold its own position when the intervening rows change size.
+      const loadedReply = 63;
+      await page.evaluate(
+        (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+        loadedReply,
+      );
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (ordinal) =>
+              window.__chatScrollProbe
+                .hydratedRange()
+                ?.spans.some(
+                  ({ fromOrdinal, toOrdinal }) =>
+                    fromOrdinal <= ordinal && ordinal < toOrdinal,
+                ),
+            loadedReply,
+          ),
+        )
+        .toBe(true);
+      await page.evaluate(() => {
+        const probe = window.__chatScrollProbe;
+        probe.holdOrdinal(null);
+        probe.holdRanges();
+        probe.startStream(50);
+      });
+      const intent = await pickItem(page, 30);
+      const placeholder = (): Promise<boolean | null> =>
+        page.evaluate(
+          (id) => window.__chatScrollProbe.isPlaceholder(id),
+          intent.messageId,
+        );
+      await expect.poll(placeholder).toBe(true);
+      await page.evaluate(() => window.__chatScrollProbe.stopStream());
+      await expectAtRest(page, intent, "W4 held target placeholder");
+      expect(await placeholder()).toBe(true);
+      await page.evaluate(() => {
+        window.__chatScrollProbe.startStream(50);
+        window.__chatScrollProbe.releaseRanges();
+      });
+      await expect.poll(placeholder).toBe(false);
+      await page.evaluate(() => window.__chatScrollProbe.stopStream());
+      await expectAtRest(page, intent, "W4 target range delivered");
     });
   });
 

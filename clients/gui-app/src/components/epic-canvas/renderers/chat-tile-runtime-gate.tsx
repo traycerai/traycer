@@ -9,7 +9,6 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
@@ -33,16 +32,22 @@ import {
   chatPreContentReport,
   describeChatPreContent,
   STALLED_CHAT_LOAD_ELAPSED_MS,
+  type ChatOriginalComputerRetry,
   type ChatPreContentInput,
   type ChatPreContentView,
   type ChatTileFatalDetails,
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import {
+  chatLoadElapsedStart,
+  useChatLoadDeadline,
+} from "./use-chat-tile-load-wait";
 import { ChatStateLineContext } from "./chat-state-line";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { useChatOriginalComputerRetry } from "./use-chat-original-computer-retry";
 
 // The chat tile's body before it has a transcript. Kept separate from
 // chat-tile.tsx so Fast Refresh stays intact: components only here. The arms
@@ -53,12 +58,6 @@ export interface ChatTilePreContentSession {
   readonly fatalClose: ChatTileFatalDetails | null;
   readonly connectionStatus: StreamConnectionStatus;
   readonly retries: PreSnapshotRetryEvidence | null;
-  /**
-   * The store's `preSnapshotReloadStartedAt`: when an automatic `retry()` last
-   * put this session's loaded transcript back into a wait. See
-   * `chatLoadWaitBeganAt`.
-   */
-  readonly reloadStartedAt: number | null;
   /**
    * A person's retry: the store's `retryFromUser`, never the automatic
    * `retry` (see `onChatRetryFromUser` in `chat-tile.tsx`). It can throw. The
@@ -80,60 +79,13 @@ export function ChatTilePreContent(props: {
   readonly chatId: string;
   readonly testId: string;
   readonly frame: ChatTilePreContentFrame;
-  /** `null` while the tile has no session handle: no store, nothing to retry. */
+  /** `null` while the tile is waiting to acquire a session handle. */
   readonly session: ChatTilePreContentSession | null;
 }): ReactNode {
   const { frame, session } = props;
-  const chatKind = useChatTitleKind(props.chatId);
-  const tabHostId = useTabHostId();
-  const fromPool = frame.reachability.hostKind === "pool";
-  const servingHostId = fromPool ? POOL_HOST_ID : tabHostId;
-  const lease = useHostLease(servingHostId);
-  const hostEntry = useHostDirectoryEntry(servingHostId);
-  const ended = useEndedSandboxHost(servingHostId);
-  const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
+  const { input, tabHostId, waitBeganAt, sandboxEnded } =
+    useChatPreContentInput(props.chatId, frame, session);
   const stateLine = useContext(ChatStateLineContext);
-  const retries = session?.retries ?? null;
-  const reloadStartedAt = session?.reloadStartedAt ?? null;
-  const waitBeganAt = chatLoadWaitBeganAt(frame.wait, retries, reloadStartedAt);
-  // Both deadlines hang off the one anchor. They are evaluated here rather
-  // than in the session store, which records instants and never reads a clock
-  // to compare against them.
-  const slow = useDeadlineReached(waitBeganAt + STALLED_CHAT_LOAD_ELAPSED_MS);
-  const overdue = useDeadlineReached(waitBeganAt + CHAT_LOAD_DEADLINE_MS);
-  const input: ChatPreContentInput = {
-    chatKind,
-    session:
-      session === null
-        ? null
-        : {
-            fatalClose: session.fatalClose,
-            connectionStatus: session.connectionStatus,
-            retries,
-            attemptsThisWait: chatLoadAttemptsThisWait(
-              frame.wait,
-              retries,
-              reloadStartedAt,
-            ),
-          },
-    lease,
-    reachabilityStatus: frame.reachability.status,
-    hostKind: frame.reachability.hostKind,
-    hostLabel,
-    // The versions are the only skew evidence a wait has: there is no close
-    // to read a code or a guidance off. The predicate answers from the two
-    // alone, where `describeVersionSkew`'s fallback would warn and offer a
-    // host update on versions it cannot compare - and a slow load is not yet
-    // an attributed skew.
-    hostBehindClient: hostIsBehindClient({
-      hostAppVersion: fromPool
-        ? null
-        : hostAppVersionFromDirectoryEntry(hostEntry),
-      clientAppVersion: MINIMUM_HOST_VERSION,
-    }),
-    hasReadySession: frame.hasReadySession,
-    elapsed: chatPreContentElapsed(slow, overdue),
-  };
   // A sandbox's state precedes the wait: its line is the body, and a resting
   // or unreachable one leaves the body to its footer. Neither is an offline
   // host or a failed load.
@@ -159,25 +111,25 @@ export function ChatTilePreContent(props: {
   if (frame.sandboxFooter) {
     return <div data-testid={props.testId} className="min-h-0 flex-1" />;
   }
-  const closed = closedNotFailed(session, ended !== null);
+  const closed = closedNotFailed(session, sandboxEnded);
   if (closed === "sandbox-ended") return null;
   if (closed === "set-aside")
     return <ChatTileSetAside chatId={props.chatId} testId={props.testId} />;
   const view = describeChatPreContent(input);
-  const onTryAgain =
-    session === null || !view.offersTryAgain
-      ? null
-      : () => {
-          // The new wait first, because the retry can throw. Time spent
-          // reading this body was not loading time.
-          frame.restartWait(retries?.count ?? 0);
-          session.onRetry();
-        };
+  const onTryAgain = view.offersTryAgain
+    ? chatPreContentRetry(frame, session)
+    : null;
   // Built at click time: the elapsed time is only true then, and the draft's
   // private diagnostics read a support registry that trails render.
   const report = (): ReportIssueDraftContext =>
     buildReportIssueDraftContext(
-      chatPreContentReport(input, Date.now() - waitBeganAt),
+      chatPreContentReport(
+        input,
+        frame.wait === null
+          ? 0
+          : performance.now() -
+              chatLoadElapsedStart(frame.wait, session?.retries ?? null),
+      ),
       null,
     );
   const actions = (
@@ -185,6 +137,11 @@ export function ChatTilePreContent(props: {
       view={view}
       hostId={tabHostId}
       onTryAgain={onTryAgain}
+      originalComputerRetry={
+        view.kind === "taking-too-long"
+          ? (frame.originalComputerRetry ?? null)
+          : null
+      }
       report={report}
     />
   );
@@ -197,6 +154,96 @@ export function ChatTilePreContent(props: {
       actions={actions}
     />
   );
+}
+
+function chatPreContentRetry(
+  frame: ChatTilePreContentFrame,
+  session: ChatTilePreContentSession | null,
+): (() => void) | null {
+  if (session !== null) {
+    return () => {
+      // The new wait begins before the stream factory can throw.
+      frame.restartWait(session.retries?.count ?? 0);
+      session.onRetry();
+    };
+  }
+  const { retryAcquisition, restartWait } = frame;
+  return retryAcquisition === undefined
+    ? null
+    : () => retryAcquisition(() => restartWait(0));
+}
+
+function useChatPreContentInput(
+  chatId: string,
+  frame: ChatTilePreContentFrame,
+  session: ChatTilePreContentSession | null,
+): {
+  readonly input: ChatPreContentInput;
+  readonly tabHostId: string;
+  readonly waitBeganAt: number | null;
+  readonly sandboxEnded: boolean;
+} {
+  const chatKind = useChatTitleKind(chatId);
+  const tabHostId = useTabHostId();
+  const servingHostId =
+    frame.servingHostId ??
+    (frame.reachability.hostKind === "pool" ? POOL_HOST_ID : tabHostId);
+  const fromPool = servingHostId === POOL_HOST_ID;
+  const lease = useHostLease(servingHostId);
+  const hostEntry = useHostDirectoryEntry(servingHostId);
+  const ended = useEndedSandboxHost(servingHostId);
+  const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
+  const retries = session?.retries ?? null;
+  const waitBeganAt =
+    frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries);
+  // Both deadlines hang off the one anchor. They are evaluated here rather
+  // than in the session store, which records instants and never reads a clock
+  // to compare against them.
+  const slow = useChatLoadDeadline(
+    frame.wait,
+    retries,
+    STALLED_CHAT_LOAD_ELAPSED_MS,
+  );
+  const overdue = useChatLoadDeadline(
+    frame.wait,
+    retries,
+    CHAT_LOAD_DEADLINE_MS,
+  );
+  const input: ChatPreContentInput = {
+    chatKind,
+    session:
+      session === null
+        ? null
+        : {
+            fatalClose: session.fatalClose,
+            connectionStatus: session.connectionStatus,
+            retries,
+            attemptsThisWait:
+              frame.wait === null
+                ? 0
+                : chatLoadAttemptsThisWait(frame.wait, retries),
+          },
+    canRetryWithoutHandle: frame.retryAcquisition !== undefined,
+    waitingForRecord: frame.waitingForRecord === true,
+    lease,
+    reachabilityStatus: frame.reachability.status,
+    hostKind: frame.reachability.hostKind,
+    hostLabel,
+    // The versions are the only skew evidence a wait has: there is no close
+    // to read a code or a guidance off. The predicate answers from the two
+    // alone, where `describeVersionSkew`'s fallback would warn and offer a
+    // host update on versions it cannot compare - and a slow load is not yet
+    // an attributed skew.
+    hostBehindClient: hostIsBehindClient({
+      hostAppVersion: fromPool
+        ? null
+        : hostAppVersionFromDirectoryEntry(hostEntry),
+      clientAppVersion: MINIMUM_HOST_VERSION,
+    }),
+    hasReadySession: frame.hasReadySession,
+    elapsed: chatPreContentElapsed(slow, overdue),
+  };
+  return { input, tabHostId, waitBeganAt, sandboxEnded: ended !== null };
 }
 
 /**
@@ -277,7 +324,7 @@ function ChatTilePreContentBody(props: {
   readonly testId: string;
   readonly view: ChatPreContentView;
   readonly hasHandle: boolean;
-  readonly waitBeganAt: number;
+  readonly waitBeganAt: number | null;
   readonly actions: ReactNode;
 }): ReactNode {
   const { view, actions } = props;
@@ -340,12 +387,14 @@ function ChatTilePreContentActions(props: {
   readonly view: ChatPreContentView;
   readonly hostId: string;
   readonly onTryAgain: (() => void) | null;
+  readonly originalComputerRetry: ChatOriginalComputerRetry | null;
   readonly report: () => ReportIssueDraftContext;
 }): ReactNode {
   const { view } = props;
   if (
     !view.offersHostUpdate &&
     props.onTryAgain === null &&
+    props.originalComputerRetry === null &&
     !view.offersReport
   ) {
     return null;
@@ -369,6 +418,13 @@ function ChatTilePreContentActions(props: {
           Try again
         </Button>
       )}
+      {props.originalComputerRetry === null ? null : (
+        <ChatOriginalComputerRetryButton
+          key={props.originalComputerRetry.hostId}
+          action={props.originalComputerRetry}
+          row={false}
+        />
+      )}
       {view.offersReport ? (
         <ReportIssueAction
           context={props.report}
@@ -377,5 +433,51 @@ function ChatTilePreContentActions(props: {
         />
       ) : null}
     </div>
+  );
+}
+
+function ChatOriginalComputerRetryButton(props: {
+  readonly action: ChatOriginalComputerRetry;
+  readonly row: boolean;
+}): ReactNode {
+  const action = useChatOriginalComputerRetry(props.action);
+  if (action === null) return null;
+  const { retry, pending } = action;
+  const button = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={retry}
+      disabled={pending}
+    >
+      {pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          tone="muted"
+          variant={undefined}
+        />
+      ) : null}
+      Retry original computer
+    </Button>
+  );
+  return props.row ? (
+    <div className="flex shrink-0 justify-end px-3 py-1">{button}</div>
+  ) : (
+    button
+  );
+}
+
+export function ChatOriginalComputerRetryRow(props: {
+  readonly action: ChatOriginalComputerRetry | null;
+}): ReactNode {
+  if (props.action === null) return null;
+  return (
+    <ChatOriginalComputerRetryButton
+      key={props.action.hostId}
+      action={props.action}
+      row
+    />
   );
 }

@@ -1,0 +1,205 @@
+/**
+ * The chat marks on the communication graph: a chat agent's node and its
+ * detail panel header wear the bot's saved mascot, the thread mark or the
+ * worker mark, and a peer-task stand-in keeps its caption. The task, its stores and the mark deciders are the real
+ * ones; only the hover card (which reads sandbox and host queries) and the
+ * host reachability probe are stubbed.
+ */
+vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
+  AgentHoverTooltip: (props: { readonly trigger: ReactElement }) =>
+    props.trigger,
+}));
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
+  useHostReachability: () => ({ status: "reachable" }),
+}));
+
+import type { ReactElement, ReactNode } from "react";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
+import {
+  COMM_GRAPH_AGENT_NODE_TYPE,
+  CommGraphAgentNodeView,
+  type CommGraphAgentFlowNode,
+  type CommGraphLocalAgentNodeData,
+  type CommGraphPeerTaskNodeData,
+} from "@/components/epic-canvas/comm-graph/comm-graph-agent-node";
+import { CommGraphAgentDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-panel";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  BOT_MARK,
+  expectSavedLook,
+  markCounts,
+  MARK_HOST_ID,
+  NO_MARK,
+  THREAD_ID,
+  THREAD_MARK,
+  warmMarkTask,
+  WORKER_ID,
+  WORKER_MARK,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+
+const EPIC_ID = "epic-graph-marks";
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
+
+function nodeProps(
+  data: CommGraphLocalAgentNodeData | CommGraphPeerTaskNodeData,
+): NodeProps<CommGraphAgentFlowNode> {
+  return {
+    id: data.agentId,
+    data,
+    type: COMM_GRAPH_AGENT_NODE_TYPE,
+    dragging: false,
+    zIndex: 0,
+    selectable: false,
+    deletable: false,
+    selected: false,
+    draggable: false,
+    isConnectable: false,
+    positionAbsoluteX: 0,
+    positionAbsoluteY: 0,
+  };
+}
+
+function localData(agentId: string): CommGraphLocalAgentNodeData {
+  return {
+    variant: "agent",
+    epicId: EPIC_ID,
+    agentId,
+    kind: "chat",
+    name: "Agent",
+    archived: false,
+    hostStatus: "live",
+    activityTier: null,
+    searchMatched: false,
+    searchHighlightNonce: 0,
+    pulsing: false,
+    onSelect: () => undefined,
+  };
+}
+
+function renderNode(
+  data: CommGraphLocalAgentNodeData | CommGraphPeerTaskNodeData,
+): HTMLElement {
+  const handle = warmMarkTask(EPIC_ID, MARK_HOST_ID);
+  return render(
+    <WithTestQueryClient>
+      <MarkTask handle={handle}>
+        <ReactFlowProvider>
+          <CommGraphAgentNodeView {...nodeProps(data)} />
+        </ReactFlowProvider>
+      </MarkTask>
+    </WithTestQueryClient>,
+  ).container;
+}
+
+describe("a graph node of a chat agent", () => {
+  it("wears the bot's saved mascot for a bot", () => {
+    const root = renderNode(localData(BOT_ID));
+
+    expect(markCounts(root)).toEqual(BOT_MARK);
+    expectSavedLook(root, 14);
+  });
+
+  it("wears the thread mark for a thread", () => {
+    expect(markCounts(renderNode(localData(THREAD_ID)))).toEqual(THREAD_MARK);
+  });
+
+  it("wears the worker mark for a worker at rest", () => {
+    expect(markCounts(renderNode(localData(WORKER_ID)))).toEqual(WORKER_MARK);
+  });
+
+  it("leaves the peer-task stand-in with its caption and no mark", () => {
+    const root = renderNode({
+      variant: "peer-task",
+      agentId: "foreign-agent",
+      peerEpicId: "epic-peer-123456789",
+      name: "Task epic-pee",
+      searchMatched: false,
+      searchHighlightNonce: 0,
+      pulsing: false,
+    });
+
+    expect(markCounts(root)).toEqual(NO_MARK);
+    expect(root.textContent).toContain("Other task");
+  });
+});
+
+function agent(id: string): CommGraphAgentNode {
+  return {
+    id,
+    kind: "chat",
+    name: "Agent",
+    hostId: MARK_HOST_ID,
+    parentId: null,
+    harnessId: null,
+    model: null,
+    archived: false,
+    archivedAt: null,
+    createdAt: 1,
+  };
+}
+
+function renderPanel(subject: CommGraphAgentNode): HTMLElement {
+  const handle = warmMarkTask(EPIC_ID, MARK_HOST_ID);
+  const none = (): boolean => false;
+  const nothing = (): void => undefined;
+  function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+    return (
+      <WithTestQueryClient>
+        <TooltipProvider>
+          <MarkTask handle={handle}>{props.children}</MarkTask>
+        </TooltipProvider>
+      </WithTestQueryClient>
+    );
+  }
+  return render(
+    <CommGraphAgentDetailPanel
+      agent={subject}
+      epicId={EPIC_ID}
+      agentNames={new Map()}
+      events={[]}
+      initialHistoryCaughtUp
+      canOpenAgentForEvent={none}
+      canJump={none}
+      onJump={nothing}
+      canJumpToSender={none}
+      onJumpToSender={nothing}
+      canJumpToCreated={none}
+      onJumpToCreated={nothing}
+      onOpenAgentId={nothing}
+      onOpenAgent={nothing}
+      onClose={nothing}
+    />,
+    { wrapper: Wrapper },
+  ).container;
+}
+
+describe("the detail panel header of a chat agent", () => {
+  it("wears the bot's saved mascot for a bot", () => {
+    const root = renderPanel(agent(BOT_ID));
+
+    expect(markCounts(root)).toEqual(BOT_MARK);
+    expectSavedLook(root, 14);
+  });
+
+  it("wears the thread mark for a thread", () => {
+    expect(markCounts(renderPanel(agent(THREAD_ID)))).toEqual(THREAD_MARK);
+  });
+
+  it("wears the worker mark for a worker at rest", () => {
+    expect(markCounts(renderPanel(agent(WORKER_ID)))).toEqual(WORKER_MARK);
+  });
+});
