@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
  * A bot's picture on traycer-server: `POST /api/connector-avatars/pending`
@@ -12,24 +13,28 @@ import { z } from "zod";
 /** The largest picture the server takes, in decoded bytes. */
 export const CONNECTOR_BOT_PICTURE_MAX_BYTES = 262_144;
 
-const identifier = z.string().min(1).max(255);
-const version = z.string().datetime({ offset: true }).nullable();
-const pictureId = z.string().min(1).max(255);
+const identifier = lazySchema(() => z.string().min(1).max(255));
+const version = lazySchema(() =>
+  z.string().datetime({ offset: true }).nullable(),
+);
+const pictureId = lazySchema(() => z.string().min(1).max(255));
 
 /**
  * What a picture was drawn from, as the client names it: opaque to the
  * server, which stores it with the picture as received and returns it.
  * Unpadded base64url.
  */
-export const connectorBotPictureSourceSchema = z
-  .string()
-  .regex(/^[A-Za-z0-9_-]{1,128}$/);
+export const connectorBotPictureSourceSchema = lazySchema(() =>
+  z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+);
 
-export const connectorBotPictureQuerySchema = z.strictObject({
-  taskId: identifier,
-  botOwnerKey: identifier,
-  botChatId: identifier,
-});
+export const connectorBotPictureQuerySchema = lazySchema(() =>
+  z.strictObject({
+    taskId: identifier,
+    botOwnerKey: identifier,
+    botChatId: identifier,
+  }),
+);
 
 const BASE64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -55,7 +60,7 @@ function isCanonicalBase64Within(text: string, maxBytes: number): boolean {
  * {@link CONNECTOR_BOT_PICTURE_MAX_BYTES} bytes, staged against the settings
  * version the action read; the server binds exactly that version.
  */
-export const connectorBotPictureUploadSchema =
+export const connectorBotPictureUploadSchema = lazySchema(() =>
   connectorBotPictureQuerySchema.extend({
     pngBase64: z
       .string()
@@ -65,29 +70,35 @@ export const connectorBotPictureUploadSchema =
       ),
     expectedUpdatedAt: version,
     source: connectorBotPictureSourceSchema,
-  });
+  }),
+);
 export type ConnectorBotPictureUpload = z.infer<
   typeof connectorBotPictureUploadSchema
 >;
 
-export const connectorBotPicturePendingSchema = z.strictObject({
-  pictureId,
-  expectedUpdatedAt: version,
-});
-export const connectorBotPicturePendingReaderSchema = z.object({
-  pictureId,
-  expectedUpdatedAt: version,
-});
+export const connectorBotPicturePendingSchema = lazySchema(() =>
+  z.strictObject({
+    pictureId,
+    expectedUpdatedAt: version,
+  }),
+);
+export const connectorBotPicturePendingReaderSchema = lazySchema(() =>
+  z.object({
+    pictureId,
+    expectedUpdatedAt: version,
+  }),
+);
 export type ConnectorBotPicturePending = z.infer<
   typeof connectorBotPicturePendingSchema
 >;
 
 /** Names a staged picture in the bot's settings, or clears it with null. */
-export const connectorBotPictureWriteSchema =
+export const connectorBotPictureWriteSchema = lazySchema(() =>
   connectorBotPictureQuerySchema.extend({
     pictureId: pictureId.nullable(),
     expectedUpdatedAt: version,
-  });
+  }),
+);
 export type ConnectorBotPictureWrite = z.infer<
   typeof connectorBotPictureWriteSchema
 >;
@@ -100,8 +111,12 @@ const pictureFields = {
   /** Null while the bot has no settings yet. */
   updatedAt: version,
 };
-export const connectorBotPictureResponseSchema = z.strictObject(pictureFields);
-export const connectorBotPictureResponseReaderSchema = z.object(pictureFields);
+export const connectorBotPictureResponseSchema = lazySchema(() =>
+  z.strictObject(pictureFields),
+);
+export const connectorBotPictureResponseReaderSchema = lazySchema(() =>
+  z.object(pictureFields),
+);
 export type ConnectorBotPictureResponse = z.infer<
   typeof connectorBotPictureResponseSchema
 >;

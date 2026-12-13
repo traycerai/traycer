@@ -1,19 +1,26 @@
 import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-const connectorActionToolsSchema = z.strictObject({
-  serverId: z.string().uuid(),
-  updatedAt: z.string().datetime(),
-});
-const connectorActionInstallSchema = z.strictObject({
-  installKey: z.string().uuid(),
-  ownershipGeneration: z.string().uuid(),
-  credentialRevision: z.number().int().positive(),
-});
+const connectorActionToolsSchema = lazySchema(() =>
+  z.strictObject({
+    serverId: z.string().uuid(),
+    updatedAt: z.string().datetime(),
+  }),
+);
+const connectorActionInstallSchema = lazySchema(() =>
+  z.strictObject({
+    installKey: z.string().uuid(),
+    ownershipGeneration: z.string().uuid(),
+    credentialRevision: z.number().int().positive(),
+  }),
+);
 /** Identifies the selected records against which an action must be checked. */
-export const connectorServiceActionSnapshotSchema = z.strictObject({
-  tools: connectorActionToolsSchema.nullable(),
-  install: connectorActionInstallSchema.nullable(),
-});
+export const connectorServiceActionSnapshotSchema = lazySchema(() =>
+  z.strictObject({
+    tools: connectorActionToolsSchema.nullable(),
+    install: connectorActionInstallSchema.nullable(),
+  }),
+);
 const connectorServiceActionSnapshotReaderSchema =
   connectorServiceActionSnapshotSchema.strip().extend({
     tools: connectorActionToolsSchema.strip().nullable(),
@@ -23,33 +30,39 @@ export type ConnectorServiceActionSnapshot = z.infer<
   typeof connectorServiceActionSnapshotSchema
 >;
 /** Starts are fenced to the records observed in the combined read. */
-export const connectorInstallStartBodySchema = z.strictObject({
-  actionSnapshot: connectorServiceActionSnapshotSchema,
-});
+export const connectorInstallStartBodySchema = lazySchema(() =>
+  z.strictObject({
+    actionSnapshot: connectorServiceActionSnapshotSchema,
+  }),
+);
 export type ConnectorInstallStartBody = z.infer<
   typeof connectorInstallStartBodySchema
 >;
 
-const authorizationUrl = z
-  .string()
-  .url()
-  .max(8_192)
-  .refine((value) => {
-    try {
-      const url = new URL(value);
-      return (
-        url.protocol === "https:" &&
-        url.username.length === 0 &&
-        url.password.length === 0 &&
-        new TextEncoder().encode(value).byteLength <= 8_192
-      );
-    } catch {
-      return false;
-    }
-  });
-export const connectorInstallStartResponseSchema = z.strictObject({
-  url: authorizationUrl,
-});
+const authorizationUrl = lazySchema(() =>
+  z
+    .string()
+    .url()
+    .max(8_192)
+    .refine((value) => {
+      try {
+        const url = new URL(value);
+        return (
+          url.protocol === "https:" &&
+          url.username.length === 0 &&
+          url.password.length === 0 &&
+          new TextEncoder().encode(value).byteLength <= 8_192
+        );
+      } catch {
+        return false;
+      }
+    }),
+);
+export const connectorInstallStartResponseSchema = lazySchema(() =>
+  z.strictObject({
+    url: authorizationUrl,
+  }),
+);
 export const connectorInstallStartResponseReaderSchema =
   connectorInstallStartResponseSchema.strip();
 export type ConnectorInstallStartResponse = z.infer<
@@ -64,14 +77,18 @@ function hasOrigin(value: string, origin: string): boolean {
   }
 }
 
-export const slackConnectorInstallStartResponseSchema = z.strictObject({
-  url: authorizationUrl.refine((value) =>
-    hasOrigin(value, "https://slack.com"),
-  ),
-});
+export const slackConnectorInstallStartResponseSchema = lazySchema(() =>
+  z.strictObject({
+    url: authorizationUrl.refine((value) =>
+      hasOrigin(value, "https://slack.com"),
+    ),
+  }),
+);
 export const slackConnectorInstallStartResponseReaderSchema =
   slackConnectorInstallStartResponseSchema.strip();
-export const slackPersonLinkStartBodySchema = z.strictObject({});
+export const slackPersonLinkStartBodySchema = lazySchema(() =>
+  z.strictObject({}),
+);
 export type SlackPersonLinkStartBody = z.infer<
   typeof slackPersonLinkStartBodySchema
 >;
@@ -82,33 +99,42 @@ export const slackPersonLinkStartResponseReaderSchema =
 export type SlackPersonLinkStartResponse = z.infer<
   typeof slackPersonLinkStartResponseSchema
 >;
-const sentryAuthorizationRequiredSchema = z.strictObject({
-  kind: z.literal("authorization_required"),
-  url: authorizationUrl.refine((value) =>
-    hasOrigin(value, "https://sentry.io"),
-  ),
-});
-const sentryAlreadyConnectedSchema = z.strictObject({
-  kind: z.literal("connected"),
-});
-export const sentryConnectorInstallStartResponseSchema = z.discriminatedUnion(
-  "kind",
-  [sentryAuthorizationRequiredSchema, sentryAlreadyConnectedSchema],
+const sentryAuthorizationRequiredSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("authorization_required"),
+    url: authorizationUrl.refine((value) =>
+      hasOrigin(value, "https://sentry.io"),
+    ),
+  }),
 );
-export const sentryConnectorInstallStartResponseReaderSchema =
+const sentryAlreadyConnectedSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("connected"),
+  }),
+);
+export const sentryConnectorInstallStartResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    sentryAuthorizationRequiredSchema,
+    sentryAlreadyConnectedSchema,
+  ]),
+);
+export const sentryConnectorInstallStartResponseReaderSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     sentryAuthorizationRequiredSchema.strip(),
     sentryAlreadyConnectedSchema.strip(),
-  ]);
+  ]),
+);
 export type SentryConnectorInstallStartResponse = z.infer<
   typeof sentryConnectorInstallStartResponseSchema
 >;
 
-const installState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-export const slackConnectorInstallCallbackBodySchema = z.strictObject({
-  state: installState,
-  code: z.string().min(1).max(4_096),
-});
+const installState = lazySchema(() => z.string().regex(/^[A-Za-z0-9_-]{43}$/));
+export const slackConnectorInstallCallbackBodySchema = lazySchema(() =>
+  z.strictObject({
+    state: installState,
+    code: z.string().min(1).max(4_096),
+  }),
+);
 export type SlackConnectorInstallCallbackBody = z.infer<
   typeof slackConnectorInstallCallbackBodySchema
 >;
@@ -117,28 +143,35 @@ export const slackPersonLinkCallbackBodySchema =
 export type SlackPersonLinkCallbackBody = z.infer<
   typeof slackPersonLinkCallbackBodySchema
 >;
-export const sentryConnectorInstallCallbackBodySchema = z.strictObject({
-  state: installState,
-  code: z.string().regex(/^[A-Za-z0-9]{8,256}$/),
-  installationId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
-  orgSlug: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/),
-});
+export const sentryConnectorInstallCallbackBodySchema = lazySchema(() =>
+  z.strictObject({
+    state: installState,
+    code: z.string().regex(/^[A-Za-z0-9]{8,256}$/),
+    installationId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
+    orgSlug: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/),
+  }),
+);
 export type SentryConnectorInstallCallbackBody = z.infer<
   typeof sentryConnectorInstallCallbackBodySchema
 >;
 
-const personalTarget = z.strictObject({ kind: z.literal("personal") });
-const teamTarget = z.strictObject({
-  kind: z.literal("team"),
-  teamSlug: z.string().min(1).max(255),
-});
-export const connectorInstallCallbackTargetSchema = z.discriminatedUnion(
-  "kind",
-  [personalTarget, teamTarget],
+const personalTarget = lazySchema(() =>
+  z.strictObject({ kind: z.literal("personal") }),
 );
-export const slackPersonLinkCallbackResponseSchema = z.strictObject({
-  target: connectorInstallCallbackTargetSchema,
-});
+const teamTarget = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("team"),
+    teamSlug: z.string().min(1).max(255),
+  }),
+);
+export const connectorInstallCallbackTargetSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [personalTarget, teamTarget]),
+);
+export const slackPersonLinkCallbackResponseSchema = lazySchema(() =>
+  z.strictObject({
+    target: connectorInstallCallbackTargetSchema,
+  }),
+);
 export const slackPersonLinkCallbackResponseReaderSchema =
   slackPersonLinkCallbackResponseSchema.strip().extend({
     target: z.discriminatedUnion("kind", [
@@ -149,11 +182,13 @@ export const slackPersonLinkCallbackResponseReaderSchema =
 export type SlackPersonLinkCallbackResponse = z.infer<
   typeof slackPersonLinkCallbackResponseSchema
 >;
-export const connectorInstallCallbackResponseSchema = z.strictObject({
-  installKey: z.string().min(1).max(255),
-  credentialRevision: z.number().int().positive(),
-  target: connectorInstallCallbackTargetSchema,
-});
+export const connectorInstallCallbackResponseSchema = lazySchema(() =>
+  z.strictObject({
+    installKey: z.string().min(1).max(255),
+    credentialRevision: z.number().int().positive(),
+    target: connectorInstallCallbackTargetSchema,
+  }),
+);
 export const connectorInstallCallbackResponseReaderSchema =
   connectorInstallCallbackResponseSchema.strip().extend({
     target: z.discriminatedUnion("kind", [
@@ -165,21 +200,27 @@ export type ConnectorInstallCallbackResponse = z.infer<
   typeof connectorInstallCallbackResponseSchema
 >;
 
-export const connectorServiceDisconnectBodySchema = z.strictObject({
-  actionSnapshot: connectorServiceActionSnapshotSchema,
-});
+export const connectorServiceDisconnectBodySchema = lazySchema(() =>
+  z.strictObject({
+    actionSnapshot: connectorServiceActionSnapshotSchema,
+  }),
+);
 export type ConnectorServiceDisconnectBody = z.infer<
   typeof connectorServiceDisconnectBodySchema
 >;
-const sentryUninstallUrl = z
-  .string()
-  .regex(
-    /^https:\/\/sentry\.io\/settings\/[a-z0-9][a-z0-9_-]{0,49}\/sentry-apps\/[a-z0-9][a-z0-9_-]{0,63}\/$/,
-  );
-export const connectorServiceDisconnectResponseSchema = z.strictObject({
-  status: z.literal("disconnected"),
-  sentryUninstallUrl: sentryUninstallUrl.optional(),
-});
+const sentryUninstallUrl = lazySchema(() =>
+  z
+    .string()
+    .regex(
+      /^https:\/\/sentry\.io\/settings\/[a-z0-9][a-z0-9_-]{0,49}\/sentry-apps\/[a-z0-9][a-z0-9_-]{0,63}\/$/,
+    ),
+);
+export const connectorServiceDisconnectResponseSchema = lazySchema(() =>
+  z.strictObject({
+    status: z.literal("disconnected"),
+    sentryUninstallUrl: sentryUninstallUrl.optional(),
+  }),
+);
 export const connectorServiceDisconnectResponseReaderSchema =
   connectorServiceDisconnectResponseSchema
     .strip()
@@ -195,31 +236,33 @@ export type ConnectorServiceDisconnectResponse = z.infer<
   typeof connectorServiceDisconnectResponseSchema
 >;
 
-export const connectorInstallStatusSchema = z.enum([
-  "connected",
-  "awaiting_approval",
-  "disconnected",
-]);
+export const connectorInstallStatusSchema = lazySchema(() =>
+  z.enum(["connected", "awaiting_approval", "disconnected"]),
+);
 
 /** Credential-free environment install, separate from the MCP server list. */
-export const connectorInstallSummarySchema = z.strictObject({
-  id: z.string().min(1),
-  environmentId: z.string().min(1),
-  provider: z.string().min(1),
-  vendorAccountId: z.string().nullable(),
-  vendorAccountLabel: z.string().nullable(),
-  botAddress: z.string().min(1).nullable(),
-  status: connectorInstallStatusSchema,
-  statusReason: z.string().nullable(),
-});
+export const connectorInstallSummarySchema = lazySchema(() =>
+  z.strictObject({
+    id: z.string().min(1),
+    environmentId: z.string().min(1),
+    provider: z.string().min(1),
+    vendorAccountId: z.string().nullable(),
+    vendorAccountLabel: z.string().nullable(),
+    botAddress: z.string().min(1).nullable(),
+    status: connectorInstallStatusSchema,
+    statusReason: z.string().nullable(),
+  }),
+);
 export type ConnectorInstallSummary = z.infer<
   typeof connectorInstallSummarySchema
 >;
 
 /** Server serializers reject unknown fields; readers project only the known fields. */
-export const connectorInstallListResponseSchema = z.strictObject({
-  installs: z.array(connectorInstallSummarySchema),
-});
+export const connectorInstallListResponseSchema = lazySchema(() =>
+  z.strictObject({
+    installs: z.array(connectorInstallSummarySchema),
+  }),
+);
 export const connectorInstallListResponseReaderSchema =
   connectorInstallListResponseSchema.strip().extend({
     installs: z.array(connectorInstallSummarySchema.strip()),
@@ -229,12 +272,16 @@ export type ConnectorInstallListResponse = z.infer<
 >;
 
 /** Only providers the server can install in this environment are advertised. */
-const connectorInstallProviderSchema = z.strictObject({
-  id: z.string().min(1),
-});
-export const connectorInstallProvidersResponseSchema = z.strictObject({
-  providers: z.array(connectorInstallProviderSchema),
-});
+const connectorInstallProviderSchema = lazySchema(() =>
+  z.strictObject({
+    id: z.string().min(1),
+  }),
+);
+export const connectorInstallProvidersResponseSchema = lazySchema(() =>
+  z.strictObject({
+    providers: z.array(connectorInstallProviderSchema),
+  }),
+);
 export const connectorInstallProvidersResponseReaderSchema =
   connectorInstallProvidersResponseSchema.strip().extend({
     providers: z.array(connectorInstallProviderSchema.strip()),
@@ -243,29 +290,41 @@ export type ConnectorInstallProvidersResponse = z.infer<
   typeof connectorInstallProvidersResponseSchema
 >;
 
-const connectedToolsSchema = z.strictObject({
-  status: z.literal("connected"),
-  serverId: z.string().uuid(),
-});
-const disconnectedToolsSchema = z.strictObject({
-  status: z.literal("disconnected"),
-  serverId: z.string().uuid().nullable(),
-});
-const toolsSchema = z.discriminatedUnion("status", [
-  connectedToolsSchema,
-  disconnectedToolsSchema,
-]);
-const toolsReaderSchema = z.discriminatedUnion("status", [
-  connectedToolsSchema.strip(),
-  disconnectedToolsSchema.strip(),
-]);
-const environmentInstallSchema = connectorInstallSummarySchema.extend({
-  botAddress: z.null(),
-});
-const eventsBaseSchema = z.strictObject({
-  status: connectorInstallStatusSchema,
-  installs: z.array(environmentInstallSchema).max(1),
-});
+const connectedToolsSchema = lazySchema(() =>
+  z.strictObject({
+    status: z.literal("connected"),
+    serverId: z.string().uuid(),
+  }),
+);
+const disconnectedToolsSchema = lazySchema(() =>
+  z.strictObject({
+    status: z.literal("disconnected"),
+    serverId: z.string().uuid().nullable(),
+  }),
+);
+const toolsSchema = lazySchema(() =>
+  z.discriminatedUnion("status", [
+    connectedToolsSchema,
+    disconnectedToolsSchema,
+  ]),
+);
+const toolsReaderSchema = lazySchema(() =>
+  z.discriminatedUnion("status", [
+    connectedToolsSchema.strip(),
+    disconnectedToolsSchema.strip(),
+  ]),
+);
+const environmentInstallSchema = lazySchema(() =>
+  connectorInstallSummarySchema.extend({
+    botAddress: z.null(),
+  }),
+);
+const eventsBaseSchema = lazySchema(() =>
+  z.strictObject({
+    status: connectorInstallStatusSchema,
+    installs: z.array(environmentInstallSchema).max(1),
+  }),
+);
 function hasConsistentEvents(events: {
   readonly status: z.infer<typeof connectorInstallStatusSchema>;
   readonly installs: readonly {
@@ -277,15 +336,16 @@ function hasConsistentEvents(events: {
     ? events.status === "disconnected"
     : events.status === install.status;
 }
-const managedEventsSchema = z.strictObject({
-  kind: z.literal("managed_elsewhere"),
-  status: z.enum(["connected", "disconnected"]),
-  installs: z.array(environmentInstallSchema).length(0),
-});
-const eventsSchema = z.union([
-  managedEventsSchema,
-  eventsBaseSchema.refine(hasConsistentEvents),
-]);
+const managedEventsSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("managed_elsewhere"),
+    status: z.enum(["connected", "disconnected"]),
+    installs: z.array(environmentInstallSchema).length(0),
+  }),
+);
+const eventsSchema = lazySchema(() =>
+  z.union([managedEventsSchema, eventsBaseSchema.refine(hasConsistentEvents)]),
+);
 const regularEventsReaderSchema = eventsBaseSchema
   .strip()
   .extend({
@@ -293,18 +353,22 @@ const regularEventsReaderSchema = eventsBaseSchema
     installs: z.array(environmentInstallSchema.strip()).max(1),
   })
   .refine(hasConsistentEvents);
-const eventsReaderSchema = z.union([
-  managedEventsSchema.strip().extend({
-    installs: z.array(environmentInstallSchema.strip()).length(0),
+const eventsReaderSchema = lazySchema(() =>
+  z.union([
+    managedEventsSchema.strip().extend({
+      installs: z.array(environmentInstallSchema.strip()).length(0),
+    }),
+    regularEventsReaderSchema,
+  ]),
+);
+const connectorBaseSchema = lazySchema(() =>
+  z.strictObject({
+    catalogueId: z.string().min(1),
+    tools: toolsSchema.nullable(),
+    events: eventsSchema.nullable(),
+    actionSnapshot: connectorServiceActionSnapshotSchema,
   }),
-  regularEventsReaderSchema,
-]);
-const connectorBaseSchema = z.strictObject({
-  catalogueId: z.string().min(1),
-  tools: toolsSchema.nullable(),
-  events: eventsSchema.nullable(),
-  actionSnapshot: connectorServiceActionSnapshotSchema,
-});
+);
 function hasConsistentConnector(connector: {
   readonly catalogueId: string;
   readonly tools: { readonly serverId: string | null } | null;
@@ -350,9 +414,11 @@ export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
 
-export const environmentConnectorsResponseSchema = z.strictObject({
-  connectors: z.array(environmentConnectorSummarySchema),
-});
+export const environmentConnectorsResponseSchema = lazySchema(() =>
+  z.strictObject({
+    connectors: z.array(environmentConnectorSummarySchema),
+  }),
+);
 export const environmentConnectorsResponseReaderSchema =
   environmentConnectorsResponseSchema.strip().extend({
     connectors: z.array(environmentConnectorSummaryReaderSchema),
