@@ -57,16 +57,16 @@ const OPEN_ON_POINT =
  * menu opened from one of them is open; not over the rest of the row, the
  * thread's chip or the cards under the bubble. A click leaves nothing that
  * shows them: the bubble takes focus from a click, and only a key's focus
- * (`:focus-visible`) counts, not the focus a card opened by the pointer hands
- * back to its button as it closes (`data-pointer-return`). They fade in over
- * 150ms and out over 100ms, and stop taking the pointer at once.
+ * (`:focus-visible`) counts; a card the pointer opened hands no focus back as
+ * it closes. They fade in over 150ms and out over 100ms, and stop taking the
+ * pointer at once.
  */
 const SHOWN_WHILE_POINTED = [
   "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
   "group-has-[[data-courier-bubble-box]:hover]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-out",
   "hover:pointer-events-auto hover:opacity-100 hover:duration-150 hover:ease-out",
   "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-out",
-  "has-[:focus-visible:not([data-pointer-return])]:pointer-events-auto has-[:focus-visible:not([data-pointer-return])]:opacity-100 has-[:focus-visible:not([data-pointer-return])]:duration-150 has-[:focus-visible:not([data-pointer-return])]:ease-out",
+  "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-150 has-[:focus-visible]:ease-out",
   "has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-150 has-data-[state=open]:ease-out",
 ].join(" ");
 
@@ -410,7 +410,7 @@ function showing(group: Element | null, line: HTMLElement): boolean {
   return (
     box?.matches(":hover, :focus-visible") === true ||
     line.matches(":hover") ||
-    line.querySelector(":focus-visible:not([data-pointer-return])") !== null ||
+    line.querySelector(":focus-visible") !== null ||
     line.querySelector("[data-state=open]") !== null
   );
 }
