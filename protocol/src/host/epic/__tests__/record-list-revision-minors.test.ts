@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  epicListChatRecordsUpgradeV111ToV112,
+  epicListChatRecordsV112,
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV17ToV18,
   epicListChatRecordsV111,
@@ -9,6 +11,9 @@ import {
 import {
   chatRecordSummaryV110Schema,
   chatRecordSummaryV111Schema,
+  chatRecordSummaryV112Schema,
+  CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR,
+  listChatRecordsResponseV112Schema,
   chatRecordSummaryV17Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV17,
@@ -158,7 +163,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(11);
+    expect(line.latestMinor).toBe(12);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -213,7 +218,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });
@@ -263,6 +268,55 @@ describe("epic.listChatRecords@1.11 description", () => {
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[11]?.upgradeFromPreviousVersion).toBe(
       epicListChatRecordsUpgradeV110ToV111,
+    );
+  });
+});
+
+describe("epic.listChatRecords@1.12 anchorRemovedAt", () => {
+  const botRow = {
+    ...row,
+    publicId: null,
+    threadOf: "chat-bot",
+    anchorMessageId: "message-1",
+    anchorAt: 5,
+    chatKind: "thread",
+  } as const;
+  const removed = { ...botRow, anchorRemovedAt: 9 };
+
+  it("a @1.12 row keeps anchorRemovedAt and a @1.11 reader of the same row drops it", () => {
+    expect(chatRecordSummaryV112Schema.parse(removed)).toEqual(removed);
+    expect(chatRecordSummaryV111Schema.parse(removed)).toEqual(botRow);
+    expect(
+      chatRecordSummaryV112Schema.safeParse({ ...botRow, anchorRemovedAt: -1 })
+        .success,
+    ).toBe(false);
+  });
+
+  it("a @1.11 host's rows upgrade unchanged, without the key", () => {
+    const older = {
+      kind: "snapshot",
+      listStamp: stamp,
+      chats: [botRow],
+      publicationRedirectRevision: null,
+    } as const;
+    const upgraded =
+      epicListChatRecordsUpgradeV111ToV112.upgradeResponse(older);
+    expect(upgraded).toEqual(older);
+    expect(listChatRecordsResponseV112Schema.parse(upgraded)).toEqual(older);
+    expect(Object.hasOwn(botRow, "anchorRemovedAt")).toBe(false);
+  });
+
+  it("installs @1.12 as the latest minor, matching the constant", () => {
+    expect(CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR).toBe(12);
+    expect(epicListChatRecordsV112.schemaVersion).toEqual({
+      major: 1,
+      minor: 12,
+    });
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.latestMinor).toBe(CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR);
+    expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
+    expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV111ToV112,
     );
   });
 });
