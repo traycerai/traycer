@@ -144,12 +144,19 @@ for (const layout of LAYOUTS) {
       // do from its own, and the viewer's mirror them at the right.
       const bot = page.locator(`${SCROLLER} [data-message-id="message-6"]`);
       await bot.locator(BOT_BUBBLE).hover();
-      const botIn =
-        (await edges(bot.locator(ACTIONS))).left -
-        (await edges(bot.locator(BOT_BUBBLE))).left;
-      const teammateIn =
-        (await edges(teammateActions)).left -
-        (await edges(teammateBubble)).left;
+      // A touch line stands in from its bubble's edge; beside a bubble the
+      // strip stands off its side. Either way the teammate's and the bot's
+      // sit alike, and the viewer's mirror them.
+      const botIn = layout.touch
+        ? (await edges(bot.locator(ACTIONS))).left -
+          (await edges(bot.locator(BOT_BUBBLE))).left
+        : (await edges(bot.locator(ACTIONS))).left -
+          (await edges(bot.locator(BOT_BUBBLE))).right;
+      const teammateIn = layout.touch
+        ? (await edges(teammateActions)).left -
+          (await edges(teammateBubble)).left
+        : (await edges(teammateActions)).left -
+          (await edges(teammateBubble)).right;
       expect(
         teammateIn,
         "teammate buttons in from their bubble",
@@ -164,9 +171,11 @@ for (const layout of LAYOUTS) {
       await expect(
         viewerActions.getByRole("button", { name: "Edit" }),
       ).toBeVisible();
-      const viewerIn =
-        (await edges(viewer.locator(PERSON_BUBBLE))).right -
-        (await edges(viewerActions)).right;
+      const viewerIn = layout.touch
+        ? (await edges(viewer.locator(PERSON_BUBBLE))).right -
+          (await edges(viewerActions)).right
+        : (await edges(viewer.locator(PERSON_BUBBLE))).left -
+          (await edges(viewerActions)).right;
       expect(
         Math.abs(viewerIn - teammateIn),
         "viewer against teammate",
@@ -385,11 +394,20 @@ for (const layout of WRAP_LAYOUTS) {
       await expect(page.locator(BOT_COLUMN).first()).toBeAttached();
       await nextFrames(page, 60);
 
-      // The text did re-wrap: the case is not one the narrower column leaves alone.
-      expect(
-        await longMessageHeight(page),
-        "the long message's height",
-      ).toBeGreaterThan(heightBefore);
+      // On a phone the text re-wraps in the narrower column. With a mouse the
+      // bubble's width is the column less the room for its actions, and the
+      // face column's 32px moves no paragraph this far down the message over a
+      // line, so the height may stay: the reading line must hold either way.
+      const heightAfter = await longMessageHeight(page);
+      if (layout.touch) {
+        expect(heightAfter, "the long message's height").toBeGreaterThan(
+          heightBefore,
+        );
+      } else {
+        expect(heightAfter, "the long message's height").toBeGreaterThanOrEqual(
+          heightBefore,
+        );
+      }
       expect(
         Math.abs((await topOf(page, line.label)) - line.top),
         `${line.label} at the reading line`,
@@ -437,7 +455,7 @@ for (const layout of WRAP_LAYOUTS) {
       ).toBeInViewport();
     });
 
-    test("draws the bot's long bubble as wide as the column in a chat only the viewer writes in", async ({
+    test("draws the bot's long bubble as wide as the column, less the room for its actions beside it with a mouse, in a chat only the viewer writes in", async ({
       page,
     }) => {
       await openWrapped(page);
@@ -453,8 +471,11 @@ for (const layout of WRAP_LAYOUTS) {
         .first()
         .boundingBox();
       if (column === null || bubble === null) throw new Error("no layout box");
+      // On a touch screen the bubble reaches the column's edge; with a mouse
+      // it leaves 129px beside it for its actions.
+      const room = layout.touch ? 0 : 129;
       expect(
-        Math.abs(column.x + column.width - (bubble.x + bubble.width)),
+        Math.abs(column.x + column.width - (bubble.x + bubble.width) - room),
       ).toBeLessThanOrEqual(1);
     });
   });

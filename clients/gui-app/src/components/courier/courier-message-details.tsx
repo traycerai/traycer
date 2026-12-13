@@ -1,7 +1,10 @@
 import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
-import { useCourierActionSize } from "@/components/courier/use-courier-touch-line";
+import {
+  useCourierActionLine,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -22,7 +25,7 @@ const LABEL = "Message details";
 const EDGE_GUTTER_PX = 8;
 
 /** The chat tile the button sits in, and that tile's view switch. */
-const CHAT_TILE = '[data-testid="chat-tile"]';
+export const COURIER_CHAT_TILE_SELECTOR = '[data-testid="chat-tile"]';
 const VIEW_SWITCH = '[data-testid="courier-detailed-view-toggle"]';
 
 /**
@@ -59,8 +62,14 @@ export interface CourierMessageDetails {
 export function CourierMessageDetailsButton(props: {
   readonly details: CourierMessageDetails;
 }): ReactNode {
-  const size = useCourierActionSize();
+  const { size, tooltipBoundary } = useCourierActionLine();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // Whether the pointer opened the card: closing it then hands no focus back
+  // to the button, so nothing keeps the actions showing once the pointer has
+  // gone. A card a key opened gives the button its focus back, as before, and
+  // so does one a finger opened, whose actions focus holds open (`touch`).
+  const touch = useCourierTouchLine();
+  const openedByPointer = useRef(false);
   // A person's bubble sits at the right edge and a phone is narrow, so the
   // card is shifted to fit: it keeps a gutter there rather than touching it.
   const insets = useSafeAreaCollisionPadding();
@@ -79,7 +88,8 @@ export function CourierMessageDetailsButton(props: {
     open === null
       ? null
       : () => {
-          const tile = buttonRef.current?.closest(CHAT_TILE) ?? null;
+          const tile =
+            buttonRef.current?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null;
           open();
           requestAnimationFrame(() => {
             tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
@@ -96,6 +106,7 @@ export function CourierMessageDetailsButton(props: {
           side="top"
           sideOffset={undefined}
           align={undefined}
+          collisionBoundary={tooltipBoundary}
         >
           <Button
             ref={buttonRef}
@@ -103,6 +114,12 @@ export function CourierMessageDetailsButton(props: {
             variant="ghost"
             size={size}
             aria-label={LABEL}
+            onPointerDown={() => {
+              openedByPointer.current = true;
+            }}
+            onKeyDown={() => {
+              openedByPointer.current = false;
+            }}
           >
             <Info className="size-3.5" aria-hidden />
           </Button>
@@ -115,6 +132,10 @@ export function CourierMessageDetailsButton(props: {
         collisionPadding={collisionPadding}
         aria-label={LABEL}
         data-testid="courier-message-details"
+        onCloseAutoFocus={(event) => {
+          if (openedByPointer.current && !touch) event.preventDefault();
+          openedByPointer.current = false;
+        }}
       >
         <CourierMessageDetailsCard
           details={props.details}

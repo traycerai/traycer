@@ -1,4 +1,5 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -215,6 +216,8 @@ function valueOf(card: HTMLElement, label: string): string | null {
 }
 
 beforeEach(() => {
+  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   setCourierDetailedView(SCOPE.chatId, false);
 });
 
@@ -470,7 +473,20 @@ describe("a bot's bubble Message details", () => {
     expect(screen.getByTestId("detailed-view").textContent).toBe("true");
   });
 
-  it("is named for assistive technology, closes on Escape and gives focus back to its button", async () => {
+  it("is named for assistive technology, closes on Escape and gives focus back to its button when a key opened it", async () => {
+    mountBubble({ meta: FULL_META, skin: true, scrollToBlock: null });
+    const button = screen.getByRole("button", { name: "Message details" });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByTestId("courier-message-details")).toBeTruthy();
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByTestId("courier-message-details")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("closes on Escape and gives no focus back to its button when the pointer opened it", async () => {
     mountBubble({ meta: FULL_META, skin: true, scrollToBlock: null });
     const button = screen.getByRole("button", { name: "Message details" });
     await openCard();
@@ -478,7 +494,7 @@ describe("a bot's bubble Message details", () => {
     await userEvent.keyboard("{Escape}");
 
     expect(screen.queryByTestId("courier-message-details")).toBeNull();
-    expect(document.activeElement).toBe(button);
+    expect(document.activeElement).not.toBe(button);
   });
 
   it("is not drawn in the Detailed view, which keeps the message as the classic text", () => {
