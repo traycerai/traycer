@@ -3801,6 +3801,15 @@ export const QUEUE_STEER_RESTART_UNCONFIRMED_CODE =
  */
 export const CHAT_NOT_CHECKED_CODE = "CHAT_NOT_CHECKED";
 
+/**
+ * The `actionAck.code` (and `errorNotice` code) of an edit or a
+ * delete-from-here refused because a message it would remove was written by
+ * a different person than the one asking. Nothing is removed. Like every
+ * code, it travels as an open string: a client that does not know it shows
+ * the notice's sentence.
+ */
+export const OTHER_PERSON_IN_CUT_CODE = "OTHER_PERSON_IN_CUT";
+
 // Every reason a queued steer would restart the turn, on a `rejected` ack
 // carrying `QUEUE_STEER_RESTART_UNCONFIRMED`: the host refuses a restart the
 // client did not confirm, and names each cause so the confirm dialog can.
