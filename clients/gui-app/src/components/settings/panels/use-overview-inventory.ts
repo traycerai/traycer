@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useQueryClient,
   type QueryKey,
@@ -80,11 +80,11 @@ export function useInventoryAnswer<Data>(
     const cache = client.getQueryCache();
     const { hash: requestHash } = request;
     const entry = cache.get(requestHash);
-    if (
+    const retire =
       !cloudRead ||
-      (request.previous !== undefined && request.previous === entry?.promise)
-    )
-      void entry?.cancel({ revert: true });
+      (request.previous !== undefined && request.previous === entry?.promise);
+    let listening = false;
+    let disposed = false;
     let recovered = false;
     // The cache can refetch a dependent query in the very same turn as
     // invalidation, before React has unmounted the previous observer.
@@ -106,7 +106,7 @@ export function useInventoryAnswer<Data>(
     }
     const unsubscribe = cache.subscribe((event) => {
       // A retired entry can be collected after a new visit has reused its key.
-      if (event.query !== entry) return;
+      if (!listening || event.query !== entry) return;
       if (event.type === "removed") revoke();
       if (event.type !== "updated") return;
       const { action } = event;
@@ -130,8 +130,18 @@ export function useInventoryAnswer<Data>(
         }
       }
     });
-    void refetch({ cancelRefetch: !cloudRead });
+    const start = (): void => {
+      if (disposed) return;
+      listening = true;
+      void refetch({ cancelRefetch: !cloudRead });
+    };
+    // A request can already have resolved while its cache still says fetching.
+    // Let that completion drain before accepting answers for the new subject.
+    if (retire && entry && entry.state.fetchStatus !== "idle")
+      void entry.cancel({ revert: true }).then(start);
+    else start();
     return () => {
+      disposed = true;
       active = null;
       unsubscribe();
     };
@@ -175,17 +185,24 @@ function isInventoryComputer(host: HostScopeOption | null): boolean {
   );
 }
 
+interface InventoryAccess {
+  readonly authority: InventoryAuthority | null;
+  readonly ownership: UseQueryResult<HostOwnership> | null;
+}
+
 /** The local owner can advance before either registry or guest status. */
 function useInventoryAuthority(
   scope: HostScope,
   usable: boolean,
-): InventoryAuthority | null {
+): InventoryAccess {
   const viewer = useCloudChatViewerId();
   const pick = configurationOf(useEnvironmentPick());
   const local = scope.host?.isLocalMachine === true;
   const ownership = useHostOwnership(scope.hostId, usable && local);
-  if (!usable || viewer.length === 0 || !pick) return null;
-  if (!local) return { viewer, pick, local: null };
+  if (!usable || viewer.length === 0 || !pick)
+    return { authority: null, ownership: null };
+  if (!local)
+    return { authority: { viewer, pick, local: null }, ownership: null };
   if (
     !ownership.isEnabled ||
     !ownership.isSuccess ||
@@ -193,8 +210,8 @@ function useInventoryAuthority(
     ownership.data.hostId !== scope.hostId ||
     ownership.data.kind !== scope.host.kind
   )
-    return null;
-  return { viewer, pick, local: ownership.data };
+    return { authority: null, ownership };
+  return { authority: { viewer, pick, local: ownership.data }, ownership };
 }
 
 function useInventorySubject(
@@ -242,6 +259,14 @@ function bindingSubject(
   return JSON.stringify([identity, status.principal, status.bindingGeneration]);
 }
 
+// The pooled and older host contracts omit the sharing generation.
+function sharingGenerationOf(binding: EnvironmentHostBinding): number | null {
+  return "sharingGeneration" in binding &&
+    typeof binding.sharingGeneration === "number"
+    ? binding.sharingGeneration
+    : null;
+}
+
 function selectedEnvironment(
   { viewer, pick, local }: InventoryAuthority,
   binding: EnvironmentHostBinding,
@@ -260,19 +285,13 @@ function selectedEnvironment(
     return false;
   }
   if (local === null) return true;
-  // The pooled and older host contracts omit the sharing generation.
-  const generation =
-    "sharingGeneration" in binding &&
-    typeof binding.sharingGeneration === "number"
-      ? binding.sharingGeneration
-      : null;
   return (
     local.owner.id === environment.ownerId &&
     (local.owner.kind === "team") ===
       (environment.ownerKind === "organization") &&
     (local.environmentId === null ||
       local.environmentId === environment.environmentId) &&
-    generationsAgree(local.sharingGeneration, generation)
+    generationsAgree(local.sharingGeneration, sharingGenerationOf(binding))
   );
 }
 
@@ -309,17 +328,75 @@ function registryAgrees(
   return true;
 }
 
-function bindingRetry(
-  placement: EnvironmentHostRead,
-  subject: string | null,
+function retryRead(
+  query: UseQueryResult | null,
+  behind: boolean,
 ): (() => void) | null {
-  if (subject === null || placement.kind !== "binding") return null;
-  const { query } = placement;
-  if (!query.isEnabled || !query.isError || query.fetchStatus !== "idle")
+  if (
+    !query?.isEnabled ||
+    query.fetchStatus !== "idle" ||
+    (!query.isError && !behind)
+  )
     return null;
   return () => {
     void query.refetch({ cancelRefetch: false });
   };
+}
+
+function laggingRead(
+  authority: InventoryAuthority | null,
+  binding: EnvironmentHostBinding | null,
+): "binding" | "ownership" | null {
+  const local = authority?.local;
+  if (!local || !binding || local.hostId !== binding.hostId) return null;
+  const generation = sharingGenerationOf(binding);
+  if (
+    generation === null ||
+    local.sharingGeneration === null ||
+    generation === local.sharingGeneration
+  )
+    return null;
+  return generation > local.sharingGeneration ? "ownership" : "binding";
+}
+
+function useInventoryRetry(
+  { authority, ownership }: InventoryAccess,
+  placement: EnvironmentHostRead,
+  subject: string | null,
+  binding: EnvironmentHostBinding | null,
+): (() => void) | null {
+  const query =
+    placement.kind === "binding" && subject !== null ? placement.query : null;
+  const behind = laggingRead(
+    authority,
+    query?.fetchStatus === "idle" ? binding : null,
+  );
+  // Ownership arriving first already changes the binding subject. In the other
+  // direction a move can leave a successful but older ownership answer cached.
+  // Keep the attempt across the temporary loss of authority during refetch.
+  const target =
+    behind === "ownership" && binding
+      ? JSON.stringify([
+          authority?.viewer,
+          binding.hostId,
+          sharingGenerationOf(binding),
+        ])
+      : null;
+  const attempted = useRef<string | null>(null);
+  const [completed, setCompleted] = useState<string | null>(null);
+  const refetch = ownership?.refetch;
+  useEffect(() => {
+    if (target === null || !refetch || attempted.current === target) return;
+    attempted.current = target;
+    void refetch({ cancelRefetch: false }).then(() => {
+      if (attempted.current === target) setCompleted(target);
+    });
+  }, [target, refetch]);
+  if (target !== null && target !== completed) return null;
+  return (
+    retryRead(ownership, behind === "ownership") ??
+    retryRead(query, behind === "binding")
+  );
 }
 
 /** Personal and unbound both answer explicit=false. The viewer's host list
@@ -329,10 +406,11 @@ export function useOverviewInventoryBinding(
   usable: boolean,
 ): { binding: EnvironmentHostBinding | null; retry: (() => void) | null } {
   const { hostId, client, host } = scope;
-  const authority = useInventoryAuthority(
+  const access = useInventoryAuthority(
     scope,
     usable && isInventoryComputer(host),
   );
+  const { authority } = access;
   const identity = useInventorySubject(scope, authority);
   const enabled = identity !== null;
   const hostKey = hostId ?? "";
@@ -358,6 +436,7 @@ export function useOverviewInventoryBinding(
       placement.kind === "binding" ? placement.query : null,
       subject,
     )?.data ?? null;
+  const retry = useInventoryRetry(access, placement, subject, binding);
   if (
     !host ||
     !binding ||
@@ -366,6 +445,6 @@ export function useOverviewInventoryBinding(
     !authority ||
     !matchesPlacement(host, status, binding, authority)
   )
-    return { binding: null, retry: bindingRetry(placement, subject) };
+    return { binding: null, retry };
   return { binding, retry: null };
 }

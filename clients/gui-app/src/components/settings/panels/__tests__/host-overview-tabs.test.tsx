@@ -69,6 +69,12 @@ const cloudReads = vi.hoisted(() => ({
   namesFailures: 0,
   environments: {} as Record<string, EnvironmentAnswer>,
   ownership: null as HostOwnership | null,
+  ownershipReads: 0,
+  ownershipFailures: 0,
+  ownershipGate: null as {
+    gate: Promise<void>;
+    entered: PromiseWithResolvers<void>;
+  } | null,
   park: null as {
     environmentId: string;
     gate: Promise<void>;
@@ -81,7 +87,19 @@ vi.mock("@/hooks/auth/use-host-ownership", async () => {
     useHostOwnership: (hostId: string | null, enabled: boolean) =>
       useQuery({
         queryKey: ["fake-ownership", hostId],
-        queryFn: () => cloudReads.ownership,
+        queryFn: async () => {
+          cloudReads.ownershipReads += 1;
+          const { ownershipGate } = cloudReads;
+          if (ownershipGate !== null) {
+            ownershipGate.entered.resolve();
+            await ownershipGate.gate;
+          }
+          if (cloudReads.ownershipFailures > 0) {
+            cloudReads.ownershipFailures -= 1;
+            throw new Error("ownership read failed");
+          }
+          return cloudReads.ownership;
+        },
         enabled: enabled && hostId !== null && cloudReads.ownership !== null,
         gcTime: Infinity,
       }),
@@ -177,7 +195,10 @@ import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environmen
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  invalidateConfigurationReads,
+  refreshComputerPlacementReads,
+} from "@/hooks/environment/environment-host-list-key";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { ArtifactVersionSettingsGetResponse } from "@traycer/protocol/host/epic/artifact-versions";
@@ -457,6 +478,9 @@ afterEach(() => {
   cloudReads.environments = {};
   cloudReads.park = null;
   cloudReads.ownership = null;
+  cloudReads.ownershipReads = 0;
+  cloudReads.ownershipFailures = 0;
+  cloudReads.ownershipGate = null;
 });
 
 describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
@@ -1418,6 +1442,39 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     expect(body.textContent).not.toContain("LOG_LEVEL");
   });
 
+  it("rechecks cached ownership when the same Local computer moves to Personal", async () => {
+    const before = { ...PERSONAL, principal: null };
+    const moved = { ...PERSONAL, generation: 2, sharingGeneration: 2 };
+    const bound = mountBound("host-a", before);
+    cloudReads.ownership = { ...ownershipOf(before), environmentId: null };
+    cloudReads.environments[PERSONAL.environmentId] = named(
+      "LIVE_KEY",
+      "LIVE_VAR",
+    );
+    const picks = useSettingsEnvironmentPickStore.getState();
+    picks.setPick({ kind: "local", hostId: "host-a", hostName: "Computer" });
+    const view = renderPanelPersistent();
+    const ownership = view.queryClient.getQueryCache().find({
+      queryKey: ["fake-ownership", "host-a"],
+      exact: true,
+    });
+    await expect(ownership?.promise).resolves.toEqual(cloudReads.ownership);
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+
+    const read = bound.change(moved, Promise.resolve());
+    cloudReads.ownership = ownershipOf(moved);
+    act(() => {
+      refreshComputerPlacementReads(view.queryClient, "host-a");
+      picks.setPickUnprompted(PERSONAL_PICK);
+    });
+    await read;
+    await screen.findByTestId("host-overview-tab-secrets");
+    await selectHostOverviewTab("secrets");
+    await screen.findByText("LIVE_KEY");
+    expect(cloudReads.ownershipReads).toBe(2);
+    expect(cloudReads.requests).toEqual([PERSONAL.environmentId]);
+  });
+
   it("reads a team computer's own environment, and drops Secrets when the page moves to an unbound host", async () => {
     cloudReads.environments["env-team"] = named("TEAM_KEY", "TEAM_VAR");
     mountBound("host-a", TEAM);
@@ -1536,6 +1593,65 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await within(body).findByText("CURRENT_KEY");
       expect(body.textContent).toContain("CURRENT_VAR");
       expect(body.textContent).not.toContain("TEAM_KEY");
+    });
+
+    it("offers Retry environment read after an initial ownership failure, and recovers without a remount", async () => {
+      cloudReads.environments = { "env-team": named("TEAM_KEY", "TEAM_VAR") };
+      cloudReads.ownershipFailures = 1;
+      mountBound("host-a", TEAM);
+      viewOwnedBy(teamOwner(TEAM));
+      renderPanelPersistent();
+
+      const retry = await screen.findByRole("button", {
+        name: "Retry environment read",
+      });
+      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+      expect(cloudReads.requests).toEqual([]);
+
+      fireEvent.click(retry);
+      await screen.findByTestId("host-overview-tab-secrets");
+      await selectHostOverviewTab("secrets");
+      await within(screen.getByTestId("host-overview-tab-body")).findByText(
+        "TEAM_KEY",
+      );
+      expect(cloudReads.ownershipReads).toBe(2);
+    });
+
+    it("refreshes ownership only once per newer binding and lets Retry resolve a persistent disagreement", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const before = cloudReads.ownershipReads;
+      const refresh = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      cloudReads.ownershipGate = { gate: refresh.promise, entered };
+      const current = { ...TEAM, sharingGeneration: 2 };
+      const read = bound.change(current, Promise.resolve());
+      const queryKey = hostEnvironmentBindingQueryKey(
+        "host-a",
+        cloudReads.viewerId,
+      );
+      act(() => {
+        void view.queryClient.invalidateQueries({ queryKey, exact: true });
+      });
+      await read;
+      await entered.promise;
+      expectOldNamesWithheld(body, seen);
+      act(() => refresh.resolve());
+      await screen.findByRole("button", { name: "Retry environment read" });
+      // Re-reading the same binding must not restart the ownership refresh.
+      await act(() =>
+        view.queryClient.invalidateQueries({ queryKey, exact: true }),
+      );
+      const retry = await screen.findByRole("button", {
+        name: "Retry environment read",
+      });
+      expectOldNamesWithheld(body, seen);
+      expect(cloudReads.ownershipReads).toBe(before + 1);
+
+      cloudReads.ownership = ownershipOf(current);
+      fireEvent.click(retry);
+      await within(body).findByText("TEAM_KEY");
+      expect(cloudReads.ownershipReads).toBe(before + 2);
+      expect(cloudReads.requests.slice(seen)).toEqual([TEAM.environmentId]);
     });
 
     it("keeps Secrets hidden after a binding failure until a manual retry succeeds", async () => {
@@ -1661,6 +1777,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       "withholds the names when the computer's own ownership read reports %s, with status and registry unchanged",
       async (_name, patch, recovers) => {
         const { bound, view, body, seen } = await visitTeam();
+        const ownershipReads = cloudReads.ownershipReads;
         const arrival = Promise.withResolvers<void>();
         const entered = bound.change(
           recovers ? { ...TEAM, sharingGeneration: 2 } : TEAM,
@@ -1685,8 +1802,22 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         arrival.resolve();
         await waitForBinding(view, after);
         view.rerender();
+        expect(cloudReads.ownershipReads).toBe(ownershipReads + 1);
         if (!recovers) {
           expectOldNamesWithheld(body, seen);
+          if ("sharingGeneration" in patch) {
+            const retry = await screen.findByRole("button", {
+              name: "Retry environment read",
+            });
+            const read = bound.change(
+              { ...TEAM, sharingGeneration: 2 },
+              Promise.resolve(),
+            );
+            fireEvent.click(retry);
+            await read;
+            await within(body).findByText("TEAM_KEY");
+            expect(cloudReads.ownershipReads).toBe(ownershipReads + 1);
+          }
           return;
         }
         await listStarted.promise;

@@ -6797,8 +6797,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   revision invalidates both lists together. Losing membership confirmation
   unmounts the reader and stops its queued retry. A cancelled binding read
   gets one automatic retry and cannot restore access from the cache.
-  If the binding read fails, **Retry environment read** on Overview repeats
-  that read. Secrets stays hidden until the binding is confirmed.
+  When the local computer's binding reports a newer sharing generation,
+  Overview refreshes ownership once. If ownership advances first, Overview
+  reads the binding again. Secrets stays hidden while the two disagree.
+  If either read fails or stays behind, **Retry environment read** repeats
+  that read without leaving Overview.
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants
