@@ -5,6 +5,7 @@
  * React and stay unit-testable.
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
@@ -120,11 +121,10 @@ export interface CommandItem {
   readonly readDisabled?: () => boolean;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
-  /** Bot chat identity for root "Bots" rows, so the palette draws the bot's mascot. */
-  readonly botChat?: {
-    readonly taskId: string;
+  /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */
+  readonly botMark?: {
     readonly chatId: string;
-    readonly hostId: string | null;
+    readonly appearance: ChatAppearance | null;
   };
   /** Agent-tree presentation metadata used by the unified Agents opener. */
   readonly agentTreeRow?: {

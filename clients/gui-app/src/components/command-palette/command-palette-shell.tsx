@@ -45,7 +45,7 @@ import {
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { PinToggle } from "@/components/command-palette/pin-toggle";
 import { SubpageView } from "@/components/command-palette/palette-cmdk";
-import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
   buildCmdkValue,
   handlePalettePageNavigation,
@@ -376,13 +376,12 @@ function GroupBlock(props: GroupBlockProps) {
             disabled={item.disabled === true}
             onSelect={() => onSelect(item)}
           >
-            {item.botChat !== undefined ? (
-              <OpenTaskChatMark
-                epicId={item.botChat.taskId}
-                chat={{
-                  chatId: item.botChat.chatId,
-                  ownerUserId: null,
-                  hostId: item.botChat.hostId,
+            {item.botMark !== undefined ? (
+              <ResolvedTaskChatMarkIcon
+                mark={{
+                  kind: "bot",
+                  chatId: item.botMark.chatId,
+                  appearance: item.botMark.appearance,
                 }}
                 className="size-4"
                 fallback={null}

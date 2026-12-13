@@ -62,10 +62,9 @@ function taskBotItems(
       scope: "bots",
       shortcut: null,
       actionId: null,
-      botChat: {
-        taskId,
+      botMark: {
         chatId,
-        hostId: chat.hostId ?? null,
+        appearance: chat.appearance ?? null,
       },
       run: () => {
         openTaskChat(taskId, chatId, null);
