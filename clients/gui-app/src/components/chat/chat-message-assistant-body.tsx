@@ -90,6 +90,10 @@ import {
   CourierBotBubble,
   CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
+import {
+  CourierBotReactionCallLine,
+  CourierSendReactions,
+} from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
@@ -792,6 +796,7 @@ function CourierTextItem({
             column={column}
           />
         </div>
+        <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -1959,6 +1964,14 @@ export function AssistantSegment({
           <RequestQuestionCard
             stamp={segment.request}
             askedAt={segment.startedAt}
+          />
+        );
+      // The bot's reaction to the person's message: a plain line, never a card.
+      if (segment.personReaction !== undefined)
+        return (
+          <CourierBotReactionCallLine
+            messageId={segment.personReaction.messageId}
+            emoji={segment.personReaction.emoji}
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
