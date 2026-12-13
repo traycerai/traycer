@@ -25,6 +25,7 @@ import {
 } from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-description";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 
 const textFrameFields = {
@@ -634,6 +635,18 @@ const chatRecordBotFactsShape = {
 } as const;
 
 /**
+ * The bot facts from `epic.listChatRecords@1.11` and
+ * `host.chatRecords.subscribe@1.10`: the facts above plus `description`, what
+ * the bot is for ({@link chatDescriptionSchema}). Mutable, and absent on a
+ * chat that has none, on a row from an older host and on a foreign replica the
+ * cloud has not told about it.
+ */
+const chatRecordBotFactsShapeV111 = {
+  ...chatRecordBotFactsShape,
+  description: lazySchema(() => chatDescriptionSchema.optional()),
+} as const;
+
+/**
  * The chat's public id as the host knows it, so the app can match typed text
  * against its own list without asking. Filled only on a row the viewer may
  * see, from the host's confirmed binding for its own row or the authenticated
@@ -712,6 +725,36 @@ export type ListChatRecordsResponseV110 = z.infer<
   typeof listChatRecordsResponseV110Schema
 >;
 
+// `epic.listChatRecords@1.11`: the `@1.10` row plus `description`, an optional
+// added key a `@1.10` peer's schema strips, so its rows upgrade unchanged.
+
+/** The `@1.11` row: the `@1.8` row plus the `@1.11` bot facts. */
+export const chatRecordSummaryV111Schema = lazySchema(() =>
+  chatRecordSummaryV18Schema.extend(chatRecordBotFactsShapeV111),
+);
+export type ChatRecordSummaryV111 = z.infer<typeof chatRecordSummaryV111Schema>;
+
+/** The `@1.8` response with `@1.11` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV111Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV111Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV111 = z.infer<
+  typeof listChatRecordsResponseV111Schema
+>;
+
 /**
  * The `host.chatRecords.subscribe@1.3` chat row: the FROZEN base row plus the
  * publication head - and deliberately NOT {@link chatRecordSummaryV12Schema}.
@@ -786,6 +829,14 @@ export const chatRecordSummaryStreamV19Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV19 = z.infer<
   typeof chatRecordSummaryStreamV19Schema
+>;
+
+/** The `@1.7` stream row plus the `@1.11` list row's bot facts. */
+export const chatRecordSummaryStreamV110Schema = lazySchema(() =>
+  chatRecordSummaryStreamV17Schema.extend(chatRecordBotFactsShapeV111),
+);
+export type ChatRecordSummaryStreamV110 = z.infer<
+  typeof chatRecordSummaryStreamV110Schema
 >;
 
 /**
@@ -1386,6 +1437,48 @@ export const hostChatRecordsSubscribeV19 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 9 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV19,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.10`: the `@1.9` frames, the chat row adding
+// `description` to its bot facts, an optional added key a `@1.9` subscriber's
+// schema strips.
+export const hostChatRecordsSubscribeServerFrameSchemaV110 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV110Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV110 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV110
+>;
+
+export const hostChatRecordsSubscribeV110 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 10 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV110,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 
