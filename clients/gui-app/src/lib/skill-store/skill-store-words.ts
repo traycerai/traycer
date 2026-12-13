@@ -4,6 +4,7 @@ import type {
   SkillInUse,
   SkillOwner,
   SkillPlace,
+  WaitingChange,
 } from "./skill-store-answers";
 
 /**
@@ -32,6 +33,14 @@ export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 export function authorName(author: Author): string {
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
+}
+
+/** The bell's line under a waiting change's skill: who asked, and for what. */
+export function requestLine(change: WaitingChange): string {
+  const who = authorName(change.by);
+  return change.gone
+    ? `${who} wants to remove it`
+    : `${who} wants to change it`;
 }
 
 /** How far a place reaches. A bot lives in a task, so a task reaches further than a bot. */

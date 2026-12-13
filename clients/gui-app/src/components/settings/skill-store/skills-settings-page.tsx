@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { BuiltInReadOnlyLine } from "@/components/settings/environment/configuration-source-boundary";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -7,6 +7,11 @@ import {
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  acknowledgeSettingsOpenIntent,
+  useSkillReviewAsked,
+  type SkillReviewIntent,
+} from "@/stores/tabs/settings-open-intent-store";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
@@ -29,6 +34,25 @@ export function SkillsSettingsPage(props: {
   // configuration drops these. A trip through Built-in or Deleted does not.
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
+  const [tab, setTab] = useState("skills");
+  // The bell's Review becomes this visit's own: it lands on Skills, where the
+  // list opens it, whichever tab was open, and the intent is used up at once.
+  // Leaving Skills or the page drops it with the visit, so coming back opens
+  // nothing.
+  const asked = useSkillReviewAsked(props.environmentId);
+  const [review, setReview] = useState<SkillReviewIntent | null>(null);
+  if (asked !== null && asked.id !== review?.id) {
+    setReview(asked);
+    setTab("skills");
+  }
+  const askedId = asked?.id ?? null;
+  useEffect(() => {
+    if (askedId !== null) acknowledgeSettingsOpenIntent(askedId);
+  }, [askedId]);
+  const chooseTab = (next: string): void => {
+    setTab(next);
+    if (next !== "skills") setReview(null);
+  };
   const rowCount = list.data?.skills.filter(
     (skill) => skill.inUse !== null,
   ).length;
@@ -44,7 +68,7 @@ export function SkillsSettingsPage(props: {
       }
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      <Tabs defaultValue="skills" className="gap-4">
+      <Tabs value={tab} onValueChange={chooseTab} className="gap-4">
         <TabsList variant="line" size="wrap">
           <TabsTrigger value="skills">
             Skills
@@ -60,6 +84,12 @@ export function SkillsSettingsPage(props: {
           <SkillListTab
             environmentId={props.environmentId}
             list={list}
+            review={review}
+            onReviewAnswered={(answered) =>
+              setReview((current) =>
+                current?.id === answered ? null : current,
+              )
+            }
             filter={filter}
             search={search}
             onFilter={setFilter}

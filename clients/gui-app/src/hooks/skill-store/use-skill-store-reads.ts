@@ -1,8 +1,10 @@
 import { useEffect } from "react";
 import {
+  matchQuery,
   queryOptions,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -13,7 +15,7 @@ import {
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
-import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   deletedSkillsSchema,
   skillFilesSchema,
@@ -27,10 +29,11 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   readSkillStore,
+  SkillStoreNotAdmittedError,
   SkillStoreUnreachableError,
   type SkillStoreAuth,
 } from "@/lib/skill-store/skill-store-call";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /** The person signed in, and the service that sends as them. */
 export interface SkillStoreViewer {
@@ -40,11 +43,7 @@ export interface SkillStoreViewer {
 
 export function useSkillStoreViewer(): SkillStoreViewer {
   const auth = useHostBinding()?.auth ?? null;
-  const userId = useAuthStore((state) =>
-    state.status === "signed-in"
-      ? (state.contextMetadata?.userId ?? null)
-      : null,
-  );
+  const userId = useAuthStore(signedInUserId);
   return { auth, userId };
 }
 
@@ -119,25 +118,205 @@ export function useRereadSkillStoreOnFocus(environmentId: string | null): void {
 /**
  * The page's one read: its rows, the Needs approval strip, the sidebar's
  * count and every control's on or off. `environmentId` is null while the
- * sidebar has not resolved it.
+ * sidebar has not resolved it. `null` data: the store refused this person
+ * the environment ({@link SkillListAnswer}).
  */
 export function useSkillListQuery(
   environmentId: string | null,
-): UseQueryResult<SkillList> {
+): UseQueryResult<SkillListAnswer> {
   return useSkillStoreRead(
     (userId) => skillStoreQueryKeys.list(userId, environmentId),
     environmentId === null
       ? null
-      : (auth, userId) =>
-          readSkillStore(
-            { auth, environmentId, userId },
-            "list",
-            {},
-            skillListSchema,
-          ),
+      : (auth, userId) => readSkillList(auth, userId, environmentId),
     "changing",
-    null,
+    refusedList,
   );
+}
+
+/**
+ * A list as the store answered it, or `null` when it refused the person the
+ * environment: they left the team or were removed. The refusal replaces the
+ * list it held, as History's does, so no retry or later outage brings the
+ * old list back; only a list read that succeeds does. Any other failure
+ * throws and leaves what was read before.
+ */
+export type SkillListAnswer = SkillList | null;
+
+function refusedList(answer: SkillListAnswer): boolean {
+  return answer === null;
+}
+
+async function readSkillList(
+  auth: SkillStoreAuth,
+  userId: string,
+  environmentId: string,
+): Promise<SkillListAnswer> {
+  try {
+    return await readSkillStore(
+      { auth, environmentId, userId },
+      "list",
+      {},
+      skillListSchema,
+    );
+  } catch (error) {
+    if (error instanceof SkillStoreNotAdmittedError) return null;
+    throw error;
+  }
+}
+
+/**
+ * The page's list read as the bell shares it: the same entry and the same
+ * answer, so a read by either is the other's. It sets no freshness of its
+ * own: the page keeps its list current while it is shown, and the bell reads
+ * in rounds (`useSkillReviewReader`).
+ */
+export function skillListQueryOptions(
+  auth: SkillStoreAuth | null,
+  userId: string | null,
+  environmentId: string,
+) {
+  // `auth` only sends as the person the key already names.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    queryKey: skillStoreQueryKeys.list(userId, environmentId),
+    meta: signInReadMeta(userId, refusedList),
+    queryFn: () => {
+      if (auth === null || userId === null) throw new Error();
+      return readSkillList(auth, userId, environmentId);
+    },
+  });
+}
+
+/**
+ * A change the app makes to the person's lists before any read shows it: a
+ * decision's settled versions leaving them.
+ */
+type LocalListChange = (
+  list: SkillListAnswer | undefined,
+) => SkillListAnswer | undefined;
+
+/** The Review confirmations on their way, each told of every local change made while it is out. */
+const confirmationsOut = new Set<
+  (changedFor: string | null, change: LocalListChange) => void
+>();
+
+/**
+ * Makes `change` in every list the person holds, and in the answer of each
+ * Review confirmation still on its way (`useConfirmedSkillList`): that
+ * answer may have been read before the store had the change, and must not
+ * bring back what it took out.
+ */
+export function changeSkillListsLocally(
+  queryClient: QueryClient,
+  userId: string | null,
+  change: LocalListChange,
+): void {
+  queryClient.setQueriesData<SkillListAnswer>(
+    { predicate: (query) => isSkillListOf(userId, query.queryKey) },
+    change,
+  );
+  for (const takeChange of confirmationsOut) takeChange(userId, change);
+}
+
+/**
+ * The list a Review press (`reviewId`) is confirmed against.
+ *
+ * The press reads the list itself, under a key of its own rather than the
+ * shared entry: no read already on its way can answer for it, no write's
+ * refresh can drop it, and the same press asked twice joins its own read.
+ *
+ * While `stillAsked()` holds when it answers, the answer, a list or the
+ * store's refusal, replaces the shared list, unless a read sent after the
+ * press has reached it: that read is newer, and stays. A shared read sent
+ * before the press is older, whenever it lands; one still on its way is
+ * dropped, so it cannot land over the answer. The app's own changes are not
+ * reads: one made while the answer was out is made in the answer too
+ * (`changeSkillListsLocally`), and the answer still replaces the list.
+ *
+ * Resolves with the shared list as it then stands, or `undefined` when the
+ * press's read failed or is no longer asked.
+ */
+export function useConfirmedSkillList(
+  environmentId: string,
+): (
+  reviewId: number,
+  stillAsked: () => boolean,
+) => Promise<SkillListAnswer | undefined> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  return async (reviewId, stillAsked) => {
+    if (auth === null || userId === null) return undefined;
+    const sharedKey = skillStoreQueryKeys.list(userId, environmentId);
+    const queryCache = queryClient.getQueryCache();
+    // Each read of a query has a promise of its own, so the one current at
+    // the press tells a read sent before it from every read sent after.
+    const readAtPress = queryCache.find({
+      queryKey: sharedKey,
+      exact: true,
+    })?.promise;
+    let newerLanded = false;
+    // Read through a call: a cache event sets it while the read is out.
+    const newerSincePress = (): boolean => newerLanded;
+    const stopWatching = queryCache.subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        event.action.manual !== true &&
+        event.query.promise !== readAtPress &&
+        matchQuery({ queryKey: sharedKey, exact: true }, event.query)
+      )
+        newerLanded = true;
+    });
+    const localChanges: LocalListChange[] = [];
+    const takeLocalChange = (
+      changedFor: string | null,
+      change: LocalListChange,
+    ): void => {
+      if (changedFor === userId) localChanges.push(change);
+    };
+    confirmationsOut.add(takeLocalChange);
+    try {
+      const answer = await queryClient
+        .fetchQuery(
+          // `auth` only sends as the person the key already names.
+          // eslint-disable-next-line @tanstack/query/exhaustive-deps
+          queryOptions({
+            queryKey: skillStoreQueryKeys.reviewConfirmation(
+              userId,
+              environmentId,
+              reviewId,
+            ),
+            queryFn: () => readSkillList(auth, userId, environmentId),
+            // One answer for one press: a failure is not asked again, and
+            // nothing keeps the answer once the press has it.
+            retry: false,
+            gcTime: 0,
+          }),
+        )
+        // A failed confirmation opens nothing, whatever the failure.
+        .catch(() => undefined);
+      if (answer === undefined || !stillAsked()) return undefined;
+      if (!newerSincePress()) {
+        const shared = queryCache.find({ queryKey: sharedKey, exact: true });
+        if (
+          shared?.state.fetchStatus === "fetching" &&
+          shared.promise === readAtPress
+        )
+          await queryClient.cancelQueries({ queryKey: sharedKey, exact: true });
+        const confirmed = localChanges.reduce<SkillListAnswer | undefined>(
+          (list, change) => change(list),
+          answer,
+        );
+        if (!newerSincePress() && confirmed !== undefined)
+          queryClient.setQueryData<SkillListAnswer>(sharedKey, confirmed);
+      }
+      return queryClient.getQueryData<SkillListAnswer>(sharedKey);
+    } finally {
+      stopWatching();
+      confirmationsOut.delete(takeLocalChange);
+    }
+  };
 }
 
 /** The Deleted tab, newest deletion first. */

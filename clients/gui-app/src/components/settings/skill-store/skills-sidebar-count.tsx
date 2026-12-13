@@ -22,9 +22,7 @@ export function SkillsSidebarCount(): ReactNode {
   useRereadSkillStoreOnFocus(environmentId);
   return (
     <UnreadCountBadge
-      count={
-        list.data === undefined ? 0 : reviewableWaitingCount(list.data.skills)
-      }
+      count={reviewableWaitingCount(list.data?.skills ?? [])}
       size="sm"
       testId="settings-skills-waiting-count"
       corner={null}
