@@ -42,6 +42,7 @@ import type {
   PerWindowLandingDraft,
   PerWindowSnapshot,
   PerWindowStatePatch,
+  PerWindowStateUpdateAcknowledgement,
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
 import { shouldPreserveClosedWindowSnapshot } from "../windows-ipc";
@@ -840,6 +841,9 @@ type FullDurableDraftWindows = AwaitedDraftWindows & {
   readonly stopFollowingLandingAccounts: () => void;
   readonly stopRefreshingVerifiedLanding: () => void;
   readonly snapshots: DesktopStateStore;
+  readonly session: DesktopAuthSession;
+  readonly registry: FakeWindowRegistry;
+  readonly indexClock: FakeClock;
 };
 
 async function installQuitTestImages(
@@ -865,7 +869,7 @@ async function saveQuitTestDraft(
 ) {
   const bytes = new TextEncoder().encode(text);
   const hash = createHash("sha256").update(bytes).digest("hex");
-  const draft = {
+  const draft: PerWindowLandingDraft = {
     ...buildDraft(id),
     content: {
       type: "doc",
@@ -2154,7 +2158,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         }
         const bytes = new TextEncoder().encode("pasted bytes");
         const hash = createHash("sha256").update(bytes).digest("hex");
-        const draft = {
+        const draft: PerWindowLandingDraft = {
           ...buildDraft(allocateDraftId(101)),
           content: {
             type: "doc",
@@ -2231,7 +2235,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             landingAdmissionId:
               admission.writeAdmissionId ?? admission.admissionId,
             landingDrafts: expect.arrayContaining([
-              expect.objectContaining({
+              expect.objectContaining<Record<string, unknown>>({
                 id: originalDraft.id,
                 content: originalDraft.content,
               }),
@@ -3759,7 +3763,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     // The source keeps working while the destination loads: a third draft is
     // started and becomes active. Writing the pre-await array back wholesale
     // would erase it.
-    let sourceUpdate: Promise<void> | null = null;
+    let sourceUpdate: Promise<PerWindowStateUpdateAcknowledgement> | null = null;
     registry.duringCreate = () => {
       sourceUpdate = perWindowState.update("window-a", {
         landingDrafts: [draftA, draftB, draftC],
@@ -4265,7 +4269,10 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           ).toBe(true);
           expect(original.perWindowState.get("created-1")).toMatchObject({
             landingDrafts: [
-              expect.objectContaining({ id: draft.id, content: draft.content }),
+              expect.objectContaining<Record<string, unknown>>({
+                id: draft.id,
+                content: draft.content,
+              }),
             ],
           });
         }

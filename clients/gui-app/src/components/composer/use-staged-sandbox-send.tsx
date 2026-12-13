@@ -875,7 +875,7 @@ function settleResubmit(
     useStagedSandboxStore.getState().clear(surfaceKey);
   } else {
     useStagedSandboxStore.getState().report(surfaceKey, {
-      failure: { kind: outcome === "not-sent" ? "not-sent" : "no-provider" },
+      failure: outcome === "not-sent" ? { kind: "not-sent" } : { kind: "no-provider" },
     });
   }
 }
