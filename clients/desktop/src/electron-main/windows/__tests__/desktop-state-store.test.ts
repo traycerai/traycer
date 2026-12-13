@@ -451,6 +451,60 @@ describe("a window's projection through main to disk", () => {
   });
 });
 
+describe("DesktopStateStore across an account switch", () => {
+  it("reopens a window kept for another account's landing draft only for that account", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(hash, () => true, () => true);
+      return { store, stop };
+    };
+    const restoredIds = (store: DesktopStateStore) =>
+      store.getRestorableWindowEntries().map(({ windowId }) => windowId);
+
+    const first = await mounted(alice);
+    await afterBatch(
+      first.store.setWindowSnapshots(
+        {
+          shared: {
+            ...snapshotWithTab("tab-a", "Alpha"),
+            epicTabs: [],
+            activeTabId: null,
+            landingDrafts: [draft("alice-draft")],
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await first.store.mountLandingAccount(bob, () => true, () => true);
+    expect(restoredIds(first.store)).toEqual([]);
+    first.store.deleteWindowSnapshot("shared");
+    await first.store.flush();
+    first.stop();
+
+    const asBob = await mounted(bob);
+    expect(restoredIds(asBob.store)).toEqual([]);
+    asBob.stop();
+    await asBob.store.flush();
+
+    const asAlice = await mounted(alice);
+    expect(restoredIds(asAlice.store)).toEqual(["shared"]);
+    expect(
+      asAlice.store
+        .getWindowSnapshots()
+        .shared?.landingDrafts.map(({ id }) => id),
+    ).toEqual(["alice-draft"]);
+    asAlice.stop();
+    await asAlice.store.flush();
+  });
+});
+
 describe("DesktopStateStore with a file it could not read", () => {
   it("keeps the windows of a file whose first read failed, under the startup probe and a new window's write", async () => {
     const seeded = new DesktopStateStore({ filePath, logger });
