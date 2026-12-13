@@ -2156,6 +2156,9 @@ function PendingCreateDispatchDriver(props: {
   return null;
 }
 
+const WAKE_BOUNDARY_ATTEMPTS = 3;
+const WAKE_BOUNDARY_RETRY_MS = 2;
+
 /**
  * The wake a marked Retry asked for, as the legacy lifecycle runs its own: a
  * fresh claimed proof after the Retry's write takes the wake's boundary,
@@ -2171,9 +2174,15 @@ async function wakeMarkedClaim(
   binding: ReturnType<typeof useHostBinding>,
   refetchRows: () => Promise<unknown>,
 ): Promise<"awake" | "settled"> {
-  const send = usePendingSandboxSendStore.getState().sends[id];
-  if (send === undefined || (send.dispatch ?? null) === null || !reservation()) return "settled";
-  const boundary = holdMarkedWakeBoundary(send);
+  // Main holds a boundary in the millisecond of the Retry's own: the wake's
+  // must be strictly later, so it is asked again once the clock has moved.
+  let boundary: number | null = null;
+  for (let attempt = 0; attempt < WAKE_BOUNDARY_ATTEMPTS && boundary === null; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, WAKE_BOUNDARY_RETRY_MS));
+    const send = usePendingSandboxSendStore.getState().sends[id];
+    if (send === undefined || (send.dispatch ?? null) === null || !reservation()) return "settled";
+    boundary = holdMarkedWakeBoundary(send);
+  }
   if (boundary === null) return "settled";
   const outcome = await startSandboxWake(queryClient, binding, hostId, "send");
   if (outcome?.kind === "awake") {
