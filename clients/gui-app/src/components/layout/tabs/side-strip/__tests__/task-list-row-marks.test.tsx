@@ -890,3 +890,261 @@ describe("one unread failure, read by the task's chats and by its tab from the s
     },
   );
 });
+
+/** The row now in the document for a task, which a case compares across renders. */
+function currentRow(task: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(
+    `[data-task-list-row="${task}"]`,
+  );
+  if (row === null) throw new Error(`no row for ${task}`);
+  return row;
+}
+
+/** A host's answer: these chats have an unread failure. */
+function hostAnswers(host: string, failedChats: ReadonlyArray<string>): void {
+  const answer: HostNotificationsIndicatorStateResponse = {
+    epics: {},
+    chats: Object.fromEntries(
+      failedChats.map((id) => [id, { ...FLAGS, unreadFailure: true }]),
+    ),
+    complete: true,
+  };
+  fleet.state.answers.set(host, answer);
+  act(() => {
+    fleet.changed();
+  });
+}
+
+function bot(id: string, host: string): ChatProjection {
+  return chatProjection(id, {
+    title: id,
+    chatKind: "bot",
+    hostId: host,
+    updatedAt: 5,
+  });
+}
+
+function worker(id: string, parent: string, host: string): ChatProjection {
+  return chatProjection(id, {
+    title: id,
+    chatKind: "agent",
+    parentId: parent,
+    hostId: host,
+    updatedAt: 2,
+  });
+}
+
+describe("the strip's one batch of chat indicators", () => {
+  const SECOND_HOST = "host-b";
+
+  it("asks each host once for every live chat, not once per live row", async () => {
+    const ids = Array.from(
+      { length: 60 },
+      (_, index) => `task-${String(index).padStart(2, "0")}`,
+    );
+    seedTabs([epicTab(SELECTED), ...ids.map((id) => epicTab(id))]);
+    const live = ids.slice(0, 5);
+    for (const id of live) {
+      warmEpic(id, [
+        bot(`${id}-bot`, HOST),
+        worker(`${id}-w`, `${id}-bot`, HOST),
+      ]);
+      setListed(id, true);
+    }
+    feed.mode = "local";
+
+    render(<Mount />);
+    await screen.findByTestId(HEADER_STRIP_SCROLL_TEST_ID);
+
+    for (const id of live) expect(currentRow(id)).toBeTruthy();
+    const asked = [...fleet.state.asked];
+    // One batch for the host, naming all ten chats: not that batch again in
+    // five pairs, one for each live row.
+    expect(asked).toEqual([
+      `${HOST}|${live
+        .flatMap((id) => [`${id}-bot`, `${id}-w`])
+        .sort()
+        .join(",")}`,
+    ]);
+  });
+
+  it("asks a worker's own host too, and a failure only that host knows lights the row", async () => {
+    warmEpic(OTHER, [bot("bot", HOST), worker("worker-b", "bot", SECOND_HOST)]);
+    setListed(OTHER, true);
+    feed.mode = "local";
+    hostAnswers(SECOND_HOST, ["worker-b"]);
+
+    const row = await rowOf(OTHER);
+
+    expect(marksOf(row)).toEqual(["failed"]);
+    expect(
+      [...fleet.state.asked].filter((batch) =>
+        batch.startsWith(`${SECOND_HOST}|`),
+      ),
+    ).toEqual([`${SECOND_HOST}|worker-b`]);
+  });
+});
+
+describe("a row that keeps its Failed while its task opens", () => {
+  it("does not drop the tab's Failed while the session, its chat list or its host's answer is still arriving, and shows the listed bot's failure once known", async () => {
+    feed.mode = "local";
+    tabIndicators.failedEpics = [OTHER];
+    const row = await rowOf(OTHER);
+    const marks = (): ReadonlyArray<string> => {
+      // The same row throughout: nothing remounted.
+      expect(currentRow(OTHER)).toBe(row);
+      return marksOf(row);
+    };
+    expect(marks(), "no session").toEqual(["failed"]);
+
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, false);
+    expect(marks(), "an empty session, its list not complete").toEqual([
+      "failed",
+    ]);
+
+    fleet.state.pending.add(HOST);
+    setListed(OTHER, true);
+    act(() => {
+      fleet.changed();
+    });
+    expect(marks(), "its list complete, its host not yet answered").toEqual([
+      "failed",
+    ]);
+
+    fleet.state.pending.delete(HOST);
+    hostAnswers(HOST, ["bot"]);
+    expect(marks(), "its host says the listed bot failed").toEqual(["failed"]);
+  });
+
+  it("clears once the chat list and the host have settled with no failure in a chat", async () => {
+    feed.mode = "local";
+    tabIndicators.failedEpics = [OTHER];
+    const row = await rowOf(OTHER);
+    expect(marksOf(row)).toEqual(["failed"]);
+
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, false);
+    expect(marksOf(currentRow(OTHER)), "while the list is incomplete").toEqual([
+      "failed",
+    ]);
+
+    setListed(OTHER, true);
+
+    expect(
+      marksOf(currentRow(OTHER)),
+      "once it is complete and answered",
+    ).toEqual([]);
+    expect(currentRow(OTHER)).toBe(row);
+  });
+});
+
+function listedTask(id: string, updatedAt: number): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title: `Title ${id}`,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt,
+        createdBy: "user-test",
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    home: "cloud",
+  };
+}
+
+const THREE_MINUTES_AGO = (): number => Date.now() - 3 * 60_000;
+const TIME = /\b3m\b/;
+
+describe("a row's time", () => {
+  it.each([false, true])(
+    "shows for a known time and no mark, goes while a mark shows and comes back when it goes (drawer %s)",
+    async (drawer) => {
+      mountedIn.drawer = drawer;
+      listing.tasks = [listedTask(OTHER, THREE_MINUTES_AGO())];
+      stage([{ ...NOTHING, session: false }]);
+
+      const row = await rowOf(OTHER);
+      expect(marksOf(row), "no mark").toEqual([]);
+      expect(row.textContent, "its time").toMatch(TIME);
+
+      act(() => {
+        __setAgentActivityStateForTests(
+          { [OTHER]: { working: ["agent"], turn: ["agent"] } },
+          "local",
+          "connected",
+        );
+      });
+      expect(marksOf(currentRow(OTHER)), "a mark").toEqual(["meter"]);
+      expect(currentRow(OTHER).textContent, "no time beside it").not.toMatch(
+        TIME,
+      );
+
+      act(() => {
+        __setAgentActivityStateForTests({}, "local", "connected");
+      });
+      expect(marksOf(currentRow(OTHER)), "no mark again").toEqual([]);
+      expect(currentRow(OTHER).textContent, "its time again").toMatch(TIME);
+    },
+  );
+});
+
+describe("in the phone's drawer, what the card opener is described by", () => {
+  it("resolves for a time, a draft and an unknown time, and is the marks for a row that has them", async () => {
+    mountedIn.drawer = true;
+    const UNKNOWN = "task-unknown";
+    const MARKED = "task-marked";
+    seedTabs([
+      epicTab(SELECTED),
+      epicTab(OTHER),
+      epicTab(UNKNOWN),
+      epicTab(MARKED),
+      draftTab("draft-one"),
+    ]);
+    listing.tasks = [listedTask(OTHER, THREE_MINUTES_AGO())];
+    __setAgentActivityStateForTests(
+      { [MARKED]: { working: ["agent"], turn: ["agent"] } },
+      "local",
+      "connected",
+    );
+    render(<Mount />);
+    await screen.findByTestId(HEADER_STRIP_SCROLL_TEST_ID);
+
+    const targetOf = (row: HTMLElement): HTMLElement | null => {
+      const opener = within(row).getByTestId("task-list-row-card-opener");
+      const id = opener.getAttribute("aria-describedby");
+      return id === null ? null : document.getElementById(id);
+    };
+    expect(currentRow(OTHER).textContent).toMatch(TIME);
+    for (const task of [OTHER, UNKNOWN]) {
+      expect(
+        targetOf(currentRow(task)),
+        `${task}'s description target`,
+      ).not.toBeNull();
+    }
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>("[data-task-list-row]"),
+    ];
+    const draft = rows.find((row) => within(row).queryByText("draft") !== null);
+    expect(draft, "the draft row").toBeDefined();
+    if (draft !== undefined) {
+      expect(targetOf(draft), "the draft's description target").not.toBeNull();
+    }
+    expect(targetOf(currentRow(MARKED))?.dataset["testid"]).toBe(
+      "task-row-marks",
+    );
+  });
+});
