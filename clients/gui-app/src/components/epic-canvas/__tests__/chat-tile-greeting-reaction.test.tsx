@@ -18,7 +18,6 @@ import {
   cleanUpQueueEditTileTest,
   emitChatSnapshot,
   hostState,
-  renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import { openTile, PLAIN } from "./chat-tile-old-history-harness";
