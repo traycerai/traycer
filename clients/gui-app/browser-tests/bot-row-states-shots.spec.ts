@@ -869,16 +869,33 @@ const SURFACES: ReadonlyArray<Surface> = [
   },
 ];
 
-/** Mounts the surface with `title` and reads its name's box once it is laid out. */
-async function mount(page: Page, surface: Surface, title: string) {
+/** Mounts the surface with `title`, as soon as its name is laid out. */
+async function mountUnsettled(page: Page, surface: Surface, title: string) {
   await page.goto(
     `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
   );
   await page.waitForFunction("window.__botRowProbe?.ready === true");
   const item = await surface.open(page);
   await expect(item.getByTestId("bot-state-marks")).toBeVisible();
-  await nextFrames(page, 6);
   return item;
+}
+
+/** Lets the web fonts finish loading, then a few frames for the name to be read again. */
+async function settleFonts(page: Page): Promise<void> {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await nextFrames(page, 6);
+}
+
+/** Mounts the surface with `title` and reads its name's box once fonts are loaded and it is laid out. */
+async function mount(page: Page, surface: Surface, title: string) {
+  const item = await mountUnsettled(page, surface, title);
+  await settleFonts(page);
+  return item;
+}
+
+/** `scrollWidth` is an integer, and a different x can round it differently. */
+function expectWithinOnePixel(actual: number, expected: number, why: string) {
+  expect(Math.abs(actual - expected), why).toBeLessThanOrEqual(1);
 }
 
 /** What a row freshly drawn with `title` gets, read on a page of its own. */
@@ -923,10 +940,11 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
       const fresh = await freshNameBox(page, surface, "A");
       expect(after.painted).toBeLessThanOrEqual(after.natural + 2);
       expect(after.painted).toBeLessThan(after.floor / 2);
-      expect(
+      expectWithinOnePixel(
         after.minWidth,
+        fresh.minWidth,
         "the old floor is gone, and the same as a fresh row's",
-      ).toBeCloseTo(fresh.minWidth, 1);
+      );
       expect(after.fit, "the marks keep every word").toBe("full");
       expect(after.fit).toBe(fresh.fit);
     });
@@ -951,7 +969,7 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
         after.floor - 1,
       );
       expect(after.minWidth).toBeLessThanOrEqual(after.floor + 1);
-      expect(after.minWidth).toBeCloseTo(fresh.minWidth, 1);
+      expectWithinOnePixel(after.minWidth, fresh.minWidth, "as a fresh row's");
       expect(after.painted).toBeGreaterThanOrEqual(after.floor - 1);
     });
 
@@ -969,15 +987,45 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
         await nextFrames(page, 6);
         const renamed = await readNameBox(item);
         const fresh = await freshNameBox(page, surface, title);
-        expect(renamed.minWidth, "the same inline min-width").toBeCloseTo(
+        expectWithinOnePixel(
+          renamed.minWidth,
           fresh.minWidth,
-          1,
+          "the same inline min-width",
         );
         expect(renamed.fit, "the same fold").toBe(fresh.fit);
-        expect(renamed.natural).toBeCloseTo(fresh.natural, 0);
+        expectWithinOnePixel(
+          renamed.natural,
+          fresh.natural,
+          "the same natural width",
+        );
       });
     }
   }
+
+  test("a row read before fonts are ready settles to the floor of the text's unconstrained width", async ({
+    page,
+  }) => {
+    const card = SURFACES.find((surface) => surface.name === "hover card");
+    if (card === undefined) throw new Error("no hover card surface");
+    for (const title of ["Changelog", LONG_TITLE]) {
+      // Read before fonts are ready, as a row drawn early is; a read
+      // that holds the box at the fallback width would keep it after.
+      const item = await mountUnsettled(page, card, title);
+      await readNameBox(item);
+      await settleFonts(page);
+      const settled = await readNameBox(item);
+      // `natural` is read with the inline min-width set aside.
+      const unconstrained = settled.natural;
+      expect(unconstrained, title).toBeGreaterThan(0);
+      expectWithinOnePixel(
+        settled.minWidth,
+        Math.min(settled.floor, unconstrained),
+        `${title}: min(6rem, its width in the loaded font)`,
+      );
+      const fresh = await freshNameBox(page, card, title);
+      expectWithinOnePixel(settled.minWidth, fresh.minWidth, title);
+    }
+  });
 
   test("on the phone menu, once it has opened, the floor is read at full scale", async ({
     page,
