@@ -563,26 +563,28 @@ describe("host answers a windowed client cannot derive", () => {
     }
   });
 
+  function questionSnapshotAt8(): WindowedSnapshotFrame {
+    return withPendingQuestion(
+      windowedSnapshot({
+        epoch: 4,
+        rowCount: 30,
+        tailFromOrdinal: 29,
+        tailMessages: [userMessage("m-29", 29)],
+        accumulatedFileChangeCount: 0,
+      }),
+      {
+        pendingInterviews: [{ blockId: "ask-1", requestedAt: 10 }],
+        interviewAnswerability: [{ blockId: "ask-1", ordinal: 8 }],
+      },
+    );
+  }
+
   it("retries a pending question before a jump and a held row, then requests the jump", () => {
     vi.useFakeTimers();
     const harness = createWindowedHarness();
     try {
       const callbacks = harness.callbacks();
-      callbacks.onWindowedSnapshot(
-        withPendingQuestion(
-          windowedSnapshot({
-            epoch: 4,
-            rowCount: 30,
-            tailFromOrdinal: 29,
-            tailMessages: [userMessage("m-29", 29)],
-            accumulatedFileChangeCount: 0,
-          }),
-          {
-            pendingInterviews: [{ blockId: "ask-1", requestedAt: 10 }],
-            interviewAnswerability: [{ blockId: "ask-1", ordinal: 8 }],
-          },
-        ),
-      );
+      callbacks.onWindowedSnapshot(questionSnapshotAt8());
       harness.handle.store.getState().holdTranscriptOrdinal(3);
       harness.handle.store.getState().requestTranscriptOrdinal(15);
 
@@ -619,6 +621,29 @@ describe("host answers a windowed client cannot derive", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+    "a %s to row 5 asks at once while the question on 8 is unanswered and 15 is held",
+    (request) => {
+      const harness = createWindowedHarness();
+      try {
+        harness.callbacks().onWindowedSnapshot(questionSnapshotAt8());
+        harness.handle.store.getState().holdTranscriptOrdinal(15);
+        const before = harness.rangeRequests.length;
+
+        harness.handle.store.getState()[request](5);
+
+        expect(harness.rangeRequests).toHaveLength(before + 1);
+        expect(harness.rangeRequests.at(-1)).toMatchObject({
+          fromOrdinal: 5,
+          toOrdinal: 5,
+        });
+        expect(harness.handle.store.getState().heldReadOrdinals).toEqual([15]);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
 
   it("asks for nothing when the host says no row renders the question", () => {
     // `ordinal: null` is the genuinely-stuck judgement. There is no row to

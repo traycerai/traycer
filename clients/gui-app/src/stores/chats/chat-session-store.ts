@@ -5372,7 +5372,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         state.transcriptWindow,
         TRANSCRIPT_WINDOW_MAX_BYTES,
         visibleTranscriptRange,
-        requiredHydrationOrdinalsOf(state),
+        requiredHydrationOrdinalsOf(state).all,
       );
       if (evicted === state.transcriptWindow) return;
       publishWindowedTranscript(evicted, null);
@@ -7048,41 +7048,20 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
-    // A question in the composer cannot be reached by scrolling. Once
-    // the tail and questions are served, a jump or Find result takes
-    // precedence over another tile's held position.
-    const priorityReadAheadOfHold = (
-      state: ChatSessionState,
-    ): OrdinalRange | null => {
-      if (state.heldReadOrdinals.length === 0) return null;
-      const questions = pendingInterviewOrdinals(
-        state.transcriptDerived?.interviewAnswerability ?? null,
-        state.pendingInterviews,
-      );
-      if (questions.length > 0) {
-        const question = planTranscriptHydration(
-          state.transcriptWindow,
-          null,
-          questions,
-        );
-        if (question !== null) return question;
-      }
-      if (state.jumpTargetOrdinal === null && state.findReadOrdinal === null)
-        return null;
-      const targets = [state.jumpTargetOrdinal, state.findReadOrdinal].filter(
-        (ordinal) => ordinal !== null,
-      );
-      return planTranscriptHydration(state.transcriptWindow, null, targets);
-    };
-
     const nextHydrationRange = (
       state: ChatSessionState,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
-      const required = requiredHydrationOrdinalsOf(state);
+      const { blocking, all } = requiredHydrationOrdinalsOf(state);
+      // A hold must not change the usual transcript order among questions,
+      // jumps and Find results. Plan those together ahead of passive holds.
+      const priority =
+        blocking.length > 0 && all.length > blocking.length
+          ? planTranscriptHydration(transcript, null, blocking)
+          : null;
       const planned =
-        priorityReadAheadOfHold(state) ??
-        planTranscriptHydration(transcript, visibleTranscriptRange, required);
+        priority ??
+        planTranscriptHydration(transcript, visibleTranscriptRange, all);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -7100,7 +7079,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // is protected from eviction for as long as it is required.
       const resumeAt = Math.min(servedPrefix.toOrdinal, planned.toOrdinal - 1);
       let target = resumeAt;
-      for (const ordinal of required) {
+      for (const ordinal of all) {
         if (ordinal >= planned.fromOrdinal && ordinal < target)
           target = ordinal;
       }
@@ -7933,7 +7912,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           state.transcriptWindow,
           Math.max(0, current - overBytes),
           visibleTranscriptRange,
-          requiredHydrationOrdinalsOf(state),
+          requiredHydrationOrdinalsOf(state).all,
         );
         if (window !== state.transcriptWindow) {
           publishWindowedTranscript(window, null);
@@ -10213,7 +10192,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           visibleTranscriptRange,
           // And the row a pending question lives on, which is re-planned with
           // no viewport to scroll away from and would loop hardest of all.
-          requiredHydrationOrdinalsOf(get()),
+          requiredHydrationOrdinalsOf(get()).all,
         );
         if (frame.range.truncatedAtOrdinal !== undefined) {
           servedPrefix = {
@@ -17342,9 +17321,9 @@ function pendingInterviewOrdinals(
  * The ordinals hydration must reach beyond the viewport, as the STORE currently
  * holds them.
  *
- * Three sources, and they are here together because `planTranscriptHydration`
- * takes one list: the pending interviews' answer cards, a transcript JUMP
- * whose target is cold, and the row a chat find index read must confirm.
+ * Questions, jumps and Find reads block a user action. Other surfaces
+ * can hold rows without moving the viewport. Every one of these rows
+ * needs eviction protection even when a blocking read goes first.
  *
  * The jump one is not an optimization. A cross-tile jump waits for its target
  * to appear before it scrolls, and a scroll is what moves the viewport, which
@@ -17354,27 +17333,25 @@ function pendingInterviewOrdinals(
  *
  * The find read is the same circle with no scroll at all at the end of it: it
  * never moves the viewport, so nothing but this list will ever fetch its row.
- * A held read (a bot thread's post) is a find read that lasts while it is shown.
  */
-function requiredHydrationOrdinalsOf(
-  state: ChatSessionState,
-): ReadonlyArray<number> {
-  const interviews = pendingInterviewOrdinals(
-    state.transcriptDerived === null
-      ? null
-      : state.transcriptDerived.interviewAnswerability,
+function requiredHydrationOrdinalsOf(state: ChatSessionState): {
+  readonly blocking: readonly number[];
+  readonly all: readonly number[];
+} {
+  let blocking = pendingInterviewOrdinals(
+    state.transcriptDerived?.interviewAnswerability ?? null,
     state.pendingInterviews,
   );
-  let ordinals = interviews;
-  for (const extra of [
-    state.jumpTargetOrdinal,
-    state.findReadOrdinal,
-    ...state.heldReadOrdinals,
-  ]) {
-    if (extra === null || ordinals.includes(extra)) continue;
-    ordinals = [...ordinals, extra];
+  for (const ordinal of [state.jumpTargetOrdinal, state.findReadOrdinal]) {
+    if (ordinal !== null && !blocking.includes(ordinal)) {
+      blocking = [...blocking, ordinal];
+    }
   }
-  return ordinals;
+  let all = blocking;
+  for (const ordinal of state.heldReadOrdinals) {
+    if (!all.includes(ordinal)) all = [...all, ordinal];
+  }
+  return { blocking, all };
 }
 
 /**
