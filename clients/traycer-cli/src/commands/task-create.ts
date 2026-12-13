@@ -29,13 +29,19 @@ import {
   hostRpcToCliError,
   hostRpcWroteNoRequest,
   invalidHostResponseError,
+  isManagedDoorRefusal,
   isRequestVersionProjectionError,
   parseCanonicalHostResponse,
   parseUserInput,
   PLAIN_DISPATCH,
   resolveEndpoint,
+  resolveManagedEndpoint,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import {
+  isManagedSignIn,
+  readManagedActor,
+} from "../internal/managed-host-auth";
 import { CREDENTIALS_LOCK_WAIT_MS } from "../store/credentials-store";
 import { cliTaskCreateKeysDir } from "../store/paths";
 import {
@@ -58,6 +64,7 @@ import {
 import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   localTaskPlacement,
+  managedLocalTaskPlacement,
   openTaskPlacement,
   readTaskCloud,
   readTaskHosts,
@@ -77,7 +84,10 @@ import {
 /**
  * Starts a task as the signed-in person. Without an explicit destination it
  * uses this machine's host and the personal account. With a destination, the
- * selected host determines task ownership and first-message billing.
+ * selected host determines task ownership and first-message billing. On a
+ * machine whose sign-in is managed (a sandbox), a Task on this machine is
+ * started as the account its host acts for: the owner of a person's sandbox,
+ * the environment of a team's.
  *
  * The host owns title generation and the first turn. Exit 0 means the host
  * accepted the task, first agent and initial message.
@@ -166,22 +176,10 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       );
     }
     const input = parseTaskCreateInput(opts);
-    const auth = await resolveHostAuth("required");
-    if (auth === null) {
-      throw cliError({
-        code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
-        message:
-          "traycer: not signed in - run `traycer login` to authenticate.",
-        details: null,
-        exitCode: 1,
-      });
-    }
     const host = opts.host;
     // A local invocation resolves its endpoint before reading the replay record.
-    const local =
-      host === null && !opts.sandbox
-        ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
-        : null;
+    const caller = await resolveTaskCaller(host === null && !opts.sandbox);
+    const local = caller.local;
     const readNamed = async (cloud: TaskCloud) => {
       if (host === null) return null;
       return selectTaskHost(await readTaskHosts(cloud), host);
@@ -203,7 +201,8 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
 
     if (opts.idempotencyKey === null && !opts.sandbox) {
       const ids = mintIds();
-      const cloud = host === null ? null : await readTaskCloud(auth);
+      const cloud =
+        host === null ? null : await readTaskCloud(personAuth(caller));
       const named = cloud === null ? null : await readNamed(cloud);
       const target = await openPlacement(cloud, named);
       try {
@@ -212,7 +211,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           opts.profile !== null,
           target,
         );
-        const outcome = await sendCreate(input, settings, ids, auth, target);
+        const outcome = await sendCreate(
+          input,
+          settings,
+          ids,
+          caller.userId,
+          target,
+        );
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
         return created(
           ids,
@@ -256,7 +261,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       opts.idempotencyKey ?? `sandbox:${fingerprintFor(host, undefined)}`;
     const recordPath = taskCreateKeyRecordPath(
       cliTaskCreateKeysDir(config.environment),
-      auth.userId,
+      caller.userId,
       key,
     );
     return withTaskCreateKeyLock(
@@ -331,7 +336,8 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ) {
             // Older records contain only a hash of the resolved host.
             replayHostId =
-              (await readNamed(await readTaskCloud(auth)))?.hostId ?? null;
+              (await readNamed(await readTaskCloud(personAuth(caller))))
+                ?.hostId ?? null;
           }
           assertFingerprint(existing.record, replayHostId);
           return created(
@@ -357,7 +363,9 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         }
 
         const cloud =
-          host === null && !opts.sandbox ? null : await readTaskCloud(auth);
+          host === null && !opts.sandbox
+            ? null
+            : await readTaskCloud(personAuth(caller));
         const named = cloud === null ? null : await readNamed(cloud);
         const namedSandbox =
           named?.kind === "sandbox" ? named.displayName : null;
@@ -472,7 +480,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             ).catch(() => undefined);
             throw error;
           }
-          const outcome = await sendCreate(input, settings, ids, auth, target);
+          const outcome = await sendCreate(
+            input,
+            settings,
+            ids,
+            caller.userId,
+            target,
+          );
           if (outcome.kind === "not-created") {
             if (sandboxRecord === null) await clearTaskCreateKey(recordPath);
             else await writeTaskCreateKey(recordPath, sandboxRecord);
@@ -544,6 +558,52 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       },
     );
   };
+}
+
+/**
+ * Who starts the Task: the person signed in with `traycer login`, or, for a
+ * Task on a machine whose sign-in is managed, the account its managed door
+ * confirms. `local` is this machine's placement when the Task stays here.
+ */
+interface TaskCaller {
+  readonly userId: string;
+  readonly auth: HostAuth | null;
+  readonly local: TaskPlacement | null;
+}
+
+async function resolveTaskCaller(localTask: boolean): Promise<TaskCaller> {
+  // Another computer or a new sandbox is chosen and paid for by a person:
+  // there `resolveHostAuth` refuses a managed sign-in.
+  if (localTask && isManagedSignIn()) {
+    const endpoint = await resolveManagedEndpoint();
+    const actor = await readManagedActor(endpoint, null);
+    return {
+      userId: actor.userId,
+      auth: null,
+      local: managedLocalTaskPlacement(endpoint, actor.userId),
+    };
+  }
+  const auth = await resolveHostAuth("required");
+  if (auth === null) {
+    throw cliError({
+      code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+      message: "traycer: not signed in - run `traycer login` to authenticate.",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return {
+    userId: auth.userId,
+    auth,
+    local: localTask
+      ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
+      : null,
+  };
+}
+
+function personAuth(caller: TaskCaller): HostAuth {
+  if (caller.auth === null) throw new Error("Missing personal sign-in");
+  return caller.auth;
 }
 
 // A rail, not a boundary: an agent that holds this shell also holds the
@@ -745,7 +805,7 @@ async function sendCreate(
   input: TaskCreateInput,
   settings: RequestSettings,
   ids: TaskIds,
-  auth: HostAuth,
+  senderUserId: string,
   target: TaskPlacement,
 ): Promise<CreateOutcome> {
   const now = Date.now();
@@ -778,7 +838,7 @@ async function sendCreate(
         messageId: randomUUID(),
         clientActionId: randomUUID(),
         content: plainTextPromptContent(input.message),
-        sender: { type: "user", userId: auth.userId },
+        sender: { type: "user", userId: senderUserId },
         settings,
         accountContext:
           target.teamId === null
@@ -855,6 +915,8 @@ async function sendCreate(
  */
 function requestFrameNeverWritten(error: unknown): boolean {
   if (hostRpcWroteNoRequest(error)) return true;
+  // Refused at a managed door's method gate, before any handler ran.
+  if (isManagedDoorRefusal(error)) return true;
   if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
   // Refused against this connection's manifest, before the request frame.
   if (error instanceof HostMethodVersionUnsatisfiedError) return true;
