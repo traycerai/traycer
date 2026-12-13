@@ -2460,7 +2460,6 @@ describe("a landing Send on the desktop", () => {
       const bridge = mountSelectionAuthorityBridge({
         client: authority.client,
         kernel,
-        hostLabels: { labelFor: (hostId) => hostId },
       });
       unmount = () => {
         bridge.dispose();
