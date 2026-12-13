@@ -7,36 +7,53 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 export type MarksFit = "full" | "no-time" | "glyphs";
 
 /**
- * Which of the three ways fits the marks' own width, and the least width they
- * hold (the word and the glyphs). Read again whenever the marks or what they
- * say change size. Where nothing is laid out (no ResizeObserver, or a width of
- * zero), everything is drawn.
- */
-/**
- * How the marks fit: which way they are drawn, the least width they hold
- * (the word and the glyphs), and the width they take drawn in full; both
- * widths `null` until they are laid out.
+ * How the marks fit: which way they are drawn, and the least width they hold
+ * (the word and the glyphs), `null` until they are laid out.
  */
 export interface MarksRead {
   readonly fit: MarksFit;
   readonly minWidth: number | null;
-  readonly fullWidth: number | null;
 }
 
-const UNREAD: MarksRead = { fit: "full", minWidth: null, fullWidth: null };
+/**
+ * Room beside the marks that a neighbour gives up for them: a name's width
+ * above its floor. `target` finds, from the marks' box, the element whose
+ * size changes it, and `read` says how many pixels it would give.
+ */
+export interface MarksSlack {
+  readonly target: (box: HTMLElement) => HTMLElement | null;
+  readonly read: (target: HTMLElement) => number;
+}
 
+const UNREAD: MarksRead = { fit: "full", minWidth: null };
+
+/**
+ * Which of the three ways fits the room the marks have (their own width, and
+ * any `slack` a neighbour would give up), and the least width they hold (the
+ * word and the glyphs). Read again whenever the marks, what they say or the
+ * neighbour change size. Where nothing is laid out (no ResizeObserver, or a
+ * width of zero), everything is drawn.
+ */
 export function useMarksFit(
-  boxRef: RefObject<HTMLSpanElement | null>,
-  measureRef: RefObject<HTMLSpanElement | null>,
+  parts: {
+    readonly boxRef: RefObject<HTMLSpanElement | null>;
+    readonly measureRef: RefObject<HTMLSpanElement | null>;
+    /**
+     * A mark drawn ahead of the measured lines and never cut, whose own
+     * width (and the marks' gap after it) each line adds; `null` where the
+     * lines hold everything.
+     */
+    readonly leadRef: RefObject<HTMLSpanElement | null> | null;
+    /**
+     * Room a neighbour gives up for the marks drawn in full; `null` where
+     * the marks' own width is all their room.
+     */
+    readonly slack: MarksSlack | null;
+  },
   contentKey: string,
-  /**
-   * A mark drawn ahead of the measured lines and never cut, whose own width
-   * (and the marks' gap after it) each line adds; `null` where the lines
-   * hold everything.
-   */
-  leadRef: RefObject<HTMLSpanElement | null> | null,
 ): MarksRead {
   const [read, setRead] = useState<MarksRead>(UNREAD);
+  const { boxRef, measureRef, leadRef, slack } = parts;
   useLayoutEffect(() => {
     const box = boxRef.current;
     const measure = measureRef.current;
@@ -48,6 +65,7 @@ export function useMarksFit(
       return undefined;
     }
     const lead = leadRef?.current ?? null;
+    const neighbour = slack?.target(box) ?? null;
     const update = (): void => {
       const leadWidth = lead === null ? 0 : lead.offsetWidth + columnGapOf(box);
       const widths = Array.from(measure.children, (line) =>
@@ -56,14 +74,16 @@ export function useMarksFit(
       const full = widths.at(0) ?? 0;
       // Nothing measured yet: the lines are not laid out.
       if (full - leadWidth <= 0) return;
-      const fit = marksFitFor(box.clientWidth, full, widths.at(1) ?? 0);
+      const given =
+        slack === null || neighbour === null
+          ? 0
+          : Math.max(0, slack.read(neighbour));
+      const fit = marksFitFor(box.clientWidth + given, full, widths.at(1) ?? 0);
       const minWidth = widths.at(2) ?? null;
       setRead((previous) =>
-        previous.fit === fit &&
-        previous.minWidth === minWidth &&
-        previous.fullWidth === full
+        previous.fit === fit && previous.minWidth === minWidth
           ? previous
-          : { fit, minWidth, fullWidth: full },
+          : { fit, minWidth },
       );
     };
     update();
@@ -71,10 +91,11 @@ export function useMarksFit(
     observer.observe(box);
     observer.observe(measure);
     if (lead !== null) observer.observe(lead);
+    if (neighbour !== null) observer.observe(neighbour);
     return () => {
       observer.disconnect();
     };
-  }, [boxRef, measureRef, contentKey, leadRef]);
+  }, [boxRef, measureRef, contentKey, leadRef, slack]);
   return read;
 }
 
@@ -93,6 +114,14 @@ function marksFitFor(width: number, full: number, noTime: number): MarksFit {
 /** The name's floor beside the marks: 6rem, or the name's own width. */
 const NAME_FLOOR_REM = 6;
 
+/** The floor of a name whose full text is `natural` pixels wide. */
+export function nameFloorFor(natural: number): number {
+  const rem = Number.parseFloat(
+    getComputedStyle(document.documentElement).fontSize,
+  );
+  return Math.min(natural, NAME_FLOOR_REM * rem);
+}
+
 /**
  * The least of 6rem and the full width of `ref`'s text, read again whenever
  * the element changes size; `null` until it is laid out.
@@ -110,10 +139,7 @@ export function useNameFloor(
     const update = (): void => {
       const natural = element.scrollWidth;
       if (natural === 0) return;
-      const rem = Number.parseFloat(
-        getComputedStyle(document.documentElement).fontSize,
-      );
-      const next = Math.min(natural, NAME_FLOOR_REM * rem);
+      const next = nameFloorFor(natural);
       setFloor((previous) => (previous === next ? previous : next));
     };
     update();

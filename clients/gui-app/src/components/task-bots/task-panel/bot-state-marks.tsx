@@ -49,7 +49,10 @@ export function BotStateMarks(props: {
     ask ?? "",
     String(state.failed),
   ].join("\n");
-  const { fit, minWidth } = useMarksFit(boxRef, measureRef, contentKey, null);
+  const { fit, minWidth } = useMarksFit(
+    { boxRef, measureRef, leadRef: null, slack: null },
+    contentKey,
+  );
   const glyphs = fit === "glyphs";
   return (
     <span

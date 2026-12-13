@@ -22,8 +22,10 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import {
+  nameFloorFor,
   useMarksFit,
   useNameFloor,
+  type MarksSlack,
 } from "@/components/task-bots/task-panel/marks-fit";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -252,7 +254,11 @@ function RowTitle(props: {
         )}
       >
         {typeof props.title === "string" ? (
-          <span ref={ref} className="header-tab-title-text min-w-0 flex-1">
+          <span
+            ref={ref}
+            data-task-row-name-text
+            className="header-tab-title-text min-w-0 flex-1"
+          >
             {props.title}
           </span>
         ) : (
@@ -679,11 +685,14 @@ function TaskRowMarks(props: {
     needsYou ?? "",
     String(failed),
   ].join("\n");
-  const { fit, minWidth, fullWidth } = useMarksFit(
-    boxRef,
-    measureRef,
+  const { fit, minWidth } = useMarksFit(
+    {
+      boxRef,
+      measureRef,
+      leadRef: meter ? leadRef : null,
+      slack: NAME_SLACK,
+    },
     contentKey,
-    meter ? leadRef : null,
   );
   const glyphs = fit === "glyphs";
   const least = labels ? minWidth : null;
@@ -704,7 +713,7 @@ function TaskRowMarks(props: {
         "relative flex items-center justify-end gap-1.5 text-ui-xs",
         labels ? "min-w-0 overflow-hidden" : "shrink-0",
       )}
-      style={labels ? marksBoxStyle(minWidth, fullWidth) : undefined}
+      style={labels && minWidth !== null ? { minWidth } : undefined}
     >
       {meter ? (
         <span ref={leadRef} className="flex shrink-0">
@@ -734,18 +743,23 @@ function TaskRowMarks(props: {
 }
 
 /**
- * The marks' box: as wide as the marks drawn in full, folded or not, so the
- * room it is given (and so whether the labels fold) does not follow how they
- * are drawn now, and never narrower than their least width. Folded marks sit
- * at its trailing edge.
+ * The room the row's name gives up for its marks: its width above its floor.
+ * Folded marks take only their glyphs' width and leave the rest to the name,
+ * so whether they would fit in full is their width plus this.
  */
-function marksBoxStyle(
-  minWidth: number | null,
-  fullWidth: number | null,
-): CSSProperties | undefined {
-  if (minWidth === null || fullWidth === null) return undefined;
-  return { width: fullWidth, minWidth };
-}
+const NAME_SLACK: MarksSlack = {
+  target: (box) =>
+    box
+      .closest("[data-task-list-row]")
+      ?.querySelector<HTMLElement>("[data-task-row-name-text]") ?? null,
+  read: (text) => {
+    const name = text.closest<HTMLElement>(
+      '[data-testid="task-list-row-name"]',
+    );
+    if (name === null) return 0;
+    return name.getBoundingClientRect().width - nameFloorFor(text.scrollWidth);
+  },
+};
 
 /**
  * The labels drawn in full and as glyphs, out of sight and one line each, so
