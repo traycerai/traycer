@@ -143,7 +143,17 @@ vi.mock(
   },
 );
 vi.mock("@/components/browser-tile/browser-start-page", () => ({
-  BrowserStartPage: () => <div>Local servers</div>,
+  BrowserStartPage: (props: { readonly onNavigate: (url: string) => void }) => (
+    <div>
+      <div>Local servers</div>
+      <button
+        type="button"
+        onClick={() => props.onNavigate("http://server.example/")}
+      >
+        Open local server
+      </button>
+    </div>
+  ),
 }));
 vi.mock(
   "@/components/epic-canvas/renderers/use-electron-tile-chrome",
@@ -495,6 +505,7 @@ function liveSessions(): BrowserSessionsState {
         revision: 1,
         source: "user",
         fitOwnerId: null,
+        touch: false,
       } satisfies BrowserViewportState,
     },
     setViewport: () => Promise.reject(new Error("not used")),
@@ -507,6 +518,25 @@ function liveSessions(): BrowserSessionsState {
     attachTab: () => Promise.reject(new Error("not used")),
     moveTab: () => Promise.reject(new Error("not used")),
   };
+}
+
+function startPageSessions(fitOwnerId: string | null): BrowserSessionsState {
+  const sessions = liveSessions();
+  const viewport = sessions.viewports["tab-1"];
+  if (viewport === undefined) throw new Error("expected Start Page viewport");
+  return {
+    ...sessions,
+    supportsNativeBrowserShape: true,
+    viewports: { "tab-1": { ...viewport, fitOwnerId } },
+  };
+}
+
+function renderStartPage(fitOwnerId: string | null): RenderResult {
+  state.sessions = startPageSessions(fitOwnerId);
+  state.viewportReports.length = 0;
+  return renderWithQueryClient(
+    surfaceElement({ ...NODE, url: "about:blank" }, createRecordingBinding()),
+  );
 }
 
 let stopGuestHost: (() => void) | null = null;
@@ -710,6 +740,26 @@ describe("ElectronTabSurface", () => {
 
     expect(screen.getByText("Local servers")).toBeTruthy();
     expect(bindSurface).not.toHaveBeenCalled();
+  });
+
+  it("blocks Start Page navigation while the native viewport is watch-only", () => {
+    renderStartPage(null);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open local server" }));
+
+    expect(state.navigateToUrl).not.toHaveBeenCalled();
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+  });
+
+  it("allows Start Page navigation when this viewer owns the native viewport", () => {
+    const viewerId = JSON.stringify(["window-a", NODE.instanceId]);
+    renderStartPage(viewerId);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open local server" }));
+
+    expect(state.navigateToUrl).toHaveBeenCalledExactlyOnceWith(
+      "http://server.example/",
+    );
   });
 
   /**

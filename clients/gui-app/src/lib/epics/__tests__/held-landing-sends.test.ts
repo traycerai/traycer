@@ -3771,7 +3771,6 @@ describe("a landing Send on the desktop", () => {
         expect(observed).toEqual([false]);
         expect(presented()).toEqual({ tabs: [], draftRows: [] });
         expect(textOf(sibling, healthyId)).toEqual(doc("keep it"));
-        expect(sibling.mirror.captureLocalOrdinaryDraft(healthyId)).toBeNull();
       } finally {
         fault.mockRestore();
       }

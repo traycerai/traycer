@@ -12,7 +12,11 @@ export {
   setRetentionProfile,
   type RetentionProfile,
 } from "@/stores/replica-memory/retention-profile";
-export { setNativeKeyboardState } from "@/lib/native-keyboard";
+export {
+  setNativeKeyboardHeight,
+  setNativeKeyboardSnapshot,
+  setNativeKeyboardState,
+} from "@/lib/native-keyboard";
 export {
   setCanvasPageOpener,
   type CanvasPage,

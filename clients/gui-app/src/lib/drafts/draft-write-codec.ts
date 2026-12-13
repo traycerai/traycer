@@ -1,15 +1,9 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import {
-  draftCloudWriteSchema,
-  type DraftCloudWrite,
-  type DraftDocument,
-  type DraftKind,
-  type DraftWrite,
+import type {
+  DraftDocument,
+  DraftKind,
+  DraftWrite,
 } from "@traycer/protocol/host";
-import {
-  canonicalJsonStringify,
-  isJsonValue,
-} from "@traycer/protocol/persistence/chat-sync/json";
 import type {
   DraftComposerPortable,
   DraftTarget,
@@ -18,10 +12,6 @@ import type {
 import { chatRunSettingsStrictSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import {
-  collectAnnotationImageHashes,
-  type BrowserAnnotationRecord,
-} from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { StoredInterviewDraft } from "@/stores/composer/interview-draft-store";
@@ -32,12 +22,7 @@ type ComposerDraftKind = Extract<
   DraftKind,
   "landing" | "new-chat" | "chat-composer"
 >;
-type LegacyComposerDraftWrite = Extract<
-  DraftWrite,
-  { kind: ComposerDraftKind }
->;
-
-export type OrdinaryComposerDraftWrite = DraftCloudWrite;
+type ComposerDraftWrite = Extract<DraftWrite, { kind: ComposerDraftKind }>;
 
 export function blobHashesOfWrite(write: DraftWrite): ReadonlyArray<string> {
   if (write.kind === "interview") return [];
@@ -132,7 +117,7 @@ export function composerDraftWrite(input: {
    * pointer on the ACK, so the write plane simply carries what the row has.
    */
   readonly supersedes: string | null;
-}): LegacyComposerDraftWrite {
+}): ComposerDraftWrite {
   return {
     draftId: input.draftId,
     kind: input.kind,
@@ -148,43 +133,6 @@ export function composerDraftWrite(input: {
       closed: input.closed,
     }),
   };
-}
-
-/** A whole composer write with ordered annotations and content-addressed images. */
-export function ordinaryComposerDraftWrite(
-  write: LegacyComposerDraftWrite,
-  annotations: ReadonlyArray<BrowserAnnotationRecord>,
-  runSettings: ChatRunSettings | null,
-): OrdinaryComposerDraftWrite | null {
-  const { draftId, kind, target, lastTouchedAt, workspace, portable } = write;
-  const hashes = new Set([
-    ...portable.blobHashes,
-    ...collectAnnotationImageHashes(annotations),
-  ]);
-  const parsed = draftCloudWriteSchema.safeParse({
-    draftId,
-    kind,
-    target,
-    lastTouchedAt,
-    workspace,
-    portable: {
-      ...portable,
-      runSettings,
-      annotations: [...annotations],
-      blobHashes: [...hashes],
-    },
-  });
-  if (!parsed.success) return null;
-  // A schema can accept a tuple while dropping fields it does not model.
-  const capturedSettings = parsed.data.portable.runSettings;
-  if (
-    !isJsonValue(runSettings) ||
-    !isJsonValue(capturedSettings) ||
-    canonicalJsonStringify(capturedSettings) !==
-      canonicalJsonStringify(runSettings)
-  )
-    return null;
-  return parsed.data;
 }
 
 export function interviewDraftWrite(input: {

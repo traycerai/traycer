@@ -26,6 +26,7 @@ import type {
   BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
+import { remainingInputTime } from "../browser-view/manager/browser-input-turn";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
 import type {
   BrowserViewNativeDialogEvent,
@@ -984,10 +985,16 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       registrationId: request.registrationId,
     };
     const command = request.command;
-    // A native input aimed at a capture frame goes only to the document
-    // and view that frame showed: read as it is sent, since the guest can
-    // navigate or scroll while it waits.
+    const ingressGeneration = connectionGeneration;
+    // Check at send time: the guest can navigate or scroll while input waits.
+    // Touch stays with its document as the view moves during a gesture; the
+    // host decides whether a moved tap ends or is cancelled.
     const refusal = (): string | null => {
+      if (
+        !isCurrentConnection(ingressGeneration) ||
+        remainingInputTime(refusal) <= 0
+      )
+        return "The input expired before it was sent.";
       if (!("frameDocument" in command) || command.frameDocument === null) {
         return null;
       }
@@ -997,8 +1004,10 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           : coordinator.changedSince(binding.tabId, command.frameDocument);
       if (changed === "document")
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
+      if (command.kind === "cdpDispatchTouchEvent") return null;
       return changed === "view" ? NATIVE_POINTER_VIEW_CHANGED_MESSAGE : null;
     };
+    remainingInputTime(refusal);
     try {
       return await options.tabs.dispatchElectronTabCdp({
         hostId: options.hostId,
@@ -1013,7 +1022,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ok: false,
         error: {
           kind: "cdp_error",
-          message: cause instanceof Error ? cause.message : String(cause),
+          message:
+            request.command.kind === "cdpApplyTextEdit"
+              ? "The field edit could not be applied."
+              : cause instanceof Error
+                ? cause.message
+                : String(cause),
           code: null,
         },
       };
@@ -1055,6 +1069,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           revision: frame.revision,
           intent: frame.intent,
           geometry: frame.geometry,
+          touch: frame.touch,
+          remoteHolder: frame.remoteHolder,
         });
         return { ok: true, applied };
       } catch (error) {

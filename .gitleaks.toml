@@ -219,3 +219,17 @@ paths = [
 regexes = [
   '''^(?:7c9e6679-7425-40de-944b-e07fc1f90ae7|6ba7b810-9dad-41d1-80b4-00c04fd430c8)$''',
 ]
+[[rules.allowlists]]
+description = "Install-record id in the shared bot-connector settings suite: `7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5` is a made-up UUID (its groups count up) that the suite's webhook fixture also prints inside its own URL. `installKey` is the id of a connector install, never a credential; the generic-api-key rule fires on the field name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branches that carry it (`bc/connector-marks`, `land/bot-connectors-stage-1`), so main needs this before they land."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/shared/host-client/__tests__/bot-connector-settings\.test\.ts$''',
+]
+regexes = ['''^7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5$''']
+[[rules.allowlists]]
+description = "Request key in the sandbox Give/Return wire-shape suite: `2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41` is a made-up UUID fixture for `requestKey`, which the schema types as `z.uuid()` (the idempotency key of one Give or Return request), never a credential. The suite only parses it through the wire schemas. The generic-api-key rule fires on the constant's name, `REQUEST_KEY`. Scoped to the exact value and the one suite so any other value there still reports. It is already on main (#5885), so the push scan of main stays red until this lands."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^protocol/src/host/__tests__/sandbox-handoff\.test\.ts$''']
+regexes = ['''^2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41$''']

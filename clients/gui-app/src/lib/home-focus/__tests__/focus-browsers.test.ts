@@ -40,6 +40,7 @@ function tab(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
     boundWindowId: null,
     nativePlacement: null,
     ...overrides,
+    agentDriven: overrides.agentDriven ?? false,
   };
 }
 

@@ -2143,7 +2143,7 @@ const chatRequestFields = {
  * `requestClosed` removes it; the settled card is drawn from the block's
  * stamp after that.
  *
- * - input: the question, with the pick the agent carries on with per field.
+ * - input: the question, with the value the agent recommends per field.
  * - permission: the approval card the prompt raised, as `approvalRequested`
  *   or `fileEditApprovalRequested` carry it, and the scopes it may be allowed
  *   for. `linkedRequestId` is the earlier request a retry that did not match
