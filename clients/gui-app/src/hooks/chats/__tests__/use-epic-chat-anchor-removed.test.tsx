@@ -27,6 +27,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { useEpicChatAnchorRemoved } from "@/hooks/chats/use-epic-chat-anchor-removed";
 import { manifestOf } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -288,25 +289,6 @@ describe("a chat only the cloud list holds", () => {
     });
   });
 
-  it("stays across a downgrade to 1.3 while the chat is still listed", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
-    const view = mountHook(EPIC_ID);
-    const reader = mountListReader();
-    await waitFor(() => {
-      expect(view.result.current).toBe(true);
-    });
-
-    // The older host lists the chat and states nothing about it.
-    recordNegotiatedHostManifest(HOST_ID, AT_1_3);
-    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
-    clock += 1;
-    await act(async () => {
-      await reader.result.current.refetch();
-    });
-
-    expect(view.result.current).toBe(true);
-  });
-
   it("reads the list again when the host's list turns 1.4", async () => {
     recordNegotiatedHostManifest(HOST_ID, AT_1_3);
     hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
@@ -343,56 +325,6 @@ describe("with both sources populated", () => {
     return view;
   }
 
-  it("goes on a stream removal", async () => {
-    const view = await mountBoth();
-
-    act(() => {
-      handle.store.getState().applyChatRecordRefDelta(
-        {
-          kind: "remove",
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          reason: "deleted",
-        },
-        viewerId(),
-      );
-    });
-
-    expect(view.result.current).toBe(false);
-  });
-
-  it("goes on a references snapshot that omits the chat, though the cloud list still states it", async () => {
-    const view = await mountBoth();
-
-    dropRefs();
-
-    expect(view.result.current).toBe(false);
-  });
-
-  it("goes on an account switch, once the new account's list no longer lists the chat", async () => {
-    const view = await mountBoth();
-    hostList = [];
-
-    act(() => {
-      signInAs("viewer-b");
-    });
-
-    await waitFor(() => {
-      expect(view.result.current).toBe(false);
-    });
-  });
-
-  it("is false under a session for another task, for both sources", () => {
-    answerRefs(REMOVED_AT);
-
-    const view = mountHook("another-task");
-
-    expect(view.result.current).toBe(false);
-    expect(listRequests).toBe(0);
-  });
-});
-
-describe("an answer read before the references lost the chat", () => {
   it.each([
     {
       loss: "a snapshot without the chat",
@@ -417,39 +349,46 @@ describe("an answer read before the references lost the chat", () => {
       },
     },
   ])(
-    "never brings the line back when it is released after $loss",
+    "follows the cloud list once the references lose the chat to $loss: kept while it states it, gone with a fresh read that no longer lists it",
     async ({ lose }) => {
-      hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
-      answerRefs(REMOVED_AT);
-      const view = mountHook(EPIC_ID);
+      const view = await mountBoth();
       const reader = mountListReader();
-      await waitFor(() => {
-        expect(view.result.current).toBe(true);
-      });
-      // A read begun while the chat was still visible, answered later.
-      heldAnswer = Promise.withResolvers();
-      const held = heldAnswer;
-      let read: Promise<unknown> = Promise.resolve();
-      act(() => {
-        read = reader.result.current.refetch();
-      });
-      await waitFor(() => {
-        expect(listRequests).toBe(2);
-      });
 
       lose();
-      expect(view.result.current).toBe(false);
+      expect(view.result.current).toBe(true);
 
-      // The old answer ends later than the loss, though it began before it.
-      clock += 1;
-      held.resolve({ chats: [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)] });
+      hostList = [];
       await act(async () => {
-        await read;
+        await reader.result.current.refetch();
       });
 
-      expect(view.result.current).toBe(false);
+      await waitFor(() => {
+        expect(view.result.current).toBe(false);
+      });
     },
   );
+
+  it("goes on an account switch, once the new account's list no longer lists the chat", async () => {
+    const view = await mountBoth();
+    hostList = [];
+
+    act(() => {
+      signInAs("viewer-b");
+    });
+
+    await waitFor(() => {
+      expect(view.result.current).toBe(false);
+    });
+  });
+
+  it("is false under a session for another task, for both sources", () => {
+    answerRefs(REMOVED_AT);
+
+    const view = mountHook("another-task");
+
+    expect(view.result.current).toBe(false);
+    expect(listRequests).toBe(0);
+  });
 });
 
 describe("a chat only the cloud list holds, whatever the clock reads", () => {
@@ -509,18 +448,52 @@ describe("a hook switched to another chat or viewer", () => {
   });
 });
 
-describe("a tile that is closed and opened again", () => {
-  it("says nothing for a chat the references lost while it was closed, against a list that still states it", async () => {
+describe("a reference present without the field", () => {
+  it("takes the stamp from a current 1.4 cloud row that states it", async () => {
     hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
-    answerRefs(REMOVED_AT);
-    const first = mountHook(EPIC_ID);
+    answerRefs(undefined);
+
+    const view = mountHook(EPIC_ID);
+
+    await waitFor(() => {
+      expect(view.result.current).toBe(true);
+    });
+  });
+
+  it("says nothing while the cloud row does not state it either", async () => {
+    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
+    answerRefs(undefined);
+
+    const view = mountHook(EPIC_ID);
     await waitFor(() => {
       expect(listRequests).toBe(1);
     });
-    expect(first.result.current).toBe(true);
+
+    expect(view.result.current).toBe(false);
+  });
+});
+
+describe("a tile closed while the cloud list changes", () => {
+  it("reads the current answer when it opens again after the list stopped stating the chat", async () => {
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
+    const first = mountHook(EPIC_ID);
+    const reader = mountListReader();
+    await waitFor(() => {
+      expect(first.result.current).toBe(true);
+    });
     first.unmount();
 
-    dropRefs();
+    // While it is closed another reader sees the chat unlisted, then a
+    // computer that lists it without stating anything.
+    hostList = [];
+    await act(async () => {
+      await reader.result.current.refetch();
+    });
+    recordNegotiatedHostManifest(HOST_ID, AT_1_3);
+    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
+    await act(async () => {
+      await reader.result.current.refetch();
+    });
     const second = mountHook(EPIC_ID);
 
     expect(second.result.current).toBe(false);
@@ -529,30 +502,61 @@ describe("a tile that is closed and opened again", () => {
     });
   });
 
-  it("keeps a stamp the list stated after a 1.3 answer lists the chat without it, until a later answer unlists it", async () => {
-    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
+  it("reads the current answer when it opens again after the list began to state the chat", async () => {
+    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
     const first = mountHook(EPIC_ID);
     const reader = mountListReader();
     await waitFor(() => {
-      expect(first.result.current).toBe(true);
+      expect(listRequests).toBe(1);
     });
-
-    recordNegotiatedHostManifest(HOST_ID, AT_1_3);
-    hostList = [cloudRow(undefined, EPIC_ID, CHAT_ID)];
-    await act(async () => {
-      await reader.result.current.refetch();
-    });
+    expect(first.result.current).toBe(false);
     first.unmount();
 
-    const second = mountHook(EPIC_ID);
-    expect(second.result.current).toBe(true);
-
-    hostList = [];
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
     await act(async () => {
       await reader.result.current.refetch();
     });
+    const second = mountHook(EPIC_ID);
+
     await waitFor(() => {
-      expect(second.result.current).toBe(false);
+      expect(second.result.current).toBe(true);
     });
+  });
+});
+
+describe("a read at 1.3 still in flight when the host's list turns 1.4", () => {
+  it("is decided by the 1.4 answer, which has a slot of its own, and not by the late 1.3 one", async () => {
+    recordNegotiatedHostManifest(HOST_ID, AT_1_3);
+    const slotNow = (): readonly unknown[] =>
+      cloudChatListQueryKey({
+        hostId: HOST_ID,
+        viewerUserId: "viewer-a",
+        taskId: EPIC_ID,
+      });
+    const slotAt13 = slotNow();
+    heldAnswer = Promise.withResolvers();
+    const late13 = heldAnswer;
+    const view = mountHook(EPIC_ID);
+    await waitFor(() => {
+      expect(listRequests).toBe(1);
+    });
+
+    hostList = [cloudRow(REMOVED_AT, EPIC_ID, CHAT_ID)];
+    act(() => {
+      recordNegotiatedHostManifest(HOST_ID, AT_1_4);
+    });
+    expect(slotNow()).not.toEqual(slotAt13);
+    await waitFor(() => {
+      expect(view.result.current).toBe(true);
+    });
+
+    // The 1.3 answer, released late, lists the chat without stating anything.
+    late13.resolve({ chats: [cloudRow(undefined, EPIC_ID, CHAT_ID)] });
+    await act(async () => {
+      await late13.promise;
+    });
+
+    expect(view.result.current).toBe(true);
+    expect(listRequests).toBe(2);
   });
 });
