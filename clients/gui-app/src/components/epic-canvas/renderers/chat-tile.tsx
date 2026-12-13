@@ -49,6 +49,7 @@ import {
   useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
+  TileChatOwnerContext,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -2996,57 +2997,61 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             value={view.lower.access.sandboxesReadOnly}
                           >
                             <ChatQuoteJumpContext value={quoteJump}>
-                              <ChatSessionMessagesSurface
-                                oldHistory={oldHistory}
-                                snapshotLoaded={view.transcriptLoaded}
-                                messageInput={view.lower.access.messageInput}
-                                thinkingTokensSource={view.handle.store}
-                                connectionStatus={view.connectionStatus}
-                                fatalClose={view.fatalClose}
-                                preSnapshotRetries={view.preSnapshotRetries}
-                                onRetry={view.onChatRetryFromUser}
-                                preContent={view.preContent}
-                                restoreContext={view.restoreContext}
-                                node={view.node}
-                                taskTitle={view.taskTitle}
-                                epicId={view.currentEpicId}
-                                viewTabId={view.viewTabId}
-                                tabHostId={view.tabHostId}
-                                workspaceRoots={view.linkResolutionRoots}
-                                messages={view.messages}
-                                activeTurnId={view.activeTurnId}
-                                transcriptWindow={view.transcriptWindow}
-                                onVisibleOrdinalRangeChange={
-                                  onVisibleOrdinalRangeChange
-                                }
-                                onFindReadOrdinalChange={
-                                  onFindReadOrdinalChange
-                                }
-                                baselineEpoch={view.transcriptBaselineEpoch}
-                                layoutHandleRef={view.transcriptLayoutHandleRef}
-                                hydrationSequence={
-                                  view.transcriptHydrationSequence
-                                }
-                                coldRewrittenMessageIds={
-                                  view.coldRewrittenMessageIds
-                                }
-                                backgroundItems={view.lower.backgroundItems}
-                                scrollRequest={backgroundScrollRequest}
-                                onScrollRequestSettled={
-                                  onSurfaceScrollRequestSettled
-                                }
-                                surfaceVisible={view.surfaceVisible}
-                                systemOverlayActive={systemOverlayActive}
-                                getMessageActions={view.getMessageActions}
-                                nextStepActions={view.nextStepActions}
-                                planActions={view.planActions}
-                                composerOverlayHeight={
-                                  lowerSurfacesElement === null
-                                    ? 0
-                                    : lowerSurfacesHeight
-                                }
-                                subagentDrillIn={subagentDrillIn}
-                              />
+                              <TileChatOwnerContext value={tileChatOwner}>
+                                <ChatSessionMessagesSurface
+                                  oldHistory={oldHistory}
+                                  snapshotLoaded={view.transcriptLoaded}
+                                  messageInput={view.lower.access.messageInput}
+                                  thinkingTokensSource={view.handle.store}
+                                  connectionStatus={view.connectionStatus}
+                                  fatalClose={view.fatalClose}
+                                  preSnapshotRetries={view.preSnapshotRetries}
+                                  onRetry={view.onChatRetryFromUser}
+                                  preContent={view.preContent}
+                                  restoreContext={view.restoreContext}
+                                  node={view.node}
+                                  taskTitle={view.taskTitle}
+                                  epicId={view.currentEpicId}
+                                  viewTabId={view.viewTabId}
+                                  tabHostId={view.tabHostId}
+                                  workspaceRoots={view.linkResolutionRoots}
+                                  messages={view.messages}
+                                  activeTurnId={view.activeTurnId}
+                                  transcriptWindow={view.transcriptWindow}
+                                  onVisibleOrdinalRangeChange={
+                                    onVisibleOrdinalRangeChange
+                                  }
+                                  onFindReadOrdinalChange={
+                                    onFindReadOrdinalChange
+                                  }
+                                  baselineEpoch={view.transcriptBaselineEpoch}
+                                  layoutHandleRef={
+                                    view.transcriptLayoutHandleRef
+                                  }
+                                  hydrationSequence={
+                                    view.transcriptHydrationSequence
+                                  }
+                                  coldRewrittenMessageIds={
+                                    view.coldRewrittenMessageIds
+                                  }
+                                  backgroundItems={view.lower.backgroundItems}
+                                  scrollRequest={backgroundScrollRequest}
+                                  onScrollRequestSettled={
+                                    onSurfaceScrollRequestSettled
+                                  }
+                                  surfaceVisible={view.surfaceVisible}
+                                  systemOverlayActive={systemOverlayActive}
+                                  getMessageActions={view.getMessageActions}
+                                  nextStepActions={view.nextStepActions}
+                                  planActions={view.planActions}
+                                  composerOverlayHeight={
+                                    lowerSurfacesElement === null
+                                      ? 0
+                                      : lowerSurfacesHeight
+                                  }
+                                  subagentDrillIn={subagentDrillIn}
+                                />
+                              </TileChatOwnerContext>
                             </ChatQuoteJumpContext>
                           </ChatViewerContext>
                         </CourierWorkingContext>

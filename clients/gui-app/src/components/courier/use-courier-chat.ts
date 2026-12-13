@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useEffect, useMemo, useState } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -180,6 +180,16 @@ export interface TileChatOwner {
   readonly hostId: string | null;
   readonly userId: string | null;
 }
+
+/**
+ * Whose chat the surrounding tile shows, for what is drawn inside its
+ * conversation. Unknown on both sides by default, which reads as the record
+ * the task holds under the id.
+ */
+export const TileChatOwnerContext = createContext<TileChatOwner>({
+  hostId: null,
+  userId: null,
+});
 
 /**
  * Whether the tile heads its chat with `CourierThreadHeader`: the open task

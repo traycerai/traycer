@@ -1,11 +1,15 @@
-import { useMemo, type ReactNode } from "react";
+import { use, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { useCourierJudgingApprovals } from "@/components/courier/courier-skin-context";
 import { usePublishCourierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
-import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
+import {
+  courierHasMessages,
+  hasThreadHeader,
+  TileChatOwnerContext,
+} from "@/components/courier/use-courier-chat";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -34,7 +38,12 @@ export function CourierConversationScope(props: {
     sessionHostId,
     props.messageInput,
   );
-  const isThread = scope !== null && scope.botChatId !== chatId;
+  // The task's thread under this id is the tile's chat only when its owner
+  // matches whose chat the tile shows; another owner's copy reads no local
+  // thread facts and publishes no summary for them.
+  const owner = use(TileChatOwnerContext);
+  const heldHere = useEpicStore((s) => hasThreadHeader(s, chatId, owner));
+  const isThread = heldHere && scope !== null && scope.botChatId !== chatId;
   const ownerHostId = useEpicStore((s) =>
     Object.hasOwn(s.chats.byId, chatId) ? s.chats.byId[chatId].hostId : null,
   );
@@ -65,9 +74,12 @@ export function CourierConversationScope(props: {
       ) : null,
     [chatId, hasMessages, isThread, sessionHostId, taskId],
   );
+  // Any other chat keeps the header its tile gives, if any: a published
+  // copy's line for a thread this task does not hold as its own.
+  const outerHeader = use(ChatTimelineHeaderContext);
   return (
     <CourierChatScopeContext value={scope}>
-      <ChatTimelineHeaderContext value={threadStart}>
+      <ChatTimelineHeaderContext value={isThread ? threadStart : outerHeader}>
         {props.children}
       </ChatTimelineHeaderContext>
     </CourierChatScopeContext>
