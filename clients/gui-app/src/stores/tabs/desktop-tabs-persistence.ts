@@ -5,6 +5,7 @@ import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
   installedAccountPreferences,
+  type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { withoutSampleWorkspace } from "./layout";
@@ -28,6 +29,7 @@ import {
   tabItemId,
   type PersistedTabStripLayout,
   type SplitSide,
+  type SplitSideName,
   type StripItem,
 } from "@/stores/tabs/layout";
 import {
@@ -51,6 +53,7 @@ import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
 import {
   closedHeaderPlacementSchema,
   restoreHeaderLayout,
+  type HeaderLayoutRecovery,
 } from "@/lib/tab-recovery/header-layout";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -111,21 +114,23 @@ let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
 let appliedLandingAdmission: number | null = null;
-let appliedPendingLandingDraft: {
+interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
   readonly clearRevision: number;
-} | null = null;
+}
+let appliedPendingLandingDraft: AppliedPendingLandingDraft | null = null;
 let restoredRouteRevision = 0;
 let startupNavigation = false;
 let startupNavigationId = 0;
-let startupNeutralNavigation: {
+interface StartupNeutralNavigation {
   readonly accountId: string;
   readonly clearCount: number;
   readonly clearRevision: number;
   readonly navigationId: number;
   readonly writeAdmissionId: number | null;
-} | null = null;
+}
+let startupNeutralNavigation: StartupNeutralNavigation | null = null;
 const restoredRouteListeners = new Set<() => void>();
 
 export function agreedDesktopLandingAdmission(
@@ -151,37 +156,83 @@ export function agreedDesktopLandingAdmission(
     : null;
 }
 
+/** `route` shows draft `id`, or shows no draft at all. */
+function routeShowsDraft(route: string | null, id: string): boolean {
+  return route === null || route === "/" || readDraftIdFromPath(route) === id;
+}
+
+function holdsOpenLandingDraft(
+  snapshot: DesktopPerWindowSnapshot,
+  id: string,
+): boolean {
+  return snapshot.landingDrafts.some(
+    (draft) =>
+      draft.id === id &&
+      draft.closed !== true &&
+      draft.closedOnThisDevice !== true,
+  );
+}
+
+function pendingLandingDraftOf(
+  snapshot: DesktopPerWindowSnapshot,
+): AppliedPendingLandingDraft | null {
+  return snapshot.landingAdmissionId !== undefined &&
+    snapshot.pendingLandingDraftId !== undefined
+    ? {
+        id: snapshot.pendingLandingDraftId,
+        admission: snapshot.landingAdmissionId,
+        clearRevision: snapshot.landingClearRevision ?? 0,
+      }
+    : null;
+}
+
+/** The admitted landing route still names the open draft this snapshot shows. */
+function admittedLandingRouteHolds(
+  snapshot: DesktopPerWindowSnapshot,
+  admittedRoute: string,
+): boolean {
+  const id = readDraftIdFromPath(admittedRoute);
+  if (id === null) return false;
+  return (
+    snapshot.landingRoutePending !== true &&
+    snapshot.landingAdmissionId === admittedLandingAdmission &&
+    snapshot.activeLandingDraftId === id &&
+    routeShowsDraft(routePath(snapshot.activeRoute ?? null), id) &&
+    holdsOpenLandingDraft(snapshot, id)
+  );
+}
+
+function firstLandingRouteState(
+  snapshot: DesktopPerWindowSnapshot,
+): "waiting" | "done" {
+  return snapshot.landingRoutePending === true ||
+    (snapshot.landingAdmissionId !== undefined &&
+      snapshot.activeLandingDraftId !== null)
+    ? "waiting"
+    : "done";
+}
+
+/** The saved draft route this snapshot admits, or null when it admits none. */
+function admittedLandingRouteOf(
+  snapshot: DesktopPerWindowSnapshot,
+): string | null {
+  const id = snapshot.activeLandingDraftId;
+  if (id === null) return null;
+  return routeShowsDraft(routePath(snapshot.activeRoute ?? null), id) &&
+    holdsOpenLandingDraft(snapshot, id)
+    ? `/draft/${encodeURIComponent(id)}`
+    : null;
+}
+
 export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
   const applied = snapshot.landingAdmissionId ?? null;
   let changed = appliedLandingAdmission !== applied;
   appliedLandingAdmission = applied;
-  appliedPendingLandingDraft =
-    snapshot.landingAdmissionId !== undefined &&
-    snapshot.pendingLandingDraftId !== undefined
-      ? {
-          id: snapshot.pendingLandingDraftId,
-          admission: snapshot.landingAdmissionId,
-          clearRevision: snapshot.landingClearRevision ?? 0,
-        }
-      : null;
+  appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
-    const id = readDraftIdFromPath(admittedLandingRoute);
-    const route = routePath(snapshot.activeRoute ?? null);
-    if (
-      id === null ||
-      snapshot.landingRoutePending === true ||
-      snapshot.landingAdmissionId !== admittedLandingAdmission ||
-      snapshot.activeLandingDraftId !== id ||
-      (route !== null && route !== "/" && readDraftIdFromPath(route) !== id) ||
-      !snapshot.landingDrafts.some(
-        (draft) =>
-          draft.id === id &&
-          draft.closed !== true &&
-          draft.closedOnThisDevice !== true,
-      )
-    ) {
+    if (!admittedLandingRouteHolds(snapshot, admittedLandingRoute)) {
       admittedLandingRoute = null;
       changed = true;
     }
@@ -189,12 +240,7 @@ export function observeDesktopLandingRoute(
     return;
   }
   if (landingRouteState === "unobserved") {
-    landingRouteState =
-      snapshot.landingRoutePending === true ||
-      (snapshot.landingAdmissionId !== undefined &&
-        snapshot.activeLandingDraftId !== null)
-        ? "waiting"
-        : "done";
+    landingRouteState = firstLandingRouteState(snapshot);
     changed = true;
   }
   if (
@@ -205,21 +251,7 @@ export function observeDesktopLandingRoute(
     if (changed) publishRestoredRoute();
     return;
   }
-  const id = snapshot.activeLandingDraftId;
-  const currentRoute = routePath(snapshot.activeRoute ?? null);
-  admittedLandingRoute =
-    id !== null &&
-    (currentRoute === null ||
-      currentRoute === "/" ||
-      readDraftIdFromPath(currentRoute) === id) &&
-    snapshot.landingDrafts.some(
-      (draft) =>
-        draft.id === id &&
-        draft.closed !== true &&
-        draft.closedOnThisDevice !== true,
-    )
-      ? `/draft/${encodeURIComponent(id)}`
-      : null;
+  admittedLandingRoute = admittedLandingRouteOf(snapshot);
   admittedLandingAdmission = snapshot.landingAdmissionId;
   admittedLandingClearRevision = snapshot.landingClearRevision ?? 0;
   landingRouteState = "ready";
@@ -260,11 +292,9 @@ export function desktopPendingLandingStartAdmission(): number | null {
   )
     return null;
   const clearRevision = currentDesktopClearRevision();
-  return (
-    clearRevision !== null &&
+  return clearRevision !== null &&
     clearRevision >= 0 &&
     clearRevision === (admission.clearRevision ?? 0)
-  )
     ? appliedLandingAdmission
     : null;
 }
@@ -319,27 +349,34 @@ export function forgetDesktopPendingNeutralNavigationOnAccountLoss(): void {
     startupNeutralNavigation = null;
 }
 
-function matchesPendingNeutralNavigation(
-  snapshot: {
-    readonly landingAdmissionId: number | undefined;
-    readonly landingClearRevision: number | undefined;
-  },
+/** The signed-in, bound and admitted account is the one the navigation saved. */
+function savedNavigationAccountCurrent(
+  saved: StartupNeutralNavigation,
+  admission: PreferenceAdmission,
 ): boolean {
-  const saved = startupNeutralNavigation;
   const auth = useAuthStore.getState();
-  const admission = desktopWriteAdmission();
-  if (saved === null || admission === null) return false;
   return (
-    desktopRestoredRouteWaiting() &&
     admitsLocalPlane(auth.status) &&
     auth.contextMetadata?.userId === saved.accountId &&
     boundAccountPreferences()?.accountId === saved.accountId &&
-    admission.accountId === saved.accountId &&
-    snapshot.landingAdmissionId ===
-      (admission.writeAdmissionId ?? admission.admissionId) &&
+    admission.accountId === saved.accountId
+  );
+}
+
+function matchesPendingNeutralNavigation(snapshot: {
+  readonly landingAdmissionId: number | undefined;
+  readonly landingClearRevision: number | undefined;
+}): boolean {
+  const saved = startupNeutralNavigation;
+  const admission = desktopWriteAdmission();
+  if (saved === null || admission === null) return false;
+  const writeAdmissionId = admission.writeAdmissionId ?? admission.admissionId;
+  return (
+    desktopRestoredRouteWaiting() &&
+    savedNavigationAccountCurrent(saved, admission) &&
+    snapshot.landingAdmissionId === writeAdmissionId &&
     (saved.writeAdmissionId === null ||
-      saved.writeAdmissionId ===
-        (admission.writeAdmissionId ?? admission.admissionId)) &&
+      saved.writeAdmissionId === writeAdmissionId) &&
     (snapshot.landingClearRevision ?? 0) === saved.clearRevision &&
     (admission.clearRevision ?? 0) === saved.clearRevision &&
     currentDesktopClearRevision() === saved.clearRevision &&
@@ -357,7 +394,9 @@ export function captureDesktopPendingBind(
   const matches = matchesPendingNeutralNavigation(proof);
   return {
     ...proof,
-    navigationId: matches ? (startupNeutralNavigation?.navigationId ?? null) : null,
+    navigationId: matches
+      ? (startupNeutralNavigation?.navigationId ?? null)
+      : null,
     neutralLayout: matches ? neutralDesktopLayout(currentLayout()) : null,
   };
 }
@@ -430,11 +469,18 @@ export function hydrateDesktopTabsDuringPendingBind(
     compatible,
     legacyHistoryRoute,
     matchesPendingNeutralNavigation(pendingBind)
-      ? pendingBind.navigationId === startupNeutralNavigation?.navigationId
-        ? (pendingBind.neutralLayout ?? neutralDesktopLayout(currentLayout()))
-        : neutralDesktopLayout(currentLayout())
+      ? pendingBindNeutralLayout(pendingBind)
       : null,
   );
+}
+
+/** The bind's own neutral layout while its navigation is still the latest. */
+function pendingBindNeutralLayout(
+  pendingBind: DesktopPendingBind,
+): PersistedTabStripLayout {
+  if (pendingBind.navigationId !== startupNeutralNavigation?.navigationId)
+    return neutralDesktopLayout(currentLayout());
+  return pendingBind.neutralLayout ?? neutralDesktopLayout(currentLayout());
 }
 
 function hasStartupNavigationIntent(): boolean {
@@ -445,7 +491,9 @@ function hasStartupNavigationIntent(): boolean {
   );
 }
 
-function savedDraftSelection(snapshot: DesktopPerWindowSnapshot): TabRef | null {
+function savedDraftSelection(
+  snapshot: DesktopPerWindowSnapshot,
+): TabRef | null {
   const ref = routeRef(routePath(snapshot.activeRoute ?? null));
   return ref?.kind === "draft" && ref.id === snapshot.activeLandingDraftId
     ? ref
@@ -485,89 +533,16 @@ function hydrateDesktopTabsWithSelection(
       : legacyDesktopLayout(snapshot, legacyHistoryRoute);
   const preserveNavigation =
     desktopRestoredRouteWaiting() &&
-    (snapshot.landingAdmissionId !== undefined || pendingNeutralLayout !== null) &&
+    (snapshot.landingAdmissionId !== undefined ||
+      pendingNeutralLayout !== null) &&
     hasStartupNavigationIntent();
   const preservedLayout = preserveNavigation
     ? (pendingNeutralLayout ?? currentLayout())
     : null;
   if (preservedLayout !== null) layout = preservedLayout;
-  const sourceKeys = new Set(tabSourceRefs().map(refKey));
-  const placements = (snapshot.landingPlacements ?? []).flatMap((entry) => {
-    if (
-      !isRecord(entry) ||
-      !isRecord(entry.ref) ||
-      entry.ref.kind !== "draft" ||
-      typeof entry.ref.id !== "string" ||
-      typeof entry.index !== "number" ||
-      !Number.isSafeInteger(entry.index) ||
-      entry.index < 0 ||
-      !sourceKeys.has(`draft:${entry.ref.id}`)
-    )
-      return [];
-    const parsed = closedHeaderPlacementSchema.safeParse(entry.placement ?? {});
-    return [
-      {
-        ref: { kind: "draft" as const, id: entry.ref.id },
-        index: entry.index,
-        ...(typeof entry.historyIndex === "number" &&
-        Number.isSafeInteger(entry.historyIndex) &&
-        entry.historyIndex >= 0
-          ? { historyIndex: entry.historyIndex }
-          : {}),
-        ...(parsed.success ? { placement: parsed.data } : {}),
-      },
-    ];
-  });
-  if (placements.length > 0) {
-    const selectionBeforePlacements = layout;
-    layout = restoreHeaderLayout(
-      layout,
-      placements,
-      (ref) =>
-        canMutateTabSplits() &&
-        !isTabStructurallyLocked(ref) &&
-        TAB_KIND_SPLIT_ELIGIBILITY[ref.kind] === "eligible",
-    );
-    layout = sanitizeDesktopLayout(layout);
-    if (preservedLayout === null) {
-      const history = [...(layout.activationHistory ?? [])];
-      for (const entry of [...placements].sort(
-        (a, b) => (a.historyIndex ?? Infinity) - (b.historyIndex ?? Infinity),
-      )) {
-        if (entry.historyIndex === undefined) continue;
-        const existing = history.findIndex(
-          (ref) => refKey(ref) === refKey(entry.ref),
-        );
-        if (existing >= 0) history.splice(existing, 1);
-        history.splice(entry.historyIndex, 0, entry.ref);
-      }
-      layout = { ...layout, activationHistory: history };
-    }
-    if (
-      selectionBeforePlacements.activeItemId !== null ||
-      preservedLayout !== null ||
-      layoutHomeIsActive(selectionBeforePlacements)
-    ) {
-      if (
-        selectionBeforePlacements.activeItemId === null ||
-        layout.items.some(
-          (item) => item.id === selectionBeforePlacements.activeItemId,
-        )
-      ) {
-        layout = {
-          ...layout,
-          activeItemId: selectionBeforePlacements.activeItemId,
-        };
-      } else {
-        const previous = selectionBeforePlacements.items.find(
-          (item) => item.id === selectionBeforePlacements.activeItemId,
-        );
-        const ref = previous === undefined ? null : routeBackingRef(previous);
-        if (ref !== null && refIsInLayout(layout, ref))
-          layout = focusLayoutRef(layout, ref);
-      }
-    }
-  }
+  const placements = landingPlacementsOf(snapshot);
+  if (placements.length > 0)
+    layout = placeLandingDrafts(layout, placements, preservedLayout);
   const savedRef = savedDraftSelection(snapshot);
   if (
     !preserveNavigation &&
@@ -575,31 +550,150 @@ function hydrateDesktopTabsWithSelection(
     tabSourceRefs().some(
       (ref) => ref.kind === "draft" && ref.id === savedRef.id,
     )
-  ) {
-    const item = findStripItemForRef(layout, savedRef);
-    const backing = item === null ? null : routeBackingRef(item);
-    layout =
-      item !== null && backing !== null && refKey(backing) === refKey(savedRef)
-        ? { ...layout, activeItemId: item.id }
-        : focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
-  }
+  )
+    layout = focusSavedDraft(layout, savedRef);
   tabCommandCoordinator.restoreHydratedLayout(layout);
   const heldDraftId = heldDesktopDraftId(snapshot, savedRef);
   const restoredRoute =
     heldDraftId === undefined
       ? restoreRoute(layout, snapshot.activeRoute ?? null)
       : `/draft/${encodeURIComponent(heldDraftId)}`;
+  rememberRestoredRoute(snapshot, layout, restoredRoute);
+  return { route: restoredRoute, revision: snapshot.revision ?? 0 };
+}
+
+/** A saved landing draft's header position, with its place in focus history. */
+interface LandingPlacement extends HeaderLayoutRecovery {
+  readonly historyIndex?: number;
+}
+
+function landingPlacementsOf(
+  snapshot: DesktopPerWindowSnapshot,
+): readonly LandingPlacement[] {
+  const sourceKeys = new Set(tabSourceRefs().map(refKey));
+  return (snapshot.landingPlacements ?? []).flatMap(
+    (entry): LandingPlacement[] => {
+      if (
+        !isRecord(entry) ||
+        !isRecord(entry.ref) ||
+        entry.ref.kind !== "draft" ||
+        typeof entry.ref.id !== "string" ||
+        typeof entry.index !== "number" ||
+        !Number.isSafeInteger(entry.index) ||
+        entry.index < 0 ||
+        !sourceKeys.has(`draft:${entry.ref.id}`)
+      )
+        return [];
+      const parsed = closedHeaderPlacementSchema.safeParse(
+        entry.placement ?? {},
+      );
+      return [
+        {
+          ref: { kind: "draft" as const, id: entry.ref.id },
+          index: entry.index,
+          ...(typeof entry.historyIndex === "number" &&
+          Number.isSafeInteger(entry.historyIndex) &&
+          entry.historyIndex >= 0
+            ? { historyIndex: entry.historyIndex }
+            : {}),
+          ...(parsed.success ? { placement: parsed.data } : {}),
+        },
+      ];
+    },
+  );
+}
+
+function placeLandingDrafts(
+  layout: PersistedTabStripLayout,
+  placements: readonly LandingPlacement[],
+  preservedLayout: PersistedTabStripLayout | null,
+): PersistedTabStripLayout {
+  const selectionBeforePlacements = layout;
+  let placed = sanitizeDesktopLayout(
+    restoreHeaderLayout(
+      layout,
+      placements,
+      (ref) =>
+        canMutateTabSplits() &&
+        !isTabStructurallyLocked(ref) &&
+        TAB_KIND_SPLIT_ELIGIBILITY[ref.kind] === "eligible",
+    ),
+  );
+  if (preservedLayout === null)
+    placed = withPlacementHistory(placed, placements);
+  if (
+    selectionBeforePlacements.activeItemId !== null ||
+    preservedLayout !== null ||
+    layoutHomeIsActive(selectionBeforePlacements)
+  )
+    placed = keepSelectionAfterPlacements(placed, selectionBeforePlacements);
+  return placed;
+}
+
+function withPlacementHistory(
+  layout: PersistedTabStripLayout,
+  placements: readonly LandingPlacement[],
+): PersistedTabStripLayout {
+  const history = [...(layout.activationHistory ?? [])];
+  for (const entry of [...placements].sort(
+    (a, b) => (a.historyIndex ?? Infinity) - (b.historyIndex ?? Infinity),
+  )) {
+    if (entry.historyIndex === undefined) continue;
+    const existing = history.findIndex(
+      (ref) => refKey(ref) === refKey(entry.ref),
+    );
+    if (existing >= 0) history.splice(existing, 1);
+    history.splice(entry.historyIndex, 0, entry.ref);
+  }
+  return { ...layout, activationHistory: history };
+}
+
+/** Keep the selection placing drafts found, or focus what backed its route. */
+function keepSelectionAfterPlacements(
+  layout: PersistedTabStripLayout,
+  before: PersistedTabStripLayout,
+): PersistedTabStripLayout {
+  if (
+    before.activeItemId === null ||
+    layout.items.some((item) => item.id === before.activeItemId)
+  )
+    return { ...layout, activeItemId: before.activeItemId };
+  const previous = before.items.find((item) => item.id === before.activeItemId);
+  const ref = previous === undefined ? null : routeBackingRef(previous);
+  return ref !== null && refIsInLayout(layout, ref)
+    ? focusLayoutRef(layout, ref)
+    : layout;
+}
+
+function focusSavedDraft(
+  layout: PersistedTabStripLayout,
+  savedRef: TabRef,
+): PersistedTabStripLayout {
+  const item = findStripItemForRef(layout, savedRef);
+  const backing = item === null ? null : routeBackingRef(item);
+  return item !== null &&
+    backing !== null &&
+    refKey(backing) === refKey(savedRef)
+    ? { ...layout, activeItemId: item.id }
+    : focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
+}
+
+/** Hold the restored route, its draft proof and a neutral route to fall back to. */
+function rememberRestoredRoute(
+  snapshot: DesktopPerWindowSnapshot,
+  layout: PersistedTabStripLayout,
+  restoredRoute: string,
+): void {
   pendingRestoredRoute = restoredRoute;
+  const restoresDraft = routeRef(routePath(restoredRoute))?.kind === "draft";
   pendingRestoredDraftProof =
-    snapshot.landingAdmissionId !== undefined &&
-    routeRef(routePath(restoredRoute))?.kind === "draft"
+    snapshot.landingAdmissionId !== undefined && restoresDraft
       ? {
           admission: snapshot.landingAdmissionId,
           clearRevision: snapshot.landingClearRevision ?? 0,
         }
       : null;
-  if (routeRef(routePath(restoredRoute))?.kind !== "draft")
-    pendingNeutralRestoredRoute = restoredRoute;
+  if (!restoresDraft) pendingNeutralRestoredRoute = restoredRoute;
   else if (!isValidNeutralRoute(pendingNeutralRestoredRoute, layout)) {
     const neutralLayout = flattenLayoutRefs(layout)
       .filter((ref) => ref.kind === "draft")
@@ -609,7 +703,6 @@ function hydrateDesktopTabsWithSelection(
       );
     pendingNeutralRestoredRoute = restoreRoute(neutralLayout, null);
   }
-  return { route: restoredRoute, revision: snapshot.revision ?? 0 };
 }
 
 function heldDesktopDraftId(
@@ -1063,6 +1156,19 @@ function currentLayout(): PersistedTabStripLayout {
   };
 }
 
+/** The side that backs the route once drafts leave a split: a side still showing a tab. */
+function neutralRouteBackingSide(
+  current: SplitSideName,
+  left: SplitSide,
+  right: SplitSide,
+): SplitSideName {
+  const backing = current === "left" ? left : right;
+  if (backing.kind === "tab") return current;
+  if (left.kind === "tab") return "left";
+  if (right.kind === "tab") return "right";
+  return current;
+}
+
 function neutralDesktopLayout(
   layout: PersistedTabStripLayout,
 ): PersistedTabStripLayout {
@@ -1083,20 +1189,16 @@ function neutralDesktopLayout(
     const left = neutralSide(item.left);
     const right = neutralSide(item.right);
     if (left.kind === "empty" && right.kind === "empty") return [];
-    const backing = item.routeBackingSide === "left" ? left : right;
     return [
       {
         ...item,
         left,
         right,
-        routeBackingSide:
-          backing.kind === "tab"
-            ? item.routeBackingSide
-            : left.kind === "tab"
-              ? "left"
-              : right.kind === "tab"
-                ? "right"
-                : item.routeBackingSide,
+        routeBackingSide: neutralRouteBackingSide(
+          item.routeBackingSide,
+          left,
+          right,
+        ),
       },
     ];
   });
