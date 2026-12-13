@@ -1,7 +1,10 @@
 import "./start-thread-stubs";
 import { renderHook } from "@testing-library/react";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
+import {
+  refuseChatViewStorage,
+  refuseViewStorage,
+} from "@/stores/courier/__tests__/refuse-view-storage";
 import { describe, expect, it, vi } from "vitest";
 import {
   BOT_ID,
@@ -283,6 +286,36 @@ describe("createTaskBot (Add a bot)", () => {
       await settle();
 
       expect(savedChoice(chatId)).toBe("conversation");
+    });
+  });
+
+  describe("a chat's Detailed pick that storage refused, when a bot is added after it", () => {
+    it("keeps the chat in Detailed view", async () => {
+      const app = await boot("held");
+      const store =
+        await import("@/stores/courier/courier-detailed-view-store");
+      store.setNewBotsDetailedView(true);
+      const viewOf = (chatId: string): boolean =>
+        renderHook(() => store.useCourierDetailedView(chatId)).result.current;
+      // Only a write that makes the stored record longer is refused: this
+      // chat's first pick, and the new bot's.
+      const allowWrites = refuseChatViewStorage(
+        (current, next) => current !== null && next.length > current.length,
+      );
+      try {
+        store.setCourierDetailedView("earlier-chat", true);
+        expect(viewOf("earlier-chat")).toBe(true);
+
+        app.createTaskBot();
+        await settle();
+        app.answerCreates();
+        await settle();
+      } finally {
+        allowWrites();
+      }
+
+      expect(viewOf("earlier-chat")).toBe(true);
+      expect(viewOf(app.createChatRequests[0].chatId)).toBe(true);
     });
   });
 

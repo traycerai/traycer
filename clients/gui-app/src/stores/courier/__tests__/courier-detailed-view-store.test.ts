@@ -1,6 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { refuseChatViewStorage } from "./refuse-view-storage";
 
 /**
  * The bot chats this device shows in Detailed view, and when this device first
@@ -274,5 +275,70 @@ describe("courier detailed view store: two windows writing before they hear of e
       newBots: reloaded.useNewBotsDetailedView(),
     }));
     expect(result.current).toEqual({ chat: true, newBots: true });
+  });
+});
+
+/**
+ * A chat's view save that storage refused stays this window's pick: a later
+ * write for another chat, and a re-read of the stored record, lay it over the
+ * older record that is still stored.
+ */
+describe("courier detailed view store: a view pick storage refused", () => {
+  const refuseEveryWrite = (): (() => void) =>
+    refuseChatViewStorage(() => true);
+
+  function viewOf(store: StoreModule, chatId: string): boolean {
+    return renderHook(() => store.useCourierDetailedView(chatId)).result
+      .current;
+  }
+
+  /** A chat saved as Detailed, then switched to Focused while storage refuses. */
+  async function focusedWhileRefused(): Promise<{
+    readonly store: StoreModule;
+    readonly allowWrites: () => void;
+  }> {
+    const store = await loadAt(1_000);
+    store.setCourierDetailedView("chat-a", true);
+    expect(stored()?.detailedChatIds).toEqual({ "chat-a": true });
+    const allowWrites = refuseEveryWrite();
+    store.setCourierDetailedView("chat-a", false);
+    expect(viewOf(store, "chat-a")).toBe(false);
+    return { store, allowWrites };
+  }
+
+  it("stays Focused when a new bot is started in Detailed while storage still refuses", async () => {
+    const { store, allowWrites } = await focusedWhileRefused();
+    try {
+      store.startNewBotInView("chat-b", true);
+    } finally {
+      allowWrites();
+    }
+
+    expect(viewOf(store, "chat-a")).toBe(false);
+    expect(viewOf(store, "chat-b")).toBe(true);
+  });
+
+  it("stays Focused, and is saved, when storage takes the next write", async () => {
+    const { store, allowWrites } = await focusedWhileRefused();
+    allowWrites();
+
+    store.startNewBotInView("chat-b", true);
+
+    expect(viewOf(store, "chat-a")).toBe(false);
+    expect(stored()?.conversationChatIds).toEqual({ "chat-a": true });
+    expect(stored()?.detailedChatIds).toEqual({ "chat-b": true });
+  });
+
+  it("stays Focused through another window's record, which is still taken in for its other chats", async () => {
+    const { store, allowWrites } = await focusedWhileRefused();
+    allowWrites();
+
+    await anotherWindowWrote({
+      detailedChatIds: { "chat-a": true, "chat-c": true },
+      botsSince: 1_000,
+    });
+
+    expect(viewOf(store, "chat-a")).toBe(false);
+    expect(viewOf(store, "chat-c")).toBe(true);
   });
 });
