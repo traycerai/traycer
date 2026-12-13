@@ -147,7 +147,7 @@ function preparedSourceReleased(source: PreparedDesktopLandingSource): boolean {
 }
 
 /** The store's record for `id`, which a removal may already have dropped. */
-function pendingSendAt(id: string): PendingSandboxSend | undefined {
+export function pendingSendAt(id: string): PendingSandboxSend | undefined {
   return usePendingSandboxSendStore.getState().sends[id];
 }
 

@@ -9,21 +9,31 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  captureDesktopStagedLandingRemovalCapability, desktopPendingLandingReturn,
+  captureDesktopStagedLandingRemovalCapability,
+  desktopPendingLandingReturn,
+  type PendingLandingReturnPort,
 } from "@/lib/persist/undelivered-sends-port";
+import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
 import {
-  createDesktopLandingHandoff, preflightDesktopLandingSource,
-  type DesktopLandingHandoff, type PreparedDesktopLandingSource,
+  createDesktopLandingHandoff,
+  pendingSendAt,
+  preflightDesktopLandingSource,
+  type DesktopLandingHandoff,
+  type PreparedDesktopLandingSource,
 } from "./desktop-landing-handoff";
 import {
   readNewBotsDetailedView,
   startNewBotInView,
 } from "@/stores/courier/courier-detailed-view-store";
-import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import {
+  readStagedSandbox,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
+  type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 /**
@@ -43,91 +53,57 @@ export interface LandingSandboxSendHandoff {
   readonly giveBack: () => LandingGiveBack | null;
 }
 
-/** Landing setup returns its destination with the message if create or attach fails. */
-export function handLandingSandboxSend(
-  input: Omit<PendingSandboxSendInput, "request" | "epicConfirmed" | "capturePreConsumeUnwind" | "captureIssueOwnership" | "landingMode" | "landingSource" | "landingSourceCurrent"> & {
-    readonly landingMode: "desktop" | "browser";
-    readonly desktopSource: PreparedDesktopLandingSource | null;
-  },
-): LandingSandboxSendHandoff | null {
-  const { desktopSource, landingMode, ...handoffInput } = input;
-  if ((landingMode === "desktop") !== (desktopSource !== null)) return null;
-  const bridgeCurrent = landingMode === "desktop" ? captureDesktopStagedLandingRemovalCapability() : null;
-  const port = landingMode === "desktop" ? desktopPendingLandingReturn() : null;
-  if (landingMode === "desktop" && (bridgeCurrent === null || port === null || !bridgeCurrent())) return null;
-  const pendingInput: PendingSandboxSendInput = {
-    ...handoffInput, landingMode,
-    ...(desktopSource === null ? {} : {
-      landingSource: desktopSource.source, landingSourceCurrent: desktopSource.current,
-    }),
-    request: { kind: "chat", parentId: null, placement: null }, epicConfirmed: false,
-  };
-  const expected = desktopSource === null ? null : preflightDesktopLandingSource(desktopSource, pendingInput);
-  if (desktopSource !== null && (expected === null || bridgeCurrent?.() !== true)) return null;
-  const detailedView = readNewBotsDetailedView();
-  let unwind = (): boolean => false;
-  let originalText: string | null = null;
-  let originalRevision: number | null = null;
-  let ownershipCurrent = (): boolean => false;
-  const unwindDesktop = (): void => {
-    if (desktopSource === null) return;
-    try { unwind(); } catch { /* The exact handoff remains held on uncertainty. */ }
-  };
-  let id: string | null;
-  try {
-    id = handPendingSandboxSend({
-      ...pendingInput,
-      captureIssueOwnership: (owns) => { ownershipCurrent = owns; },
-      capturePreConsumeUnwind: (next, text, revision) => {
-        unwind = next;
-        originalText = text;
-        originalRevision = revision;
-      },
-    });
-  } catch (error) {
-    if (desktopSource === null) throw error;
-    unwindDesktop();
-    return null;
-  }
-  if (id === null) {
-    unwindDesktop();
-    return null;
-  }
-  const originalSend = usePendingSandboxSendStore.getState().sends[id];
-  const originalStage = readStagedSandbox(pendingSendSurfaceKey(id));
-  if (originalSend === undefined || originalStage === null) {
-    unwindDesktop();
-    return null;
-  }
-  let desktop: DesktopLandingHandoff | null;
-  try {
-    desktop = desktopSource !== null && expected !== null && bridgeCurrent !== null && port !== null &&
-      originalText !== null && originalRevision !== null
-      ? createDesktopLandingHandoff({ source: desktopSource, expected, id, epicId: input.epicId,
-          raw: originalText, revision: originalRevision, send: originalSend, stage: originalStage,
-          reservationCurrent: ownershipCurrent, bridgeCurrent, port, unwind: () => unwind() })
-      : null;
-  } catch {
-    unwindDesktop();
-    return null;
-  }
-  if (desktopSource !== null && desktop === null) {
-    unwindDesktop();
-    return null;
-  }
-  // The task's first bot uses the view chosen at this Send.
-  try {
-    startNewBotInView(pendingSandboxSendChatId(id), detailedView);
-  } catch (error) {
-    if (desktopSource === null) throw error;
-    unwindDesktop();
-    return null;
-  }
-  if (desktop !== null && !desktop.current()) {
-    unwindDesktop();
-    return null;
-  }
-  const userId = originalSend.userId;
+interface DesktopLandingPorts {
+  readonly bridgeCurrent: () => boolean;
+  readonly port: PendingLandingReturnPort;
+}
+
+function captureDesktopLandingPorts(): DesktopLandingPorts | null {
+  const bridgeCurrent = captureDesktopStagedLandingRemovalCapability();
+  const port = desktopPendingLandingReturn();
+  if (bridgeCurrent === null || port === null || !bridgeCurrent()) return null;
+  return { bridgeCurrent, port };
+}
+
+/** The projection a desktop handoff will persist, while it and the bridge still hold. */
+function preflightDesktopHandoff(
+  source: PreparedDesktopLandingSource,
+  input: PendingSandboxSendInput,
+  ports: DesktopLandingPorts | null,
+): DesktopPerWindowLandingDraft | null {
+  const expected = preflightDesktopLandingSource(source, input);
+  return expected !== null && ports?.bridgeCurrent() === true ? expected : null;
+}
+
+function landingSourceFields(
+  source: PreparedDesktopLandingSource | null,
+): Pick<PendingSandboxSendInput, "landingSource" | "landingSourceCurrent"> {
+  return source === null
+    ? {}
+    : { landingSource: source.source, landingSourceCurrent: source.current };
+}
+
+interface IssuedPendingSend {
+  readonly id: string;
+  readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox;
+}
+
+/** The issued send and its stage, while both are still in their stores. */
+function issuedPendingSend(id: string | null): IssuedPendingSend | null {
+  if (id === null) return null;
+  const send = pendingSendAt(id);
+  const stage = readStagedSandbox(pendingSendSurfaceKey(id));
+  if (send === undefined || stage === null) return null;
+  return { id, send, stage };
+}
+
+function issuedLandingHandoff(
+  id: string,
+  desktop: DesktopLandingHandoff | null,
+  userId: string | null,
+  fromSurfaceKey: string,
+): LandingSandboxSendHandoff {
   const isCurrent = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === userId &&
     usePendingSandboxSendStore.getState().sends[id]?.delivery === null;
@@ -143,7 +119,7 @@ export function handLandingSandboxSend(
       const returnedSandbox = stagedSandboxDestination(stage);
       // A reused composer belongs to the newer choice. Keep this send's
       // only message and destination together in Drafts.
-      if (readStagedSandbox(input.fromSurfaceKey) !== null) {
+      if (readStagedSandbox(fromSurfaceKey) !== null) {
         const saved = returnPendingSandboxSendToDraft(id);
         if (saved.kind !== "landing-draft") return null;
         useLandingDraftStore
@@ -162,4 +138,130 @@ export function handLandingSandboxSend(
       return { kind: "opened", draftId: returned.draftId };
     },
   };
+}
+
+/** Landing setup returns its destination with the message if create or attach fails. */
+export function handLandingSandboxSend(
+  input: Omit<
+    PendingSandboxSendInput,
+    | "request"
+    | "epicConfirmed"
+    | "capturePreConsumeUnwind"
+    | "captureIssueOwnership"
+    | "landingMode"
+    | "landingSource"
+    | "landingSourceCurrent"
+  > & {
+    readonly landingMode: "desktop" | "browser";
+    readonly desktopSource: PreparedDesktopLandingSource | null;
+  },
+): LandingSandboxSendHandoff | null {
+  const { desktopSource, landingMode, ...handoffInput } = input;
+  if ((landingMode === "desktop") !== (desktopSource !== null)) return null;
+  const ports = landingMode === "desktop" ? captureDesktopLandingPorts() : null;
+  if (landingMode === "desktop" && ports === null) return null;
+  const pendingInput: PendingSandboxSendInput = {
+    ...handoffInput,
+    landingMode,
+    ...landingSourceFields(desktopSource),
+    request: { kind: "chat", parentId: null, placement: null },
+    epicConfirmed: false,
+  };
+  const expected =
+    desktopSource === null
+      ? null
+      : preflightDesktopHandoff(desktopSource, pendingInput, ports);
+  if (desktopSource !== null && expected === null) return null;
+  const detailedView = readNewBotsDetailedView();
+  let unwind = (): boolean => false;
+  // Written by the issue's capture callback, which control flow cannot see.
+  const preConsume: { text: string | null; revision: number | null } = {
+    text: null,
+    revision: null,
+  };
+  let ownershipCurrent = (): boolean => false;
+  const unwindDesktop = (): void => {
+    if (desktopSource === null) return;
+    try {
+      unwind();
+    } catch {
+      /* The exact handoff remains held on uncertainty. */
+    }
+  };
+  /** A browser Send rethrows; a desktop Send unwinds and is refused. */
+  const refuseDesktop = (error: unknown): null => {
+    if (desktopSource === null) throw error;
+    unwindDesktop();
+    return null;
+  };
+  let id: string | null;
+  try {
+    id = handPendingSandboxSend({
+      ...pendingInput,
+      captureIssueOwnership: (owns) => {
+        ownershipCurrent = owns;
+      },
+      capturePreConsumeUnwind: (next, text, revision) => {
+        unwind = next;
+        preConsume.text = text;
+        preConsume.revision = revision;
+      },
+    });
+  } catch (error) {
+    return refuseDesktop(error);
+  }
+  const issued = issuedPendingSend(id);
+  if (issued === null) {
+    unwindDesktop();
+    return null;
+  }
+  const { send: originalSend, stage: originalStage } = issued;
+  const createDesktop = (issuedId: string): DesktopLandingHandoff | null =>
+    desktopSource !== null &&
+    expected !== null &&
+    ports !== null &&
+    preConsume.text !== null &&
+    preConsume.revision !== null
+      ? createDesktopLandingHandoff({
+          source: desktopSource,
+          expected,
+          id: issuedId,
+          epicId: input.epicId,
+          raw: preConsume.text,
+          revision: preConsume.revision,
+          send: originalSend,
+          stage: originalStage,
+          reservationCurrent: ownershipCurrent,
+          bridgeCurrent: ports.bridgeCurrent,
+          port: ports.port,
+          unwind: () => unwind(),
+        })
+      : null;
+  let desktop: DesktopLandingHandoff | null;
+  try {
+    desktop = createDesktop(issued.id);
+  } catch {
+    unwindDesktop();
+    return null;
+  }
+  if (desktopSource !== null && desktop === null) {
+    unwindDesktop();
+    return null;
+  }
+  // The task's first bot uses the view chosen at this Send.
+  try {
+    startNewBotInView(pendingSandboxSendChatId(issued.id), detailedView);
+  } catch (error) {
+    return refuseDesktop(error);
+  }
+  if (desktop !== null && !desktop.current()) {
+    unwindDesktop();
+    return null;
+  }
+  return issuedLandingHandoff(
+    issued.id,
+    desktop,
+    originalSend.userId,
+    input.fromSurfaceKey,
+  );
 }
