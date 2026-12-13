@@ -38,6 +38,11 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { type OverviewHostFixture } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
+  hostInstallRecord,
+  hostStagedRecord,
+  managedHostInstallation,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
+import {
   useHostOverviewUpdates,
   type HostOverviewUpdatesState,
 } from "@/components/settings/panels/host-overview-updates-state";
@@ -385,33 +390,18 @@ export function installRecord(
   version: string,
   runtimeVersion: string | null,
 ): HostInstallRecord {
-  return {
-    installId: "install-1",
-    version,
-    runtimeVersion,
-    platform: "darwin",
-    arch: "arm64",
-    installedAt: "2026-08-10T00:00:00Z",
-    source: { kind: "registry", value: version },
-    archiveSha256: "a".repeat(64),
-    signatureVerifiedAt: "2026-08-10T00:00:00Z",
-    signatureKeyId: "key-1",
-    sizeBytes: 1024,
-    executablePath: `/tmp/traycer/${version}/host`,
-    executableSha256: "b".repeat(64),
-  };
+  return hostInstallRecord(version, runtimeVersion);
+}
+
+export function stagedRecord(version: string): HostStagedRecord {
+  return hostStagedRecord(version);
 }
 
 export function managedInstallation(
   install: HostInstallRecord,
   staged: HostStagedRecord | null,
 ): HostGetInstallationInfoResponseV11 {
-  return {
-    status: "managed",
-    installRecord: install,
-    stagedRecord: staged,
-    cliManifest: null,
-  };
+  return managedHostInstallation(install, staged);
 }
 
 export function managedInstallationWithCli(
@@ -434,24 +424,6 @@ export function managedInstallationWithCli(
       source,
       pendingUpgrade: null,
     },
-  };
-}
-
-export function stagedRecord(version: string): HostStagedRecord {
-  return {
-    schemaVersion: 1,
-    stageId: null,
-    version,
-    runtimeVersion: null,
-    archiveSha256: "a".repeat(64),
-    sizeBytes: 1024,
-    source: { kind: "registry", value: version },
-    signatureKeyId: "key-1",
-    signatureVerifiedAt: "2026-08-10T00:00:00Z",
-    executablePath: `/tmp/traycer/${version}/host`,
-    platform: "darwin",
-    arch: "arm64",
-    executableSha256: "b".repeat(64),
   };
 }
 

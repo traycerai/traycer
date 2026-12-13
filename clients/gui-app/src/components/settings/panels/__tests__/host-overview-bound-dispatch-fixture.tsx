@@ -35,10 +35,20 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   buildOverviewHostFixture,
+  hostInstallRecord,
+  hostStagedRecord,
+  hostUpdateAttempt,
+  managedHostInstallation,
   openHostOverviewMenu,
   updateCheckManifest,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
+
+export function attempt(
+  overrides: Partial<Extract<HostStatusUpdateOperationV2, { kind: "attempt" }>>,
+): HostStatusUpdateOperationV2 {
+  return hostUpdateAttempt(overrides);
+}
 
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
@@ -253,29 +263,6 @@ export function renderPanel(): RenderResult & {
   return { ...render(panelElement(queryClient)), queryClient };
 }
 
-export function attempt(
-  overrides: Partial<Extract<HostStatusUpdateOperationV2, { kind: "attempt" }>>,
-): HostStatusUpdateOperationV2 {
-  return {
-    kind: "attempt",
-    attemptId: "a1",
-    generation: 1,
-    sequence: 1,
-    targetVersion: "1.6.0",
-    trigger: "manual",
-    phase: "preparing",
-    execution: "active",
-    continuation: null,
-    progress: null,
-    liveness: "active",
-    livenessCause: null,
-    busySessionCount: null,
-    busyBreakdown: null,
-    error: null,
-    ...overrides,
-  };
-}
-
 export function stagedWaitFixture(): {
   readonly fixture: OverviewHostFixture;
   readonly installCalls: unknown[];
@@ -389,51 +376,18 @@ export function ackRaceOperation(
 }
 
 export function installRecord(version: string): HostInstallRecord {
-  return {
-    installId: "install-1",
-    version,
-    runtimeVersion: null,
-    platform: "darwin",
-    arch: "arm64",
-    installedAt: "2026-08-10T00:00:00Z",
-    source: { kind: "registry", value: version },
-    archiveSha256: "a".repeat(64),
-    signatureVerifiedAt: "2026-08-10T00:00:00Z",
-    signatureKeyId: "key-1",
-    sizeBytes: 1024,
-    executablePath: `/tmp/traycer/${version}/host`,
-    executableSha256: "b".repeat(64),
-  };
+  return hostInstallRecord(version, null);
 }
 
 export function stagedRecord(version: string): HostStagedRecord {
-  return {
-    schemaVersion: 1,
-    stageId: null,
-    version,
-    runtimeVersion: null,
-    archiveSha256: "a".repeat(64),
-    sizeBytes: 1024,
-    source: { kind: "registry", value: version },
-    signatureKeyId: "key-1",
-    signatureVerifiedAt: "2026-08-10T00:00:00Z",
-    executablePath: `/tmp/traycer/${version}/host`,
-    platform: "darwin",
-    arch: "arm64",
-    executableSha256: "b".repeat(64),
-  };
+  return hostStagedRecord(version);
 }
 
 export function managedInstallation(
   install: HostInstallRecord,
   staged: HostStagedRecord | null,
 ): HostGetInstallationInfoResponseV11 {
-  return {
-    status: "managed",
-    installRecord: install,
-    stagedRecord: staged,
-    cliManifest: null,
-  };
+  return managedHostInstallation(install, staged);
 }
 
 export async function restartMenuButton(): Promise<HTMLElement> {

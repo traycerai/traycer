@@ -104,7 +104,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostAvailableManifest } from "@traycer/protocol/host/maintenance/index";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { HostStatusUpdateOperationV2 } from "@traycer/protocol/host/status/index";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
@@ -131,6 +130,11 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   buildOverviewHostFixture,
+  hostInstallRecord,
+  hostStagedRecord,
+  hostUpdateAttempt,
+  managedHostInstallation,
+  parkedHostStatus,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -256,96 +260,6 @@ function sandboxItemFor(
     ...item,
     kind: "sandbox",
     status: { ...item.status, updateState },
-  };
-}
-
-function parkedAttempt(
-  trigger: "automatic" | "manual" | "support-floor",
-  busySessionCount: number,
-  sequence: number,
-): HostStatusUpdateOperationV2 {
-  return {
-    kind: "attempt",
-    attemptId: "attempt-held-update",
-    generation: 7,
-    sequence,
-    targetVersion: "1.6.0",
-    trigger,
-    phase: "waiting-for-work",
-    execution: "parked",
-    continuation: null,
-    progress: null,
-    liveness: "active",
-    livenessCause: null,
-    busySessionCount,
-    busyBreakdown: null,
-    error: null,
-  };
-}
-
-function parkedStatus(
-  updateOperation: HostStatusUpdateOperationV2,
-  busy: boolean,
-  busySessionCount: number,
-) {
-  return {
-    ready: true,
-    hostVersion: "1.5.0",
-    protocolVersion: { major: 1, minor: 3 },
-    busy,
-    busySessionCount,
-    updateProgress: null,
-    busyBreakdown: null,
-    updateOperation,
-    updateTransaction: {
-      recordSchemaVersion: 2 as const,
-      authority: "attempt" as const,
-    },
-    storeFormats: null,
-    install: null,
-    processMemory: null,
-    crossHostMessaging: null,
-    sessions: null,
-    updatesExternallyManaged: null,
-    previousExit: null,
-    recordsHub: false,
-  };
-}
-
-function stagedInstallation(version: string) {
-  return {
-    status: "managed" as const,
-    installRecord: {
-      installId: "install-1",
-      version: "1.5.0",
-      runtimeVersion: null,
-      platform: "darwin" as const,
-      arch: "arm64" as const,
-      installedAt: "2026-08-10T00:00:00Z",
-      source: { kind: "registry" as const, value: "1.5.0" },
-      archiveSha256: "a".repeat(64),
-      signatureVerifiedAt: "2026-08-10T00:00:00Z",
-      signatureKeyId: "key-1",
-      sizeBytes: 1024,
-      executablePath: "/tmp/traycer/1.5.0/host",
-      executableSha256: "b".repeat(64),
-    },
-    stagedRecord: {
-      schemaVersion: 1 as const,
-      stageId: null,
-      version,
-      runtimeVersion: null,
-      archiveSha256: "a".repeat(64),
-      sizeBytes: 1024,
-      source: { kind: "registry" as const, value: version },
-      signatureKeyId: "key-1",
-      signatureVerifiedAt: "2026-08-10T00:00:00Z",
-      executablePath: `/tmp/traycer/${version}/host`,
-      platform: "darwin" as const,
-      arch: "arm64" as const,
-      executableSha256: "b".repeat(64),
-    },
-    cliManifest: null,
   };
 }
 
@@ -1799,16 +1713,32 @@ async function renderHeldUpdatesTab(input: {
   readonly continueCalls?: unknown[];
 }): Promise<void> {
   const hostId = "host-a";
-  const operation = parkedAttempt(input.trigger, input.busySessionCount, 12);
+  const operation = hostUpdateAttempt({
+    attemptId: "attempt-held-update",
+    generation: 7,
+    sequence: 12,
+    targetVersion: "1.6.0",
+    trigger: input.trigger,
+    phase: "waiting-for-work",
+    execution: "parked",
+    continuation: "resume-apply",
+    liveness: "parked",
+    busySessionCount: input.busySessionCount,
+  });
   const fixture = buildOverviewHostFixture({
     hostId,
     isLocalMachine: input.local ?? false,
     effectiveName: input.displayName ?? hostId,
     hostVersion: "1.5.0",
-    installation: input.staged ? stagedInstallation("1.6.0") : undefined,
+    installation: input.staged
+      ? managedHostInstallation(
+          hostInstallRecord("1.5.0", null),
+          hostStagedRecord("1.6.0"),
+        )
+      : undefined,
     overrideHandlers: {
       "host.status": () =>
-        parkedStatus(operation, input.busy, input.busySessionCount),
+        parkedHostStatus(operation, input.busy, input.busySessionCount),
       ...(input.continueCalls === undefined
         ? {}
         : {
@@ -1846,7 +1776,7 @@ async function renderHeldUpdatesTab(input: {
     hostId,
     [...ALL_OVERVIEW_METHODS, "host.update.continue"],
     2,
-    0,
+    6,
   );
   hostBindingMock.current = bindingWith(fixture.client);
   scopeOverrides.current = {
@@ -1912,6 +1842,10 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
       displayName: "Build sandbox",
     });
 
+    const readyState = await screen.findByTestId(
+      "host-overview-machine-update-state",
+    );
+    await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
     const row = await screen.findByRole("group", { name: "Build sandbox" });
     expect(
       within(row).getByTestId("host-overview-machine-update-state").textContent,
@@ -1936,12 +1870,13 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
     });
 
     const row = await screen.findByRole("group", { name: "Build machine" });
-    expect(within(row).getByText("v1.6.0 available")).toBeTruthy();
+    expect(await within(row).findByText("v1.6.0 available")).toBeTruthy();
     expect(within(row).getByText("This computer is on v1.5.0.")).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
 
     const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
     expect(dialog.textContent).toContain("ends 2 sessions");
+    expect(continueCalls).toEqual([]);
     fireEvent.click(within(dialog).getByTestId("host-busy-force"));
     await waitFor(() => {
       expect(continueCalls).toEqual([
@@ -1960,12 +1895,21 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
       trigger: "automatic",
       busy: false,
       busySessionCount: 0,
+      staged: true,
       displayName: "Quiet machine",
       continueCalls,
     });
 
     const row = await screen.findByRole("group", { name: "Quiet machine" });
-    expect(within(row).getByText("v1.6.0 available")).toBeTruthy();
+    const readyState = within(row).getByTestId(
+      "host-overview-machine-update-state",
+    );
+    await waitFor(() => expect(readyState.textContent).toBe("v1.6.0 ready"));
+    expect(
+      within(row).getByText(
+        "This computer is on v1.5.0. Restart it to install the update.",
+      ),
+    ).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
     await waitFor(() => {
       expect(continueCalls).toEqual([
@@ -1987,7 +1931,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
     });
 
     expect(
-      await screen.findByTestId("host-overview-operation-phase"),
+      await screen.findByText("Update waits for 2 sessions to finish"),
     ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
   });
@@ -2001,6 +1945,9 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, desktop app row", () =
       staged: true,
     });
 
+    expect(
+      await screen.findByText("Update waits for 2 sessions to finish"),
+    ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
   });
 });
