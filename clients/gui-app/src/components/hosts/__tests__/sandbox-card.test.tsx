@@ -500,6 +500,37 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
   });
 
+  it("does not show a resting deadline when the resolved state is frozen", () => {
+    renderCard(
+      sandboxOf("suspended", true, {
+        frozen: false,
+        burst: true,
+        destroyAfterRestingMinutes: 10080,
+        destroyAt: Date.UTC(2026, 11, 20, 12),
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+      "scheduled for removal",
+    );
+    expect(
+      screen.getByTestId("sandbox-card-state-line").textContent,
+    ).not.toContain("Will be removed on");
+  });
+
+  it("does not show a stale frozen deadline as a resting deadline after thaw", () => {
+    renderCard(
+      sandboxOf("suspended", false, {
+        frozen: true,
+        burst: true,
+        destroyAfterRestingMinutes: 10080,
+        destroyAt: Date.UTC(2026, 11, 20, 12),
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+      "scheduled for removal",
+    );
+  });
+
   it("does not show a frozen notice for a destroyed row whose summary kept the frozen flag", () => {
     renderCard(sandboxOf("destroyed", false, { frozen: true }));
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
@@ -529,7 +560,7 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 2 h idle",
+      "Idle period: 2 h",
     );
     expect(screen.getByText("An agent, for one task")).toBeDefined();
     cleanup();

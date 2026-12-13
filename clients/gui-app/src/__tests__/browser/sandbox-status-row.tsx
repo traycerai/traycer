@@ -26,7 +26,7 @@ const NOW = Date.now();
 const LINUX = ["Linux", "4 vCPU", "8 GB"];
 const WINDOWS = ["Windows", "8 vCPU", "16 GB"];
 // Only while the idle clock runs: up, or on its way up.
-const IDLE = ["Destroys itself after 45 idle min"];
+const IDLE = ["Idle period: 45 min"];
 
 // What the card offers its owner, as `sandboxCardOffer` answers for each state.
 const AWAKE: SandboxCardOffer = {

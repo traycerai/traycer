@@ -139,6 +139,7 @@ export function SandboxInstallationGroup(props: {
             summary={summary}
             teamOwned={teamOwned}
             state={state}
+            frozen={frozen}
             viewerUserId={viewerUserId}
           />
           {summary.os === "windows" ? (
@@ -420,6 +421,7 @@ function SandboxFacts(props: {
   readonly summary: SandboxSummary;
   readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
+  readonly frozen: boolean;
   readonly viewerUserId: string | null;
 }): ReactNode {
   const { summary } = props;
@@ -452,9 +454,11 @@ function SandboxFacts(props: {
       />
       <dt className="text-muted-foreground">Idle policy</dt>
       <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
-        {sandboxIdleLine(summary, props.state)}
-        {/* What a suspend keeps: an Automations row is never suspended, and a
-            burst row is destroyed instead. */}
+        {sandboxIdleLine(
+          { ...summary, frozen: summary.frozen || props.frozen },
+          props.state,
+        )}
+        {/* Burst rows include disposable builds, whose idle outcome differs. */}
         {keeps === null || summary.burst || summary.kind === "automation"
           ? null
           : ` · ${keeps}`}

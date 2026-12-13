@@ -26,12 +26,13 @@ import {
   teamPossessive,
   KEPT_UNTIL_YOU_DESTROY_IT,
   LESS_THAN_A_CENT_SO_FAR,
-  burstIdleLine,
+  burstIdleShortLine,
   configurationLabel,
   formatSandboxCost,
   formatSandboxDollars,
   idleAndRestingLine,
   idleLine,
+  restingRemovalClause,
   sandboxSizeLabel,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -687,44 +688,41 @@ export function sandboxRetentionIsWithdrawn(summary: SandboxSummary): boolean {
   return summary.withdrawalEndsAt !== null;
 }
 
-/**
- * What this row does when it goes idle, and what decides how long it is then
- * kept: `destroys itself after 10 idle minutes · files on it are lost then`
- * for a burst row, `Suspends after 10 idle min · destroyed after 7 days suspended or stopped` for an ordinary one, and the idle clause alone for a withdrawn row,
- * where that is decided by its own `destroyAt` if it has one and by the
- * announced date otherwise, never by its resting policy.
- *
- * The three readings are one decision about one row, so they are made here
- * rather than at each surface that draws them. What makes that worth
- * centralising is how easily a withdrawn row takes the wrong one: the resting
- * clause would promise a deadline the withdrawal holds, and a withdrawn
- * NON-burst row routed through the burst sentence would promise its files are
- * lost at an idle timeout it does not have.
- *
- * A burst row keeps its burst sentence once withdrawn, which is why `burst`
- * is answered before the withdrawal below. The burst idle destroy is its own
- * policy and is outside the resting hold, so that sentence stays true.
- */
+/** A burst row's idle period is known even when its idle outcome is not. */
 export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
   const idleMinutes = idleMinutesOf(summary);
-  if (summary.burst) return burstIdleLine(idleMinutes);
+  if (summary.burst) {
+    return joinParts(
+      burstIdleShortLine(idleMinutes),
+      sandboxRetentionIsWithdrawn(summary)
+        ? null
+        : restingRemovalClause(summary.destroyAfterRestingMinutes),
+    );
+  }
   if (sandboxRetentionIsWithdrawn(summary)) return idleLine(idleMinutes);
   return idleAndRestingLine(idleMinutes, summary.destroyAfterRestingMinutes);
 }
 
 /**
  * `Will be removed on Nov 1`, or `kept until you destroy it` on
- * a row that rests forever. `null` while a period is set but its date has not
- * arrived yet: a default drawn before the value would flash the wrong claim,
- * and `null` on a withdrawn row, whose retention the resting policy no longer
- * decides (`sandboxRetentionIsWithdrawn`).
+ * a kept row that rests forever. A resting burst row without a date can
+ * still report a finite resting period.
  */
-function restingDestroyClause(summary: SandboxSummary): string | null {
+export function sandboxRestingDestroyClause(
+  summary: SandboxSummary,
+): string | null {
   if (sandboxRetentionIsWithdrawn(summary)) return null;
+  if (
+    summary.burst &&
+    summary.state !== "suspended" &&
+    summary.state !== "stopped"
+  )
+    return null;
   if (summary.destroyAt !== null) {
     return sandboxRemovalLine(summary.destroyAt);
   }
   const period = summary.destroyAfterRestingMinutes;
+  if (summary.burst) return restingRemovalClause(period);
   // `0` is never, as the server spells it.
   return period === null || period === 0 ? KEPT_UNTIL_YOU_DESTROY_IT : null;
 }
@@ -811,11 +809,7 @@ function awakeClockLine(input: SandboxClockInput): string {
       ? null
       : `${hostSandboxStateWord("awake")} ${formatSandboxDuration(awakeMs)} today`;
   if (summary.burst) {
-    return joinParts(
-      awake,
-      today,
-      `destroys itself after ${idleMinutesOf(summary)} idle min · files on it are lost then`,
-    );
+    return joinParts(awake, today, sandboxIdlePolicyLine(summary));
   }
   return joinParts(
     awake,
@@ -854,11 +848,11 @@ function restingClockLine(
           `${hostSandboxStateWord(summary.state)} since ${formatSandboxSince(since, now)}`,
           input.wakeString,
           RESUMES_ON_YOUR_NEXT_ACTION,
-          restingDestroyClause(summary),
+          sandboxRestingDestroyClause(summary),
         )
       : joinParts(
           `${stoppedLead(summary, input.viewerUserId)} since ${formatSandboxSince(since, now)}`,
-          restingDestroyClause(summary),
+          sandboxRestingDestroyClause(summary),
         );
   return joinParts(
     resting,
@@ -1116,8 +1110,7 @@ const NO_ROW_ACTIONS: SandboxRowActions = { primary: null, menu: [] };
  * One matrix; a cell not listed is hidden. `Details` is on every row and is
  * not part of it. A row between two states offers only Details (and Destroy
  * from a stuck suspend or stop, as the card always did). A failed agent's
- * sandbox offers no Retry: the row's create makes a kept sandbox, so
- * retrying it would turn the agent's into one that never destroys itself.
+ * sandbox offers no Retry because the row's create makes a kept sandbox.
  */
 export function sandboxRowActions(input: {
   readonly summary: SandboxSummary;

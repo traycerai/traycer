@@ -317,11 +317,11 @@ describe("sandboxDetailsEntry", () => {
     expect(JSON.stringify(entry.export())).not.toContain("Planner");
   });
 
-  it("gives an agent's sandbox no Resting row beside its self-destroying Idle row", () => {
+  it("shows only the idle period for a burst sandbox without a finite resting period", () => {
     const entry = sandboxDetailsEntry({
       summary: sandboxSummaryFixture({
         burst: true,
-        destroyAfterRestingMinutes: null,
+        idleMinutes: 12,
       }),
       cost: null,
       wakeString: null,
@@ -329,28 +329,32 @@ describe("sandboxDetailsEntry", () => {
       personal: false,
       now: NOW,
     });
-    expect(entry.export().status.Idle).toMatch(/destroys itself/);
-    expect(entry.export().status.Resting).toBeUndefined();
+    const status = entry.export().status;
+    expect(status.Idle).toBe("12 min");
+    expect(status["Suspended or stopped for"]).toBeUndefined();
   });
 
-  it("labels the retention clock by the suspended or stopped state it starts from", () => {
-    const entry = sandboxDetailsEntry({
-      summary: sandboxSummaryFixture({
-        burst: false,
-        destroyAfterRestingMinutes: 7 * 24 * 60,
-      }),
-      cost: null,
-      wakeString: null,
-      viewerUserId: null,
-      personal: true,
-      now: NOW,
-    });
+  it.each([false, true])(
+    "shows the configured resting period (burst %s)",
+    (burst) => {
+      const entry = sandboxDetailsEntry({
+        summary: sandboxSummaryFixture({
+          burst,
+          destroyAfterRestingMinutes: 75,
+        }),
+        cost: null,
+        wakeString: null,
+        viewerUserId: null,
+        personal: true,
+        now: NOW,
+      });
 
-    expect(
-      entry.status.find((row) => row.label === "Suspended or stopped for")
-        ?.value,
-    ).toBe("destroyed after 7 days");
-  });
+      expect(
+        entry.status.find((row) => row.label === "Suspended or stopped for")
+          ?.value,
+      ).toBe("destroyed after 75 minutes");
+    },
+  );
 
   // The announced day is read in UTC whatever zone the runtime is in, so the
   // zone is PINNED to one that is not UTC: left to the runner's own zone this
@@ -381,7 +385,7 @@ describe("sandboxDetailsEntry", () => {
     });
     const status = entry.export().status;
     expect(status.Idle).toMatch(/suspends after/);
-    expect(status.Resting).toBeUndefined();
+    expect(status["Suspended or stopped for"]).toBeUndefined();
     // Computed, not written out: the formatter renders in the runtime's own
     // default locale, so a literal `Dec 1, 2026` would fail under any other
     // one while the UTC day was named correctly.
@@ -660,7 +664,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     const status = entry.export().status;
     expect(status["Started by"]).toBe("the first shell");
     expect(status.Idle).toBe("released after 45 idle min · files kept");
-    expect(status.Resting).toBeUndefined();
+    expect(status["Suspended or stopped for"]).toBeUndefined();
     expect(
       entry.history.find((event) => event.label === "Created")?.value,
     ).toBe("by the first shell");

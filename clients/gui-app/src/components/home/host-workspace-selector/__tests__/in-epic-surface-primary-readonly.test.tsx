@@ -1876,7 +1876,7 @@ describe("the chat chip is the composer's picker", () => {
     ).toBeNull();
   });
 
-  it("lists the task's agent sandbox with who created it, when it goes, and whose it is", () => {
+  it("lists the task's agent sandbox with its creator, idle period and owner", () => {
     openChip();
 
     const row = screen.getByTestId("settings-host-switcher-option-box-agent");
@@ -1885,7 +1885,7 @@ describe("the chat chip is the composer's picker", () => {
     );
     expect(row.textContent).toContain("e2e-sbx-agent-1");
     expect(openHostDetails(row).textContent).toContain(
-      "Agent sandbox · created by Planner · destroys itself after 2 idle min",
+      "Agent sandbox · created by Planner · idle period: 2 min",
     );
     expect(
       within(row).getByTestId("host-option-environment-box-agent").textContent,
@@ -1909,7 +1909,7 @@ describe("the chat chip is the composer's picker", () => {
       true,
     );
     expect(openHostDetails(row).textContent).toContain(
-      "Agent sandbox · created by Planner · destroys itself after 2 idle min",
+      "Agent sandbox · created by Planner · idle period: 2 min",
     );
   });
 

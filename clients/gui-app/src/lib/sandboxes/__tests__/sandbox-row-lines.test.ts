@@ -426,6 +426,26 @@ describe("sandboxClockLine", () => {
     },
   );
 
+  it("shows a burst row's idle period without predicting its idle outcome", () => {
+    expect(
+      sandboxClockLine({
+        summary: sandboxSummaryFixture({
+          burst: true,
+          idleMinutes: 18,
+          destroyAfterRestingMinutes: 0,
+          priceMcPerHour: null,
+        }),
+        configuration: { kind: "personal" },
+        credits: { kind: "personal" },
+        cost: null,
+        wakeString: "Suspend keeps memory",
+        viewerUserId: null,
+        reachability: { unreachable: false, lastContactAt: null },
+        now: NOW,
+      }),
+    ).toBe("idle period: 18 min");
+  });
+
   it("states the idle stop for an awake Automations row on its own period", () => {
     expect(
       sandboxClockLine({
@@ -753,18 +773,17 @@ describe("sandboxIdlePolicyLine", () => {
     ).toBe(`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`);
   });
 
-  it("keeps the burst sentence for a burst row even once withdrawn: the guard does not swallow it", () => {
+  it("shows only the idle period on a withdrawn burst row", () => {
     expect(
       sandboxIdlePolicyLine(
         sandboxSummaryFixture({
           idleMinutes: null,
           burst: true,
+          destroyAfterRestingMinutes: 90,
           withdrawalEndsAt: Date.UTC(2026, 11, 1),
         }),
       ),
-    ).toBe(
-      `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
-    );
+    ).toBe(`idle period: ${SANDBOX_DEFAULT_IDLE_MINUTES} min`);
   });
 
   it("gives an ordinary row its idle period and idle days, with the server's default idle minutes", () => {

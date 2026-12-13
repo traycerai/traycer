@@ -2119,7 +2119,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     return null;
   }
 
-  it("lists the agent sandbox created for the task, with who created it and when it goes", () => {
+  it("lists the agent sandbox created for the task, with its creator and idle period", () => {
     const mine = agentSandbox("box-agent26", "epic-1", "awake", {
       burst: true,
       agentId: "agent-26",
@@ -2130,12 +2130,12 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       "box-agent26",
     ]);
     expect(staging().composer.subLinesFor("box-agent26")).toEqual([
-      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · destroys itself after 30 idle min",
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · idle period: 30 min",
     ]);
   });
 
   it.each(["suspended", "stopped"] as const)(
-    "says nothing about idle destruction of a %s agent sandbox",
+    "omits the idle period for a %s agent sandbox",
     (state) => {
       const resting = agentSandbox("box-resting", "epic-1", state, {
         burst: true,

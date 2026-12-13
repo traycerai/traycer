@@ -27,6 +27,7 @@ import {
   agentSessionFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
@@ -741,25 +742,50 @@ describe("AgentHoverTooltip host section", () => {
     );
   });
 
+  const removalAt = new Date(2026, 10, 7, 12).getTime();
   it.each([
-    { sandbox: "an awake agent's", burst: true, state: "awake", says: true },
-    { sandbox: "a failed agent's", burst: true, state: "failed", says: true },
+    {
+      sandbox: "an awake agent's",
+      burst: true,
+      state: "awake",
+      destroyAt: null,
+      expected:
+        "idle period: 30 min · destroyed after 7 days suspended or stopped",
+    },
+    {
+      sandbox: "a failed agent's",
+      burst: true,
+      state: "failed",
+      destroyAt: null,
+      expected:
+        "idle period: 30 min · destroyed after 7 days suspended or stopped",
+    },
     {
       sandbox: "a suspended agent's",
       burst: true,
       state: "suspended",
-      says: false,
+      destroyAt: removalAt,
+      expected: `Will be removed on ${formatSandboxDate(removalAt, false)}`,
+    },
+    {
+      sandbox: "a stopped agent's",
+      burst: true,
+      state: "stopped",
+      destroyAt: null,
+      expected: "destroyed after 7 days suspended or stopped",
     },
     {
       sandbox: "a suspended kept",
       burst: false,
       state: "suspended",
-      says: true,
+      destroyAt: null,
+      expected:
+        "Suspends after 30 idle min · destroyed after 7 days suspended or stopped · Suspend keeps memory",
     },
   ] as const)(
-    "states $sandbox sandbox's idle policy only where it applies",
-    ({ burst, state, says }) => {
-      h.sandboxes = [sandboxRow({ burst, state })];
+    "states the applicable idle or resting policy for $sandbox sandbox",
+    ({ burst, state, destroyAt, expected }) => {
+      h.sandboxes = [sandboxRow({ burst, state, destroyAt })];
       renderAgent({
         hostId: "host-sbx",
         ownerKind: "chat",
@@ -768,11 +794,7 @@ describe("AgentHoverTooltip host section", () => {
 
       const section = screen.getByTestId("worktree-host-section");
       expect(section.textContent).toContain(hostSandboxStateWord(state));
-      expect(
-        within(section).queryByText(
-          burst ? /destroys itself after 30 idle/i : /Suspends after 30 idle/,
-        ) !== null,
-      ).toBe(says);
+      expect(within(section).getByText(expected)).toBeDefined();
     },
   );
 

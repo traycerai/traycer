@@ -128,8 +128,8 @@ function starter(input: SandboxDetailsInput): string | null {
 }
 
 /**
- * Idle, then Resting; an agent's sandbox never rests, it destroys itself,
- * and Automations never rests either: it is released, its files kept.
+ * Automations releases on idle. Burst covers several idle outcomes, so its
+ * Idle field reports the period and its resting row needs a finite policy.
  *
  * A withdrawn row gets no Resting row: how long it is kept is decided by its
  * own `destroyAt` where one is set and by the announced date otherwise, never
@@ -144,20 +144,24 @@ function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
       { label: "Idle", value: `released after ${idle} idle min · files kept` },
     ];
   }
-  if (summary.burst) {
-    return [{ label: "Idle", value: `destroys itself after ${idle} idle min` }];
-  }
-  const idleRow = { label: "Idle", value: `suspends after ${idle} idle min` };
-  if (sandboxRetentionIsWithdrawn(summary)) return [idleRow];
+  const idleRow = {
+    label: "Idle",
+    value: summary.burst ? `${idle} min` : `suspends after ${idle} idle min`,
+  };
+  const period = summary.destroyAfterRestingMinutes;
+  const noRestingLimit = period === null || period === 0;
+  if (
+    sandboxRetentionIsWithdrawn(summary) ||
+    (summary.burst && (summary.frozen || noRestingLimit))
+  )
+    return [idleRow];
   return [
     idleRow,
     {
       label: "Suspended or stopped for",
-      value:
-        summary.destroyAfterRestingMinutes === null ||
-        summary.destroyAfterRestingMinutes === 0
-          ? KEPT_UNTIL_YOU_DESTROY_IT
-          : `destroyed after ${sandboxPeriodLabel(summary.destroyAfterRestingMinutes)}`,
+      value: noRestingLimit
+        ? KEPT_UNTIL_YOU_DESTROY_IT
+        : `destroyed after ${sandboxPeriodLabel(period)}`,
     },
   ];
 }

@@ -382,9 +382,8 @@ function formatMinutes(minutes: number): string {
 }
 
 /**
- * The idle rule as the card states it. A burst sandbox is destroyed, not
- * suspended, once idle for its period; the Automations
- * row is released, its files kept, once no shell has run for its period.
+ * The idle rule as the card states it. The Automations row is released, its
+ * files kept, once no shell has run for its period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
  */
@@ -398,9 +397,18 @@ export function sandboxIdleLine(
       ? `Stops after ${formatMinutes(minutes)} idle`
       : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
   }
-  return summary.burst
-    ? `Destroyed after ${formatMinutes(minutes)} idle`
+  const idle = summary.burst
+    ? `Idle period: ${formatMinutes(minutes)}`
     : `Suspends after ${formatMinutes(minutes)} idle`;
+  if (
+    (state === "suspended" || state === "stopped") &&
+    !summary.frozen &&
+    summary.withdrawalEndsAt === null &&
+    summary.destroyAfterRestingMinutes !== null &&
+    summary.destroyAt !== null
+  )
+    return `${idle} · scheduled for removal on ${formatSandboxDate(summary.destroyAt, true)}`;
+  return idle;
 }
 
 /**
@@ -636,7 +644,7 @@ export function sandboxHeaderCreditsLine(
   if (credits === null) return null;
   const frozenAt = summary?.frozenAt ?? null;
   const destroyAt =
-    summary?.destroyAt ??
+    (summary?.frozen ? summary.destroyAt : null) ??
     (frozenAt === null ? null : frozenDestroyAt(frozenAt));
   return destroyAt === null
     ? credits

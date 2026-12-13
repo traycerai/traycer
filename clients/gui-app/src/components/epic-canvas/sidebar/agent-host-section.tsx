@@ -57,6 +57,7 @@ import {
   sandboxMemberName,
   sandboxHostActivityLine,
   sandboxIdlePolicyLine,
+  sandboxRestingDestroyClause,
   sandboxSessionKinds,
   sandboxShapeLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -423,11 +424,14 @@ function HostIdlePolicy(props: {
   )?.suspendFidelity;
   const wake = fidelity === undefined ? null : wakeString(fidelity);
   if (props.sandbox.frozen || props.sandbox.state === "destroyed") return null;
-  // An agent's own sandbox is destroyed for idleness only while its clock runs.
-  if (props.sandbox.burst && !sandboxIdleClockRuns(props.sandbox)) return null;
+  const policy =
+    props.sandbox.burst && !sandboxIdleClockRuns(props.sandbox)
+      ? sandboxRestingDestroyClause(props.sandbox)
+      : sandboxIdlePolicyLine(props.sandbox);
+  if (policy === null) return null;
   return (
     <p className="text-muted-foreground">
-      {sandboxIdlePolicyLine(props.sandbox)}
+      {policy}
       {!props.sandbox.burst && wake !== null ? ` · ${wake}` : ""}
     </p>
   );

@@ -424,13 +424,13 @@ describe("sandboxIdleLine", () => {
     ).toBe("Stops after 30 min idle");
   });
 
-  it("says Suspends for a normal row and Destroyed for a burst row", () => {
+  it("shows the idle period for burst rows", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
     ).toBe("Suspends after 30 min idle");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
-    ).toBe("Destroyed after 30 min idle");
+    ).toBe("Idle period: 30 min");
   });
 
   it("takes the 10-minute default when the row sets no idle period", () => {
@@ -439,7 +439,25 @@ describe("sandboxIdleLine", () => {
     );
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: null }), "awake"),
-    ).toBe("Destroyed after 10 min idle");
+    ).toBe("Idle period: 10 min");
+  });
+
+  it("shows the server's removal date on a resting row with a period", () => {
+    const destroyAt = Date.UTC(2026, 11, 20, 12);
+    const summary = summaryOf({
+      burst: true,
+      destroyAfterRestingMinutes: 10080,
+      destroyAt,
+    });
+    expect(sandboxIdleLine(summary, "suspended")).toBe(
+      `Idle period: 10 min · scheduled for removal on ${formatSandboxDate(destroyAt, true)}`,
+    );
+    expect(sandboxIdleLine({ ...summary, destroyAt: null }, "suspended")).toBe(
+      "Idle period: 10 min",
+    );
+    expect(
+      sandboxIdleLine({ ...summary, withdrawalEndsAt: destroyAt }, "suspended"),
+    ).toBe("Idle period: 10 min");
   });
 
   it("words an hour boundary, a whole number of hours and a fractional one", () => {
