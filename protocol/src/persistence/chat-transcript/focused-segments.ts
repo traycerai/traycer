@@ -61,12 +61,24 @@ export function sliceSegmentsOf(
   const nested = nestUnderCards(folded);
   const spawnIds = new Set<string>();
   collectSpawnIds(nested, spawnIds);
-  const withoutSpawns = dropTools(nested, (id) => spawnIds.has(id), true);
-  const fileChangeIds = withoutSpawns.flatMap((segment) =>
+  return withoutEditCalls(dropTools(nested, (id) => spawnIds.has(id), true));
+}
+
+/**
+ * `suppressEditToolCalls`: the calls whose file change one list draws (the
+ * change's id extends the call's id) left out of that list. The renderer runs
+ * it on each card's children as it resolves them and on the top level, so a
+ * call is matched only against the file changes beside it.
+ */
+function withoutEditCalls(
+  segments: readonly FocusedSegment[],
+): readonly FocusedSegment[] {
+  const fileChangeIds = segments.flatMap((segment) =>
     segment.kind === "file_change" ? [segment.id] : [],
   );
+  if (fileChangeIds.length === 0) return segments;
   return dropTools(
-    withoutSpawns,
+    segments,
     (id) =>
       fileChangeIds.some((fileChangeId) => fileChangeId.startsWith(`${id}:`)),
     false,
@@ -249,8 +261,8 @@ function nestUnderCards(
     const path = new Set([...ancestors, segment.id]);
     return {
       ...segment,
-      children: (children.get(segment.id) ?? []).map((child) =>
-        resolve(child, path),
+      children: withoutEditCalls(
+        (children.get(segment.id) ?? []).map((child) => resolve(child, path)),
       ),
     };
   };
