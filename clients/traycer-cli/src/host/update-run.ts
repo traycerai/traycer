@@ -4208,10 +4208,13 @@ async function parkForActivation(
   // staged while this park owes the restart onto the one already installed.
   // Named the way the apply arm's park names its own (D6), and read from the
   // very read the PARK write recorded, under the same lock span the busy
-  // decision was made in (#1752 round 14). One whose evidence cannot be read
-  // is not promised as installing.
-  if (refresh.staged?.evidenceReadable === false) return busy;
-  const staged = refresh.staged?.record.version ?? null;
+  // decision was made in (#1752 round 14). The activation resumes beside a
+  // stage whose evidence cannot be read, so it is still queued, but that
+  // stage is not named.
+  const staged =
+    refresh.staged?.evidenceReadable === false
+      ? null
+      : (refresh.staged?.record.version ?? null);
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
     message: queuedUpdateMessage(

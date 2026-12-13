@@ -1725,7 +1725,7 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
   );
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "refuses a busy activation without promising an unreadable stage will install",
+    "queues a busy activation without naming an unreadable stage",
     async () => {
       await seedInstalled("2.0.0");
       world.runningVersion = "1.0.0";
@@ -1735,7 +1735,11 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
           (err: unknown) => err,
         );
 
-        expect(rejection).toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+        expect(rejection).toMatchObject({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message:
+            "The update to 2.0.0 is queued until the host finishes its work. To view it or choose Restart, open Settings → this host → Updates in the Traycer app.",
+        });
         expect(String(rejection)).not.toMatch(/stays staged|installs/);
         expect(rejection).not.toHaveProperty("details.stagedVersion");
         expect((await requireRecord()).phase).toBe("waiting-to-activate");

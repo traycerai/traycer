@@ -1137,7 +1137,11 @@ describe("host activation-handoff command", () => {
       expect(fixture.serviceController.stopForRestart).toHaveBeenCalledTimes(1);
       expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
         expect.anything(),
-        { force: false, stagedUpdate: false, shutdownMode: "require-cooperative" },
+        {
+          force: false,
+          stagedUpdate: false,
+          shutdownMode: "require-cooperative",
+        },
       );
       expect(
         fixture.serviceController.relaunchAfterRestart,

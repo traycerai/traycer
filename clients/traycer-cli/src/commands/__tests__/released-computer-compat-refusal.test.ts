@@ -609,7 +609,8 @@ describe("cooperative update of a running 1.5.4 computer", () => {
 
     await expect(runHostUpdate(args, {})).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_BUSY,
-      message: "The host isn't ready to restart. The update is still waiting.",
+      message:
+        "The update to 2.0.0 is queued until the host finishes its work. To view it or choose Restart, open Settings → this host → Updates in the Traycer app.",
     });
     expect(
       released.requests
