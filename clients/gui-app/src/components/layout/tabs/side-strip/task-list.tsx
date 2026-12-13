@@ -715,7 +715,6 @@ function TaskListRowItem(props: {
           ? null
           : (context.needsYouByEpic.get(row.id) ?? 0)
       }
-      workingCount={context.workingById.get(row.id) ?? 0}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}

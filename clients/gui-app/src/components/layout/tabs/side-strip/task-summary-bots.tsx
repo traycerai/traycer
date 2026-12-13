@@ -3,14 +3,12 @@ import {
   botSlotState,
   type TaskBotSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
-import {
-  agentCountWords,
-  botStateParts,
-} from "@/components/task-bots/task-panel/task-thread-state";
+import { botStateParts } from "@/components/task-bots/task-panel/task-thread-state";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
+  useOpenTaskFailed,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
@@ -90,37 +88,45 @@ function BotLine(props: {
 }
 
 /**
- * How many agents the selected task's working bots are running, in the
- * panel's words, beside its working dots. While a bot or a thread works on
- * its own turn, or without an open session to tell them apart, the dots have
- * no words to show, and a screen reader hears "Working".
+ * Whether anything in a task shows an unread failure, for `children` to
+ * draw: a bot, a thread or a worker, read per chat as its Bots panel reads
+ * them (`useOpenTaskFailed`), under the notification indicators of the
+ * task's chats. Only a task open in this window has its chats here; any
+ * other gets `fallback`.
  */
-export function TaskSummaryAgentCount(props: {
+export function TaskFailedRead(props: {
   readonly taskId: string;
+  readonly fallback: boolean;
+  readonly children: (failed: boolean) => ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return <WorkingWords />;
+  if (handle === null) return props.children(props.fallback);
   return (
     <EpicSessionContext.Provider value={handle}>
-      <AgentCount taskId={props.taskId} />
+      <ScopedFailedRead taskId={props.taskId}>
+        {props.children}
+      </ScopedFailedRead>
     </EpicSessionContext.Provider>
   );
 }
 
-function AgentCount(props: { readonly taskId: string }): ReactNode {
-  const bots = useOpenTaskBots(props.taskId);
-  let agents = 0;
-  for (const bot of bots) {
-    const slot = botSlotState(bot.state);
-    if (slot.kind === "working") agents += slot.agents;
-  }
-  if (agents === 0) return <WorkingWords />;
-  return <span>{agentCountWords(agents)}</span>;
+function ScopedFailedRead(props: {
+  readonly taskId: string;
+  readonly children: (failed: boolean) => ReactNode;
+}): ReactNode {
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={props.taskId} chats={chats}>
+      <FailedRead taskId={props.taskId}>{props.children}</FailedRead>
+    </TaskChatIndicatorScope>
+  );
 }
 
-/** The working dots' state, for a screen reader alone. */
-function WorkingWords(): ReactNode {
-  return <span className="sr-only">Working</span>;
+function FailedRead(props: {
+  readonly taskId: string;
+  readonly children: (failed: boolean) => ReactNode;
+}): ReactNode {
+  return props.children(useOpenTaskFailed(props.taskId));
 }
 
 function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {
