@@ -149,10 +149,10 @@ function readRows(page: Page): Promise<ReadonlyArray<RowReading>> {
         top: box.y,
         height: box.height,
       }));
-      const first = rects[0];
+      const first = rects.at(0);
       if (first === undefined) throw new Error("text without a box");
       return {
-        text: element.textContent ?? "",
+        text: element.textContent,
         x: first.left,
         lines: new Set(rects.map((box) => Math.round(box.top))).size,
         midY: first.top + first.height / 2,
@@ -373,7 +373,7 @@ for (const root of ROOTS) {
           }
           const after = await readRows(page);
           for (const [index, r] of before.entries()) {
-            const now = after[index];
+            const now = after.at(index);
             if (now === undefined) throw new Error("a row went away");
             expect(now.row, `row ${String(index)}`).toEqual(r.row);
             expect(now.state, `state ${String(index)}`).toEqual(r.state);
@@ -516,7 +516,7 @@ test.describe("working list on a phone, touch", () => {
       expect(readings.length).toBe(6);
       const rows = page.locator(ROWS);
       for (let index = 0; index < 6; index += 1) {
-        const r = readings[index];
+        const r = readings.at(index);
         if (r === undefined || r.icon === null) throw new Error("no row");
         const which = `row ${String(index)} at root ${String(root)}`;
         expect(r.row.height, `${which} height`).toBeGreaterThanOrEqual(43.5);
@@ -569,8 +569,8 @@ test.describe("working list on a phone, touch", () => {
 
     // No row lies on the next one, and no text box on any other row's.
     for (let index = 0; index + 1 < rows.length; index += 1) {
-      const here = rows[index];
-      const next = rows[index + 1];
+      const here = rows.at(index);
+      const next = rows.at(index + 1);
       if (here === undefined || next === undefined) throw new Error("rows");
       expect(
         here.row.y + here.row.height,
@@ -737,8 +737,8 @@ test.describe("working list on a phone, touch", () => {
       boxes.push({ ...box, right: box.x + box.width });
     }
     for (let index = 0; index + 1 < boxes.length; index += 1) {
-      const here = boxes[index];
-      const next = boxes[index + 1];
+      const here = boxes.at(index);
+      const next = boxes.at(index + 1);
       if (here === undefined || next === undefined) throw new Error("rows");
       expect(
         here.y + here.height,
@@ -831,8 +831,9 @@ function contrast(
   a: { r: number; g: number; b: number },
   b: { r: number; g: number; b: number },
 ): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
+  const left = luminance(a);
+  const right = luminance(b);
+  return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
 }
 
 /** The status's computed colours, and those of two probes carrying token classes. */
@@ -923,7 +924,7 @@ for (const theme of ["light", "dark"] as const) {
         const words =
           Array.from(node.children).find((child) => child.textContent !== "") ??
           null;
-        const first = children[0];
+        const first = node.children.item(0);
         return {
           count: children.length,
           wordsIndex: words === null ? -1 : children.indexOf(words),
