@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ChatQueuedItem,
   ChatQueueState,
@@ -802,6 +803,86 @@ describe("splitWaitingPersonSends", () => {
       "message-1",
       "message-2",
       "message-3",
+    ]);
+  });
+});
+
+describe("splitWaitingPersonSends: a person's reaction", () => {
+  const REACTION_MESSAGE: PromptItem["message"] = {
+    kind: "user",
+    content: personReactionContent({
+      onMessageId: "record-1",
+      onBlockId: "block-1",
+      emoji: "👍",
+    }),
+    browserAnnotations: [],
+  };
+
+  function reactionItem(
+    messageId: string,
+    status: "pending" | "paused" | "fallback",
+  ): PromptItem {
+    return promptWith(messageId, { status, message: REACTION_MESSAGE });
+  }
+
+  it("goes to the transcript, not the panel, when the host paused it", () => {
+    const reaction = reactionItem("reaction-paused", "paused");
+    const typed = promptWith("typed-paused", { status: "paused" });
+
+    const split = splitWaitingPersonSends(queue([reaction, typed]), true);
+
+    expect(split.waiting).toEqual([reaction]);
+    expect(split.panel.items).toEqual([typed]);
+  });
+
+  it.each(["pending", "paused"] as const)(
+    "goes to the transcript, not the panel, when %s in the Detailed view",
+    (status) => {
+      const reaction = reactionItem(`reaction-${status}`, status);
+      const typed = promptWith("typed-pending", { status: "pending" });
+
+      const split = splitWaitingPersonSends(queue([reaction, typed]), false);
+
+      expect(split.waiting).toEqual([reaction]);
+      expect(split.panel.items).toEqual([typed]);
+    },
+  );
+
+  it.each([true, false])(
+    "is not one when an agent sent it, whatever its content (conversation view: %s)",
+    (steerByDefault) => {
+      const fromAgent = promptWith("reaction-from-agent", {
+        status: "paused",
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "agent-1",
+          displayName: "Reviewer",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        message: REACTION_MESSAGE,
+      });
+      const input = queue([fromAgent]);
+
+      const split = splitWaitingPersonSends(input, steerByDefault);
+
+      expect(split.waiting).toEqual([]);
+      expect(split.panel).toBe(input);
+    },
+  );
+
+  it("keeps the order the queue had among the waiting sends", () => {
+    const first = promptWith("typed-1", { status: "pending" });
+    const second = reactionItem("reaction-2", "paused");
+    const third = reactionItem("reaction-3", "fallback");
+
+    const split = splitWaitingPersonSends(queue([first, second, third]), true);
+
+    expect(split.waiting.map((item) => item.messageId)).toEqual([
+      "typed-1",
+      "reaction-2",
+      "reaction-3",
     ]);
   });
 });
