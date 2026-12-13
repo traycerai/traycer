@@ -94,6 +94,7 @@ import { resolveBase64ByHash } from "@/components/home/hooks/use-landing-compose
 import {
   useEpicCreateChatForPendingSandbox,
   type CreateChatMutationInput,
+  type PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
@@ -1780,7 +1781,7 @@ async function contentForHost(
 }
 
 type CreateChatAsync = (
-  input: CreateChatMutationInput,
+  input: PendingChatMutationInput,
 ) => Promise<CreateChatResponseV12>;
 
 /** Records the exact chat payload durably before any host request can begin. */
@@ -2443,7 +2444,7 @@ async function createSandboxChat(
     initialMessage === undefined ||
     initialMessage === null
   )
-    return createChat(input);
+    return createChat({ request: input, issueCurrent: null });
   const scope =
     accountId === null ? null : { hostId, epicId, chatId, accountId };
   const { messageId } = initialMessage;
@@ -2463,7 +2464,7 @@ async function createSandboxChat(
   )
     throw new Error("Draft send association was not saved");
 
-  const response = await createChat(input);
+  const response = await createChat({ request: input, issueCurrent: null });
   if (response.refusal !== undefined)
     settleDesktopChatDraftSend(scope, messageId, false);
   else if (response.initialTurnStarted === true)
