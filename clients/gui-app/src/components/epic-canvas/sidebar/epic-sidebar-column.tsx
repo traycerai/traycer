@@ -181,17 +181,18 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         {/* The task's name heads the column, over the rail of its panels.
             It sits outside the session's scopes below so the rail keeps its
             own place in the tree. */}
-        {mainCollapsed ? null : sessionReady ? (
-          <SidebarSnapshotScope>
-            <ColumnTaskHeader epicId={epicId} tabId={tabId} sessionReady />
-          </SidebarSnapshotScope>
-        ) : (
-          <ColumnTaskHeader
-            epicId={epicId}
-            tabId={tabId}
-            sessionReady={false}
-          />
-        )}
+        {!mainCollapsed &&
+          (sessionReady ? (
+            <SidebarSnapshotScope>
+              <ColumnTaskHeader epicId={epicId} tabId={tabId} sessionReady />
+            </SidebarSnapshotScope>
+          ) : (
+            <ColumnTaskHeader
+              epicId={epicId}
+              tabId={tabId}
+              sessionReady={false}
+            />
+          ))}
         {mainCollapsed ? null : (
           <ColumnRail
             epicId={epicId}
