@@ -77,8 +77,9 @@ export function CourierThreadStart(props: {
 }
 
 /**
- * How the thread started: when, for a fresh one; else from which message,
- * unless that message is known to be gone from the bot's chat.
+ * How the thread started: when, for a fresh one; else from which message, or
+ * from a deleted one when that message is known to be gone from the bot's
+ * chat (an edit or a delete there removed it).
  */
 function startedSuffix(
   facts: ThreadStartFacts,
@@ -87,7 +88,7 @@ function startedSuffix(
   if (facts.anchorMessageId === null) {
     return ` at ${courierClockLabel(facts.createdAt)}`;
   }
-  if (anchorRemoved) return " from a message that was since removed";
+  if (anchorRemoved) return " from a deleted message";
   return facts.anchorAt === null
     ? " from a message"
     : ` from a message at ${courierClockLabel(facts.anchorAt)}`;
