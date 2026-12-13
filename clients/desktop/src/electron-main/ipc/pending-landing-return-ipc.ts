@@ -58,8 +58,8 @@ export function registerPendingLandingReturnIpc(
     const windowId = bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId;
     if (!request.success || (frame === null || frame === undefined) || frame !== event.sender.mainFrame || windowId === undefined) return "held";
     switch (request.data.kind) {
-      // The source-removal operation is installed above: a desktop Start-page Send hands its source to main.
-      case "source-removal-capability": return "source-removal-v1";
+      case "source-removal-capability":
+        return returns.sourceRemovalInstalled() ? "source-removal-v1" : "held";
       case "unclaimed-source-absence":
         return returns.unclaimedSourceAbsent(event.sender, frame, windowId, request.data) ? "source-absent" : "held";
       case "source-current":

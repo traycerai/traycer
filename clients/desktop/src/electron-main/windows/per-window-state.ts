@@ -1394,6 +1394,20 @@ export class PerWindowState {
     );
   }
 
+  /**
+   * Whether a staged landing source can be removed and later retired here:
+   * the window file, the followed accounts and the delivered ledger's
+   * retirement are all bound.
+   */
+  stagedSourceRemovalInstalled(): boolean {
+    return (
+      this.store !== null &&
+      this.accounts !== null &&
+      this.delivered?.retireStagedSource !== undefined &&
+      this.delivered.stagedRetirementCommitted !== undefined
+    );
+  }
+
   /** Called only with the original removal proof after create acceptance. */
   async retireStagedLandingSource(
     windowId: string,

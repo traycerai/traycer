@@ -103,7 +103,7 @@ const CLAIMED_OR_UNISSUED = (evidence: DriverEvidence): boolean => CLAIMED_ONLY(
 type ReturnAccounts = Pick<DesktopStateAdmissions, "canWrite" | "current" | "windowLifetime">;
 type ReturnWindows = Pick<PerWindowState, "checkPendingLandingReturn" | "insertPendingLandingReturn" |
   "landingMoveLifetime" | "removeStagedLandingDraft" | "restorePendingLandingReturn" | "retireStagedLandingSource" |
-  "stagedLandingSourceAbsent" | "stagedLandingSourceRetired">;
+  "stagedLandingSourceAbsent" | "stagedLandingSourceRetired" | "stagedSourceRemovalInstalled">;
 type ReturnPreferences = Pick<DesktopStateService, "checkPendingLandingRunPick" | "ensurePendingLandingRunPick">;
 type ReturnImages = Pick<DraftImageStore, "get">;
 
@@ -691,6 +691,11 @@ export class PendingLandingReturnMain {
         this.admitted(admission) && !document.isDestroyed() && document.mainFrame === frame &&
         this.windowFor(document) === windowId && this.sends.dispatchProofIdentity() === evidence.storeIdentity;
     } catch { return false; }
+  }
+
+  /** Whether `removeSource` and `retireSource` can complete in this process. */
+  sourceRemovalInstalled(): boolean {
+    return this.windows.stagedSourceRemovalInstalled();
   }
 
   /** Prove the one removal caused by this admitted, still-unissued handoff. */
