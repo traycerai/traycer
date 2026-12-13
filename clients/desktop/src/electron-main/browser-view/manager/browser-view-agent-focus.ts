@@ -31,6 +31,12 @@ import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
 import { recordTabReloadKey } from "../../menu/tab-reload-key";
+import {
+  BrowserInputTurn,
+  inheritInputDeadline,
+  remainingInputTime,
+  waitForInputBudget,
+} from "./browser-input-turn";
 
 /**
  * The curated commands that inject input, and so can move keyboard focus.
@@ -46,6 +52,8 @@ export type BrowserCdpInputCommand = Extract<
     readonly kind:
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
+      | "cdpDispatchTouchEvent"
+      | "cdpApplyTextEdit"
       | "cdpDispatchKeyEvent"
       | "cdpDispatchNativeKeyEvent"
       | "cdpInsertText"
@@ -59,6 +67,8 @@ export function isBrowserCdpInputCommand(
   return (
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
+    command.kind === "cdpDispatchTouchEvent" ||
+    command.kind === "cdpApplyTextEdit" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpDispatchNativeKeyEvent" ||
     command.kind === "cdpInsertText" ||
@@ -118,7 +128,7 @@ type FocusOwner = BrowserViewEntry | "app";
 type NavigatingPage = BrowserViewEntry | BrowserViewFocusHostWebContents;
 
 /** A press moves focus where Chromium delivers it; a key goes where focus is. */
-type InputKind = "press" | "key" | "pointer";
+type InputKind = "press" | "key" | "pointer" | "field";
 
 /** What one of the guard's own presses does when Chromium delivers it. */
 interface OwnPressHandlers {
@@ -201,6 +211,8 @@ interface WindowFocus {
   readonly window: BrowserViewFocusWindow;
   readonly app: BrowserViewFocusHostWebContents;
   owner: FocusOwner;
+  /** Changes whenever the person or app explicitly takes focus. */
+  personRevision: number;
   /**
    * Read wherever Chromium reads focus at the owner: before each agent input,
    * after each press of the person's, for each key they type there, and when
@@ -320,6 +332,10 @@ interface PendingBegin {
 interface TabFocus {
   /** Agent inputs between `begin` and `end` on this tab. */
   inFlight: number;
+  /** Field edits whose native calls have not settled. */
+  fieldsInFlight: number;
+  /** An overlapping field left focus to be handed back by the last one. */
+  fieldHandBackDue: boolean;
   /** Agent presses on this tab until CDP answers them. */
   pressesInFlight: number;
   /**
@@ -418,6 +434,11 @@ export class BrowserViewAgentFocus {
   ) => BrowserViewFocusWindow | null;
   private readonly send: BrowserViewSend;
   private readonly windows = new Map<string, WindowFocus>();
+  private readonly inputTurns = new WeakMap<WindowFocus, BrowserInputTurn>();
+  private readonly entryTurns = new WeakMap<
+    BrowserViewEntry,
+    BrowserInputTurn
+  >();
   /**
    * Each tile page's keys of the person's that `sendHeldKeys` is sending on,
    * from just before each goes until its dispatch is answered: Chromium
@@ -470,8 +491,10 @@ export class BrowserViewAgentFocus {
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
     issuedAt: number,
-    refusal: () => string | null,
+    sourceRefusal: () => string | null,
   ): Promise<BrowserCdpResult> {
+    const refusal = (): string | null => sourceRefusal();
+    inheritInputDeadline(sourceRefusal, refusal);
     // Blink drops a press with no button before any page sees it, so its only
     // effect would be Chromium's focus move; and Chromium then delivers no
     // buttonless press but the guard's own.
@@ -480,15 +503,23 @@ export class BrowserViewAgentFocus {
         ? { kind: "cdpDispatchPointerEvent", ok: true }
         : { kind: "cdpDispatchMouseEvent", ok: true };
     }
+    const kind = inputKind(command);
+    const needsFocusedGuest = kind === "key" || kind === "field";
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
+      if (needsFocusedGuest) {
+        const refused = refusal();
+        return refused === null
+          ? notSent(command)
+          : inputRefused(command, refused);
+      }
       // A window whose page runs the guard never gets an unguarded input. A
       // press needs the guard's marker to be read as injected: Electron
       // reports it with no sign of who sent it, so one sent without it would
       // read as the person's.
       if (
         this.guards.has(entry.identity.lifecycleWindowId) ||
-        inputKind(command) === "press"
+        kind === "press"
       ) {
         return notSent(command);
       }
@@ -502,9 +533,72 @@ export class BrowserViewAgentFocus {
     }
     // Counted before the first wait: another tab's input ending while this one
     // is prepared would otherwise detach the hand-back's debugger under it.
+    this.resolveOwner(window);
     window.inputs += 1;
+    const personRevision = window.personRevision;
+    const beforeMove = (): string | null => {
+      if (!this.isLive(window, entry)) return NOT_SENT_MESSAGE;
+      if (session.inputResetCount() !== issuedAt)
+        return "The tab's input was reset before this was sent.";
+      this.resolveOwner(window);
+      return (
+        refusal() ??
+        (remainingInputTime(refusal) <= 0 ||
+        (needsFocusedGuest && window.personRevision !== personRevision)
+          ? NOT_SENT_MESSAGE
+          : null)
+      );
+    };
+    const checked = (): string | null =>
+      beforeMove() ??
+      (needsFocusedGuest && this.focusedTile(window) !== entry
+        ? NOT_SENT_MESSAGE
+        : null);
+    inheritInputDeadline(refusal, checked);
+    let releaseTurn: (() => void) | null = null;
+    let releaseEntry: (() => void) | null = null;
     try {
-      await this.prepare(window, entry, session);
+      let entryTurn = this.entryTurns.get(entry);
+      if (entryTurn === undefined) {
+        entryTurn = new BrowserInputTurn();
+        this.entryTurns.set(entry, entryTurn);
+      }
+      releaseEntry = await entryTurn.acquire(
+        inputKind(command) === "field" ? entry : null,
+        remainingInputTime(refusal),
+        window.pageEnded.signal,
+      );
+      if (releaseEntry === null || !this.isLive(window, entry))
+        return notSent(command);
+      const refusedBeforeWindow = beforeMove();
+      if (refusedBeforeWindow !== null)
+        return inputRefused(command, refusedBeforeWindow);
+      let inputTurn = this.inputTurns.get(window);
+      if (inputTurn === undefined) {
+        inputTurn = new BrowserInputTurn();
+        this.inputTurns.set(window, inputTurn);
+      }
+      releaseTurn = await inputTurn.acquire(
+        inputKind(command) === "field" ? entry : null,
+        remainingInputTime(refusal),
+        window.pageEnded.signal,
+      );
+      if (releaseTurn === null || !this.isLive(window, entry))
+        return notSent(command);
+      const refusedBeforePrepare = beforeMove();
+      if (refusedBeforePrepare !== null)
+        return inputRefused(command, refusedBeforePrepare);
+      const prepared = await this.prepare(
+        window,
+        entry,
+        session,
+        refusal,
+        beforeMove,
+      );
+      const refusedAfterPrepare = beforeMove();
+      if (refusedAfterPrepare !== null)
+        return inputRefused(command, refusedAfterPrepare);
+      if (!prepared) return notSent(command);
       return await this.bracketed(
         window,
         entry,
@@ -512,9 +606,13 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        refusal,
+        checked,
+        beforeMove,
+        inputKind(command) === "field" ? null : releaseTurn,
       );
     } finally {
+      releaseTurn?.();
+      releaseEntry?.();
       window.inputs -= 1;
       // The emulation that hid the last hand-back's move comes off once that
       // move is applied, a tile's included.
@@ -532,6 +630,8 @@ export class BrowserViewAgentFocus {
     command: BrowserCdpInputCommand,
     issuedAt: number,
     refusal: () => string | null,
+    beforeMove: () => string | null,
+    releaseOnMove: (() => void) | null,
   ): Promise<BrowserCdpResult> {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
@@ -539,7 +639,19 @@ export class BrowserViewAgentFocus {
     const kind = inputKind(command);
     // Resolved once the input has moved focus wherever it will, and moved it back.
     const moved = Promise.withResolvers<void>();
+    if (releaseOnMove !== null) void moved.promise.then(releaseOnMove);
     let closed = Promise.resolve();
+    let fieldInFlight = false;
+    let fieldHandBackScheduled = false;
+    const markFieldHandBack = (): void => {
+      fieldHandBackScheduled = true;
+    };
+    const releaseField = (): boolean => {
+      if (!fieldInFlight) return false;
+      fieldInFlight = false;
+      tab.fieldsInFlight -= 1;
+      return true;
+    };
     if (kind === "press") tab.pressesInFlight += 1;
     try {
       return await session.dispatchAround(
@@ -552,7 +664,13 @@ export class BrowserViewAgentFocus {
           const bracketId = randomUUID();
           const opened =
             (await this.begin(window, entry, bracketId)) !== "abandoned";
-          if (opened) tab.inFlight += 1;
+          if (opened) {
+            tab.inFlight += 1;
+            if (kind === "field") {
+              tab.fieldsInFlight += 1;
+              fieldInFlight = true;
+            }
+          }
           // Closed once the move is handed back, not when the agent's page
           // answers, which a slow or hung page may not do for long. One not
           // opened is closed too, for a page that opens it late: a stalled one,
@@ -564,11 +682,30 @@ export class BrowserViewAgentFocus {
               this.signal(window, { kind: "end", bracketId });
             });
           if (!opened) throw new Error(NOT_SENT_MESSAGE);
-          return this.inject(window, entry, kind, moved.resolve, send);
+          const refused = beforeMove();
+          if (refused !== null) throw new Error(refused);
+          return this.inject(
+            window,
+            entry,
+            kind,
+            moved.resolve,
+            send,
+            releaseField,
+            markFieldHandBack,
+            beforeMove,
+          );
         },
         refusal,
       );
     } finally {
+      const releasedField = releaseField();
+      if (releasedField && tab.fieldsInFlight === 0 && tab.fieldHandBackDue) {
+        tab.fieldHandBackDue = false;
+        if (window.owner !== entry) {
+          markFieldHandBack();
+          this.handBackOrPark(window, entry, null, moved.resolve);
+        }
+      }
       if (kind === "press") {
         tab.pressesInFlight -= 1;
         // Answered after its hand-back is delivered; one lost with its page
@@ -586,7 +723,7 @@ export class BrowserViewAgentFocus {
       }
       if (this.isStolen(window, entry)) window.parkedIn = entry;
       else if (window.parkedIn === entry) window.parkedIn = null;
-      moved.resolve();
+      if (!fieldHandBackScheduled) moved.resolve();
       await closed;
     }
   }
@@ -665,7 +802,8 @@ export class BrowserViewAgentFocus {
     const entry = this.windowEntry(window, registrationId);
     if (entry === undefined) return;
     const tab = this.tabs.get(entry);
-    if (tab === undefined || tab.inFlight === 0) return;
+    if (tab === undefined || tab.inFlight === 0 || tab.fieldsInFlight > 0)
+      return;
     if (window.handBacksQueued > 0 || !this.mayHoldStray(window, entry)) return;
     this.handBackOrPark(window, entry, null, noop);
   }
@@ -734,6 +872,7 @@ export class BrowserViewAgentFocus {
    * stray and take back.
    */
   private takeForPerson(window: WindowFocus, entry: BrowserViewEntry): void {
+    window.personRevision += 1;
     window.owner = entry;
     window.personTook = entry;
     window.parkedIn = null;
@@ -956,23 +1095,35 @@ export class BrowserViewAgentFocus {
     window: WindowFocus,
     entry: BrowserViewEntry,
     session: BrowserDebugSession,
-  ): Promise<void> {
+    budget: object,
+    beforeMove: () => string | null,
+  ): Promise<boolean> {
     const tab = this.tabFor(entry);
     if (session.isReady()) {
-      try {
-        await Promise.all([
-          this.emulateTab(entry, tab, session),
-          ensureFocusedFrame(tab, session),
-        ]);
-      } catch (error) {
-        // Tried again on the tab's next input.
+      const results = await Promise.allSettled([
+        this.emulateTab(entry, tab, session),
+        ensureFocusedFrame(
+          tab,
+          session,
+          budget,
+          window.pageEnded.signal,
+          beforeMove,
+        ),
+      ]);
+      for (const result of results) {
+        if (result.status !== "rejected") continue;
         log.warn("[browser-view] agent tab focus setup failed", {
-          error: describeLogError(error),
+          error: describeLogError(result.reason),
         });
       }
+      const frame = results[1];
+      if (frame?.status === "fulfilled" && frame.value === false) return false;
     }
+    if (beforeMove() !== null) return false;
     await this.holdOwnerTile(this.resolveOwner(window), entry);
+    if (beforeMove() !== null) return false;
     await this.syncEmulation(window);
+    return beforeMove() === null;
   }
 
   /** The guard's emulation is on the tab's page, sent on `session`'s current attachment. */
@@ -1085,6 +1236,9 @@ export class BrowserViewAgentFocus {
     kind: InputKind,
     moved: () => void,
     send: () => Promise<unknown>,
+    releaseField: () => void,
+    markFieldHandBack: () => void,
+    beforeMove: () => string | null,
   ): Promise<unknown> {
     // The tab may have closed while its bracket opened.
     if (!this.isLive(window, entry)) throw new Error(NOT_SENT_MESSAGE);
@@ -1100,10 +1254,12 @@ export class BrowserViewAgentFocus {
     if (
       owner === entry &&
       (kind === "pointer" ||
-        (kind === "key" && this.focusedTile(window) === entry))
+        ((kind === "key" || kind === "field") &&
+          this.focusedTile(window) === entry))
     ) {
       const done = send();
-      moved();
+      if (kind === "field") this.tabFor(entry).fieldHandBackDue = false;
+      else moved();
       return done;
     }
     const active = this.isActive(window);
@@ -1111,12 +1267,33 @@ export class BrowserViewAgentFocus {
     // behind first focuses its page: both start with focus in the tab. Read
     // from Chromium only: a tab parked as holding focus may have lost it to
     // app code, and a key sent without moving in lands wherever it went.
-    if ((kind === "key" || !active) && this.focusedTile(window) !== entry) {
-      return this.whileMovedIn(window, entry, () =>
-        this.sendAndHandBack(window, entry, kind, true, moved, send),
+    if (
+      (kind === "key" || kind === "field" || !active) &&
+      this.focusedTile(window) !== entry
+    ) {
+      return this.whileMovedIn(window, entry, beforeMove, () =>
+        this.sendAndHandBack(
+          window,
+          entry,
+          kind,
+          true,
+          moved,
+          send,
+          releaseField,
+          markFieldHandBack,
+        ),
       );
     }
-    return this.sendAndHandBack(window, entry, kind, false, moved, send);
+    return this.sendAndHandBack(
+      window,
+      entry,
+      kind,
+      false,
+      moved,
+      send,
+      releaseField,
+      markFieldHandBack,
+    );
   }
 
   /**
@@ -1132,7 +1309,41 @@ export class BrowserViewAgentFocus {
     movedIn: boolean,
     moved: () => void,
     send: () => Promise<unknown>,
+    releaseField: () => void,
+    markFieldHandBack: () => void,
   ): Promise<unknown> {
+    if (kind === "field") {
+      // A field edit makes several ordered CDP calls. Keep focus in the guest
+      // until the last one is sent, then hand it back even on failure.
+      const tab = this.tabFor(entry);
+      let sent: Promise<unknown>;
+      try {
+        sent = send();
+      } catch (error) {
+        sent = Promise.reject(error);
+      }
+      return sent.finally(() => {
+        releaseField();
+        if (window.owner === entry) {
+          tab.fieldHandBackDue = false;
+          moved();
+          return;
+        }
+        if (tab.fieldsInFlight > 0) {
+          tab.fieldHandBackDue ||= movedIn || this.mayHold(window, entry);
+          moved();
+          return;
+        }
+        const due = tab.fieldHandBackDue;
+        tab.fieldHandBackDue = false;
+        if (due || movedIn || this.mayHold(window, entry)) {
+          markFieldHandBack();
+          this.handBackOrPark(window, entry, null, moved);
+        } else {
+          moved();
+        }
+      });
+    }
     if (kind !== "press") {
       const done = send();
       // The guard's own press is known to have moved it here, whatever
@@ -1167,10 +1378,13 @@ export class BrowserViewAgentFocus {
   private async whileMovedIn(
     window: WindowFocus,
     entry: BrowserViewEntry,
+    beforeMove: () => string | null,
     then: () => Promise<unknown>,
   ): Promise<unknown> {
     for (;;) {
       if (!this.isLive(window, entry)) throw new Error(NOT_SENT_MESSAGE);
+      const refused = beforeMove();
+      if (refused !== null) throw new Error(refused);
       let inCall = true;
       let deliveredInCall = false;
       let movedIn = false;
@@ -1314,6 +1528,7 @@ export class BrowserViewAgentFocus {
     // Chromium's reading: focus app code moved out of a parked tab is the app's.
     const holder = this.focusedTile(window) ?? "app";
     if (!this.isStray(window, holder)) {
+      if (window.owner !== holder) window.personRevision += 1;
       window.owner = holder;
       window.parkedIn = null;
       // Focus seen elsewhere, moved there by the person's keyboard or app
@@ -1495,6 +1710,13 @@ export class BrowserViewAgentFocus {
     if (holder === target) {
       this.landed(window, target);
       return null;
+    }
+    if (holder !== "app") {
+      const tab = this.tabs.get(holder);
+      if (tab !== undefined && tab.fieldsInFlight > 0) {
+        tab.fieldHandBackDue = true;
+        return null;
+      }
     }
     return "move";
   }
@@ -1953,6 +2175,7 @@ export class BrowserViewAgentFocus {
 
   /** Focus on the app page is the person's or app code's. */
   private takeAppFocus(window: WindowFocus): void {
+    window.personRevision += 1;
     window.owner = "app";
     window.personTook = null;
     window.parkedIn = null;
@@ -2254,7 +2477,7 @@ export class BrowserViewAgentFocus {
         work.push(this.unemulateTab(entry, tab));
       }
     }
-    await Promise.all(work).catch(() => undefined);
+    await Promise.allSettled(work);
   }
 
   private windowFocus(windowId: string): WindowFocus | null {
@@ -2350,6 +2573,7 @@ export class BrowserViewAgentFocus {
       window,
       app,
       owner: "app",
+      personRevision: 0,
       ownerFrame: null,
       personTook: null,
       parkedIn: null,
@@ -2547,6 +2771,8 @@ export class BrowserViewAgentFocus {
     if (known !== undefined) return known;
     const tab: TabFocus = {
       inFlight: 0,
+      fieldsInFlight: 0,
+      fieldHandBackDue: false,
       pressesInFlight: 0,
       emulation: null,
       focusWorld: null,
@@ -2560,6 +2786,10 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
+  if (command.kind === "cdpApplyTextEdit") return "field";
+  if (command.kind === "cdpDispatchTouchEvent") {
+    return command.type === "touchStart" ? "press" : "pointer";
+  }
   if (
     command.kind !== "cdpDispatchMouseEvent" &&
     command.kind !== "cdpDispatchPointerEvent"
@@ -2602,10 +2832,21 @@ const NOT_SENT_MESSAGE =
 
 /** What an agent gets for an input that was not sent; it can retry it. */
 function notSent(command: BrowserCdpInputCommand): BrowserCdpResult {
+  return inputRefused(command, NOT_SENT_MESSAGE);
+}
+
+function inputRefused(
+  command: BrowserCdpInputCommand,
+  reason: string,
+): BrowserCdpResult {
   return {
     kind: command.kind,
     ok: false,
-    error: { kind: "cdp_error", message: NOT_SENT_MESSAGE, code: null },
+    error: {
+      kind: "cdp_error",
+      message: command.kind === "cdpApplyTextEdit" ? NOT_SENT_MESSAGE : reason,
+      code: null,
+    },
   };
 }
 
@@ -2686,23 +2927,47 @@ function liftFocusEmulation(page: {
 async function ensureFocusedFrame(
   tab: TabFocus,
   session: BrowserDebugSession,
-): Promise<void> {
+  budget: object,
+  signal: AbortSignal,
+  beforeMove: () => string | null,
+): Promise<boolean> {
   const attachment = session.attachment();
   const known =
     tab.focusWorld?.attachment === attachment ? tab.focusWorld.contextId : null;
-  if (known !== null && (await evaluateIn(session, known))) return;
-  const tree = await session.sendCommand("Page.getFrameTree", {}, undefined);
-  const frameId = readMainFrameId(tree);
-  if (frameId === null) return;
-  const world = await session.sendCommand(
-    "Page.createIsolatedWorld",
-    { frameId, worldName: FOCUS_WORLD_NAME },
-    undefined,
+  if (beforeMove() !== null) return false;
+  if (known !== null && (await evaluateIn(session, known)))
+    return beforeMove() === null;
+  if (beforeMove() !== null || session.attachment() !== attachment)
+    return false;
+  const tree = await waitForInputBudget(budget, signal, () =>
+    session.sendCommand("Page.getFrameTree", {}, undefined),
   );
-  const contextId = readNumberField(world, "executionContextId");
-  if (contextId === null) return;
+  if (
+    tree.kind === "expired" ||
+    beforeMove() !== null ||
+    session.attachment() !== attachment
+  )
+    return false;
+  const frameId = readMainFrameId(tree.value);
+  if (frameId === null) return true;
+  const world = await waitForInputBudget(budget, signal, () =>
+    session.sendCommand(
+      "Page.createIsolatedWorld",
+      { frameId, worldName: FOCUS_WORLD_NAME },
+      undefined,
+    ),
+  );
+  if (
+    world.kind === "expired" ||
+    beforeMove() !== null ||
+    session.attachment() !== attachment
+  )
+    return false;
+  const contextId = readNumberField(world.value, "executionContextId");
+  if (contextId === null) return true;
   tab.focusWorld = { attachment, contextId };
   await evaluateIn(session, contextId);
+  return beforeMove() === null;
 }
 
 /** False when the context is gone with its document. */
@@ -2711,7 +2976,7 @@ async function evaluateIn(
   contextId: number,
 ): Promise<boolean> {
   try {
-    await session.sendCommand(
+    await session.sendMutatingCommand(
       "Runtime.evaluate",
       { expression: ENSURE_FOCUSED_FRAME, contextId },
       undefined,

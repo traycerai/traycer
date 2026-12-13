@@ -2,6 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   browserSessionsServerFrameSchema,
+  browserSessionsClientFrameSchema,
   browserSessionsV27,
   browserSessionsV28,
   canonicalDesktopIdentityAttestBytes,
@@ -57,7 +58,7 @@ const EXISTING_MINORS = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 describe("browser.sessions@2.8 hybrid desktop identity contract", () => {
   it("registers 2.8 after every existing minor without changing older contracts", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(9);
     expect(line.versions[8]?.contract).toBe(browserSessionsV28);
     expect(browserSessionsV28.schemaVersion).toEqual({ major: 2, minor: 8 });
   });
@@ -104,12 +105,12 @@ describe("browser.sessions@2.8 hybrid desktop identity contract", () => {
     );
     expect(
       projectBrowserSessionsServerFrameToV26(
-        browserSessionsV28.serverFrameSchema.parse(hybridChallenge),
+        browserSessionsServerFrameSchema.parse(hybridChallenge),
       ),
     ).toBeNull();
     expect(
       projectBrowserSessionsClientFrameToV26(
-        browserSessionsV28.clientFrameSchema.parse(hybridAttest),
+        browserSessionsClientFrameSchema.parse(hybridAttest),
       ),
     ).toBeNull();
   });
@@ -117,22 +118,22 @@ describe("browser.sessions@2.8 hybrid desktop identity contract", () => {
   it("projects a live frame to a 2.7 peer: the 2.8 frames are dropped and every other frame stays valid for 2.7", () => {
     expect(
       projectBrowserSessionsServerFrameToV27(
-        browserSessionsV28.serverFrameSchema.parse(hybridChallenge),
+        browserSessionsServerFrameSchema.parse(hybridChallenge),
       ),
     ).toBeNull();
     expect(
       projectBrowserSessionsClientFrameToV27(
-        browserSessionsV28.clientFrameSchema.parse(hybridAttest),
+        browserSessionsClientFrameSchema.parse(hybridAttest),
       ),
     ).toBeNull();
 
-    const classicChallenge = browserSessionsV28.serverFrameSchema.parse({
+    const classicChallenge = browserSessionsServerFrameSchema.parse({
       kind: "desktopIdentityChallenge",
       hasBinaryPayload: false,
       requestId: "request-1",
       nonce: NONCE,
     });
-    const classicAttest = browserSessionsV28.clientFrameSchema.parse({
+    const classicAttest = browserSessionsClientFrameSchema.parse({
       kind: "desktopIdentityAttest",
       hasBinaryPayload: false,
       requestId: "request-1",

@@ -72,6 +72,9 @@ type PassedThroughClientFrameKind = Exclude<
   | "cdpResult"
   | "requestSnapshot"
   | "setViewport"
+  | "takeOverTab"
+  | "releaseTab"
+  | "retryCrashedTab"
   | "reportViewport"
   | "electronViewportResult"
   | "desktopDevToolsPort"
@@ -208,7 +211,12 @@ function liftSessionInfoFromV10(
  * other window to speak of.
  */
 function liftTabInfoFromV10(tab: BrowserTabInfoV10): BrowserTabInfo {
-  return { ...tab, boundWindowId: null, nativePlacement: null };
+  return {
+    ...tab,
+    boundWindowId: null,
+    nativePlacement: null,
+    agentDriven: false,
+  };
 }
 
 /**
@@ -291,6 +299,8 @@ export function projectBrowserSessionsClientFrameToV10(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV10Projection {
   switch (frame.kind) {
+    case "takeOverTab":
+    case "releaseTab":
     case "reportViewport":
     case "electronViewportResult":
     case "electronTabLifecycleReadyOnDemand":
@@ -314,6 +324,7 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronTabGuestClosed":
     case "desktopIdentityHybridAttest":
       return { kind: "ignored" };
+    case "retryCrashedTab":
     case "setViewport":
     case "attachTab":
     case "moveTab":

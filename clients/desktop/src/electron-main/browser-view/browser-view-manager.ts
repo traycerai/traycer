@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions } from "electron";
 import type {
   BrowserCdpCommand,
@@ -565,6 +566,7 @@ export class BrowserViewManager {
             );
           });
       },
+      holdViewportZoom: (entry) => this.viewport.holdZoomForNavigation(entry),
       agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
@@ -1245,6 +1247,26 @@ export class BrowserViewManager {
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
     const issuedAt = debugSession.inputResetCount();
+    if (
+      command.kind === "cdpApplyTextEdit" &&
+      command.operation.kind === "read"
+    ) {
+      const lease = debugSession.acquire();
+      try {
+        await lease.ready().catch(() => undefined);
+        if (this.findExactNativeEntry(input) !== entry)
+          return electronTabNotFound(input);
+        return await debugSession.dispatchAround(
+          input.target,
+          command,
+          issuedAt,
+          (send) => send(),
+          input.refusal,
+        );
+      } finally {
+        lease.release();
+      }
+    }
     // The first agent command attaches this tab's debugger for the rest of its
     // incarnation. There is no "agent is done with the tab" signal on the wire,
     // and a detach between two commands of one sequence would invalidate the
@@ -1270,13 +1292,13 @@ export class BrowserViewManager {
       if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
-      return this.guestDrawing.drawWhile(entry, (drawing) =>
-        dispatch(
-          () =>
-            input.refusal() ??
-            (drawing.isHeld() ? null : GUEST_INPUT_EXPIRED_MESSAGE),
-        ),
-      );
+      return this.guestDrawing.drawWhile(entry, (drawing) => {
+        const refusal = (): string | null =>
+          input.refusal() ??
+          (drawing.isHeld() ? null : GUEST_INPUT_EXPIRED_MESSAGE);
+        inheritInputDeadline(input.refusal, refusal);
+        return dispatch(refusal);
+      });
     }
     return debugSession.dispatch(input.target, command);
   }

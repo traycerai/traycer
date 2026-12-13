@@ -282,6 +282,7 @@ export interface BrowserViewGuestViewportRequested {
   readonly height: number;
   readonly intent: BrowserViewportIntent;
   readonly zoom: number;
+  readonly remoteHolder: boolean;
 }
 
 export interface BrowserViewGuestViewportResult {
@@ -297,6 +298,8 @@ export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapabil
   readonly revision: number;
   readonly intent: BrowserViewportIntent;
   readonly geometry: BrowserViewportGeometry;
+  readonly touch: boolean;
+  readonly remoteHolder: boolean;
 }
 
 export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability {
@@ -967,6 +970,7 @@ export type BrowserSessionsStreamEvent =
       readonly errorMessage: string | null;
       readonly remoteDesktopPlacementPending: boolean;
       readonly supportsReopenTabHere: boolean;
+      readonly supportsNativeBrowserShape?: boolean;
     }
   | { readonly kind: "frame"; readonly frame: BrowserSessionsUxServerFrame }
   | {

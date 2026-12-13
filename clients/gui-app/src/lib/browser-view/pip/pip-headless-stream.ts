@@ -37,6 +37,7 @@ export function openPipHeadlessStream(input: {
     scope: { kind: "epic", epicId: input.epicId },
     sessionId: input.sessionId,
     tabId: input.tabId,
+    viewerId: null,
     maxWidth: input.maxWidth,
     maxHeight: input.maxHeight,
     quality: input.quality,

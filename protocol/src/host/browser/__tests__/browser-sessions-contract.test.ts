@@ -17,6 +17,7 @@ import {
   browserSessionsOpenRequestSchema,
   canonicalDesktopIdentityAttestBytes,
   browserSessionsServerFrameSchema,
+  browserSessionsV28,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -25,6 +26,7 @@ import {
   browserScreencastServerFrameSchema,
   browserScreencastV20,
   browserScreencastV21,
+  browserScreencastV25,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserDesktopControlClientFrameSchema,
@@ -335,15 +337,33 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
   });
 
   it("parses the tab-shaped session info (url/status live on tabs, not the session root)", () => {
-    expect(parsesSession(SAMPLE_SESSION)).toBe(true);
+    const legacySnapshot = {
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      sessions: [SAMPLE_SESSION],
+    } as const;
+    expect(
+      browserSessionsV20.serverFrameSchema.safeParse(legacySnapshot).success,
+    ).toBe(true);
+    expect(
+      browserSessionsV28.serverFrameSchema.safeParse(legacySnapshot).success,
+    ).toBe(true);
+    expect(parsesSession(SAMPLE_SESSION)).toBe(false);
+    const liveSession = {
+      ...SAMPLE_SESSION,
+      tabs: SAMPLE_SESSION.tabs.map((tab) => ({
+        ...tab,
+        agentDriven: false,
+      })),
+    };
+    expect(parsesSession(liveSession)).toBe(true);
     expect(
       parsesSession({
-        ...SAMPLE_SESSION,
+        ...liveSession,
         migration: { state: "legacy" },
       }),
     ).toBe(false);
-    const { runtime: _omittedRuntime, ...sessionWithoutRuntime } =
-      SAMPLE_SESSION;
+    const { runtime: _omittedRuntime, ...sessionWithoutRuntime } = liveSession;
     expect(_omittedRuntime.kind).toBe("headless");
     expect(parsesSession(sessionWithoutRuntime)).toBe(false);
     expect(
@@ -373,6 +393,7 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
             title: "Example",
             viewed: true,
             drivenBy: [],
+            agentDriven: false,
           },
         ],
       }),
@@ -388,6 +409,7 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
             status: "ready",
             title: "Example",
             drivenBy: [],
+            agentDriven: false,
           },
         ],
       }),
@@ -443,31 +465,41 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
     ).toBe(false);
   });
 
-  it("requires scope and tabId on screencast open requests", () => {
+  it("requires scope, tabId, and viewerId on screencast open requests", () => {
+    const legacyOpen = {
+      scope: { kind: "epic" as const, epicId: "epic-1" },
+      sessionId: "session-1",
+      tabId: "session-1",
+      maxWidth: 1280,
+      maxHeight: 720,
+      quality: 80,
+      format: "jpeg" as const,
+      role: "tile" as const,
+      handoffToken: null,
+    };
     expect(
-      browserScreencastOpenRequestSchema.safeParse({
-        scope: { kind: "epic", epicId: "epic-1" },
-        sessionId: "session-1",
-        tabId: "session-1",
-        maxWidth: 1280,
-        maxHeight: 720,
-        quality: 80,
-        format: "jpeg",
-        role: "tile",
-        handoffToken: null,
-      }).success,
+      browserScreencastV20.openRequestSchema.safeParse(legacyOpen).success,
     ).toBe(true);
     expect(
-      browserScreencastOpenRequestSchema.safeParse({
+      browserScreencastV25.openRequestSchema.safeParse(legacyOpen).success,
+    ).toBe(true);
+    expect(
+      browserScreencastOpenRequestSchema.safeParse(legacyOpen).success,
+    ).toBe(false);
+    const liveOpen = { ...legacyOpen, viewerId: null };
+    expect(browserScreencastOpenRequestSchema.safeParse(liveOpen).success).toBe(
+      true,
+    );
+    expect(
+      browserScreencastV25.openRequestSchema.safeParse({
+        ...legacyOpen,
         scope: { kind: "independent" },
-        sessionId: "session-1",
-        tabId: "session-1",
-        maxWidth: 1280,
-        maxHeight: 720,
-        quality: 80,
-        format: "jpeg",
-        role: "tile",
-        handoffToken: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      browserScreencastOpenRequestSchema.safeParse({
+        ...liveOpen,
+        scope: { kind: "independent" },
       }).success,
     ).toBe(true);
     expect(
@@ -480,6 +512,7 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
         format: "jpeg",
         role: "tile",
         handoffToken: null,
+        viewerId: null,
       }).success,
     ).toBe(false);
     expect(
@@ -492,6 +525,7 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
         format: "jpeg",
         role: "tile",
         handoffToken: null,
+        viewerId: null,
       }).success,
     ).toBe(false);
   });
@@ -508,16 +542,29 @@ describe("browser.sessions@2.0 epic-scoped open + tab-shaped session info", () =
       role: "tile" as const,
     };
     expect(
-      browserScreencastOpenRequestSchema.parse({
+      browserScreencastV25.openRequestSchema.parse({
         ...open,
         handoffToken: "handoff-1",
       }).handoffToken,
     ).toBe("handoff-1");
+    expect(
+      browserScreencastOpenRequestSchema.parse({
+        ...open,
+        handoffToken: "handoff-1",
+        viewerId: null,
+      }).handoffToken,
+    ).toBe("handoff-1");
     // A bystander says so explicitly; a viewer that omits the field is a client
     // built against a contract without it.
-    expect(browserScreencastOpenRequestSchema.safeParse(open).success).toBe(
+    expect(browserScreencastV25.openRequestSchema.safeParse(open).success).toBe(
       false,
     );
+    expect(
+      browserScreencastOpenRequestSchema.safeParse({
+        ...open,
+        viewerId: null,
+      }).success,
+    ).toBe(false);
 
     const answered = browserSessionsServerFrameSchema.parse({
       kind: "openTabResult",

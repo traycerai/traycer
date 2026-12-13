@@ -1,6 +1,6 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { KeyboardInfo } from "@capacitor/keyboard";
-import { setNativeKeyboardState } from "@traycer-clients/gui-app";
+import { setNativeKeyboardSnapshot } from "@traycer-clients/gui-app";
 
 /**
  * Feeds gui-app's native keyboard state from the Capacitor Keyboard plugin's
@@ -77,7 +77,10 @@ export function startNativeKeyboardBridge(input: {
         nextOpen ? `${heightPx}px` : "0px",
       );
     }
-    setNativeKeyboardState({ open: nextOpen, transitioning });
+    setNativeKeyboardSnapshot(
+      { open: nextOpen, transitioning },
+      nextOpen ? heightPx : 0,
+    );
   }
 
   function settle(nextOpen: boolean): void {
