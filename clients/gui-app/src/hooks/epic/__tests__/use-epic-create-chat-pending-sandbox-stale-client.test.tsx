@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ClientFrame } from "@traycer/protocol/framework/ws-protocol";
@@ -424,7 +424,11 @@ describe("useEpicCreateChatForPendingSandbox issue fence over the real transport
       const { rendered, live, send } = mountPending(original, [replacement]);
       let scopeCurrent = true;
       const upload = Promise.withResolvers<void>();
-      putDraftBlobs.mockImplementationOnce(() => upload.promise);
+      const uploadStarted = Promise.withResolvers<void>();
+      putDraftBlobs.mockImplementationOnce(() => {
+        uploadStarted.resolve();
+        return upload.promise;
+      });
       const checked: Executing[] = [];
       const input = markedInput({
         captured: original.requester,
@@ -434,35 +438,46 @@ describe("useEpicCreateChatForPendingSandbox issue fence over the real transport
       });
 
       const outcome = send(input);
-      const { socket } = await dialAndHoldFirstFrame(original, outcome);
-      const first = await releaseFirstFrame(socket);
-      respond(socket, first, MISSING_BYTES);
-      await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
-      expect(createChatFrames(original)).toEqual([first]);
+      // A failed assertion must not leave the upload holding teardown's drain.
+      try {
+        const { socket } = await dialAndHoldFirstFrame(original, outcome);
+        const first = await releaseFirstFrame(socket);
+        respond(socket, first, MISSING_BYTES);
+        await Promise.race([
+          uploadStarted.promise,
+          outcome.then((settled) => {
+            throw new Error(`settled before the re-upload: ${settled.kind}`);
+          }),
+        ]);
+        expect(putDraftBlobs).toHaveBeenCalledTimes(1);
+        expect(createChatFrames(original)).toEqual([first]);
 
-      if (kind !== "same-client") {
-        if (kind === "scope-changed") scopeCurrent = false;
-        else rendered.rerender({ client: replacement.requester });
-        upload.resolve();
-        expectTypedNotSent(await outcome);
-        expect(createChatFrames(original, replacement)).toEqual([first]);
-        if (kind === "same-host-replacement") {
-          expect(createChatTransportRequests(replacement)).toEqual([]);
-          // The redispatch still executes on the captured client, so only the
-          // live-client half of the check can have stopped it.
-          expect(checked.at(-1)).toBe(original.requester);
+        if (kind !== "same-client") {
+          if (kind === "scope-changed") scopeCurrent = false;
+          else rendered.rerender({ client: replacement.requester });
+          upload.resolve();
+          expectTypedNotSent(await outcome);
+          expect(createChatFrames(original, replacement)).toEqual([first]);
+          if (kind === "same-host-replacement") {
+            expect(createChatTransportRequests(replacement)).toEqual([]);
+            // The redispatch still executes on the captured client, so only the
+            // live-client half of the check can have stopped it.
+            expect(checked.at(-1)).toBe(original.requester);
+          }
+          return;
         }
-        return;
-      }
-      const redispatched = socket.nextSend();
-      upload.resolve();
-      const second = await redispatched;
-      respond(socket, second, { chatId: CHAT_ID });
+        const redispatched = socket.nextSend();
+        upload.resolve();
+        const second = await redispatched;
+        respond(socket, second, { chatId: CHAT_ID });
 
-      expect((await outcome).kind).toBe("resolved");
-      expect(wireParams(first)).toEqual(input.request);
-      expect(wireParams(second)).toEqual(input.request);
-      expect(createChatFrames(original)).toEqual([first, second]);
+        expect((await outcome).kind).toBe("resolved");
+        expect(wireParams(first)).toEqual(input.request);
+        expect(wireParams(second)).toEqual(input.request);
+        expect(createChatFrames(original)).toEqual([first, second]);
+      } finally {
+        upload.resolve();
+      }
     },
   );
 
