@@ -741,7 +741,8 @@ import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/cont
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import { chatSearchV10 } from "@traycer/protocol/host/chat-search/contracts";
 import {
-  chatContinueHereV10,
+  chatContinueHereV11,
+  chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
@@ -8924,9 +8925,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
+      latestMinor: 1,
+      versions: {
+        1: { contract: chatContinueHereV11, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.give": {
+    degrade: { kind: "unsupported" },
+    1: {
       latestMinor: 0,
       versions: {
-        0: { contract: chatContinueHereV10, upgradeFromPreviousVersion: null },
+        0: { contract: chatGiveV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },

@@ -1043,6 +1043,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "chat.give": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "sandboxSetup.recordTaskStarted": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
