@@ -92,6 +92,7 @@ import {
 } from "@/components/courier/courier-cards";
 import {
   CourierBotReactionCallLine,
+  CourierSendReactPicker,
   CourierSendReactions,
 } from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
@@ -733,6 +734,7 @@ function CourierTextItem({
         scope={scope}
         author={scope.botName}
         more={[copyText]}
+        react={<CourierSendReactPicker blockId={segment.id} />}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
         quoted={{ kind: "block", blockId: segment.id }}
         details={

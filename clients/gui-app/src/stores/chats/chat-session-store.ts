@@ -4,6 +4,7 @@ import {
   currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   desktopLandingSends,
   consumeMainDraftHandBack,
@@ -886,9 +887,11 @@ export interface PendingUserMessage {
   /**
    * Pre-submit composer document (no crop atoms) plus its annotation cards.
    * Used when a settled turn never recorded the send, so restore does not
-   * inline the wire image atoms or drop the records.
+   * inline the wire image atoms or drop the records. `null` for a send that
+   * was never the composer's (a person's reaction): there is nothing to hand
+   * back, so no pass puts it in the message box or keeps it as a last copy.
    */
-  readonly restore: ChatSendRestore;
+  readonly restore: ChatSendRestore | null;
   /**
    * The billing context this send was stamped with at dispatch. Retained for
    * the same reason `settings` is: it dies with the action, so a resend picks
@@ -3445,6 +3448,33 @@ function rejectionSurfaces(input: {
       lastCopyPrompts: state.lastCopyPrompts,
     };
   }
+  // A person's reaction the host refused is said, and nothing comes back: it
+  // never was text in the message box, and its mark goes with its row. Read
+  // from what went on the wire: a reaction carries no restore copy.
+  if (
+    pending?.action === "send" &&
+    pending.wireContent !== null &&
+    personReactionOfContent(pending.wireContent) !== null
+  ) {
+    return {
+      failedSendRestoration: state.failedSendRestoration,
+      errorNotices: appendErrorNotice(
+        state.errorNotices,
+        {
+          code: frame.code ?? "ACTION_REJECTED",
+          message: rejectionReasonText(
+            frame.code,
+            frame.reason,
+            "Couldn't send the reaction.",
+          ),
+          severity: "warning",
+          clientActionId: frame.clientActionId,
+        },
+        state.deliveredNoticeActionIds,
+      ),
+      lastCopyPrompts: state.lastCopyPrompts,
+    };
+  }
   const noticeInput = {
     frame,
     pending,
@@ -3803,7 +3833,9 @@ function collectPendingAnnotationImageHashes(): ReadonlyArray<string> {
       }
     }
     for (const message of state.pendingUserMessages) {
-      records.push(...message.restore.browserAnnotations);
+      if (message.restore !== null) {
+        records.push(...message.restore.browserAnnotations);
+      }
     }
     if (state.failedSendRestoration !== null) {
       records.push(...state.failedSendRestoration.browserAnnotations);
@@ -3897,7 +3929,9 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
       // guaranteed to name the same hashes once a send goes out hash-only.
       // Rooting a hash twice costs nothing; rooting one of them not at all
       // deletes bytes the other is still showing.
-      hashes.push(...blobHashesFromContent(message.restore.content));
+      if (message.restore !== null) {
+        hashes.push(...blobHashesFromContent(message.restore.content));
+      }
       hashes.push(...blobHashesFromContent(message.content));
     }
     if (state.failedSendRestoration !== null) {
@@ -4530,10 +4564,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         ? null
         : {
             ...input.pendingUserMessage,
-            restore: stampChatRestore(
-              input.pendingUserMessage.restore,
-              worktreeWriteLifetime,
-            ),
+            restore:
+              input.pendingUserMessage.restore === null
+                ? null
+                : stampChatRestore(
+                    input.pendingUserMessage.restore,
+                    worktreeWriteLifetime,
+                  ),
             worktreeWriteLifetime,
           };
     const pending: PendingChatAction = {
@@ -12518,16 +12555,24 @@ export function createChatSessionStoreWithNotificationDependencies(
         const messageId = uuidv4();
         // A worktree staged mid-chat ("Create new worktree") rides on this send;
         // the host creates it at turn-start before gating on setup. Mirrors
-        // the landing page bundling its intent with `epic.create`.
-        const stagedKey: WorktreeStagingKey = {
-          surface: "owner",
-          hostId: options.hostId,
-          epicId: options.epicId,
-          ownerKind: "chat",
-          ownerId: options.chatId,
-        };
-        if (stagedWorktreeIntentIsSuspended(stagedKey)) return null;
-        const worktreeIntent = readStagedWorktreeIntent(stagedKey);
+        // the landing page bundling its intent with `epic.create`. A send that
+        // is not the composer's (`restore: null`) leaves the slot alone: the
+        // pick belongs to the composer's next message.
+        const stagedKey: WorktreeStagingKey | null =
+          input.restore === null
+            ? null
+            : {
+                surface: "owner",
+                hostId: options.hostId,
+                epicId: options.epicId,
+                ownerKind: "chat",
+                ownerId: options.chatId,
+              };
+        if (stagedKey !== null && stagedWorktreeIntentIsSuspended(stagedKey)) {
+          return null;
+        }
+        const worktreeIntent =
+          stagedKey === null ? null : readStagedWorktreeIntent(stagedKey);
         const browserAnnotations = input.attachments.filter(
           (attachment): attachment is BrowserAnnotationRecord =>
             attachment.kind === "browser-annotation",
@@ -12557,8 +12602,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         // action's mark standing, so that action could hand back a choice this
         // send had already superseded. Captured first so a send REFUSED below
         // can put back what this consume displaces - see `rollBackDispatch`.
-        const displaced = stagedDispatchDisplacement(stagedKey);
-        stagingStore.consumeForDispatch(stagedKey, clientActionId);
+        const displaced =
+          stagedKey === null ? null : stagedDispatchDisplacement(stagedKey);
+        if (stagedKey !== null) {
+          stagingStore.consumeForDispatch(stagedKey, clientActionId);
+        }
         const placementState = get();
         const snapshotCurrent =
           placementState.transcriptBaselineEpoch ===
@@ -12639,10 +12687,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           // This send never reached the wire, so the slot goes back exactly as
           // it was found - the pick AND everything the consume displaced. An
           // unconditional consume needs an unconditional rollback.
-          stagingStore.rollBackDispatch(stagedKey, {
-            intent: worktreeIntent,
-            displaced,
-          });
+          if (stagedKey !== null && displaced !== null) {
+            stagingStore.rollBackDispatch(stagedKey, {
+              intent: worktreeIntent,
+              displaced,
+            });
+          }
           return null;
         }
         const optimisticQueuedItem = optimisticQueuedItemForSend({
@@ -16208,7 +16258,13 @@ export interface SendChatSessionMessageInput {
   readonly settings: ChatRunSettings;
   readonly attachments: ReadonlyArray<Attachment>;
   readonly deliveryPolicy: ChatQueueDeliveryPolicy;
-  readonly restore: ChatSendRestore;
+  /**
+   * The composer's document, handed back if the send fails. `null` for a send
+   * that is not the composer's (a person's reaction): it carries no copy to
+   * hand back, and it neither takes nor waits on the worktree pick staged for
+   * the composer's next message.
+   */
+  readonly restore: ChatSendRestore | null;
 }
 
 /**

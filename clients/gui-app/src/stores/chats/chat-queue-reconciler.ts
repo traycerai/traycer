@@ -1717,7 +1717,13 @@ export function reconcileTurnSettled(
       settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     };
   }
-  const restorable = stranded.find(
+  // A send with no copy to hand back (a person's reaction) is never restored
+  // or stated: it only leaves with its row, which takes its mark away.
+  const handedBack = stranded.filter(
+    (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
+      message.restore !== null,
+  );
+  const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),
   );
   const strandedActionIds = new Set(
@@ -1747,7 +1753,7 @@ export function reconcileTurnSettled(
     input.failedSendRestoration === null && restorable !== undefined
       ? restorable.clientActionId
       : null;
-  const lastCopySends: UnrecoverableSend[] = stranded
+  const lastCopySends: UnrecoverableSend[] = handedBack
     .filter(
       (message) =>
         !confirmedMessageIds.has(message.messageId) &&
@@ -1772,7 +1778,7 @@ export function reconcileTurnSettled(
         currentAccountContext: input.currentAccountContext,
       },
     }));
-  const returnedDraftSends = stranded.flatMap(
+  const returnedDraftSends = handedBack.flatMap(
     ({ clientActionId, messageId, restore }) =>
       !confirmedMessageIds.has(messageId) &&
       restore.draftDeliveries !== undefined

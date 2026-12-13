@@ -1145,6 +1145,7 @@ function userMessageCourierLineActions(
         text: props.copyText,
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
+      react={null}
       details={
         <CourierMessageDetailsButton
           details={{
