@@ -21,7 +21,7 @@ An agent can:
 - rename, stop, archive, fork, or reconfigure an agent
 - claim a role, so other agents can see who owns what, when **Agent roles** is on in [General](/settings/general) settings
 
-The result is still visible in the Task. Workers appear in the [Agents](/panels/agents) tree under the agent that started them, so the lineage is not hidden. An agent created in another Task appears at the top level of that Task's tree instead, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
+The result is still visible in the Task. Workers appear in the [Workers](/panels/agents) panel under the agent that started them, so the lineage is not hidden. An agent created in another Task appears at the top level of that Task's tree instead, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
 
 ```text
 Agent: plan the implementation
@@ -67,7 +67,7 @@ Dashed edges are **references**, which are always available inside a Task. Wheth
 
 ## Lineage And Sessions
 
-The agent that starts another agent is the **parent**. The new agent is its **worker**: a chat started to get work done. Agent tools and the [CLI](/cli/commands) still call a worker an agent; `traycer agent create` starts one.
+When an agent creates another agent in the same Task, the first is the **parent** and the new chat is its **worker**. Agent tools and the [CLI](/cli/commands) call workers agents. In an agent session, `traycer agent create` creates a worker. Use `traycer agent send` to give it work.
 
 The worker has its own session, model, transcript, and run state. It does not merge into the parent agent. The parent can read the result, continue the conversation, or use the worker's work as context for the next step.
 
