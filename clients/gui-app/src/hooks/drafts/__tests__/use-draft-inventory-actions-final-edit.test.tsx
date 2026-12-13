@@ -62,7 +62,8 @@ it("Delete during the debounce, then the toast's Undo, keeps the final words", (
     result.current.deleteRow(row, "pointer");
   });
   const lastToast = toastFn.mock.calls.at(-1) as
-    [string, { action?: { onClick?: () => void } }] | undefined;
+    | [string, { action?: { onClick?: () => void } }]
+    | undefined;
   const onUndo = lastToast?.[1].action?.onClick;
   expect(onUndo).toBeDefined();
   act(() => {
