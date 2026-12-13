@@ -1,21 +1,30 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import {
+  useContext,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   botSlotState,
   type TaskBotSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
-import {
-  agentCountWords,
-  botStateParts,
-} from "@/components/task-bots/task-panel/task-thread-state";
+import { botStateParts } from "@/components/task-bots/task-panel/task-thread-state";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
+import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
+import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
+  useOpenTaskFailed,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
+  useLiveChatEpicIdsForEpics,
+  useLiveChatHostIdsForEpics,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -90,37 +99,88 @@ function BotLine(props: {
 }
 
 /**
- * How many agents the selected task's working bots are running, in the
- * panel's words, beside its working dots. While a bot or a thread works on
- * its own turn, or without an open session to tell them apart, the dots have
- * no words to show, and a screen reader hears "Working".
+ * The indicators of every open task's chats, each asked of the host it is
+ * served from, one batch per host, for the rows below to read their Failed
+ * from (`TaskFailedRead`). It adds to the strip's own scope, which asks the
+ * tabs' hosts: where a chat's host is its tab's, the two ask the same
+ * question once. No row asks for itself.
  */
-export function TaskSummaryAgentCount(props: {
+export function TaskListChatIndicatorScope(props: {
+  readonly epicIds: ReadonlyArray<string>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const chatEpicIds = useLiveChatEpicIdsForEpics(props.epicIds);
+  const chatHostIds = useLiveChatHostIdsForEpics(props.epicIds);
+  const scopes = useMemo(
+    () =>
+      chatIndicatorHostScopes(
+        Object.entries(chatHostIds).map(([chatId, hostId]) => ({
+          hostId,
+          chatId,
+        })),
+      ),
+    [chatHostIds],
+  );
+  return (
+    <ChatIndicatorHostScopes
+      freshnessMode="base"
+      scopes={scopes}
+      chatEpicIds={chatEpicIds}
+    >
+      {props.children}
+    </ChatIndicatorHostScopes>
+  );
+}
+
+/**
+ * Whether anything in a task shows an unread failure, for `children` to
+ * draw. A task open in this window reads each of its chats as its Bots panel
+ * does (`useOpenTaskFailed`), from the list's indicators
+ * (`TaskListChatIndicatorScope`), which ask each chat's own host. Until that answer is known (its chat list
+ * still arriving, or a host of its chats not yet answered) a `fallback` that
+ * says Failed still shows, so an unread failure does not drop out while the
+ * task opens. A task with no session gets `fallback`.
+ */
+export function TaskFailedRead(props: {
   readonly taskId: string;
+  readonly fallback: boolean;
+  readonly children: (failed: boolean) => ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return <WorkingWords />;
+  if (handle === null) return props.children(props.fallback);
   return (
     <EpicSessionContext.Provider value={handle}>
-      <AgentCount taskId={props.taskId} />
+      <FailedRead taskId={props.taskId} fallback={props.fallback}>
+        {props.children}
+      </FailedRead>
     </EpicSessionContext.Provider>
   );
 }
 
-function AgentCount(props: { readonly taskId: string }): ReactNode {
-  const bots = useOpenTaskBots(props.taskId);
-  let agents = 0;
-  for (const bot of bots) {
-    const slot = botSlotState(bot.state);
-    if (slot.kind === "working") agents += slot.agents;
-  }
-  if (agents === 0) return <WorkingWords />;
-  return <span>{agentCountWords(agents)}</span>;
+function FailedRead(props: {
+  readonly taskId: string;
+  readonly fallback: boolean;
+  readonly children: (failed: boolean) => ReactNode;
+}): ReactNode {
+  const failed = useOpenTaskFailed(props.taskId);
+  const known = useOpenTaskFailureKnown();
+  return props.children(known ? failed : failed || props.fallback);
 }
 
-/** The working dots' state, for a screen reader alone. */
-function WorkingWords(): ReactNode {
-  return <span className="sr-only">Working</span>;
+/**
+ * Whether the open task's per-chat failure reading is settled: its chat list
+ * is complete and every host its chats are served from has answered.
+ */
+function useOpenTaskFailureKnown(): boolean {
+  const listed = useEpicStore((state) => state.chatRecordListAuthoritative);
+  const rows = useOpenTaskChatRows();
+  const freshHosts = useContext(ChatIndicatorFreshHostsContext);
+  if (!listed) return false;
+  return rows.every(
+    (row) =>
+      row.hostId === null ||
+      (Object.hasOwn(freshHosts, row.hostId) && freshHosts[row.hostId]),
+  );
 }
 
 function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {

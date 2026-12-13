@@ -41,6 +41,7 @@ interface BotRowProbe {
   readonly settingsOpenFor: () => string | null;
   readonly clickedControls: () => ReadonlyArray<string>;
   readonly reset: () => void;
+  readonly retitleSurfaceBot: (title: string) => void;
 }
 
 declare global {
@@ -410,3 +411,49 @@ async function pictureOf(
   await mkdir(SHOTS_DIR, { recursive: true });
   await writeFile(path.join(SHOTS_DIR, `${name}.png`), shot);
 }
+
+test.describe("a bot's name whose title changes while the row is mounted", () => {
+  test("drops its floor to the new text's own width and gives the marks the room", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?surface=card&theme=dark&drawer=1&col=320&activity=working`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    const item = page.getByTestId("task-hover-card-bot");
+    const name = item.getByTestId("bot-name-beside-marks");
+    const marks = item.getByTestId("bot-state-marks");
+    await expect(marks).toBeVisible();
+    await nextFrames(page, 4);
+    const floorOf = (): Promise<number> =>
+      name.evaluate((element) => Number.parseFloat(element.style.minWidth));
+    const textOf = (): Promise<number> =>
+      name.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getBoundingClientRect().width;
+      });
+    const marksWidth = async (): Promise<number> =>
+      (await marks.boundingBox())?.width ?? 0;
+
+    await expect.poll(floorOf).toBe(96);
+    const longMarks = await marksWidth();
+
+    await page.evaluate(() => window.__botRowProbe?.retitleSurfaceBot("A"));
+    await expect(name).toHaveText("A");
+    await expect.poll(async () => (await floorOf()) < 40).toBe(true);
+    const shortText = await textOf();
+    expect(await floorOf(), "its floor is the text's width").toBeCloseTo(
+      shortText,
+      0,
+    );
+    const nameBox = await name.boundingBox();
+    expect(nameBox?.width ?? 0, "the name takes its own width").toBeLessThan(
+      40,
+    );
+    expect(
+      await marksWidth(),
+      "the marks hold the freed room",
+    ).toBeGreaterThanOrEqual(longMarks);
+  });
+});

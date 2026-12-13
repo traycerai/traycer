@@ -1,27 +1,17 @@
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { SideTabFailedChip } from "@/components/layout/tabs/side-strip/side-tab-failed-chip";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
   FailedIcon,
+  FailedMark,
   NeedsYouDot,
+  NeedsYouLabel,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
+import { useMarksFit, useNameFloor } from "./marks-fit";
 import type { TaskBotState } from "./task-bots-model";
 import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
-
-/**
- * How much of the marks the space they have holds: everything, everything
- * but the resting time, or the labels as their glyphs alone.
- */
-type MarksFit = "full" | "no-time" | "glyphs";
 
 /**
  * A bot's three marks, left to right: what it is doing ("Working" with the
@@ -58,7 +48,10 @@ export function BotStateMarks(props: {
     ask ?? "",
     String(state.failed),
   ].join("\n");
-  const { fit, minWidth } = useMarksFit(boxRef, measureRef, contentKey);
+  const { fit, minWidth } = useMarksFit(
+    { boxRef, measureRef, leadRef: null, slack: null },
+    contentKey,
+  );
   const glyphs = fit === "glyphs";
   return (
     <span
@@ -95,17 +88,17 @@ export function BotStateMarks(props: {
           sideOffset={undefined}
           align={undefined}
         >
-          <span
-            data-testid="bot-needs-you-label"
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap text-warning-foreground"
-          >
-            <NeedsYouDot />
-            <span className={glyphs ? "sr-only" : undefined}>Needs you</span>
-            <span className="sr-only">{`: ${ask}`}</span>
-          </span>
+          <NeedsYouLabel
+            words="Needs you"
+            ask={ask}
+            glyph={glyphs}
+            testId="bot-needs-you-label"
+          />
         </TooltipWrapper>
       )}
-      {state.failed ? <FailedMark glyph={glyphs} /> : null}
+      {state.failed ? (
+        <FailedMark glyph={glyphs} glyphTestId="bot-failed-glyph" />
+      ) : null}
       <MarksMeasure
         measureRef={measureRef}
         working={state.activity === "working"}
@@ -113,23 +106,6 @@ export function BotStateMarks(props: {
         needsYou={ask !== null}
         failed={state.failed}
       />
-    </span>
-  );
-}
-
-/** The Failed chip, or folded to the failure icon with its word kept unseen. */
-function FailedMark(props: { readonly glyph: boolean }): ReactNode {
-  if (!props.glyph) {
-    return (
-      <span className="flex shrink-0">
-        <SideTabFailedChip />
-      </span>
-    );
-  }
-  return (
-    <span data-testid="bot-failed-glyph" className="flex shrink-0">
-      <FailedIcon />
-      <span className="sr-only">Failed</span>
     </span>
   );
 }
@@ -208,65 +184,6 @@ function MarksMeasure({
 }
 
 /**
- * Which of the three ways fits the marks' own width, and the least width they
- * hold (the word and the glyphs). Read again whenever the marks or what they
- * say change size. Where nothing is laid out (no ResizeObserver, or a width of
- * zero), everything is drawn.
- */
-function useMarksFit(
-  boxRef: RefObject<HTMLSpanElement | null>,
-  measureRef: RefObject<HTMLSpanElement | null>,
-  contentKey: string,
-): { readonly fit: MarksFit; readonly minWidth: number | null } {
-  const [read, setRead] = useState<{
-    readonly fit: MarksFit;
-    readonly minWidth: number | null;
-  }>({ fit: "full", minWidth: null });
-  useLayoutEffect(() => {
-    const box = boxRef.current;
-    const measure = measureRef.current;
-    if (
-      box === null ||
-      measure === null ||
-      typeof ResizeObserver === "undefined"
-    ) {
-      return undefined;
-    }
-    const update = (): void => {
-      const widths = Array.from(measure.children, (line) =>
-        line instanceof HTMLElement ? line.offsetWidth : 0,
-      );
-      const full = widths.at(0) ?? 0;
-      if (full === 0) return;
-      const fit = marksFitFor(box.clientWidth, full, widths.at(1) ?? 0);
-      const minWidth = widths.at(2) ?? null;
-      setRead((previous) =>
-        previous.fit === fit && previous.minWidth === minWidth
-          ? previous
-          : { fit, minWidth },
-      );
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(box);
-    observer.observe(measure);
-    return () => {
-      observer.disconnect();
-    };
-  }, [boxRef, measureRef, contentKey]);
-  return read;
-}
-
-function marksFitFor(width: number, full: number, noTime: number): MarksFit {
-  if (width >= full) return "full";
-  if (width >= noTime) return "no-time";
-  return "glyphs";
-}
-
-/** The name's floor beside the marks: 6rem, or the name's own width. */
-const NAME_FLOOR_REM = 6;
-
-/**
  * A bot's name on the line it shares with its marks, truncating at its end.
  * It keeps a readable floor, 6rem or its own full width when that is less,
  * and gives the rest of the line to the marks, which fold before it narrows.
@@ -289,49 +206,4 @@ export function BotNameBesideMarks(props: {
       {props.title}
     </span>
   );
-}
-
-/**
- * The least of 6rem and the full width of `ref`'s text, read again whenever
- * the element changes size; `null` until it is laid out.
- *
- * The floor belongs to the title it was read for. When the title changes the
- * old floor is dropped for that render, so the text is read from an element
- * no longer held at the old title's width, before the frame is painted.
- */
-function useNameFloor(
-  ref: RefObject<HTMLSpanElement | null>,
-  title: string,
-): number | null {
-  const [read, setRead] = useState<{
-    readonly title: string;
-    readonly floor: number;
-  } | null>(null);
-  const floor = read !== null && read.title === title ? read.floor : null;
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element === null || typeof ResizeObserver === "undefined") {
-      return undefined;
-    }
-    const update = (): void => {
-      const natural = element.scrollWidth;
-      if (natural === 0) return;
-      const rem = Number.parseFloat(
-        getComputedStyle(document.documentElement).fontSize,
-      );
-      const next = Math.min(natural, NAME_FLOOR_REM * rem);
-      setRead((previous) =>
-        previous !== null && previous.title === title && previous.floor === next
-          ? previous
-          : { title, floor: next },
-      );
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-    };
-  }, [ref, title]);
-  return floor;
 }

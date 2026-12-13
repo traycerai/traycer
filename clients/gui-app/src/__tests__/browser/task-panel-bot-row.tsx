@@ -79,6 +79,8 @@ interface BotRowProbe {
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
+  /** The `?surface` bot's name, as its host settles a new one. */
+  readonly retitleSurfaceBot: (title: string) => void;
 }
 
 declare global {
@@ -675,6 +677,17 @@ function buildProbe(): BotRowProbe {
           },
         };
       });
+    },
+    retitleSurfaceBot: (title) => {
+      SESSION.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [SURFACE_BOT_ID]: { ...state.chats.byId[SURFACE_BOT_ID], title },
+          },
+        },
+      }));
     },
     reset: () => {
       useEpicCanvasStore.setState(seededCanvas, true);

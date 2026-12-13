@@ -8,10 +8,7 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import {
-  TaskSummaryAgentCount,
-  TaskSummaryIdleLine,
-} from "../task-summary-bots";
+import { TaskSummaryIdleLine } from "../task-summary-bots";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 /**
@@ -145,47 +142,6 @@ function line(): string {
   );
   return container.textContent;
 }
-
-function count(): string {
-  const { container } = render(
-    <QueryClientProvider client={new QueryClient()}>
-      <TaskSummaryAgentCount taskId={TASK} />
-    </QueryClientProvider>,
-  );
-  return container.textContent;
-}
-
-describe("the selected row's worker count", () => {
-  it.each([
-    [["w1", "w2", "w3"], [], "3 workers"],
-    [["w1"], [], "1 worker"],
-    [["w1"], ["w2"], "2 workers"],
-    [[], ["w1", "w2"], "2 workers"],
-  ] as const)(
-    "counts workers in a turn %j and in the background %j as %s",
-    (turn, background, words) => {
-      warm(["w1", "w2", "w3"]);
-      report(turn, background);
-
-      expect(count()).toBe(words);
-    },
-  );
-
-  it("says only Working for a bot working with no worker under it", () => {
-    warm(["w1"]);
-    report(["bot"], []);
-
-    expect(count()).toBe("Working");
-  });
-
-  it("counts none for a bot that needs the person, as before", () => {
-    warm(["w1", "w2"]);
-    report(["w1", "w2"], []);
-    ask("bot");
-
-    expect(count()).toBe("Working");
-  });
-});
 
 describe("the selected row's line for the bot that moved last", () => {
   it("is Needs you with what it asks, over a bot that works and has failed", () => {
