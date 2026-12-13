@@ -11,6 +11,7 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
 import { WINDOW_TRAILING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
@@ -35,6 +36,7 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { seedPersonalTasks } from "./personal-tasks-seed";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
@@ -85,10 +87,24 @@ const CHROME_INPUT: AppColumnChromeInput = {
 };
 const CHROME = appColumnChrome(CHROME_INPUT);
 
+const LOCAL_HOST: LocalHostSnapshot = {
+  hostId: "fixture-host-workstation",
+  websocketUrl: "ws://127.0.0.1:9/workstation",
+  version: "2.0.0",
+  pid: 1,
+  systemHostName: "workstation-7",
+  displayName: "workstation-7",
+  availability: "available",
+};
+
+// `?host=1` makes this computer the app's host, which the listing below is read
+// from; with `?listing=1`, `openTabs` makes the tabs Personal's tasks and
+// answers the environment directory. `?ticked=personal` ticks Personal alone
+// and `?ticked=pair` Personal and the team "acme".
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: null,
+  localHost: search.get("host") === "1" ? LOCAL_HOST : null,
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
@@ -175,6 +191,17 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
+const TICKED = search.get("ticked");
+if (TICKED === "personal") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: ["local:fixture-host-workstation", "env-acme"],
+  });
+} else if (TICKED === "pair") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: ["local:fixture-host-workstation"],
+  });
+}
+
 window.__appColumnTopProbe = {
   setStripWidth: (widthPx) => {
     useSideTabStripStore.getState().setWidthPx(widthPx);
@@ -190,6 +217,14 @@ window.__appColumnTopProbe = {
         .getState()
         .seedEpic(id, { tabId: id, name: `Task ${String(index)}` }, []);
       refs.push({ kind: "epic", id });
+    }
+    if (search.get("listing") === "1") {
+      void seedPersonalTasks({
+        queryClient,
+        accountId: "fixture-user",
+        hostIds: [LOCAL_HOST.hostId],
+        tasks: refs.map((ref, index) => [ref.id, `Task ${String(index)}`]),
+      });
     }
     const items: StripItem[] = refs.map((ref) => ({
       kind: "tab",
