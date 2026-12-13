@@ -527,6 +527,7 @@ describe("sandbox confirm dialogs", () => {
       );
       render(
         <SandboxDestroyDialog
+          hostAwake={undefined}
           sandbox={SANDBOX}
           open
           onOpenChange={vi.fn()}
@@ -564,6 +565,7 @@ describe("sandbox confirm dialogs", () => {
     function renderDestroy(sandbox: typeof SANDBOX): void {
       render(
         <SandboxDestroyDialog
+          hostAwake={undefined}
           sandbox={sandbox}
           open
           onOpenChange={vi.fn()}
@@ -648,6 +650,7 @@ describe("sandbox confirm dialogs", () => {
       );
       render(
         <SandboxDestroyDialog
+          hostAwake={undefined}
           sandbox={SANDBOX}
           open
           onOpenChange={vi.fn()}
@@ -684,6 +687,7 @@ describe("sandbox confirm dialogs", () => {
       mocks.report = liveSessionReport({ agents: [], terminals: [] }, true);
       render(
         <SandboxDestroyDialog
+          hostAwake={undefined}
           sandbox={sandboxSummaryFixture({
             displayName: "Automations",
             kind: "automation",
@@ -708,6 +712,7 @@ describe("sandbox confirm dialogs", () => {
       (state) => {
         render(
           <SandboxDestroyDialog
+            hostAwake={undefined}
             sandbox={sandboxSummaryFixture({
               displayName: NAME,
               state,
@@ -730,6 +735,7 @@ describe("sandbox confirm dialogs", () => {
   it("keeps the opening sentence for a sandbox already mid-destroy, never Nothing is running", () => {
     render(
       <SandboxDestroyDialog
+        hostAwake={undefined}
         sandbox={sandboxSummaryFixture({
           displayName: NAME,
           state: "destroying",

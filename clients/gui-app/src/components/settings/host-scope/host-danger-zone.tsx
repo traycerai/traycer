@@ -119,6 +119,7 @@ function HostRemovalRow(props: {
       <DestroySandboxRow
         key={removal.id}
         sandbox={removal}
+        hostAwake={host.sandbox?.state === "awake"}
         onDestroyed={props.onRemoved}
       />
     );
@@ -138,6 +139,8 @@ function HostRemovalRow(props: {
 
 function DestroySandboxRow(props: {
   readonly sandbox: SandboxSummary;
+  /** The registry's state, which offered this Destroy. */
+  readonly hostAwake: boolean;
   readonly onDestroyed: () => void;
 }): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -162,6 +165,7 @@ function DestroySandboxRow(props: {
       />
       <SandboxDestroyDialog
         sandbox={props.sandbox}
+        hostAwake={props.hostAwake}
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         onDestroyed={props.onDestroyed}

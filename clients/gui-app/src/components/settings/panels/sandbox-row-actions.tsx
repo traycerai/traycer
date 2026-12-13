@@ -393,6 +393,7 @@ function SandboxLifecycleRowActions(
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        hostAwake={undefined}
         targetName={targetName}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}

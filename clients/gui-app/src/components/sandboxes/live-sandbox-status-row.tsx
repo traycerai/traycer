@@ -291,6 +291,7 @@ function SandboxStatusRowButtons(props: {
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        hostAwake={undefined}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}

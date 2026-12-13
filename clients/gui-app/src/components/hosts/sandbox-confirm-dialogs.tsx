@@ -361,8 +361,12 @@ function destroyWarning(
 
 export function SandboxDestroyDialog(
   props: SandboxDialogProps & {
-    /** The host registry can see a pod wake before the separate summary does. */
-    readonly hostAwake?: boolean;
+    /**
+     * The host registry can see a pod wake before the separate summary does.
+     * Required so a surface that offers a pod's Destroy from the registry
+     * cannot drop it; `undefined` only where the summary alone offers it.
+     */
+    readonly hostAwake: boolean | undefined;
     /** Called once the sandbox is gone, for a surface the row leaves. */
     readonly onDestroyed: (() => void) | null;
   },
