@@ -25,12 +25,20 @@ export function requestTitle(input: ChatRequestInput): string | null {
   return input.fields.length === 1 ? input.fields[0].label : null;
 }
 
-/** What a settled question shows chosen for `field`: the person's answer. */
+/**
+ * What a settled question shows chosen for `field`: the answer the person
+ * gave, or the agent recorded from their message.
+ */
 export function settledFieldValue(
   settlement: ChatRequestSettlement,
   field: RequestField,
 ): ChatRequestFieldValue | null {
-  if (settlement.outcome !== "answered") return null;
+  if (
+    settlement.outcome !== "answered" &&
+    settlement.outcome !== "answeredInChat"
+  ) {
+    return null;
+  }
   return (
     settlement.answers.find((answer) => answer.fieldId === field.fieldId)
       ?.value ?? null
