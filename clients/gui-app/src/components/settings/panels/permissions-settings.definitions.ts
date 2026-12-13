@@ -3,7 +3,7 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
 
 // No host-gated element carries an anchor (SETTINGS.md § Search). Each visible
 // tab anchors on its trigger, above `HostScopeGate`. A selected environment
-// shows Judge only when the window's computer is known to run it. Everything
+// shows Judge and Allowed only when the window's computer is known to run it. Everything
 // inside a gated body (a host that predates Auto
 // mode, or a scope that is connecting, unreachable or vanished, renders none of
 // it) contributes to its tab's trigger instead. The Modes row is the one row
@@ -55,6 +55,16 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
     breadcrumb: "Permissions",
     availableWhen: alwaysAvailable,
     keywords: ["activity", "recent decisions", "history", "log"],
+  },
+  allowedTab: {
+    kind: "group",
+    search: { anchor: "permissions-tab-allowed" },
+    label: "Allowed",
+    description:
+      "What agents may do without asking you, and in which conversation.",
+    breadcrumb: "Permissions",
+    availableWhen: alwaysAvailable,
+    keywords: ["allowed", "allow in this chat", "take back", "revoke"],
   },
   browserTab: {
     kind: "group",
@@ -202,6 +212,7 @@ export const PERMISSIONS_TABS = [
   "judge",
   "rules",
   "activity",
+  "allowed",
   "browser",
 ] as const;
 
@@ -219,6 +230,7 @@ export const PERMISSIONS_TAB_GROUPS = {
   judge: PERMISSIONS.definitions.judgeTab,
   rules: PERMISSIONS.definitions.rulesTab,
   activity: PERMISSIONS.definitions.activityTab,
+  allowed: PERMISSIONS.definitions.allowedTab,
   browser: PERMISSIONS.definitions.browserTab,
 } as const;
 

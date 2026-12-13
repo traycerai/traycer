@@ -443,9 +443,9 @@ different answers:
   stream and a negotiated import capability; host Diagnostics' Log detail and
   both Shell cards, Terminal shell · New terminals and Host environment ·
   After restart, which a host too old for the config RPC replaces with a
-  notice; the bodies of Permissions' Judge, Rules and Activity tabs, which a
-  host that predates `autoJudge.get` / `autoPolicy.get` /
-  `autoJudge.listRecent` has no notion of at all; and
+  notice; the bodies of Permissions' Judge, Rules, Activity and Allowed tabs,
+  which a host that predates `autoJudge.get` / `autoPolicy.get` /
+  `autoJudge.listRecent` / `permissionAllows.list` has no notion of at all; and
   every card inside the Overview's tab bodies - Installation and Danger zone
   among them - which come and go with the host's state and which the page
   drops for an unresolved or vanished host) — not indexed. A
@@ -4460,8 +4460,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   search metadata makes no scope claim. Its own page, not rows on Agent selection: that
   page is about which agent gets CHOSEN for a task, and permissions are a
   different question, asked at a different time (a user decision, 2026-09-12).
-  Five tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
-  **Activity** (`panels/permissions/*-tab.tsx`) and **Browser**
+  Six tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
+  **Activity**, **Allowed** (`panels/permissions/*-tab.tsx`) and **Browser**
   (`panels/browser-agent-access-group.tsx`). The definitions live in
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
@@ -4469,7 +4469,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment. Local retains the computer's account Rules and Activity; a
+  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -4520,8 +4520,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       policy belongs to the account, not the machine.
     - A tab whose host lacks the method says so in one line: "This machine's
       host predates Auto mode. Update it to choose a judge and write a policy."
-      for Judge and Rules, and "This machine's host doesn't record Auto mode
-      decisions yet. Update it to see them." for Activity.
+      for Judge and Rules, "This machine's host doesn't record Auto mode
+      decisions yet. Update it to see them." for Activity, and "This host
+      doesn't list allowed actions yet. Update it to see and remove them." for
+      Allowed.
   - **The open intent** (`stores/tabs/settings-open-intent-store.ts`) carries
     `tab`, `draft` and `hostId`. The panel applies it during render, so the
     first frame shows the requested tab. A `draft` always means Rules. The
@@ -5101,6 +5103,40 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     - A conversation is named by its LIVE title when this window has it open
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
+  - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
+    on the picked host, newest first as the host returns them, from
+    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    `hooks/auto-mode/use-permission-allows.ts`.
+    - **Reads:** on every mount, on window focus, and every few seconds only
+      while the response says `complete: false` (the host is still reading
+      chats nobody opened since it started); then "Still checking this host's
+      conversations…" shows above the rows known so far. A failed first read
+      shows "Couldn't read what's allowed on this host. Reopen Settings to try
+      again."; nothing allowed shows "Nothing is allowed without asking on this
+      host."
+    - **Columns** Action / Conversation / Allowed / Remove; the last two are
+      fixed widths so they line up from row to row. On a phone the header is
+      hidden, the cells stack, and "Allowed {time}" shares the last line with
+      Remove.
+    - **Action** names the kind (Command, Edit, or the tool's name) over the
+      command, the edited paths ("a, b and c", as the card words them), or the
+      tool's input. An `always` row carries the "Always allowed" badge and
+      "Removing it here doesn't change your saved rules."
+    - **Conversation** is the chat's title ("Untitled conversation" when it
+      has none), a link that closes Settings and opens the chat through
+      `openChatSearchResult`, with the task's name under it from
+      `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
+      `taskId` is a bot id) is plain text with no task line. When the allow
+      also covers other chats of its family: "Also covers the agent it
+      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
+      started this agent and its other agents."
+    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      with a spinner until the list has been re-read, then the line above the
+      table (`role="status"`) says "Removed. The agent asks you next time.",
+      or for an `always` row "Removed from this conversation. A rule you saved
+      may still allow it." The line is for the last removal and goes when the
+      tab is left. A failed remove keeps the row and toasts through
+      `toastFromHostError`, as the other Permissions writes do.
   - **What the card says when the judge does not decide** is the other end of
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by

@@ -1425,6 +1425,10 @@ import {
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
+  permissionAllowsListV10,
+  permissionAllowsRemoveV10,
+} from "@traycer/protocol/host/permission-allows/contracts";
+import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
 } from "@traycer/protocol/host/sandbox-setup";
@@ -7378,6 +7382,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatAutoArchiveSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The host's live "Allow in this chat" passes (Permissions > Allowed).
+  // Optional capabilities, never floor methods - see
+  // `permission-allows/contracts.ts`.
+  "permissionAllows.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "permissionAllows.remove": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsRemoveV10,
           upgradeFromPreviousVersion: null,
         },
       },
