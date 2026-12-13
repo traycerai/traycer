@@ -189,6 +189,36 @@ for (const phone of PHONES) {
       expect(await layoutOf(page)).toEqual(before);
     });
 
+    test("the strip's box is the same in every frame while it fades in", async ({
+      page,
+    }) => {
+      await openTouch(page);
+      const subject = await subjectOf(page, "Bot one:");
+      await tapBubble(subject);
+
+      const boxes = await page.evaluate(async (selector) => {
+        const seen: string[] = [];
+        for (let frame = 0; frame < 30; frame += 1) {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+          const strip = document.querySelector(selector);
+          if (strip === null) continue;
+          const r = strip.getBoundingClientRect();
+          seen.push(
+            `${String(r.x)},${String(r.y)}+${String(r.width)}x${String(r.height)}`,
+          );
+        }
+        return seen;
+      }, `${LAYER} ${LINE}`);
+
+      // It was drawn through the fade, and never moved from where it stands.
+      expect(boxes.length).toBeGreaterThan(10);
+      expect(new Set(boxes).size).toBe(1);
+    });
+
     test("beside a short bubble, centred on it and 8px off it", async ({
       page,
     }) => {
