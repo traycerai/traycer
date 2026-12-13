@@ -9,25 +9,6 @@ export function inferPathKind(path: string): PathKind {
   return path.endsWith("/") ? "folder" : "file";
 }
 
-/**
- * Terminal agents became chats under the same id. A historical
- * `terminal-agent` mention decodes as the chat it became, so its chip resolves
- * and opens that chat.
- */
-export function normalizeLegacyAgentMention(
-  mention: MentionAttachment,
-): MentionAttachment {
-  if (mention.contextType !== "terminal-agent") return mention;
-  const chatId = mention.terminalAgentId;
-  return {
-    ...mention,
-    contextType: "chat",
-    path: chatId === null ? mention.path : `chat:${mention.epicId}/${chatId}`,
-    chatId,
-    terminalAgentId: null,
-  };
-}
-
 export function createLegacyMentionAttachment(path: string): MentionAttachment {
   const entityMention = legacyEntityMentionAttachment(path);
   if (entityMention !== null) return entityMention;

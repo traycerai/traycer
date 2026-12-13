@@ -11,11 +11,10 @@ import type {
 } from "@/lib/composer/types";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
 import {
-  mentionAttachmentFromAttrs as decodeMentionAttrs,
+  drawnMentionFromAttrs,
   numberValue,
   stringValue,
 } from "@traycer/protocol/common/composer-mention-attrs";
-import { normalizeLegacyAgentMention } from "@/lib/composer/mentions/legacy";
 import {
   extractPlainTextFromComposerJSONContent,
   extractPlainTextFromComposerNodes,
@@ -49,15 +48,10 @@ export {
 
 /**
  * The protocol's mention decode, with a historical `terminal-agent` mention
- * read as the chat it became (`normalizeLegacyAgentMention`). Every GUI decode
- * of a mention node goes through here.
+ * read as the chat it became (`drawnMentionFromAttrs`). Every GUI decode of a
+ * mention node goes through here.
  */
-export function mentionAttachmentFromAttrs(
-  attrs: Record<string, unknown> | undefined,
-): MentionAttachment | null {
-  const mention = decodeMentionAttrs(attrs);
-  return mention === null ? null : normalizeLegacyAgentMention(mention);
-}
+export { drawnMentionFromAttrs as mentionAttachmentFromAttrs };
 
 // Recognizes both picker triggers. This is only the LEXICAL shape - `$` in
 // particular matches far more prose than it should (`$20`, `$PATH`), so what a
@@ -567,7 +561,7 @@ function collectMentionAttachmentsFromNodes(
 ): MentionAttachment[] {
   return content.flatMap((node) => {
     if (node.type === "mention") {
-      const mention = mentionAttachmentFromAttrs(node.attrs);
+      const mention = drawnMentionFromAttrs(node.attrs);
       return mention === null ? [] : [mention];
     }
     return collectMentionAttachmentsFromNodes(node.content ?? []);
