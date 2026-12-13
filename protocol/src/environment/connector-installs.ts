@@ -21,11 +21,12 @@ export const connectorServiceActionSnapshotSchema = lazySchema(() =>
     install: connectorActionInstallSchema.nullable(),
   }),
 );
-const connectorServiceActionSnapshotReaderSchema =
+const connectorServiceActionSnapshotReaderSchema = lazySchema(() =>
   connectorServiceActionSnapshotSchema.strip().extend({
     tools: connectorActionToolsSchema.strip().nullable(),
     install: connectorActionInstallSchema.strip().nullable(),
-  });
+  }),
+);
 export type ConnectorServiceActionSnapshot = z.infer<
   typeof connectorServiceActionSnapshotSchema
 >;
@@ -63,8 +64,9 @@ export const connectorInstallStartResponseSchema = lazySchema(() =>
     url: authorizationUrl,
   }),
 );
-export const connectorInstallStartResponseReaderSchema =
-  connectorInstallStartResponseSchema.strip();
+export const connectorInstallStartResponseReaderSchema = lazySchema(() =>
+  connectorInstallStartResponseSchema.strip(),
+);
 export type ConnectorInstallStartResponse = z.infer<
   typeof connectorInstallStartResponseSchema
 >;
@@ -84,8 +86,9 @@ export const slackConnectorInstallStartResponseSchema = lazySchema(() =>
     ),
   }),
 );
-export const slackConnectorInstallStartResponseReaderSchema =
-  slackConnectorInstallStartResponseSchema.strip();
+export const slackConnectorInstallStartResponseReaderSchema = lazySchema(() =>
+  slackConnectorInstallStartResponseSchema.strip(),
+);
 export const slackPersonLinkStartBodySchema = lazySchema(() =>
   z.strictObject({}),
 );
@@ -172,13 +175,14 @@ export const slackPersonLinkCallbackResponseSchema = lazySchema(() =>
     target: connectorInstallCallbackTargetSchema,
   }),
 );
-export const slackPersonLinkCallbackResponseReaderSchema =
+export const slackPersonLinkCallbackResponseReaderSchema = lazySchema(() =>
   slackPersonLinkCallbackResponseSchema.strip().extend({
     target: z.discriminatedUnion("kind", [
       personalTarget.strip(),
       teamTarget.strip(),
     ]),
-  });
+  }),
+);
 export type SlackPersonLinkCallbackResponse = z.infer<
   typeof slackPersonLinkCallbackResponseSchema
 >;
@@ -189,13 +193,14 @@ export const connectorInstallCallbackResponseSchema = lazySchema(() =>
     target: connectorInstallCallbackTargetSchema,
   }),
 );
-export const connectorInstallCallbackResponseReaderSchema =
+export const connectorInstallCallbackResponseReaderSchema = lazySchema(() =>
   connectorInstallCallbackResponseSchema.strip().extend({
     target: z.discriminatedUnion("kind", [
       personalTarget.strip(),
       teamTarget.strip(),
     ]),
-  });
+  }),
+);
 export type ConnectorInstallCallbackResponse = z.infer<
   typeof connectorInstallCallbackResponseSchema
 >;
@@ -221,7 +226,7 @@ export const connectorServiceDisconnectResponseSchema = lazySchema(() =>
     sentryUninstallUrl: sentryUninstallUrl.optional(),
   }),
 );
-export const connectorServiceDisconnectResponseReaderSchema =
+export const connectorServiceDisconnectResponseReaderSchema = lazySchema(() =>
   connectorServiceDisconnectResponseSchema
     .strip()
     .extend({
@@ -231,7 +236,8 @@ export const connectorServiceDisconnectResponseReaderSchema =
       sentryUninstallUrl === undefined
         ? { status }
         : { status, sentryUninstallUrl },
-    );
+    ),
+);
 export type ConnectorServiceDisconnectResponse = z.infer<
   typeof connectorServiceDisconnectResponseSchema
 >;
@@ -263,10 +269,11 @@ export const connectorInstallListResponseSchema = lazySchema(() =>
     installs: z.array(connectorInstallSummarySchema),
   }),
 );
-export const connectorInstallListResponseReaderSchema =
+export const connectorInstallListResponseReaderSchema = lazySchema(() =>
   connectorInstallListResponseSchema.strip().extend({
     installs: z.array(connectorInstallSummarySchema.strip()),
-  });
+  }),
+);
 export type ConnectorInstallListResponse = z.infer<
   typeof connectorInstallListResponseSchema
 >;
@@ -282,10 +289,11 @@ export const connectorInstallProvidersResponseSchema = lazySchema(() =>
     providers: z.array(connectorInstallProviderSchema),
   }),
 );
-export const connectorInstallProvidersResponseReaderSchema =
+export const connectorInstallProvidersResponseReaderSchema = lazySchema(() =>
   connectorInstallProvidersResponseSchema.strip().extend({
     providers: z.array(connectorInstallProviderSchema.strip()),
-  });
+  }),
+);
 export type ConnectorInstallProvidersResponse = z.infer<
   typeof connectorInstallProvidersResponseSchema
 >;
@@ -346,13 +354,15 @@ const managedEventsSchema = lazySchema(() =>
 const eventsSchema = lazySchema(() =>
   z.union([managedEventsSchema, eventsBaseSchema.refine(hasConsistentEvents)]),
 );
-const regularEventsReaderSchema = eventsBaseSchema
-  .strip()
-  .extend({
-    kind: z.never().optional(),
-    installs: z.array(environmentInstallSchema.strip()).max(1),
-  })
-  .refine(hasConsistentEvents);
+const regularEventsReaderSchema = lazySchema(() =>
+  eventsBaseSchema
+    .strip()
+    .extend({
+      kind: z.never().optional(),
+      installs: z.array(environmentInstallSchema.strip()).max(1),
+    })
+    .refine(hasConsistentEvents),
+);
 const eventsReaderSchema = lazySchema(() =>
   z.union([
     managedEventsSchema.strip().extend({
@@ -399,17 +409,19 @@ function hasConsistentConnector(connector: {
 }
 
 /** Credential-free combined status; existing MCP server reads remain unchanged. */
-export const environmentConnectorSummarySchema = connectorBaseSchema.refine(
-  hasConsistentConnector,
+export const environmentConnectorSummarySchema = lazySchema(() =>
+  connectorBaseSchema.refine(hasConsistentConnector),
 );
-const environmentConnectorSummaryReaderSchema = connectorBaseSchema
-  .strip()
-  .extend({
-    tools: toolsReaderSchema.nullable(),
-    events: eventsReaderSchema.nullable(),
-    actionSnapshot: connectorServiceActionSnapshotReaderSchema,
-  })
-  .refine(hasConsistentConnector);
+const environmentConnectorSummaryReaderSchema = lazySchema(() =>
+  connectorBaseSchema
+    .strip()
+    .extend({
+      tools: toolsReaderSchema.nullable(),
+      events: eventsReaderSchema.nullable(),
+      actionSnapshot: connectorServiceActionSnapshotReaderSchema,
+    })
+    .refine(hasConsistentConnector),
+);
 export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
@@ -419,10 +431,11 @@ export const environmentConnectorsResponseSchema = lazySchema(() =>
     connectors: z.array(environmentConnectorSummarySchema),
   }),
 );
-export const environmentConnectorsResponseReaderSchema =
+export const environmentConnectorsResponseReaderSchema = lazySchema(() =>
   environmentConnectorsResponseSchema.strip().extend({
     connectors: z.array(environmentConnectorSummaryReaderSchema),
-  });
+  }),
+);
 export type EnvironmentConnectorsResponse = z.infer<
   typeof environmentConnectorsResponseSchema
 >;

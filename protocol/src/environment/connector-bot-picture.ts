@@ -104,10 +104,10 @@ export type ConnectorBotPictureWrite = z.infer<
 >;
 
 const pictureFields = {
-  pictureId: pictureId.nullable(),
-  pictureUrl: z.string().min(1).max(2048).nullable(),
+  pictureId: lazySchema(() => pictureId.nullable()),
+  pictureUrl: lazySchema(() => z.string().min(1).max(2048).nullable()),
   /** Null with no picture, or for a picture stored without one. */
-  source: connectorBotPictureSourceSchema.nullable(),
+  source: lazySchema(() => connectorBotPictureSourceSchema.nullable()),
   /** Null while the bot has no settings yet. */
   updatedAt: version,
 };

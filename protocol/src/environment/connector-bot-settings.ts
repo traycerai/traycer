@@ -48,10 +48,11 @@ export const connectorBindingOptionsResponseSchema = lazySchema(() =>
     nextCursor: z.string().min(1).max(2_048).nullable(),
   }),
 );
-export const connectorBindingOptionsResponseReaderSchema =
+export const connectorBindingOptionsResponseReaderSchema = lazySchema(() =>
   connectorBindingOptionsResponseSchema.strip().extend({
     options: z.array(connectorBindingOptionSchema.strip()).max(1_000),
-  });
+  }),
+);
 export type ConnectorBindingOptionsResponse = z.infer<
   typeof connectorBindingOptionsResponseSchema
 >;
@@ -65,7 +66,9 @@ export const connectorBindingWriteSchema = lazySchema(() =>
 export type ConnectorBindingWrite = z.infer<typeof connectorBindingWriteSchema>;
 
 /** A binding as a client reads it; the server may add the resolved environment. */
-const connectorBindingReaderSchema = connectorBindingWriteSchema.strip();
+const connectorBindingReaderSchema = lazySchema(() =>
+  connectorBindingWriteSchema.strip(),
+);
 export type ConnectorBindingRead = z.infer<typeof connectorBindingReaderSchema>;
 
 export const connectorBindingListResponseReaderSchema = lazySchema(() =>
@@ -225,17 +228,19 @@ export const botChannelsResponseReaderSchema = lazySchema(() =>
 export type BotChannelsResponse = z.infer<typeof botChannelsResponseSchema>;
 
 /** Slack: enabling or renaming names the handle; disabling retires it with null. */
-const slackChannelWriteSchema = connectorBotKeySchema
-  .extend({
-    provider: z.literal("slack"),
-    installKey: identifier,
-    enabled: z.boolean(),
-    handle: slackHandleSchema.nullable(),
-  })
-  .refine(
-    (write) => write.enabled === (write.handle !== null),
-    "an enabled channel names a handle; a disabled one names none",
-  );
+const slackChannelWriteSchema = lazySchema(() =>
+  connectorBotKeySchema
+    .extend({
+      provider: z.literal("slack"),
+      installKey: identifier,
+      enabled: z.boolean(),
+      handle: slackHandleSchema.nullable(),
+    })
+    .refine(
+      (write) => write.enabled === (write.handle !== null),
+      "an enabled channel names a handle; a disabled one names none",
+    ),
+);
 
 /** Telegram, and any disable: turning the bot on or off for its install. */
 const installChannelWriteSchema = lazySchema(() =>
