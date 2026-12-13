@@ -19,6 +19,7 @@ import {
   approval,
   ARTIFACT_STAMP,
   artifactOperation,
+  commandBlock,
   errorBlock,
   FAILURE_DETAIL,
   fileChange,
@@ -546,6 +547,47 @@ describe("focusedTurnSlices", () => {
       expect(model.focusedClass).toBe("drawn");
       expect(model.drawnIds.length).toBe(3);
       expect(new Set(model.drawnIds)).toEqual(new Set(["A", "Q", "artifact"]));
+    });
+
+    it("classes a top-level gh pr create command as decoration, and nested or plain-text mentions as none", () => {
+      const topLevel = singleSlice(
+        [
+          commandBlock({
+            blockId: "pr-cmd-top",
+            command: "gh pr create --repo owner/repo --title t",
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(topLevel.focusedClass).toBe("decoration");
+      expect(topLevel.drawnIds).toEqual([]);
+      expect(topLevel.decorationIds).toEqual(["pr-cmd-top"]);
+
+      const nested = singleSlice(
+        [
+          subagent({ blockId: "card-1" }),
+          commandBlock({
+            blockId: "pr-cmd-nested",
+            parentBlockId: "card-1",
+            command: "gh pr create --repo owner/repo --title t",
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(nested.focusedClass).toBe("none");
+      expect(nested.drawnIds).toEqual([]);
+      expect(nested.decorationIds).toEqual([]);
+
+      const plainText = singleSlice(
+        [text({ blockId: "pr-prose", text: "gh pr create" })],
+        "claude",
+        [],
+      );
+      expect(plainText.focusedClass).toBe("none");
+      expect(plainText.drawnIds).toEqual([]);
+      expect(plainText.decorationIds).toEqual([]);
     });
   });
 
