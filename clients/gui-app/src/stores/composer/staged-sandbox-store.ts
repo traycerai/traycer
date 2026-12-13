@@ -21,9 +21,13 @@ import type {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createPendingStageStorage,
+  notifySandboxDraftSaveFailed,
+  sandboxStorageReady,
   requestPendingStageRetry,
   type PendingStageRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
   desktopUndeliveredSends,
@@ -35,11 +39,8 @@ import {
  * create, or a resting sandbox of the person's to wake. A pick only stages;
  * the first action (the send, or the terminal open) creates or wakes it.
  *
- * A stage belongs to the draft in front of the person, so it lives in memory
- * only: a reload or a restart starts with nothing staged. The one exception is
- * a send already handed to its task ({@link PENDING_SEND_SURFACE_PREFIX}): its
- * stage is persisted, so a reload observes the same create, under the same
- * key, and never makes a second sandbox.
+ * Picks live in memory. A pending send and a composer that has begun a
+ * create both keep the key across reloads. Only pending sends run on load.
  */
 export type StagedSandboxTarget =
   | {
@@ -154,6 +155,10 @@ export interface StagedChatLaunch {
 }
 
 export interface StagedSandbox {
+  /** A saved composer action is inert until its draft takes it up again. */
+  readonly composerSurfaceKey?: string;
+  /** Distinguishes a refused repeat from the previous saved press. */
+  readonly pressId?: string;
   /** Account that owns a persisted pending-send stage. */
   readonly userId?: string | null;
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
@@ -294,6 +299,8 @@ interface StagedSandboxStoreState {
   readonly teardowns: number;
   /** Stages a pick, replacing whatever the surface had staged. */
   readonly stage: (surfaceKey: string, target: StagedSandboxTarget) => void;
+  /** Puts a saved draft back without resuming its send on mount. */
+  readonly restore: (surfaceKey: string, saved: StagedSandbox) => void;
   /** Drops the stage after an action or teardown. */
   readonly clear: (surfaceKey: string) => void;
   /** Applies a different choice immediately and retires the prior creates. */
@@ -431,6 +438,10 @@ async function retireStageCreates(
   await stop?.();
 }
 
+// Until the retry's complete attempt and observation are both saved, a
+// restart must find the last failure, never an automatically runnable retry.
+const pendingRetries = new WeakMap<StagedSandbox, StagedSandbox>();
+
 function withStage(
   bySurface: StagedSandboxStoreState["bySurface"],
   surfaceKey: string,
@@ -439,6 +450,9 @@ function withStage(
   const stage = bySurface[surfaceKey];
   if (stage === undefined) return bySurface;
   const next = update(stage);
+  const prior = pendingRetries.get(stage);
+  if (prior !== undefined && next.phase === "creating" && next.failure === null)
+    pendingRetries.set(next, prior);
   const creates = stageCreates.get(stage);
   if (creates !== undefined && next.phase !== "handoff") {
     if (next.ownerId !== null) creates.ownerId = next.ownerId;
@@ -466,20 +480,272 @@ function freshStage(target: StagedSandboxTarget): StagedSandbox {
   };
 }
 
-/**
- * The surface key of a send handed to its task (`pending-sandbox-sends`):
- * the only stages that are persisted.
- */
 export const PENDING_SEND_SURFACE_PREFIX = "pending-send:";
+const COMPOSER_CREATE_PREFIX = "composer-create:";
+type Stages = StagedSandboxStoreState["bySurface"];
 
-function persistedStages(
-  bySurface: StagedSandboxStoreState["bySurface"],
-): StagedSandboxStoreState["bySurface"] {
-  return Object.fromEntries(
-    Object.entries(bySurface).filter(([key]) =>
-      key.startsWith(PENDING_SEND_SURFACE_PREFIX),
-    ),
+function durableKey(key: string): boolean {
+  return (
+    key.startsWith(PENDING_SEND_SURFACE_PREFIX) ||
+    key.startsWith(COMPOSER_CREATE_PREFIX)
   );
+}
+
+function persistedStages(bySurface: Stages): Stages {
+  return Object.fromEntries(
+    Object.entries(bySurface)
+      .filter(([key]) => durableKey(key))
+      .map(([key, stage]) => [
+        key,
+        stage === undefined ? stage : (pendingRetries.get(stage) ?? stage),
+      ]),
+  );
+}
+
+function composerRecordKey(
+  stages: Stages,
+  id: string | null,
+): string | undefined {
+  if (id === null) return undefined;
+  const userId = signedInUserId();
+  return Object.keys(stages).find(
+    (key) =>
+      key.startsWith(COMPOSER_CREATE_PREFIX) &&
+      stages[key]?.clientRequestId === id &&
+      stages[key]?.userId === userId,
+  );
+}
+
+/** A window can have several drafts with saved creates. Only its live pick
+ * can retire one, even when their surface keys are identical. */
+function withoutComposerRecord(stages: Stages, surfaceKey: string): Stages {
+  const stage = stages[surfaceKey];
+  if (durableKey(surfaceKey) || stage === undefined) return stages;
+  const key = composerRecordKey(
+    stages,
+    reservedStarts.get(stage) ?? stage.clientRequestId,
+  );
+  if (key === undefined) return stages;
+  const next = { ...stages };
+  delete next[key];
+  return next;
+}
+
+/** Only a draft of the same account can recover a create after a restart. */
+export function savedComposerCreate(
+  surfaceKey: string,
+  draftId: string | null,
+): StagedSandbox | null {
+  if (desktopUndeliveredSends()) return null;
+  const stages = useStagedSandboxStore.getState().bySurface;
+  const userId = signedInUserId();
+  for (const [key, saved] of Object.entries(stages)) {
+    if (!key.startsWith(COMPOSER_CREATE_PREFIX) || saved?.userId !== userId)
+      continue;
+    const sameDraft =
+      draftId === null
+        ? saved.ownerId === null && saved.composerSurfaceKey === surfaceKey
+        : saved.ownerId === draftId;
+    if (!sameDraft || saved.clientRequestId === null) continue;
+    // A tombstone retires the hydrated key. A failed read leaves it in
+    // place until a gesture can save and verify the actual record.
+    try {
+      const raw = localStorage.getItem(
+        recordMapStorageKey(stageOptions.name, key),
+      );
+      if (raw === "null") continue;
+    } catch {
+      // The hydrated key is still the only safe one.
+    }
+    return saved;
+  }
+  return null;
+}
+
+const stageStorage = createPendingStageStorage();
+const stageOptions = basePersistOptions(
+  persistKey(STORE_KEYS.stagedSandboxSend),
+);
+
+function writeStages(stages: Stages): void {
+  stageStorage.setItem(
+    stageOptions.name,
+    JSON.stringify({
+      state: { bySurface: persistedStages(stages) },
+      version: stageOptions.version,
+    }),
+  );
+}
+
+/** Publish only after read-back. In particular a refused automatic start
+ * must not publish a creating stage and roll it back into the same driver. */
+function saveStart(
+  before: Stages,
+  next: Stages,
+  surfaceKey: string,
+  id: string,
+): boolean {
+  try {
+    writeStages(next);
+    if (stageRecordSaved(next, surfaceKey, id)) return true;
+  } catch {
+    // A full browser and a silently dropped write both refuse this action.
+  }
+  try {
+    writeStages(before);
+  } catch {
+    // The composer and the pending driver still have the original stage.
+  }
+  return false;
+}
+
+function withComposerRecord(
+  stages: Stages,
+  surfaceKey: string,
+  stage: StagedSandbox,
+  id: string,
+): Stages {
+  const key =
+    composerRecordKey(stages, id) ?? COMPOSER_CREATE_PREFIX + uuidv4();
+  return {
+    ...stages,
+    [key]: {
+      ...freshStage(stage.target),
+      clientRequestId: id,
+      ownerId: stage.ownerId,
+      userId: signedInUserId(),
+      composerSurfaceKey: surfaceKey,
+      pressId: uuidv4(),
+    },
+  };
+}
+
+const reservedStarts = new WeakMap<StagedSandbox, string>();
+
+/** Desktop composer picks are in memory. A queue scan cannot gate them. */
+function stageStorageReady(surfaceKey: string): boolean {
+  return (
+    (desktopUndeliveredSends() && !durableKey(surfaceKey)) ||
+    sandboxStorageReady(useStagedSandboxStore.persist)
+  );
+}
+
+/** A press can synchronously complete hydration. A setup projection may
+ * have acquired its original key while the press was waiting for the scan. */
+function pickAfterScan(
+  surfaceKey: string,
+  source: StagedSandbox | StagedSandboxTarget,
+): StagedSandbox | StagedSandboxTarget | null {
+  if (useStagedSandboxStore.persist.hasHydrated()) return source;
+  if (!stageStorageReady(surfaceKey)) {
+    if (!desktopUndeliveredSends()) notifySandboxDraftSaveFailed();
+    return null;
+  }
+  if ("kind" in source || source.clientRequestId !== null) return source;
+  return readStagedSandbox(surfaceKey);
+}
+
+/** Reserve the real request key before taking a message, replacing a pick,
+ * or retiring its create. A press joining a live run never calls begin. */
+export function takeComposerStage(
+  surfaceKey: string,
+  source: StagedSandbox | StagedSandboxTarget,
+  fresh: boolean,
+  patch: Partial<
+    Pick<StagedSandbox, "ownerId" | "chatLaunch" | "sendTaken" | "openTerminal">
+  >,
+): boolean {
+  const selected = pickAfterScan(surfaceKey, source);
+  if (selected === null) return false;
+  const desktop = desktopUndeliveredSends();
+  const before = useStagedSandboxStore.getState().bySurface;
+  const replacing = "kind" in selected;
+  const current = replacing ? freshStage(selected) : selected;
+  const id =
+    (fresh && selected === source) || current.clientRequestId === null
+      ? uuidv4()
+      : current.clientRequestId;
+  const stage = {
+    ...current,
+    ...(patch.ownerId !== undefined && patch.ownerId !== current.ownerId
+      ? { chatLaunch: null }
+      : {}),
+    ...patch,
+    target: namedTarget(current.target),
+  };
+  const saved = desktop
+    ? before
+    : withComposerRecord(before, surfaceKey, stage, id);
+  if (!desktop && !saveStart(before, saved, surfaceKey, id)) {
+    notifySandboxDraftSaveFailed();
+    return false;
+  }
+  reservedStarts.set(stage, id);
+  const bySurface = replacing
+    ? { ...withoutComposerRecord(saved, surfaceKey), [surfaceKey]: stage }
+    : withStage(saved, surfaceKey, () => stage);
+  if (!publishStageStart(before, bySurface)) {
+    if (!desktop) notifySandboxDraftSaveFailed();
+    return false;
+  }
+  if (replacing)
+    void retireStageCreates(before[surfaceKey], {
+      kind: "pick",
+      pickedHostId: selected.kind === "existing" ? selected.hostId : null,
+    });
+  return true;
+}
+
+/** A send joining a composer action shares the key reserved for that action. */
+export function stagedHandoffKey(stage: StagedSandbox, sendId: string): string {
+  return reservedStarts.get(stage) ?? stage.clientRequestId ?? sendId;
+}
+
+function namedTarget(target: StagedSandboxTarget): StagedSandboxTarget {
+  if (target.kind === "existing") return target;
+  const name = stagedSandboxName(target.name);
+  return target.name === name ? target : { ...target, name };
+}
+
+/** Zustand publishes in memory before persisting. If another pending
+ * record cannot be read, leave the picker available to the next press. */
+function publishStageStart(before: Stages, bySurface: Stages): boolean {
+  try {
+    useStagedSandboxStore.setState({ bySurface });
+    return true;
+  } catch {
+    try {
+      useStagedSandboxStore.setState({ bySurface: before });
+    } catch {
+      // The visible pick is already restored.
+    }
+    return false;
+  }
+}
+
+function prepareStageStart(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  before: Stages,
+  next: Stages,
+): Stages | null {
+  const active = next[surfaceKey];
+  if (active === undefined || active.clientRequestId === null) return null;
+  if (desktopUndeliveredSends()) return next;
+  const { clientRequestId } = active;
+  if (
+    stage.failure !== null &&
+    surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+  ) {
+    pendingRetries.set(active, stage);
+    return next;
+  }
+  // A taken pick already owns the verified record for this gesture.
+  if (reservedStarts.has(stage)) return next;
+  const saved = durableKey(surfaceKey)
+    ? next
+    : withComposerRecord(next, surfaceKey, active, clientRequestId);
+  return saveStart(before, saved, surfaceKey, clientRequestId) ? saved : null;
 }
 
 export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
@@ -489,12 +755,31 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
       teardowns: 0,
       stage: (surfaceKey, target) =>
         set((state) => ({
-          bySurface: { ...state.bySurface, [surfaceKey]: freshStage(target) },
+          bySurface: {
+            ...withoutComposerRecord(state.bySurface, surfaceKey),
+            [surfaceKey]: freshStage(target),
+          },
+        })),
+      restore: (surfaceKey, saved) =>
+        set((state) => ({
+          bySurface: {
+            ...state.bySurface,
+            [surfaceKey]: {
+              ...freshStage(saved.target),
+              ownerId: saved.ownerId,
+              clientRequestId: saved.clientRequestId,
+            },
+          },
         })),
       clear: (surfaceKey) =>
         set((state) => {
-          if (state.bySurface[surfaceKey] === undefined) return state;
-          const next = { ...state.bySurface };
+          const remaining = withoutComposerRecord(state.bySurface, surfaceKey);
+          if (
+            state.bySurface[surfaceKey] === undefined &&
+            remaining === state.bySurface
+          )
+            return state;
+          const next = { ...remaining };
           delete next[surfaceKey];
           return { bySurface: next };
         }),
@@ -541,37 +826,40 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           })),
         })),
       begin: (surfaceKey, fresh, now, resume) => {
+        if (!stageStorageReady(surfaceKey)) return null;
         const stage = get().bySurface[surfaceKey];
         if (stage === undefined) return null;
         const creates = stageCreates.get(stage);
         if (creates?.move !== undefined) return null;
+        const reserved = reservedStarts.get(stage);
         const clientRequestId =
-          fresh || stage.clientRequestId === null
+          reserved ??
+          (fresh || stage.clientRequestId === null
             ? uuidv4()
-            : stage.clientRequestId;
+            : stage.clientRequestId);
         const resumed = resume && !fresh && stage.startedAt !== null;
-        try {
-          set((state) => ({
-            bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
-              ...current,
-              phase: "creating",
-              clientRequestId,
-              createdSandboxId: fresh ? null : current.createdSandboxId,
-              createdHostId: fresh ? null : current.createdHostId,
-              createAttempt: fresh ? null : current.createAttempt,
-              rateLimit: fresh ? null : current.rateLimit,
-              startedAt: resumed ? current.startedAt : now,
-              step: resumed ? current.step : "creating",
-              stepAt: resumed ? current.stepAt : now,
-              failure: null,
-            })),
-          }));
-        } catch (error) {
-          // On the desktop a create key main did not save is never used.
-          if (!desktopUndeliveredSends()) throw error;
+        const before = get().bySurface;
+        const next = withStage(before, surfaceKey, (current) => ({
+          ...current,
+          phase: "creating",
+          target: namedTarget(current.target),
+          clientRequestId,
+          createdSandboxId: fresh ? null : current.createdSandboxId,
+          createdHostId: fresh ? null : current.createdHostId,
+          createAttempt: fresh ? null : current.createAttempt,
+          rateLimit: fresh ? null : current.rateLimit,
+          startedAt: resumed ? current.startedAt : now,
+          step: resumed ? current.step : "creating",
+          stepAt: resumed ? current.stepAt : now,
+          failure: null,
+        }));
+        const start = prepareStageStart(surfaceKey, stage, before, next);
+        if (start === null || !publishStageStart(before, start)) return null;
+        if (
+          desktopUndeliveredSends() &&
+          !stagedCreateKeySaved(surfaceKey, clientRequestId)
+        )
           return null;
-        }
-        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
         return clientRequestId;
@@ -584,15 +872,22 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           })),
         })),
       report: (surfaceKey, patch) =>
-        set((state) => ({
-          bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
+        set((state) => {
+          const bySurface = withStage(state.bySurface, surfaceKey, (stage) => ({
             ...stage,
             ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
               ? { chatLaunch: null }
               : {}),
             ...patch,
-          })),
-        })),
+          }));
+          const updated = bySurface[surfaceKey];
+          return {
+            bySurface:
+              updated?.failure && stagedCreateNeedsFreshKey(updated)
+                ? withoutComposerRecord(bySurface, surfaceKey)
+                : bySurface,
+          };
+        }),
       cancel: (surfaceKey) =>
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
@@ -643,17 +938,16 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         })),
     }),
     {
-      ...basePersistOptions(persistKey(STORE_KEYS.stagedSandboxSend)),
-      storage: createJSONStorage(createPendingStageStorage),
+      ...stageOptions,
+      storage: createJSONStorage(() => stageStorage),
       partialize: (state) => ({ bySurface: persistedStages(state.bySurface) }),
       merge: (persisted, current) => ({
         ...current,
         bySurface: {
-          // A different window writes only pending sends. Its snapshot must
-          // never erase this window's unsubmitted composer picks.
+          // A different window must never replace this window's live picks.
           ...Object.fromEntries(
             Object.entries(current.bySurface).filter(
-              ([key]) => !key.startsWith(PENDING_SEND_SURFACE_PREFIX),
+              ([key]) => !durableKey(key),
             ),
           ),
           ...(
@@ -760,32 +1054,99 @@ export function holdStagedSandboxMove(
   };
 }
 
-/**
- * Whether a pending send's stage holds `clientRequestId` on disk. On the
- * desktop a write another window's change refused is not an error, so the
- * create key is read back before any create may name it. A composer's own
- * stage is never persisted.
- */
-export function stagedCreateKeySaved(
+/** Publish the entire retry as the final write before dispatch. */
+export function commitPendingStageStart(
   surfaceKey: string,
   clientRequestId: string,
 ): boolean {
+  if (desktopUndeliveredSends()) return true;
+  const { bySurface } = useStagedSandboxStore.getState();
+  const stage = bySurface[surfaceKey];
+  if (stage?.clientRequestId !== clientRequestId) return false;
+  const prior = pendingRetries.get(stage);
+  if (prior === undefined)
+    return stagedCreateKeySaved(surfaceKey, clientRequestId);
+  pendingRetries.delete(stage);
   if (
-    !desktopUndeliveredSends() ||
-    !surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+    saveStart(
+      { ...bySurface, [surfaceKey]: prior },
+      bySurface,
+      surfaceKey,
+      clientRequestId,
+    )
   )
     return true;
+  pendingRetries.set(stage, prior);
+  return false;
+}
+
+export function restorePendingStageRetry(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): StagedSandbox {
+  const prior = pendingRetries.get(stage);
+  if (prior === undefined) return stage;
+  const { bySurface } = useStagedSandboxStore.getState();
   try {
-    const raw = readUndeliveredSend(
-      recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surfaceKey),
-    );
-    const stored: unknown = raw === null ? null : JSON.parse(raw);
-    return (
-      typeof stored === "object" &&
-      stored !== null &&
-      "clientRequestId" in stored &&
-      stored.clientRequestId === clientRequestId
-    );
+    useStagedSandboxStore.setState({
+      bySurface: { ...bySurface, [surfaceKey]: prior },
+    });
+  } catch {
+    // The original failure is still the last complete attempt.
+  }
+  return prior;
+}
+
+/**
+ * A write can be silently refused. Read back the pending stage's create
+ * key before using it, including when another window changed the record.
+ */
+export function stagedCreateKeySaved(
+  surfaceKey: string,
+  clientRequestId: string | null,
+): boolean {
+  if (desktopUndeliveredSends()) {
+    if (!surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)) return true;
+    try {
+      const raw = readUndeliveredSend(
+        recordMapStorageKey(stageOptions.name, surfaceKey),
+      );
+      const stored: unknown = raw === null ? null : JSON.parse(raw);
+      return (
+        typeof stored === "object" &&
+        stored !== null &&
+        "clientRequestId" in stored &&
+        stored.clientRequestId === clientRequestId
+      );
+    } catch {
+      return false;
+    }
+  }
+  return stageRecordSaved(
+    useStagedSandboxStore.getState().bySurface,
+    surfaceKey,
+    clientRequestId,
+  );
+}
+
+function stageRecordSaved(
+  stages: Stages,
+  surfaceKey: string,
+  clientRequestId: string | null,
+): boolean {
+  const recordKey = durableKey(surfaceKey)
+    ? surfaceKey
+    : composerRecordKey(stages, clientRequestId);
+  if (recordKey === undefined) return false;
+  const stage = stages[recordKey];
+  if (stage?.clientRequestId !== clientRequestId) return false;
+  try {
+    const key = recordMapStorageKey(stageOptions.name, recordKey);
+    // A restored draft can already have this key. Verify this press's
+    // stage, excluding the retry mailbox which lives in another record.
+    const { retryRequest: _request, ...progress } = stage;
+    const saved = localStorage.getItem(key);
+    return saved === JSON.stringify(progress);
   } catch {
     return false;
   }
@@ -800,27 +1161,40 @@ export function handOverStagedSandbox(
   fromSurfaceKey: string,
   toSurfaceKey: string,
   userId: string | null,
-): () => void {
+): { readonly restore: () => void; readonly complete: () => void } {
   const stage = readStagedSandbox(fromSurfaceKey);
   const creates = stage === null ? undefined : stageCreates.get(stage);
   const restore = (): void => {
     if (stage === null) return;
-    useStagedSandboxStore.setState((state) => {
-      const next = { ...state.bySurface, [fromSurfaceKey]: stage };
-      delete next[toSurfaceKey];
-      return { bySurface: next };
-    });
     if (creates !== undefined) stageCreates.set(stage, creates);
+    try {
+      useStagedSandboxStore.setState((state) => {
+        const next = { ...state.bySurface, [fromSurfaceKey]: stage };
+        delete next[toSurfaceKey];
+        return { bySurface: next };
+      });
+    } catch {
+      // The original stage is back in memory even if storage is still full.
+    }
   };
   try {
     useStagedSandboxStore
       .getState()
       .adopt(fromSurfaceKey, toSurfaceKey, userId);
   } catch (error) {
-    if (desktopUndeliveredSends()) restore();
+    restore();
     throw error;
   }
-  return restore;
+  const complete = (): void => {
+    if (stage === null) return;
+    const stages = useStagedSandboxStore.getState().bySurface;
+    const key = composerRecordKey(
+      stages,
+      reservedStarts.get(stage) ?? stage.clientRequestId,
+    );
+    if (key !== undefined) useStagedSandboxStore.getState().clear(key);
+  };
+  return { restore, complete };
 }
 
 /** A terminal can open directly while the stage is still waiting on setup. */

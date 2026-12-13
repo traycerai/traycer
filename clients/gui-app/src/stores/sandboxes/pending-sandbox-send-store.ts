@@ -354,6 +354,10 @@ function sandboxPresenceForWrite(
     : send.createdSandbox;
 }
 
+// Both the row observer and the runner can see the same refused marker.
+// A new storage snapshot or an explicit observation releases the hold.
+const refusedPresence = new WeakMap<PendingSandboxSend, StagedSandbox | null>();
+
 /** Presence is owner metadata; failed persistence never authorizes absence. */
 function persistSandboxPresence(
   id: string,
@@ -362,6 +366,8 @@ function persistSandboxPresence(
   const { sends } = usePendingSandboxSendStore.getState();
   if (!Object.hasOwn(sends, id)) return false;
   const send = sends[id];
+  const stage = readStagedSandbox(pendingSendSurfaceKey(id));
+  if (refusedPresence.get(send) === stage) return false;
   const facts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
   if (!facts.current || !facts.accountActive || !facts.owns) return false;
   try {
@@ -380,6 +386,7 @@ function persistSandboxPresence(
     stored.rowSeen === presence.rowSeen
   )
     return true;
+  if (!desktopUndeliveredSends()) refusedPresence.set(send, stage);
   try {
     usePendingSandboxSendStore.setState({ sends });
   } catch {
@@ -486,7 +493,7 @@ export function holdPendingSandboxStageObservation(
   return usePendingSandboxSendStore.getState().holdObservation(id, plan);
 }
 
-/** A newly accepted create is persisted before the runner publishes its id. */
+/** The pending send keeps durable presence evidence for a newly accepted create. */
 export function recordPendingSandboxStageCreated(
   surfaceKey: string,
   sandboxId: string,
@@ -556,11 +563,40 @@ function storedSend(id: string): Record<string, unknown> | null {
       ? readUndeliveredSend(key)
       : localStorage.getItem(key);
     const parsed: unknown = raw === null ? null : JSON.parse(raw);
-    return isRecord(parsed) ? parsed : null;
+    return isRecord(parsed) && !("reservedRecord" in parsed) ? parsed : null;
   } catch {
     // An unavailable durable store cannot authorize a create or withdrawal.
     return null;
   }
+}
+
+/** A different window may already have observed, claimed or delivered this
+ * send. Verify its immutable payload, independent of that progress. A new
+ * send id can only have a tombstone if a window already took it up. */
+export function pendingSandboxSendPublished(send: PendingSandboxSend): boolean {
+  if (desktopUndeliveredSends())
+    return pendingSandboxSendWithdrawalState(send.id) !== "gone";
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    send.id,
+  );
+  const raw = localStorage.getItem(key);
+  if (raw === "null") return true;
+  const saved: unknown = raw === null ? null : JSON.parse(raw);
+  return (
+    isRecord(saved) &&
+    saved.id === send.id &&
+    saved.userId === send.userId &&
+    saved.epicId === send.epicId &&
+    saved.createdAt === send.createdAt &&
+    saved.text === send.text &&
+    isRecord(saved.request) &&
+    saved.request.kind === send.request.kind &&
+    // Ending a dispatch replaces the original content with the prepared prompt.
+    (saved.ended === true ||
+      JSON.stringify(saved.content) ===
+        JSON.stringify(stripBase64ImageNodes(send.content)))
+  );
 }
 
 /** An accepted or withdrawn record can never be replaced by a late RPC outcome. */

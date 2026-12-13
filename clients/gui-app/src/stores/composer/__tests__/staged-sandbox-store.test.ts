@@ -12,6 +12,7 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   readStagedSandbox,
+  savedComposerCreate,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
   useStagedSandboxStore,
@@ -136,6 +137,7 @@ describe("staged sandbox store", () => {
     const store = useStagedSandboxStore.getState();
     store.stage(SURFACE, NEW_TARGET);
     const id = store.begin(SURFACE, false, 1_000, false);
+    const target = stageOf(SURFACE).target;
 
     store.cancel(SURFACE);
 
@@ -144,7 +146,7 @@ describe("staged sandbox store", () => {
       clientRequestId: id,
       startedAt: 1_000,
       failure: null,
-      target: NEW_TARGET,
+      target,
     });
     expect(stagedCreateNeedsFreshKey(stageOf(SURFACE))).toBe(false);
     expect(store.begin(SURFACE, false, 5_000, false)).toBe(id);
@@ -231,15 +233,23 @@ describe("staged sandbox store", () => {
     });
   });
 
-  it("persists only the stage of a send handed to its task, so a reload starts with nothing else staged", () => {
+  it("recovers a draft's create key after a reload without starting a send or restoring an unsubmitted pick", async () => {
     const store = useStagedSandboxStore.getState();
     store.stage(SURFACE, NEW_TARGET);
-    store.begin(SURFACE, false, 1_000, false);
-
     expect(persistedSurfaceKeys()).toEqual([]);
-
-    store.stage(pendingSendSurfaceKey("send-1"), NEW_TARGET);
-    expect(persistedSurfaceKeys()).toEqual([pendingSendSurfaceKey("send-1")]);
+    store.report(SURFACE, { ownerId: "draft", sendTaken: true });
+    const id = store.begin(SURFACE, false, 1_000, false);
+    const persisted = persistedStageStorage();
+    useStagedSandboxStore.setState({ bySurface: {} });
+    restoreStageStorage(persisted);
+    await useStagedSandboxStore.persist.rehydrate();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(savedComposerCreate(SURFACE, "different")).toBeNull();
+    expect(savedComposerCreate(SURFACE, "draft")).toMatchObject({
+      phase: "staged",
+      sendTaken: false,
+      clientRequestId: id,
+    });
   });
 
   it("brings a handed-over stage back after a reload with its create key and the sandbox it made", async () => {

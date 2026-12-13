@@ -56,6 +56,12 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import {
+  notifySandboxDraftSaveFailed,
+  saveSandboxDraft,
+} from "@/lib/sandboxes/pending-stage-storage";
 import {
   runStagedSandbox,
   stagedWakeRefusalMessage,
@@ -63,7 +69,10 @@ import {
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  useLandingDraftStore,
+  withLandingDraftWrite,
+} from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
@@ -77,11 +86,13 @@ import {
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
+  takeComposerStage,
   stagedSandboxRested,
   useStagedSandbox,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandbox,
+  type StagedSandboxTarget,
   type StagedChatLaunch,
 } from "@/stores/composer/staged-sandbox-store";
 
@@ -209,6 +220,7 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
 
 /** What became of an explicit terminal ask on a surface's stage. */
 export type StagedTerminalAsk =
+  | { readonly kind: "refused" }
   /** The draft transfer already owns this stage. */
   | { readonly kind: "moving" }
   /** The stage took it: the terminal opens on the handoff. */
@@ -241,10 +253,54 @@ export function startStagedTerminal(
   if (current.failure?.kind === "settings" && current.createdHostId !== null) {
     return { kind: "awake", hostId: current.createdHostId };
   }
-  useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });
-  if (current.phase === "staged" || current.failure !== null) {
-    start(stagedCreateNeedsFreshKey(current));
+  const draftId =
+    current.ownerId ?? useLandingDraftStore.getState().activeDraftId;
+  const fresh = stagedCreateNeedsFreshKey(current);
+  if (
+    !saveLandingComposerDraft(draftId) ||
+    !takeComposerStage(surfaceKey, current, fresh, {
+      openTerminal: true,
+      ownerId:
+        current.ownerId ?? (current.target.kind === "new" ? draftId : null),
+    })
+  )
+    return { kind: "refused" };
+  if (current.phase === "staged" || current.failure !== null) start(fresh);
+  return { kind: "taken" };
+}
+
+function saveLandingComposerDraft(draftId: string | null): boolean {
+  if (draftId === null || desktopUndeliveredSends()) return true;
+  try {
+    return withLandingDraftWrite(draftId, () => {
+      draftRuntimeRegistry.flush(draftId);
+      const state = useLandingDraftStore.getState();
+      return (
+        !state.drafts.some((row) => row.id === draftId) ||
+        saveSandboxDraft(
+          state,
+          useLandingDraftStore.persist,
+          { landingDraftId: draftId },
+          "press",
+        )
+      );
+    });
+  } catch {
+    notifySandboxDraftSaveFailed();
+    return false;
   }
+}
+
+/** Settings can select a different resting sandbox. The previous target
+ * remains the composer's until the new target and key have been saved. */
+export function startPickedTerminal(
+  surfaceKey: string,
+  target: StagedSandboxTarget,
+  start: (fresh: boolean) => void,
+): StagedTerminalAsk {
+  if (!takeComposerStage(surfaceKey, target, true, { openTerminal: true }))
+    return { kind: "refused" };
+  start(true);
   return { kind: "taken" };
 }
 
@@ -261,20 +317,11 @@ export function openLandingStagedTerminal(
   runner: StagedSandboxRunner,
 ): StagedTerminalAsk {
   if (stagedSandboxMoveInFlight(surfaceKey)) return { kind: "moving" };
-  const draftId = useLandingDraftStore.getState().activeDraftId;
-  const stage = readStagedSandbox(surfaceKey);
-  if (
-    draftId !== null &&
-    stage?.ownerId === null &&
-    stage.phase !== "handoff" &&
-    stage.target.kind === "new"
-  ) {
-    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
-  }
   const ask = startStagedTerminal(surfaceKey, (fresh) =>
     runner(surfaceKey, fresh, {
       taskId: null,
       resume: false,
+      press: true,
     }),
   );
   if (ask.kind === "awake") {
@@ -347,6 +394,7 @@ export function useStagedSandboxSend(input: {
       runner(surfaceKey, fresh, {
         taskId,
         resume: false,
+        press: true,
       });
     },
     [runner, surfaceKey, taskId],
@@ -360,17 +408,30 @@ export function useStagedSandboxSend(input: {
     (fresh: boolean): void => {
       if (surfaceKey === null) return;
       const current = readStagedSandbox(surfaceKey);
-      if (current !== null && !handoffOwnerLive(surfaceKey, current.ownerId)) {
-        useStagedSandboxStore.getState().report(surfaceKey, {
-          ownerId,
-          sendTaken:
-            (current.sendTaken && (current.chatLaunch ?? null) === null) ||
-            (claimsSend && !current.openTerminal),
-        });
-      }
+      if (current === null) return;
+      const ownerLive = handoffOwnerLive(surfaceKey, current.ownerId);
+      const nextOwner = ownerLive ? current.ownerId : ownerId;
+      if (taskId === null && !saveLandingComposerDraft(nextOwner)) return;
+      if (
+        !takeComposerStage(
+          surfaceKey,
+          current,
+          fresh,
+          ownerLive
+            ? {}
+            : {
+                ownerId,
+                sendTaken:
+                  (current.sendTaken &&
+                    (current.chatLaunch ?? null) === null) ||
+                  (claimsSend && !current.openTerminal),
+              },
+        )
+      )
+        return;
       run(fresh);
     },
-    [claimsSend, ownerId, run, surfaceKey],
+    [claimsSend, ownerId, run, surfaceKey, taskId],
   );
   // The draft's resubmit on the ready sandbox, again. A draft that is gone
   // leaves nothing to send but where this composer holds it.
@@ -426,19 +487,22 @@ export function useStagedSandboxSend(input: {
       // in flight takes any other send and records nothing, and the chip says
       // it is busy. A boot with no send (a terminal ask started it, or the
       // draft that sent is gone) is handed off with this one.
-      if (current.phase === "staged" || current.failure !== null) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, chatLaunch, sendTaken: true });
-        run(stagedCreateNeedsFreshKey(current));
-      } else if (!current.sendTaken) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, chatLaunch, sendTaken: true });
-      }
+      const start = current.phase === "staged" || current.failure !== null;
+      if (!start && current.sendTaken) return true;
+      if (taskId === null && !saveLandingComposerDraft(ownerId)) return true;
+      const fresh = stagedCreateNeedsFreshKey(current);
+      if (
+        takeComposerStage(surfaceKey, current, fresh, {
+          ownerId,
+          chatLaunch,
+          sendTaken: true,
+        }) &&
+        start
+      )
+        run(fresh);
       return true;
     },
-    [ownerId, run, surfaceKey],
+    [ownerId, run, surfaceKey, taskId],
   );
 
   const facts = useSetupLineFacts(stage);

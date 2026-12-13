@@ -70,6 +70,7 @@ import {
   type HandoffOwnerWatch,
   type StagedSandboxFailure,
   type StagedSandboxStep,
+  type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import type {
   StagedRunRequest,
@@ -88,11 +89,16 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { notEnoughCreditsLine } from "@/lib/sandboxes/sandbox-strings";
+import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -427,6 +433,7 @@ beforeEach(() => {
   mocks.sandboxes = null;
   mocks.sandboxesAt = 0;
   localStorage.clear();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useStagedSandboxStore.setState({ bySurface: {} });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   mocks.runStagedSandbox.mockReset();
@@ -2004,6 +2011,7 @@ describe("openLandingStagedTerminal", () => {
     expect(runner).toHaveBeenCalledWith(SURFACE, true, {
       taskId: null,
       resume: false,
+      press: true,
     });
     expect(readStagedSandbox(SURFACE)?.openTerminal).toBe(true);
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
@@ -2435,6 +2443,436 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
     });
     expect(readStagedSandbox(SURFACE)).toBeNull();
   });
+});
+
+describe("a press while the browser refuses to store anything", () => {
+  const REFUSALS = [
+    {
+      name: "a write that throws",
+      setItem: () => {
+        throw new Error("denied");
+      },
+    },
+    {
+      name: "full storage",
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    },
+    { name: "a write that reads back empty", setItem: () => undefined },
+  ];
+
+  const RESTING_TARGET: StagedSandboxTarget = {
+    kind: "existing",
+    hostId: NEW_HOST,
+    sandboxId: "sbx-1",
+    name: "api-refactor",
+    configuration: { kind: "personal" },
+    verb: "resume",
+  };
+
+  // The toast queue outlives a test's DOM.
+  afterEach(async () => {
+    toast.dismiss();
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't save your draft.")).toBeNull(),
+    );
+  });
+
+  function refuseStorage(setItem: () => void): void {
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(setItem);
+    onTestFinished(() => spy.mockRestore());
+  }
+
+  async function expectOneNotice(): Promise<void> {
+    expect(
+      await screen.findAllByText("Couldn't save your draft."),
+    ).toHaveLength(1);
+    expect(
+      screen.getAllByText("Copy your message before closing this window."),
+    ).toHaveLength(1);
+  }
+
+  it.each([false, true])(
+    "keeps another tab's private and ordinary drafts through a refused Open (pending edit %s)",
+    async (pendingEdit) => {
+      const drafts = useLandingDraftStore.getState();
+      const id = drafts.createDraft(null);
+      useLandingDraftStore.setState({ activeDraftId: id });
+      const olderWindow = useLandingDraftStore.getState();
+      const other = drafts.createDraft(null);
+      const privateDraft = drafts.createDraft(null);
+      drafts.setDraftIntro(privateDraft, {
+        kind: "task",
+        environment: {
+          id: "personal",
+          bucket: "personal",
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: null,
+        openedAt: 5,
+        accountId: null,
+        hostId: null,
+      });
+      const name = persistKey(STORE_KEYS.landingDraft);
+      const saved = [name, name + ":device-only"].map(
+        (key) => [key, localStorage.getItem(key)] as const,
+      );
+      useLandingDraftStore.setState(olderWindow);
+      for (const [key, value] of saved) {
+        if (value === null) throw new Error("expected both kinds of drafts");
+        localStorage.setItem(key, value);
+      }
+      if (pendingEdit) {
+        const runtime = draftRuntimeRegistry.getOrHydrate(id);
+        if (runtime === null)
+          throw new Error("expected the composer to be open");
+        runtime.setSnapshot(
+          {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "an edit" }],
+              },
+            ],
+          },
+          null,
+        );
+      }
+      useStagedSandboxStore.getState().stage(SURFACE, RESTING_TARGET);
+      const real = localStorage.setItem.bind(localStorage);
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key.startsWith(persistKey(STORE_KEYS.stagedSandboxSend)))
+            throw new DOMException("full", "QuotaExceededError");
+          real(key, value);
+        });
+      try {
+        expect(startStagedTerminal(SURFACE, vi.fn()).kind).toBe("refused");
+      } finally {
+        refused.mockRestore();
+      }
+      await useLandingDraftStore.persist.rehydrate();
+      const restored = useLandingDraftStore.getState().drafts;
+      expect(restored.find((row) => row.id === privateDraft)?.intro?.kind).toBe(
+        "task",
+      );
+      expect(restored.some((row) => row.id === other)).toBe(true);
+      if (pendingEdit)
+        expect(
+          JSON.stringify(restored.find((row) => row.id === id)?.content),
+        ).toContain("an edit");
+    },
+  );
+
+  it.each([
+    ["gained", true],
+    ["lost", false],
+  ])(
+    "moves the Open draft's only copy to match the intro it %s since storage last saw it",
+    async (_change, private_) => {
+      const drafts = useLandingDraftStore.getState();
+      const id = drafts.createDraft(null);
+      useLandingDraftStore.setState({ activeDraftId: id });
+      const intro = {
+        kind: "task" as const,
+        environment: {
+          id: "personal",
+          bucket: "personal" as const,
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: null,
+        openedAt: 5,
+        accountId: null,
+        hostId: null,
+      };
+      if (!private_) drafts.setDraftIntro(id, intro);
+      const name = persistKey(STORE_KEYS.landingDraft);
+      const keys = [name, name + ":device-only"];
+      const stale = keys.map(
+        (key) => [key, localStorage.getItem(key)] as const,
+      );
+      drafts.setDraftIntro(id, private_ ? intro : null);
+      for (const [key, value] of stale)
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      useStagedSandboxStore.getState().stage(SURFACE, RESTING_TARGET);
+      const real = localStorage.setItem.bind(localStorage);
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key.startsWith(persistKey(STORE_KEYS.stagedSandboxSend)))
+            throw new DOMException("full", "QuotaExceededError");
+          real(key, value);
+        });
+      try {
+        expect(startStagedTerminal(SURFACE, vi.fn()).kind).toBe("refused");
+      } finally {
+        refused.mockRestore();
+      }
+      const stored = (key: string): boolean =>
+        (localStorage.getItem(key) ?? "").includes(`"id":"${id}"`);
+      expect([stored(name), stored(name + ":device-only")]).toEqual([
+        !private_,
+        private_,
+      ]);
+      await useLandingDraftStore.persist.rehydrate();
+      const restored = useLandingDraftStore
+        .getState()
+        .drafts.find((row) => row.id === id);
+      expect(restored?.intro?.kind).toBe(private_ ? "task" : undefined);
+    },
+  );
+
+  it.each([
+    ["gained", true],
+    ["lost", false],
+  ])(
+    "keeps the Open draft's only copy when the write to the key matching the intro it %s is dropped",
+    async (_change, private_) => {
+      const drafts = useLandingDraftStore.getState();
+      const id = drafts.createDraft(null);
+      useLandingDraftStore.setState({ activeDraftId: id });
+      const intro = {
+        kind: "task" as const,
+        environment: {
+          id: "personal",
+          bucket: "personal" as const,
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: null,
+        openedAt: 5,
+        accountId: null,
+        hostId: null,
+      };
+      if (!private_) drafts.setDraftIntro(id, intro);
+      const name = persistKey(STORE_KEYS.landingDraft);
+      const destination = private_ ? name + ":device-only" : name;
+      const stale = [name, name + ":device-only"].map(
+        (key) => [key, localStorage.getItem(key)] as const,
+      );
+      drafts.setDraftIntro(id, private_ ? intro : null);
+      for (const [key, value] of stale)
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      useStagedSandboxStore.getState().stage(SURFACE, RESTING_TARGET);
+      const real = localStorage.setItem.bind(localStorage);
+      const dropped = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key === destination) return;
+          real(key, value);
+        });
+      try {
+        expect(startStagedTerminal(SURFACE, vi.fn()).kind).toBe("refused");
+      } finally {
+        dropped.mockRestore();
+      }
+      await useLandingDraftStore.persist.rehydrate();
+      expect(
+        useLandingDraftStore.getState().drafts.some((row) => row.id === id),
+      ).toBe(true);
+    },
+  );
+
+  describe.each(REFUSALS)("with $name", ({ setItem }) => {
+    it("keeps a Send on a staged sandbox in the composer and starts nothing", async () => {
+      useStagedSandboxStore.getState().stage(SURFACE, RESTING_TARGET);
+      mount(vi.fn());
+      render(<Toaster />);
+      refuseStorage(setItem);
+
+      let taken = false;
+      act(() => {
+        taken = latestSend?.intercept(null) ?? false;
+      });
+
+      expect(taken).toBe(true);
+      expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        phase: "staged",
+        sendTaken: false,
+      });
+      await expectOneNotice();
+    });
+
+    it("refuses a restored Open terminal and opens nothing", async () => {
+      useStagedSandboxStore.getState().stage(SURFACE, RESTING_TARGET);
+      render(<Toaster />);
+      refuseStorage(setItem);
+      const start = vi.fn();
+
+      expect(startStagedTerminal(SURFACE, start)).toEqual({ kind: "refused" });
+
+      expect(start).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)?.openTerminal).toBe(false);
+      await expectOneNotice();
+    });
+
+    it("refuses a restored wake's Retry and starts no wake, keeping the stage's key", async () => {
+      useStagedSandboxStore.getState().stage(SURFACE, RESTING_TARGET);
+      const key = useStagedSandboxStore
+        .getState()
+        .begin(SURFACE, false, Date.now(), false);
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "failed", code: "wake", step: "booting" },
+      });
+      mount(vi.fn());
+      render(<Toaster />);
+      refuseStorage(setItem);
+
+      fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+
+      expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        clientRequestId: key,
+        failure: { kind: "failed", code: "wake" },
+      });
+      await expectOneNotice();
+    });
+  });
+});
+
+describe("a fresh New sandbox Send when the browser keeps only small writes", () => {
+  const MESSAGE = "fix the login bug and keep every other test green. ".repeat(
+    4,
+  );
+  const DRAFT_CONTENT = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: MESSAGE }] },
+    ],
+  };
+  const REFUSALS = [
+    {
+      name: "only fits the draft before the debounced edit",
+      refuses: (key: string) =>
+        key.includes(persistKey(STORE_KEYS.landingDraft)),
+      how: "old-row-only",
+    },
+    {
+      name: "quota-fails every draft and stage record",
+      refuses: (key: string) => key.length > 0,
+      how: "throw",
+    },
+    {
+      name: "silently drops only the draft record",
+      refuses: (key: string) =>
+        key.includes(persistKey(STORE_KEYS.landingDraft)),
+      how: "silent",
+    },
+    {
+      name: "silently drops only the stage record",
+      refuses: (key: string) =>
+        key.includes(persistKey(STORE_KEYS.stagedSandboxSend)),
+      how: "silent",
+    },
+  ] as const;
+
+  function draftNotices(): number {
+    return toast
+      .getHistory()
+      .filter(
+        (entry) =>
+          "title" in entry && entry.title === "Couldn't save your draft.",
+      ).length;
+  }
+
+  it.each(REFUSALS)(
+    "keeps the draft and creates nothing when storage $name",
+    async ({ refuses, how }) => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        kind: "new",
+        configuration: { kind: "personal" },
+        shape: {
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: null,
+          region: "us-east",
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        },
+        name: "api-refactor",
+        wakeString: null,
+      });
+      const drafts = useLandingDraftStore.getState();
+      const draftId = drafts.createDraft(null);
+      drafts.setDraftContent(
+        draftId,
+        { type: "doc", content: [{ type: "paragraph" }] },
+        null,
+      );
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected a live draft");
+      let draftSend: StagedSandboxSend | null = null;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <DraftComposer
+            draftId={draftId}
+            submit={() => true}
+            onSend={(send) => {
+              draftSend = send;
+            }}
+          />
+        </QueryClientProvider>,
+      );
+      const real = localStorage.setItem.bind(localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          // Small writes are kept; only a real record is refused.
+          if (value.length < 100 || !refuses(key)) {
+            real(key, value);
+            return;
+          }
+          if (how === "old-row-only") {
+            const stored = localStorage.getItem(key);
+            if (stored !== null && value.length <= stored.length + 100) {
+              real(key, value);
+              return;
+            }
+          }
+          if (how !== "silent")
+            throw new DOMException("full", "QuotaExceededError");
+        });
+      let taken = false;
+      const noticesBefore = draftNotices();
+      try {
+        // Send can follow the paste before its debounced write.
+        runtime.setSnapshot(DRAFT_CONTENT, null);
+        act(() => {
+          taken = draftSend?.intercept(null) ?? false;
+        });
+        await waitFor(() => expect(draftNotices() - noticesBefore).toBe(1));
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(taken).toBe(true);
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        phase: "staged",
+        sendTaken: false,
+      });
+      expect(
+        useLandingDraftStore.getState().drafts.find((d) => d.id === draftId)
+          ?.content,
+      ).toEqual(DRAFT_CONTENT);
+    },
+  );
 });
 
 describe("stagedSandboxFallbackName", () => {

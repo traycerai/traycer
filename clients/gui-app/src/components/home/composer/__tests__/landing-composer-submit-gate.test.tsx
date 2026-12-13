@@ -287,6 +287,19 @@ vi.mock("@/components/home/composer/composer-body", async () => {
           { "data-testid": "send-hint" },
           props.workspaceDisabledHint,
         ),
+        React.createElement(
+          "span",
+          { "data-testid": "composer-expanded" },
+          String(props.expansion?.expanded === true),
+        ),
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            onClick: () => props.expansion?.onExpandedChange(true),
+          },
+          "Expand composer",
+        ),
       );
     },
   };
@@ -305,7 +318,8 @@ const landingDrafts = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
 }));
 
-vi.mock("@/stores/home/landing-draft-store", () => {
+vi.mock("@/stores/home/landing-draft-store", async () => {
+  const { createJSONStorage } = await import("zustand/middleware");
   const state = {
     get drafts() {
       return landingDrafts.drafts;
@@ -326,6 +340,13 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     (selector: (value: typeof state) => unknown) => selector(state),
     {
       getState: () => state,
+      persist: {
+        getOptions: () => ({
+          name: "landing-composer-test-drafts",
+          storage: createJSONStorage(() => localStorage),
+          partialize: (current: typeof state) => ({ drafts: current.drafts }),
+        }),
+      },
       subscribe: (listener: () => void) => {
         landingDrafts.listeners.add(listener);
         return () => {
@@ -336,6 +357,7 @@ vi.mock("@/stores/home/landing-draft-store", () => {
   );
   return {
     useLandingDraftStore,
+    withLandingDraftWrite: <T,>(_id: string, write: () => T): T => write(),
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
@@ -2076,6 +2098,57 @@ describe("LandingComposer direct submit gate", () => {
 
       expect(screen.queryByRole("alert")).toBeNull();
       expect(testState.submit).toHaveBeenCalledTimes(1);
+    });
+
+    function refuseWrites(): () => void {
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(() => {
+          throw new DOMException("full", "QuotaExceededError");
+        });
+      onTestFinished(() => spy.mockRestore());
+      return () => spy.mockRestore();
+    }
+
+    it("still sends on a running computer when the browser refuses every write", async () => {
+      await sendFromComposerWithSetup(refuseWrites);
+
+      expect(testState.submit).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the draft, its expanded composer and its stage through a refused staged send, and delivers once after storage recovers", async () => {
+      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+      const view = render(landingComposer());
+      testState.installEditor?.();
+      testState.snapshot?.();
+      view.rerender(landingComposer());
+      await userEvent.click(
+        screen.getByRole("button", { name: "Expand composer" }),
+      );
+      expect(screen.getByTestId("composer-expanded").textContent).toBe("true");
+      const allowWrites = refuseWrites();
+
+      await userEvent.click(
+        screen.getByRole("button", { name: "Submit landing" }),
+      );
+
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(readStagedSandbox("landing:window-test")?.target).toEqual(
+        NEW_STAGE,
+      );
+      expect(testState.clearEditor).not.toHaveBeenCalled();
+      expect(screen.getByTestId("composer-expanded").textContent).toBe("true");
+
+      allowWrites();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Submit landing" }),
+      );
+
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toMatchObject([{ text: "dirty" }]);
+      expect(screen.getByTestId("composer-expanded").textContent).toBe("false");
     });
 
     it("hands the picked agent to the sandbox without checking a provider list in the cloud", async () => {

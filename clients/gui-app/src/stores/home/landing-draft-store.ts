@@ -744,6 +744,75 @@ function joinDeviceOnlyDrafts(
   });
 }
 
+// A sandbox gesture flushes the runtime and verifies the draft in the same
+// call stack. Neither write owns the rest of this window's stale snapshot.
+let writingDraftId: string | null = null;
+
+export function withLandingDraftWrite<T>(id: string, write: () => T): T {
+  const previous = writingDraftId;
+  writingDraftId = id;
+  try {
+    return write();
+  } finally {
+    writingDraftId = previous;
+  }
+}
+
+/** Stored rows of one key, inside the payload that holds them. */
+function storedLandingRows(
+  key: string,
+  deviceOnly: boolean,
+  version: unknown,
+): { readonly payload: unknown; readonly rows: unknown[] } {
+  const raw = window.localStorage.getItem(key);
+  const empty = deviceOnly ? [] : { version, state: { drafts: [] } };
+  const payload: unknown = raw === null ? empty : JSON.parse(raw);
+  let rows: unknown = payload;
+  if (!deviceOnly)
+    rows =
+      isRecord(payload) && isRecord(payload.state)
+        ? payload.state.drafts
+        : null;
+  if (!Array.isArray(rows)) throw new Error("Unreadable landing drafts");
+  return { payload, rows };
+}
+
+function writeLandingDraftRow(name: string, value: string, id: string): void {
+  const payload: unknown = JSON.parse(value);
+  if (
+    !isRecord(payload) ||
+    !isRecord(payload.state) ||
+    !Array.isArray(payload.state.drafts)
+  )
+    throw new Error("Missing landing drafts");
+  const row: unknown = payload.state.drafts.find(
+    (item: unknown) => rowId(item) === id,
+  );
+  if (!isRecord(row)) throw new Error("Missing landing draft");
+  const deviceOnly = row.intro !== undefined;
+  const keys = [name, deviceOnlyDraftsKey(name)];
+  const [key, otherKey] = deviceOnly ? keys.reverse() : keys;
+  const target = storedLandingRows(key, deviceOnly, payload.version);
+  const index = target.rows.findIndex((item) => rowId(item) === id);
+  if (index === -1) target.rows.push(row);
+  else target.rows[index] = row;
+  window.localStorage.setItem(key, JSON.stringify(target.payload));
+  // A dropped write must leave the other copy, which may be the only one.
+  const saved = storedLandingRows(key, deviceOnly, payload.version).rows.find(
+    (item) => rowId(item) === id,
+  );
+  if (JSON.stringify(saved) !== JSON.stringify(row))
+    throw new Error("Landing draft was not saved");
+  // A draft that gained or lost its intro leaves its other copy behind:
+  // a stale private copy wins on read, and a shared one reaches the mirror.
+  if (window.localStorage.getItem(otherKey) === null) return;
+  const other = storedLandingRows(otherKey, !deviceOnly, payload.version);
+  const stale = other.rows.findIndex((item) => rowId(item) === id);
+  if (stale === -1) return;
+  other.rows.splice(stale, 1);
+  window.localStorage.setItem(otherKey, JSON.stringify(other.payload));
+}
+
 const landingDraftStorage: StateStorage = {
   getItem: (name) =>
     joinDeviceOnlyDrafts(
@@ -762,6 +831,10 @@ const landingDraftStorage: StateStorage = {
   // landing deletes the row next.
   setItem: (name, value) => {
     if (!localPersistenceEnabled) return;
+    if (writingDraftId !== null) {
+      writeLandingDraftRow(name, value, writingDraftId);
+      return;
+    }
     const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
     if (deviceOnly !== null) {
       window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);

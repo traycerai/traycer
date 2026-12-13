@@ -3,6 +3,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { restingVerb } from "@/components/composer/use-sandbox-staging";
 import {
   startStagedTerminal,
+  startPickedTerminal,
   useStagedSandboxRunner,
 } from "@/components/composer/use-staged-sandbox-send";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
@@ -11,6 +12,7 @@ import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines
 import { activateTabIntent } from "@/lib/tab-navigation";
 import {
   readStagedSandbox,
+  type StagedSandboxTarget,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -40,9 +42,8 @@ export function useOpenSandboxOnLanding(): (
     // Staged as the composer's picker stages it, so a dead lease's pin cannot
     // send to the fallback host; an awake one drops whatever was staged.
     const verb = summary.frozen ? null : restingVerb(summary.state);
-    // This ask replaces one an earlier row press left unserved.
-    useLandingPanelStore.getState().clearTerminalRequest();
     if (verb === null) {
+      useLandingPanelStore.getState().clearTerminalRequest();
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, summary.hostId);
@@ -61,37 +62,38 @@ export function useOpenSandboxOnLanding(): (
         current.target.sandboxId === summary.id &&
         (current.phase === "staged" ||
           (current.phase === "creating" && current.failure === null));
-      if (!live) {
-        void useStagedSandboxStore.getState().pick(
-          surfaceKey,
-          {
-            kind: "existing",
-            hostId: summary.hostId,
-            sandboxId: summary.id,
-            name: summary.displayName,
-            configuration:
-              configuration.kind === "team"
-                ? {
-                    kind: "team",
-                    teamId: configuration.teamId,
-                    teamName: configuration.teamName,
-                  }
-                : { kind: "personal" },
-            verb,
-          },
-          summary.hostId,
-        );
-      }
+      const target: StagedSandboxTarget = {
+        kind: "existing",
+        hostId: summary.hostId,
+        sandboxId: summary.id,
+        name: summary.displayName,
+        configuration:
+          configuration.kind === "team"
+            ? {
+                kind: "team",
+                teamId: configuration.teamId,
+                teamName: configuration.teamName,
+              }
+            : { kind: "personal" },
+        verb,
+      };
       if (intent.terminal) {
-        // A live or fresh stage takes the ask (`startStagedTerminal`): it
-        // starts the wake unless one is on its way.
-        startStagedTerminal(surfaceKey, (fresh) =>
+        const start = (fresh: boolean): void =>
           runStaged(surfaceKey, fresh, {
             taskId: null,
             resume: false,
-          }),
-        );
+            press: true,
+          });
+        const ask = live
+          ? startStagedTerminal(surfaceKey, start)
+          : startPickedTerminal(surfaceKey, target, start);
+        if (ask.kind === "refused") return;
+      } else if (!live) {
+        void useStagedSandboxStore
+          .getState()
+          .pick(surfaceKey, target, summary.hostId);
       }
+      useLandingPanelStore.getState().clearTerminalRequest();
     }
     useSurfaceHostSelectionStore
       .getState()

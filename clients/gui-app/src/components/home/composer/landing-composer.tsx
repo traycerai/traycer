@@ -1538,6 +1538,12 @@ function ComputerLandingComposer(
                 now: Date.now(),
               }),
           });
+          // A storage refusal leaves the same stage and its draft in place.
+          if (
+            refusal === null &&
+            readStagedSandbox(composerSurfaceKey) === staged
+          )
+            return false;
           raiseHostNotice(
             refusal === null
               ? null

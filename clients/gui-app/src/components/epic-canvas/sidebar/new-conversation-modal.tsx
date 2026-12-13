@@ -255,8 +255,11 @@ import {
   useStagedSandboxStore,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
+import { saveSandboxDraft } from "@/lib/sandboxes/pending-stage-storage";
 import {
   handPendingSandboxSend,
+  reserveSandboxAttachment,
+  type PendingSandboxSendInput,
   pickedRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
@@ -1697,8 +1700,9 @@ function ComputerNewConversationModalBody(
     const staged = readStagedSandbox(surfaceKey);
     if (staged === null) return;
     const settings = pickedRunSettings(toolbarStore.getState());
-    handStagedSandbox(surfaceKey, staged, () => {
-      const handed = handPendingSandboxSend({
+    handStagedSandbox(
+      staged,
+      {
         fromSurfaceKey: surfaceKey,
         epicId,
         request: { kind: "terminal" },
@@ -1707,9 +1711,9 @@ function ComputerNewConversationModalBody(
         settings,
         epicConfirmed: true,
         now: Date.now(),
-      });
-      if (handed !== null) onSubmitted();
-    });
+      },
+      onSubmitted,
+    );
   }, [epicId, handStagedSandbox, onSubmitted, toolbarStore]);
   const sandboxStaging = useInTaskSandboxStagingSurface(
     epicId,
@@ -2559,9 +2563,10 @@ function ComputerNewConversationModalBody(
             epicId,
             submitTargetRef.current.resolvedHostId,
           );
-          handStagedSandbox(stagedKey, staged, () => {
-            const browserAnnotations = readNewConversationAnnotations(epicId);
-            const handed = handPendingSandboxSend({
+          const browserAnnotations = readNewConversationAnnotations(epicId);
+          handStagedSandbox(
+            staged,
+            {
               fromSurfaceKey: stagedKey,
               epicId,
               // The pane this modal was opened for, as the ordinary create takes it.
@@ -2579,8 +2584,8 @@ function ComputerNewConversationModalBody(
               settings,
               epicConfirmed: true,
               now: Date.now(),
-            });
-            if (handed !== null) {
+            },
+            () => {
               if (delivery === null) cleanupAfterSubmit(lifetime, press);
               else {
                 const owner = signedInUserId();
@@ -2591,8 +2596,8 @@ function ComputerNewConversationModalBody(
                   setNewConversationAnnotations(epicId, owner, []);
                 onSubmitted();
               }
-            }
-          });
+            },
+          );
           return;
         })
         .finally(() => {
@@ -3152,9 +3157,9 @@ function useStagedTaskAttachment(input: {
 }): {
   readonly isSubmitting: boolean;
   readonly handStagedSandbox: (
-    surfaceKey: string,
     staged: StagedSandbox,
-    hand: () => void,
+    payload: PendingSandboxSendInput,
+    onHanded: () => void,
   ) => void;
 } {
   const { epicId } = input;
@@ -3171,20 +3176,42 @@ function useStagedTaskAttachment(input: {
   // A team's sandbox can serve this task only after the person's own host
   // attached it. Keep the stage and draft until that step succeeds.
   const handStagedSandbox = useCallback(
-    (surfaceKey: string, staged: StagedSandbox, hand: () => void): void => {
+    (
+      staged: StagedSandbox,
+      payload: PendingSandboxSendInput,
+      onHanded: () => void,
+    ): void => {
+      const surfaceKey = payload.fromSurfaceKey;
       if (stageAttachmentRef.current !== null) return;
       const configuration = staged.target.configuration;
       if (
         configuration.kind !== "team" ||
         configuration.teamId === taskHostTeamId
       ) {
-        hand();
+        if (handPendingSandboxSend(payload) !== null) onHanded();
         return;
       }
       if (attachClient === null) {
         toastAttachEnvironmentNeedsOwnHost();
         return;
       }
+      const modal = useNewConversationModalStore.getState();
+      if (
+        (payload.request.kind !== "terminal" ||
+          modal.draftPatchesByEpicId[epicId] !== undefined) &&
+        !saveSandboxDraft(
+          modal,
+          useNewConversationModalStore.persist,
+          { epicId },
+          "press",
+        )
+      )
+        return;
+      const reservation = reserveSandboxAttachment(payload);
+      if (reservation === null) return;
+      const hand = (): void => {
+        if (reservation.hand() !== null) onHanded();
+      };
       const userId = useAuthStore.getState().profile?.userId ?? null;
       // The sign-in taken at the press.
       const operation = takeOperation === null ? null : takeOperation();
@@ -3219,6 +3246,7 @@ function useStagedTaskAttachment(input: {
           if (isAttachEnvironmentUnsupported(error) && stillCurrent()) hand();
         })
         .finally(() => {
+          reservation.release();
           if (stageAttachmentRef.current === staged) {
             stageAttachmentRef.current = null;
           }

@@ -35,8 +35,10 @@ import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   readStagedSandbox,
+  savedComposerCreate,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
+import { toast } from "sonner";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   composerSurfaceKey,
@@ -206,6 +208,16 @@ vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ close: automation.close }),
 }));
+
+/** The toast queue outlives a DOM, so a test counts the notices it raised. */
+function draftNotices(): number {
+  return toast
+    .getHistory()
+    .filter(
+      (entry) =>
+        "title" in entry && entry.title === "Couldn't save your draft.",
+    ).length;
+}
 
 beforeEach(() => {
   clearSandboxFailedRowRetryStorage();
@@ -592,6 +604,20 @@ describe("<SandboxRowActions />", () => {
   );
 
   it("wakes a suspended sandbox from Open terminal at once, marked to open its terminal and send nothing", async () => {
+    const store = useStagedSandboxStore.getState();
+    store.stage(SURFACE, {
+      kind: "existing",
+      hostId: "host-earlier",
+      sandboxId: "sbx-earlier",
+      name: "earlier",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    store.report(SURFACE, { ownerId: "draft-1" });
+    const previous = store.begin(SURFACE, false, 1_000, false);
+    expect(savedComposerCreate(SURFACE, "draft-1")?.clientRequestId).toBe(
+      previous,
+    );
     useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
     renderRow(
       <SandboxRowActions
@@ -626,11 +652,80 @@ describe("<SandboxRowActions />", () => {
     expect(runStagedSandbox).toHaveBeenCalledWith(
       SURFACE,
       true,
-      { taskId: null, resume: false },
+      { taskId: null, resume: false, press: true },
       expect.anything(),
     );
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+    await act(async () => useStagedSandboxStore.persist.rehydrate());
+    expect(savedComposerCreate(SURFACE, "draft-1")).toBeNull();
   });
+
+  it.each([
+    {
+      name: "throws",
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    },
+    { name: "silently drops", setItem: () => undefined },
+  ])(
+    "refuses Open terminal on another resting sandbox when storage $name the write, leaving the staged one and its queued terminal as they were",
+    async ({ setItem }) => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, {
+        kind: "existing",
+        hostId: "host-a",
+        sandboxId: "sbx-a",
+        name: "box-a",
+        configuration: { kind: "personal" },
+        verb: "resume",
+      });
+      store.begin(SURFACE, false, 1_000, false);
+      store.report(SURFACE, { ownerId: "draft-1", sendTaken: true });
+      useLandingPanelStore.getState().requestTerminal(SURFACE, "host-a");
+      const stageBefore = readStagedSandbox(SURFACE);
+      const requestBefore = useLandingPanelStore.getState().terminalRequest;
+      const noticesBefore = draftNotices();
+      renderRow(
+        <SandboxRowActions
+          summary={sandboxSummaryFixture({
+            id: "sbx-b",
+            hostId: "host-b",
+            state: "suspended",
+            burst: false,
+            frozen: false,
+          })}
+          configuration={{ kind: "personal" }}
+          credits={{ kind: "personal" }}
+          unreachable={false}
+          frozenOffersAddCredits={false}
+          settingsFailed={false}
+        />,
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: /^More actions for/ }),
+      );
+      const item = await screen.findByRole("menuitem", {
+        name: "Open terminal",
+      });
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(setItem);
+
+      try {
+        await userEvent.click(item);
+      } finally {
+        refused.mockRestore();
+      }
+
+      expect(readStagedSandbox(SURFACE)).toBe(stageBefore);
+      expect(useLandingPanelStore.getState().terminalRequest).toBe(
+        requestBefore,
+      );
+      expect(runStagedSandbox).not.toHaveBeenCalled();
+      expect(draftNotices() - noticesBefore).toBe(1);
+    },
+  );
 
   it("asks a send's wake of this sandbox on its way for the terminal too, keeping the send and starting no second wake", async () => {
     const store = useStagedSandboxStore.getState();

@@ -1,4 +1,5 @@
-import type { StateStorage } from "zustand/middleware";
+import type { PersistOptions, StateStorage } from "zustand/middleware";
+import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import {
   recordMapStorageKey,
@@ -20,6 +21,79 @@ import {
 } from "@traycer-clients/shared/undelivered-sends-operations";
 
 import type { PendingStageRetryAction } from "./pending-sandbox-send-transition";
+import {
+  SANDBOX_DRAFT_COPY_HINT,
+  SANDBOX_DRAFT_SAVE_FAILED,
+} from "./sandbox-strings";
+
+/** A later press can finish a scan that lacked space for migration, or
+ * reach main after a temporary outage. Both stores hydrate synchronously. */
+export function sandboxStorageReady(persist: {
+  hasHydrated(): boolean;
+  rehydrate(): void | Promise<void>;
+}): boolean {
+  if (!persist.hasHydrated()) void persist.rehydrate();
+  return persist.hasHydrated();
+}
+
+export function notifySandboxDraftSaveFailed(): void {
+  toast.error(SANDBOX_DRAFT_SAVE_FAILED, {
+    description: SANDBOX_DRAFT_COPY_HINT,
+  });
+}
+
+/** Use the draft store's real persistence boundary, including device-only
+ * drafts and the removal of image nodes that are still being prepared. */
+export function saveSandboxDraft<T, S>(
+  state: T,
+  persist: { getOptions(): Partial<PersistOptions<T, S>> } | undefined,
+  draft:
+    | { readonly landingDraftId: string }
+    | { readonly epicId: string }
+    | { readonly chatKey: string },
+  action: "press" | "return",
+): boolean {
+  if (desktopUndeliveredSends()) return true;
+  try {
+    // Zustand omits persist when access to the storage getter itself fails.
+    const { name, storage, version, partialize } = persist?.getOptions() ?? {};
+    if (name && storage && partialize) {
+      const projected = partialize(state);
+      storage.setItem(name, { state: projected, version });
+      const stored = storage.getItem(name);
+      if (stored && !(stored instanceof Promise)) {
+        const row = (snapshot: unknown): unknown => {
+          if (!record(snapshot)) return null;
+          if ("chatKey" in draft)
+            return record(snapshot.drafts)
+              ? snapshot.drafts[draft.chatKey]
+              : null;
+          if ("epicId" in draft)
+            return record(snapshot.draftPatchesByEpicId)
+              ? snapshot.draftPatchesByEpicId[draft.epicId]
+              : null;
+          return Array.isArray(snapshot.drafts)
+            ? snapshot.drafts.find(
+                (item: unknown) =>
+                  record(item) && item.id === draft.landingDraftId,
+              )
+            : null;
+        };
+        const expected = row(projected);
+        if (
+          expected !== null &&
+          expected !== undefined &&
+          JSON.stringify(row(stored.state)) === JSON.stringify(expected)
+        )
+          return true;
+      }
+    }
+  } catch {
+    // The draft is still in the editor.
+  }
+  if (action === "press") notifySandboxDraftSaveFailed();
+  return false;
+}
 
 export interface PendingStageRetryRequest {
   readonly action?: PendingStageRetryAction;
@@ -121,6 +195,8 @@ function createPendingRetryStorage(
         if (!record(stage)) continue;
         const { retryRequest: _request, ...progress } = stage;
         records[key] = progress;
+        if (field === "bySurface" && stage.composerSurfaceKey !== undefined)
+          continue;
         const registerId = `${RETRY_REGISTER_PREFIX}${key}`;
         const retry: unknown = parse(
           read(recordMapStorageKey(name, registerId)),
@@ -156,6 +232,10 @@ export function createPendingSendStorage(
   ]);
 }
 
+function deliveredToOwner(value: unknown, userId: string | null): boolean {
+  return record(value) && value.userId === userId && record(value.delivery);
+}
+
 /** No writer of a Retry request can replace an immutable claim or resurrect a receipt. */
 export function requestPendingDispatchRetry(input: {
   readonly id: string;
@@ -184,6 +264,7 @@ export function requestPendingDispatchRetry(input: {
     localStorage.setItem(key, JSON.stringify(request));
     const saved: unknown = parse(localStorage.getItem(key));
     const after: unknown = parse(localStorage.getItem(recordKey));
+    if (record(after) && after.retryHandledId === request.id) return request.id;
     return record(saved) &&
       saved.id === request.id &&
       record(after) &&
@@ -232,11 +313,11 @@ export function requestPendingStageRetry(input: {
     );
   }
   try {
-    const send: unknown = parse(
-      localStorage.getItem(
-        recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), sendId),
-      ),
+    const sendKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      sendId,
     );
+    const send: unknown = parse(localStorage.getItem(sendKey));
     if (
       !record(send) ||
       send.userId !== userId ||
@@ -262,7 +343,17 @@ export function requestPendingStageRetry(input: {
       `${RETRY_REGISTER_PREFIX}${surfaceKey}`,
     );
     localStorage.setItem(key, JSON.stringify(request));
-    return request.id;
+    if (localStorage.getItem(key) === JSON.stringify(request))
+      return request.id;
+    // The owner can retire this mailbox as soon as it records the retry.
+    const after = parse(
+      localStorage.getItem(recordMapStorageKey(name, surfaceKey)),
+    );
+    if (record(after))
+      return after.retryHandledId === request.id ? request.id : null;
+    // Delivery can retire the stage as well as the mailbox before this read.
+    const delivered = parse(localStorage.getItem(sendKey));
+    return deliveredToOwner(delivered, userId) ? request.id : null;
   } catch {
     return null;
   }

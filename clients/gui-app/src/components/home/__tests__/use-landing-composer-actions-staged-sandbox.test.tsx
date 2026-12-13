@@ -2678,6 +2678,87 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   });
 
   it.each([
+    ["the composer is free", null],
+    ["the composer holds a newer choice", RESUME_TARGET],
+  ] as const)(
+    "keeps the queued message and create key if the returned draft cannot save its destination while %s",
+    async (_label, newer) => {
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const create = deferred<unknown>();
+      landingMocks.request.mockImplementation((method: string) =>
+        method === "epic.create" ? create.promise : Promise.resolve({}),
+      );
+      const queryClient = newQueryClient();
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      act(() => {
+        result.current.startTaskOnStagedSandbox({
+          draftId: null,
+          owner: null,
+          sandboxTeamId: null,
+          text: SUBMITTED_PROMPT,
+          hand,
+        });
+      });
+      await waitFor(() =>
+        expect(
+          landingMocks.request.mock.calls.some(
+            ([method]) => method === "epic.create",
+          ),
+        ).toBe(true),
+      );
+      const sendId = onlyPendingSend().id;
+      const requestId = readStagedSandbox(
+        pendingSendSurfaceKey(sendId),
+      )?.clientRequestId;
+      if (requestId === null || requestId === undefined)
+        throw new Error("the send has no create key");
+      if (newer !== null)
+        useStagedSandboxStore.getState().stage(SURFACE, newer);
+      // Every write that names the key is dropped without an error, on every
+      // attempt to return the message.
+      const real = localStorage.setItem.bind(localStorage);
+      const dropped = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name === LANDING_DRAFT_PERSIST_KEY && value.includes(requestId))
+            return;
+          real(name, value);
+        });
+      try {
+        await act(async () => {
+          create.resolve({
+            roomInfo: null,
+            refusal: {
+              kind: "local-store-unavailable",
+              message: "Traycer can't open this device's local store.",
+              remedy: "Quit the other Traycer on this machine, then rebind.",
+            },
+          });
+          await create.promise;
+        });
+      } finally {
+        dropped.mockRestore();
+      }
+      await reloadWindow();
+      await usePendingSandboxSendStore.persist.rehydrate();
+      await useStagedSandboxStore.persist.rehydrate();
+      expect(onlyPendingSend()).toMatchObject({
+        id: sendId,
+        text: SUBMITTED_PROMPT,
+        content: MESSAGE_CONTENT,
+      });
+      expect(readStagedSandbox(pendingSendSurfaceKey(sendId))).toMatchObject({
+        clientRequestId: requestId,
+        target: NEW_TARGET,
+      });
+      queryClient.clear();
+    },
+  );
+
+  it.each([
     ["no host at all", null, null],
     [
       "only a resting sandbox",

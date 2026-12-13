@@ -767,6 +767,10 @@ export function couldntResumeLine(name: string): string {
   return `Couldn't resume ${name}`;
 }
 export const MESSAGE_STILL_PENDING = "Your message is still pending.";
+
+export const SANDBOX_DRAFT_SAVE_FAILED = "Couldn't save your draft.";
+export const SANDBOX_DRAFT_COPY_HINT =
+  "Copy your message before closing this window.";
 export const RETRY_CREATION = "Retry creation";
 export const CANCEL_THE_MESSAGE = "Cancel the message";
 export const COPY_SUPPORT_REFERENCE = "Copy support reference";

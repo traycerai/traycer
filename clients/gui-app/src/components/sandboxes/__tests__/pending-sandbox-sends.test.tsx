@@ -55,6 +55,8 @@ import {
 } from "./pending-sandbox-send-fixture";
 // After the fixture, whose `sonner` mock this reads.
 import { toast } from "sonner";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { harness } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
@@ -279,6 +281,64 @@ describe("the empty task canvas while its first sandbox send waits", () => {
       expect(
         screen.queryByRole("combobox", { name: "Open into pane" }),
       ).toBeNull();
+    },
+  );
+
+  it.each(["throws", "drops"] as const)(
+    "keeps the queued new chat when the composer %s its draft write during Cancel",
+    async (mode) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      seed({ ...SEEDED, target: RESUME_TARGET, phase: "creating" });
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "failed", code: "wake", step: "booting" },
+      });
+      mountCanvas(false);
+      const cancel = await screen.findByRole("button", {
+        name: "Cancel the message",
+      });
+      const write = localStorage.setItem.bind(localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name !== persistKey(STORE_KEYS.newConversationDraft))
+            write(name, value);
+          else if (mode === "throws")
+            throw new DOMException("full", "QuotaExceededError");
+        });
+      try {
+        fireEvent.click(cancel);
+        expect(
+          await screen.findAllByText(
+            "Couldn't return your message. It is still kept here.",
+          ),
+        ).toHaveLength(1);
+        // The composer never took a copy while the message stays queued.
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+            ?.content ?? null,
+        ).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+      await reloadPendingSandboxStores();
+      expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+        "fix the login bug",
+      );
+      expect(createChatCalls()).toEqual([]);
+
+      // With working storage the same Cancel returns exactly one copy.
+      mountCanvas(false);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Cancel the message" }),
+      );
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      });
+      const returned = JSON.stringify(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.content ?? null,
+      );
+      expect(returned.split("fix the login bug")).toHaveLength(2);
     },
   );
 
@@ -1956,6 +2016,231 @@ describe("a send that survives a reload", () => {
   });
 });
 
+describe("a pending send reloaded before its create began", () => {
+  it("parks an interrupted create if only the observation write fails", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      phase: "creating",
+      created: false,
+      send: { epicConfirmed: true },
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      createAttempt: { startedAt: Date.now(), budgetMs: 360_000 },
+    });
+    await reloadPendingSandboxStores();
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const write = localStorage.setItem.bind(localStorage);
+    let refused = 0;
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((item, value) => {
+        if (item === key && value.includes('"observationRequestedAt"')) {
+          refused += 1;
+          return;
+        }
+        write(item, value);
+      });
+    const run = harness({}, true, Date.now());
+    try {
+      mount();
+      await waitFor(() => {
+        expect(refused).toBeGreaterThan(0);
+        expect(stagedRunActive(SURFACE)).toBe(false);
+      });
+      const first = refused;
+      await runStagedSandbox(
+        SURFACE,
+        false,
+        { taskId: "epic-1", resume: true },
+        run.deps,
+      );
+      expect(refused).toBe(first);
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(run.auth.requests).toEqual([]);
+    } finally {
+      spy.mockRestore();
+      run.directory.dispose();
+    }
+  });
+
+  it("holds the terminal and its create key when the legacy stage cannot yet be hydrated", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      phase: "creating",
+      created: false,
+      send: { request: { kind: "terminal" }, epicConfirmed: true },
+    });
+    const saved = readStagedSandbox(SURFACE);
+    const name = persistKey(STORE_KEYS.stagedSandboxSend);
+    const key = recordMapStorageKey(name, SURFACE);
+    useStagedSandboxStore.setState({ bySurface: {} });
+    localStorage.removeItem(key);
+    localStorage.setItem(
+      name,
+      JSON.stringify({
+        state: { bySurface: { [SURFACE]: saved } },
+        version: useStagedSandboxStore.persist.getOptions().version,
+      }),
+    );
+    const write = localStorage.setItem.bind(localStorage);
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((item, value) => {
+        if (item === key) throw new DOMException("full", "QuotaExceededError");
+        write(item, value);
+      });
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    try {
+      await useStagedSandboxStore.persist.rehydrate();
+      await ownership.ready;
+      mount();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.request.kind,
+      ).toBe("terminal");
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      ownership.release();
+      cleanup();
+      await useStagedSandboxStore.persist.rehydrate();
+    }
+    expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(
+      saved?.clientRequestId,
+    );
+  });
+
+  it("stops writing the seen marker after its first refusal, though fresh identical lists keep listing the row", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: true },
+      phase: "creating",
+      created: true,
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const listed = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "creating",
+    });
+    const real = localStorage.setItem.bind(localStorage);
+    let refused = 0;
+    const denied = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((name, value) => {
+        if (name.includes(SEND_ID) && value.includes('"rowSeen":true')) {
+          refused += 1;
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        real(name, value);
+      });
+    try {
+      mount();
+      const readAt = Date.now() + 60_000;
+      answerSandboxRows([listed], readAt);
+      await waitFor(() => {
+        expect(refused).toBeGreaterThan(0);
+      });
+      const afterFirst = refused;
+
+      for (let answer = 1; answer <= 3; answer += 1) {
+        answerSandboxRows([{ ...listed }], readAt + answer * 1_000);
+        await act(async () => {});
+      }
+
+      expect(refused).toBe(afterFirst);
+    } finally {
+      denied.mockRestore();
+    }
+  });
+
+  it("is not started, noticed or retried by its automatic drivers when storage refuses the larger creating stage", async () => {
+    const restoreLocks = installImmediateExclusiveLocks();
+    try {
+      usePendingSandboxSendStore
+        .getState()
+        .add(pendingSend({ id: SEND_ID, epicConfirmed: true }));
+      const key = pendingSendSurfaceKey(SEND_ID);
+      useStagedSandboxStore.getState().stage(key, NEW_TARGET);
+      useStagedSandboxStore
+        .getState()
+        .report(key, { sendTaken: true, clientRequestId: SEND_ID });
+      await reloadPendingSandboxStores();
+      const runHarness = harness({}, true, Date.now());
+      const real = localStorage.setItem.bind(localStorage);
+      let refused = 0;
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (!value.includes('"phase":"creating"')) {
+            real(name, value);
+            return;
+          }
+          refused += 1;
+          throw new DOMException("full", "QuotaExceededError");
+        });
+      const noticesBefore = toast
+        .getHistory()
+        .filter(
+          (entry) =>
+            "title" in entry && entry.title === "Couldn't save your draft.",
+        ).length;
+      try {
+        mount();
+        await waitFor(() => expect(refused).toBe(1));
+        await runStagedSandbox(
+          key,
+          false,
+          { taskId: "epic-1", resume: false },
+          runHarness.deps,
+        );
+
+        expect(mocks.createSandbox).not.toHaveBeenCalled();
+        expect(refused).toBe(1);
+        expect(readStagedSandbox(key)).toMatchObject({
+          phase: "staged",
+          failure: null,
+        });
+        expect(
+          toast
+            .getHistory()
+            .filter(
+              (entry) =>
+                "title" in entry && entry.title === "Couldn't save your draft.",
+            ).length - noticesBefore,
+        ).toBe(0);
+
+        await runStagedSandbox(
+          key,
+          false,
+          { taskId: "epic-1", resume: false, press: true },
+          runHarness.deps,
+        );
+
+        expect(refused).toBe(2);
+        expect(runHarness.auth.requests).toEqual([]);
+        expect(
+          toast
+            .getHistory()
+            .filter(
+              (entry) =>
+                "title" in entry && entry.title === "Couldn't save your draft.",
+            ).length - noticesBefore,
+        ).toBe(1);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      restoreLocks();
+    }
+  });
+});
+
 describe("a send opened in two windows", () => {
   it("rehydrates after a foreign owner releases and does not deliver its stale pending record", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
@@ -2364,6 +2649,64 @@ describe("a send whose task may not exist yet", () => {
       ).toMatchObject({ content: MESSAGE_CONTENT, settings: PICKED_SETTINGS });
       expect(createChatCalls()).toEqual([]);
     } finally {
+      restoreLocks();
+    }
+  });
+
+  it("gives a send whose stage is gone back once the stages finish loading after the driver mounted", async () => {
+    const restoreLocks = installImmediateExclusiveLocks();
+    // An earlier build's single map holds another stage; migrating it needs room.
+    const name = persistKey(STORE_KEYS.stagedSandboxSend);
+    const other = recordMapStorageKey(name, "landing:other-window");
+    useStagedSandboxStore.getState().stage("landing:other-window", NEW_TARGET);
+    const otherStage: unknown = JSON.parse(
+      localStorage.getItem(other) ?? "null",
+    );
+    useStagedSandboxStore.setState({ bySurface: {} });
+    for (const key of Object.keys(localStorage))
+      if (key.startsWith(name)) localStorage.removeItem(key);
+    localStorage.setItem(
+      name,
+      JSON.stringify({
+        state: {
+          bySurface: { "landing:other-window": otherStage },
+        },
+        version: useStagedSandboxStore.persist.getOptions().version,
+      }),
+    );
+    const write = localStorage.setItem.bind(localStorage);
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((item, value) => {
+        if (item === other)
+          throw new DOMException("full", "QuotaExceededError");
+        write(item, value);
+      });
+    try {
+      await useStagedSandboxStore.persist.rehydrate();
+      expect(useStagedSandboxStore.persist.hasHydrated()).toBe(false);
+      usePendingSandboxSendStore.getState().add(pendingSend({ id: SEND_ID }));
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // An unfinished load cannot prove the stage lost.
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+
+      full.mockRestore();
+      await act(async () => {
+        await useStagedSandboxStore.persist.rehydrate();
+      });
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      });
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({ content: MESSAGE_CONTENT });
+    } finally {
+      full.mockRestore();
       restoreLocks();
     }
   });
@@ -3265,6 +3608,97 @@ describe("a message for an existing chat whose sandbox rests", () => {
         restoreLocks();
       }
     });
+
+    it("keeps the message queued and says so when Cancel's copy in Drafts is dropped beside an occupied composer", async () => {
+      const restoreLocks = installImmediateExclusiveLocks();
+      try {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(epic1Chat("existing-chat"), OCCUPIED_CHAT_DOC, null);
+        seedWaking();
+        mocks.sandboxes = [rowIn("awake")];
+        useStagedSandboxStore.getState().report(SURFACE, {
+          failure: { kind: "failed", code: "wake", step: "booting" },
+        });
+        mountInChat();
+        const cancel = await screen.findByRole("button", {
+          name: "Cancel the message",
+        });
+        const write = localStorage.setItem.bind(localStorage);
+        const refused = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation((name, value) => {
+            // Dropped without an error, as a full browser can.
+            if (name !== persistKey(STORE_KEYS.landingDraft))
+              write(name, value);
+          });
+        try {
+          fireEvent.click(cancel);
+          expect(
+            await screen.findAllByText(
+              "Couldn't return your message. It is still kept here.",
+            ),
+          ).toHaveLength(1);
+        } finally {
+          refused.mockRestore();
+        }
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+        ).toEqual(MESSAGE_CONTENT);
+        expect(createChatCalls()).toEqual([]);
+      } finally {
+        restoreLocks();
+      }
+    });
+
+    it.each(["all writes", "only the bound composer record"] as const)(
+      "keeps the message queued and says so once when Cancel cannot save %s",
+      async (scope) => {
+        const restoreLocks = installImmediateExclusiveLocks();
+        try {
+          seedWaking();
+          // A wake that failed with the sandbox still not resting.
+          mocks.sandboxes = [rowIn("awake")];
+          useStagedSandboxStore.getState().report(SURFACE, {
+            failure: { kind: "failed", code: "wake", step: "booting" },
+          });
+          mountInChat();
+          const cancel = await screen.findByRole("button", {
+            name: "Cancel the message",
+          });
+          const prior = useComposerDraftStore.getState().drafts;
+          const write = localStorage.setItem.bind(localStorage);
+          const refused = vi
+            .spyOn(Storage.prototype, "setItem")
+            .mockImplementation((name, value) => {
+              if (scope === "all writes")
+                throw new DOMException("full", "QuotaExceededError");
+              if (name !== persistKey(STORE_KEYS.composerDraftByTask))
+                write(name, value);
+            });
+
+          try {
+            fireEvent.click(cancel);
+            expect(
+              await screen.findAllByText(
+                "Couldn't return your message. It is still kept here.",
+              ),
+            ).toHaveLength(1);
+          } finally {
+            refused.mockRestore();
+          }
+
+          expect(useComposerDraftStore.getState().drafts).toEqual(prior);
+          await reloadPendingSandboxStores();
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+          ).toEqual(MESSAGE_CONTENT);
+          expect(createChatCalls()).toEqual([]);
+        } finally {
+          restoreLocks();
+        }
+      },
+    );
 
     it("resumes a return that was requested before a reload: saves the draft, never wakes or sends it", async () => {
       const restoreLocks = installImmediateExclusiveLocks();

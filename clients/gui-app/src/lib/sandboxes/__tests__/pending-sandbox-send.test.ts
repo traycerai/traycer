@@ -1,5 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -54,7 +63,10 @@ import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-pro
 import * as draftImageBytes from "@/lib/drafts/resolve-draft-image-bytes";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import { runSilentCapableEpicTerminalCreate } from "@/lib/terminals/epic-terminal-silent-create";
 import {
   MESSAGE_CONTENT,
@@ -622,6 +634,215 @@ describe("handPendingSandboxSend", () => {
       ownerId: null,
       openTerminal: false,
     });
+  });
+
+  describe("when the browser refuses a write", () => {
+    const MESSAGE_PREFIX = recordMapStoragePrefix(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+    );
+    const STAGE_PREFIX = recordMapStoragePrefix(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+    );
+
+    // A refused write throws; a silent one is only caught by the read-back.
+    function refuseWrites(
+      refuses: (key: string) => boolean,
+      how: "throw" | "silent",
+    ): () => void {
+      const real = localStorage.setItem.bind(localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (!refuses(key)) {
+            real(key, value);
+            return;
+          }
+          if (how === "throw")
+            throw new DOMException("full", "QuotaExceededError");
+        });
+      onTestFinished(() => spy.mockRestore());
+      return () => spy.mockRestore();
+    }
+
+    it.each(["observed", "delivered", "ended"] as const)(
+      "keeps a confirmed send another window has already %s before publication reads back",
+      async (progress) => {
+        const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+        Reflect.deleteProperty(navigator, "locks");
+        const notices = toast.getHistory().length;
+        const write = localStorage.setItem.bind(localStorage);
+        let advanced = false;
+        const otherWindow = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation((name, value) => {
+            write(name, value);
+            if (advanced || !name.startsWith(MESSAGE_PREFIX)) return;
+            const message: unknown = JSON.parse(value);
+            if (
+              !message ||
+              typeof message !== "object" ||
+              !("epicConfirmed" in message) ||
+              !message.epicConfirmed
+            )
+              return;
+            advanced = true;
+            write(
+              name,
+              JSON.stringify({
+                ...message,
+                observationRequestedAt: 8_000,
+                ...(progress === "ended"
+                  ? { ended: true, content: { type: "doc", content: [] } }
+                  : {}),
+                ...(progress === "delivered"
+                  ? {
+                      delivery: {
+                        chatId: "chat-1",
+                        hostId: "host-sbx",
+                        sandboxId: "sbx",
+                        readySeconds: 0,
+                      },
+                    }
+                  : {}),
+              }),
+            );
+          });
+        try {
+          useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+          const id = handPendingSandboxSend({
+            fromSurfaceKey: SURFACE,
+            epicId: "epic-1",
+            request: { kind: "chat", parentId: null, placement: null },
+            content: MESSAGE_CONTENT,
+            text: "fix the login bug",
+            settings: PICKED_SETTINGS,
+            epicConfirmed: true,
+            now: 5_000,
+          });
+          expect(advanced).toBe(true);
+          if (id === null) throw new Error("Expected a successful handoff");
+          expect(toast.getHistory().slice(notices)).toEqual([]);
+          await usePendingSandboxSendStore.persist.rehydrate();
+          await useStagedSandboxStore.persist.rehydrate();
+          expect(
+            usePendingSandboxSendStore.getState().sends[id]
+              ?.observationRequestedAt,
+          ).toBe(8_000);
+          expect(
+            readStagedSandbox(pendingSendSurfaceKey(id))?.clientRequestId,
+          ).toBe(id);
+          expect(readStagedSandbox(SURFACE)).toBeNull();
+        } finally {
+          otherWindow.mockRestore();
+          if (locks !== undefined)
+            Object.defineProperty(navigator, "locks", locks);
+        }
+      },
+    );
+
+    it("does not erase a queued message scanned before a corrupt record, or hand off a fresh pick before the scan completes", async () => {
+      const old = pendingSend({ id: "earlier" });
+      const name = persistKey(STORE_KEYS.pendingSandboxSend);
+      const corrupt = recordMapStorageKey(name, "unreadable");
+      localStorage.setItem(
+        recordMapStorageKey(name, old.id),
+        JSON.stringify(old),
+      );
+      localStorage.setItem(corrupt, "{");
+      await usePendingSandboxSendStore.persist.rehydrate();
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      expect(hand(SURFACE)).toBeNull();
+      // An unrelated in-memory update cannot retire the partial scan.
+      usePendingSandboxSendStore.setState({ sends: {} });
+      localStorage.removeItem(corrupt);
+      await usePendingSandboxSendStore.persist.rehydrate();
+      expect(usePendingSandboxSendStore.getState().sends[old.id]).toEqual(old);
+    });
+
+    it("refuses a task handoff until the restored stage records can be read", async () => {
+      const corrupt = recordMapStorageKey(
+        persistKey(STORE_KEYS.stagedSandboxSend),
+        "unreadable",
+      );
+      localStorage.setItem(corrupt, "{");
+      await useStagedSandboxStore.persist.rehydrate();
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      try {
+        expect(hand(SURFACE)).toBeNull();
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(readStagedSandbox(SURFACE)?.sendTaken).toBe(false);
+      } finally {
+        localStorage.removeItem(corrupt);
+        await useStagedSandboxStore.persist.rehydrate();
+      }
+    });
+
+    it.each(["throw", "silent"] as const)(
+      "keeps the legacy message behind a corrupt copy until a later Send can migrate it (%s)",
+      async (how) => {
+        const name = persistKey(STORE_KEYS.pendingSandboxSend);
+        const old = pendingSend({ id: "legacy" });
+        const snapshot = JSON.stringify({
+          state: { sends: { legacy: old } },
+          version: 1,
+        });
+        localStorage.setItem(name, snapshot);
+        localStorage.setItem(recordMapStorageKey(name, "legacy"), "{");
+        const restore = refuseWrites(
+          (key) => key.startsWith(MESSAGE_PREFIX),
+          how,
+        );
+        await usePendingSandboxSendStore.persist.rehydrate();
+        useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+        expect(hand(SURFACE)).toBeNull();
+        expect(localStorage.getItem(name)).toBe(snapshot);
+        restore();
+        expect(hand(SURFACE)).not.toBeNull();
+        expect(usePendingSandboxSendStore.getState().sends.legacy).toEqual(old);
+        await usePendingSandboxSendStore.persist.rehydrate();
+        expect(usePendingSandboxSendStore.getState().sends.legacy).toEqual(old);
+      },
+    );
+
+    it.each([
+      { name: "every write", how: "throw", refuses: () => true },
+      {
+        name: "the pending message's record",
+        how: "throw",
+        refuses: (key: string) => key.startsWith(MESSAGE_PREFIX),
+      },
+      {
+        name: "the pending message's record, silently",
+        how: "silent",
+        refuses: (key: string) => key.startsWith(MESSAGE_PREFIX),
+      },
+      {
+        name: "the pending stage's record, silently",
+        how: "silent",
+        refuses: (key: string) => key.startsWith(STAGE_PREFIX),
+      },
+    ] as const)(
+      "hands nothing off and keeps the stage when $name is refused, and says so once",
+      ({ refuses, how }) => {
+        const noticesBefore = toast.getHistory().length;
+        const store = useStagedSandboxStore.getState();
+        store.stage(SURFACE, NEW_TARGET);
+        store.begin(SURFACE, false, 1_000, false);
+        const original = readStagedSandbox(SURFACE);
+        refuseWrites(refuses, how);
+
+        expect(hand(SURFACE)).toBeNull();
+
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(readStagedSandbox(SURFACE)).toBe(original);
+        expect(toast.getHistory().slice(noticesBefore)).toMatchObject([
+          {
+            title: "Couldn't save your draft.",
+            description: "Copy your message before closing this window.",
+          },
+        ]);
+      },
+    );
   });
 
   it("ends a send with its stage and its record, leaving the sandbox it made", () => {

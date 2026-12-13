@@ -4545,7 +4545,9 @@ describe("a retry-family button chosen in a window that does not own the send", 
       fireEvent.click(await screen.findByTestId("sandbox-refusal-retry"));
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't retry this message.");
+        expect(toastError).toHaveBeenCalledWith("Couldn't save your draft.", {
+          description: "Copy your message before closing this window.",
+        });
       });
       expect(readStagedSandbox(SURFACE)?.retryRequest).toBeUndefined();
       expect(mocks.createSandbox).not.toHaveBeenCalled();
@@ -4562,6 +4564,107 @@ describe("a retry-family button chosen in a window that does not own the send", 
     }
   });
 });
+
+it.each(["acknowledged", "delivered"])(
+  "accepts a Retry creation the owner already %s between its write and its read-back",
+  async (progress) => {
+    const toastError = vi.spyOn(toast, "error");
+    onTestFinished(() => toastError.mockRestore());
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: true },
+      phase: "creating",
+      created: false,
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "failed", code: "create", step: "creating" },
+    });
+    const stageName = persistKey(STORE_KEYS.stagedSandboxSend);
+    const stageKey = recordMapStorageKey(stageName, SURFACE);
+    const mailboxKey = recordMapStorageKey(
+      stageName,
+      `retry-request:${SURFACE}`,
+    );
+    const real = localStorage.setItem.bind(localStorage);
+    let consumedId: string | null = null;
+    // The owner takes the request up as soon as it is written: it saves the new
+    // stage under a new key, acknowledges the request and retires the mailbox.
+    const owner = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((name, value) => {
+        real(name, value);
+        if (name !== mailboxKey || consumedId !== null) return;
+        const request: unknown = JSON.parse(value);
+        const stored = localStorage.getItem(stageKey);
+        if (
+          typeof request !== "object" ||
+          request === null ||
+          !("id" in request) ||
+          typeof request.id !== "string" ||
+          stored === null
+        )
+          throw new Error("expected the request and the stage");
+        consumedId = request.id;
+        real(
+          stageKey,
+          JSON.stringify({
+            ...JSON.parse(stored),
+            clientRequestId: "owner-new-key",
+            retryHandledId: request.id,
+            failure: null,
+          }),
+        );
+        if (progress === "delivered") {
+          const sendKey = recordMapStorageKey(
+            persistKey(STORE_KEYS.pendingSandboxSend),
+            SEND_ID,
+          );
+          const message = localStorage.getItem(sendKey);
+          if (message === null) throw new Error("expected the queued message");
+          real(
+            sendKey,
+            JSON.stringify({
+              ...JSON.parse(message),
+              delivery: {
+                chatId: "chat-1",
+                hostId: SANDBOX_HOST,
+                sandboxId: SANDBOX_ID,
+                readySeconds: 24,
+              },
+            }),
+          );
+          real(stageKey, "null");
+        }
+        localStorage.removeItem(mailboxKey);
+      });
+    const restoreQueued = queueBehindForeignHolder();
+    try {
+      mount();
+      const button = await screen.findByTestId("sandbox-setup-retry-creation");
+      expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
+
+      fireEvent.click(button);
+
+      await waitFor(() => {
+        if (progress === "delivered") {
+          expect(readStagedSandbox(SURFACE)).toBeNull();
+          return;
+        }
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          clientRequestId: "owner-new-key",
+          retryHandledId: consumedId,
+        });
+      });
+      expect(consumedId).not.toBeNull();
+      expect(readStagedSandbox(SURFACE)?.retryRequest).toBeUndefined();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+      restoreQueued();
+    }
+  },
+);
 
 it("shows refusal and keeps the picked destination when dispatch Retry cannot be saved", async () => {
   const toastError = vi.spyOn(toast, "error");
@@ -4771,6 +4874,99 @@ describe("an owner that takes up each kind of retry request", () => {
       expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     });
     expect(atCreate[0]).toBeGreaterThan(before);
+  });
+
+  it("says once that the draft could not be saved, and wakes nothing, when every write is denied to a Retry of a saved failed wake", async () => {
+    const toastError = vi.spyOn(toast, "error");
+    onTestFinished(() => toastError.mockRestore());
+    seed({ ...SEEDED, phase: "creating", created: true });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "failed", code: "wake", step: "booting" },
+    });
+    mount();
+    const retry = await screen.findByTestId("sandbox-setup-retry");
+    const denied = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+
+    try {
+      fireEvent.click(retry);
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't save your draft.", {
+          description: "Copy your message before closing this window.",
+        });
+      });
+    } finally {
+      denied.mockRestore();
+    }
+
+    expect(
+      toastError.mock.calls.filter(
+        ([message]) => message === "Couldn't save your draft.",
+      ),
+    ).toHaveLength(1);
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("runs no action and shows no notice when the owner takes up a remote Retry whose stage progress writes are dropped", async () => {
+    const toastError = vi.spyOn(toast, "error");
+    onTestFinished(() => toastError.mockRestore());
+    seed({ ...SEEDED, phase: "creating", created: true });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "failed", code: "wake", step: "booting" },
+    });
+    const id = await useStagedSandboxStore
+      .getState()
+      .requestRetry(
+        SURFACE,
+        usePendingSandboxSendStore.getState().sends[SEND_ID].userId,
+        "retry-stage",
+      );
+    if (id === null) throw new Error("the request was not recorded");
+    const stagePrefix = recordMapStoragePrefix(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+    );
+    const real = localStorage.setItem.bind(localStorage);
+    const stageKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      SURFACE,
+    );
+    const attempted: string[] = [];
+    // The mailbox record is the other window's; the owner's progress is not kept.
+    const dropped = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (
+          key.startsWith(stagePrefix) &&
+          !key.includes(encodeURIComponent("retry-request:"))
+        ) {
+          if (key === stageKey && value.includes(id)) attempted.push(value);
+          return;
+        }
+        real(key, value);
+      });
+    try {
+      mount();
+      await settleAsyncWork();
+      await act(async () => {
+        await useStagedSandboxStore.persist.rehydrate();
+      });
+    } finally {
+      dropped.mockRestore();
+    }
+
+    // The owner took the Retry up and tried to save its progress.
+    expect(attempted).not.toEqual([]);
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+    expect(
+      toastError.mock.calls.filter(
+        ([message]) => message === "Couldn't save your draft.",
+      ),
+    ).toEqual([]);
   });
 
   it("persists the observation boundary before the owner's direct Keep waiting reaches the control plane", async () => {

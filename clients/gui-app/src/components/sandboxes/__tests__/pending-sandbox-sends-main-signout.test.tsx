@@ -54,8 +54,8 @@ function seedAwakeStage(
 describe("pending sandbox sends across registered account sign-out", () => {
   main.setupMainRetirementSuite();
 
-  it.each(["delivers", "cancels", "clears"] as const)(
-    "keeps A's waiting message private from B and %s it for A",
+  it.each(["delivers", "cancels", "clears", "refuses"] as const)(
+    "protects the authored message when the desktop %s the send",
     async (outcome) => {
       const cleanupHold: main.WriteHold = { left: 0, held: 0, release: null };
       const pair = await main.bootPair(
@@ -83,7 +83,28 @@ describe("pending sandbox sends across registered account sign-out", () => {
       const landingWindow = landingMain.openWindow("driver-window");
       const { installDesktopUndeliveredSends, resetUndeliveredSendsForTests } =
         await import("@/lib/persist/undelivered-sends-port");
-      installDesktopUndeliveredSends(sendsMain.bridgeFor("driver-window"));
+      const { persistKey, recordMapStorageKey, STORE_KEYS } =
+        await import("@/lib/persist/keys");
+      const bridge = sendsMain.bridgeFor("driver-window");
+      let queueRefused = false;
+      installDesktopUndeliveredSends({
+        onChange: (handler) => bridge.onChange(handler),
+        call(request) {
+          if (
+            outcome === "refuses" &&
+            request.kind === "write" &&
+            request.writes.some(
+              (write) =>
+                write.kind === "put" &&
+                write.key.startsWith(persistKey(STORE_KEYS.pendingSandboxSend)),
+            )
+          ) {
+            queueRefused = true;
+            return { kind: "unavailable", reason: "queue refused" };
+          }
+          return bridge.call(request);
+        },
+      });
       const landingPort = await import("@/lib/persist/landing-sends-port");
       landingPort.installDesktopLandingSends(landingWindow.landingSends);
       const fixture = await import("./pending-sandbox-send-fixture");
@@ -108,8 +129,6 @@ describe("pending sandbox sends across registered account sign-out", () => {
         await import("@/stores/composer/staged-sandbox-store");
       const { pendingSendSurfaceKey } =
         await import("@/stores/sandboxes/pending-sandbox-send-store");
-      const { persistKey, recordMapStorageKey, STORE_KEYS } =
-        await import("@/lib/persist/keys");
       const { pendingSend, PICKED_SETTINGS } =
         await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
       let stopAccountRetirement = bindDesktopAccountRetirement(
@@ -122,7 +141,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           liveWindows: () => landingMain.windows,
         },
       );
-      let signOut: Promise<boolean> | null = null;
+      let signOut = Promise.resolve(false);
 
       try {
         signInRenderer(useAuthStore, main.ACCOUNT_A);
@@ -183,6 +202,16 @@ describe("pending sandbox sends across registered account sign-out", () => {
           });
         } finally {
           restoreLocks();
+        }
+        if (outcome === "refuses") {
+          expect(queueRefused).toBe(true);
+          expect(handedSendId).toBeNull();
+          expect(landingMain.store.retiredState(draftId)).toBe("live");
+          expect(readComposerDraftSnapshot(draftAddress).content).toEqual(
+            messageContent,
+          );
+          authLifecycle.unmount();
+          return;
         }
         const sendId = requiredValue(
           handedSendId,
@@ -535,7 +564,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         authLifecycle.unmount();
       } finally {
         if (cleanupHold.release !== null) main.releaseHold(cleanupHold);
-        await signOut?.catch(() => undefined);
+        await signOut.catch(() => undefined);
         stopAccountRetirement();
         stopRetirement();
         resetUndeliveredSendsForTests();

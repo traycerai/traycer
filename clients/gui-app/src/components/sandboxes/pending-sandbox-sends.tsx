@@ -229,10 +229,13 @@ import {
   wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { notifySandboxDraftSaveFailed } from "@/lib/sandboxes/pending-stage-storage";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   holdHandoffOwner,
   readStagedSandbox,
+  stagedCreateKeySaved,
   stagedCreateNeedsFreshKey,
   stagedSandboxProvedGone,
   stagedSandboxRested,
@@ -553,8 +556,14 @@ function usePendingSendRecovery(
     () => holdHandoffOwner(surfaceKey, null, SEND_OWNER_STAYS),
     [surfaceKey],
   );
+  const hydrated = useSyncExternalStore(
+    useStagedSandboxStore.persist.onFinishHydration,
+    useStagedSandboxStore.persist.hasHydrated,
+  );
   useEffect(() => {
-    if (send === null) return;
+    // A failed read or unfinished migration cannot establish that the stage
+    // was lost. A load that finishes later decides it then.
+    if (send === null || !hydrated) return;
     const event = stage === null ? "stage-lost" : "reload";
     const plan = transitionPendingSend(
       pendingSendState(send, stageBlocker(stage)),
@@ -578,7 +587,7 @@ function usePendingSendRecovery(
     }
     if (plan.effects.includes("rehydrate"))
       void usePendingSandboxSendStore.persist.rehydrate();
-  }, [id, send, stage]);
+  }, [hydrated, id, send, stage]);
 }
 
 interface PendingSendDeliveryProps {
@@ -714,7 +723,7 @@ interface PendingStageObservation {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly action: PendingStageRetryAction;
-  readonly manualRetry: boolean;
+  readonly retrySource: "press" | "mailbox" | null;
   readonly decision: PendingSendTransition;
   /** The row the decision observed; a withdrawal keeps a resting sandbox. */
   readonly rowState: HostSandboxState | null;
@@ -762,7 +771,7 @@ function pendingStageObservation(
     send,
     stage,
     action,
-    manualRetry: requestedRetry,
+    retrySource: requestedRetry ? "mailbox" : null,
     decision,
     rowState,
   };
@@ -783,7 +792,13 @@ function acknowledgePendingStageRetry(
     useStagedSandboxStore
       .getState()
       .report(surfaceKey, { retryHandledId: requestId });
-    return true;
+    const current = readStagedSandbox(surfaceKey);
+    return (
+      desktopUndeliveredSends() ||
+      !decision.effects.includes("retry") ||
+      (current?.retryHandledId === requestId &&
+        stagedCreateKeySaved(surfaceKey, current.clientRequestId))
+    );
   } catch {
     return !decision.effects.includes("retry");
   }
@@ -794,21 +809,24 @@ function executePendingStageDecision(
   plan: PendingStageObservation,
   runner: StagedSandboxRunner,
 ): boolean {
-  const { send, stage, action, manualRetry, decision, rowState } = plan;
+  const { send, stage, retrySource, decision, rowState } = plan;
   if (
     decision.effects.includes("retry") &&
     usePendingSandboxSendStore.getState().holdObservation(send.id, decision) ===
       null
-  )
+  ) {
+    if (retrySource === "press" && !desktopUndeliveredSends())
+      notifySandboxDraftSaveFailed();
     return true;
+  }
   const running = decision.effects.includes("run-stage");
   if (decision.effects.includes("retry") && !running)
     useStagedSandboxStore
       .getState()
       .report(pendingSendSurfaceKey(send.id), { failure: null });
   if (running) {
-    if (manualRetry && decision.effects.includes("retry"))
-      executePendingStageRetry(send, stage, action, runner);
+    if (retrySource !== null && decision.effects.includes("retry"))
+      executePendingStageRetry(plan, runner);
     else executePendingStageRun(send, stage, runner);
     return true;
   }
@@ -3045,6 +3063,17 @@ function PendingSendItem(props: {
   );
 }
 
+const RETURN_REFUSED = "Couldn't return your message. It is still kept here.";
+
+function ReturnRefusedNotice(props: { readonly failed: boolean }): ReactNode {
+  if (!props.failed) return null;
+  return (
+    <p role="status" className="text-ui-xs text-muted-foreground">
+      {RETURN_REFUSED}
+    </p>
+  );
+}
+
 function PendingMessageReturnItem(props: {
   readonly send: PendingSandboxSend;
 }): ReactNode {
@@ -3080,9 +3109,7 @@ function PendingMessageReturnItem(props: {
       data-testid="pending-sandbox-send"
     >
       <p role="status" className="text-ui-xs text-muted-foreground">
-        {failed
-          ? "Couldn't return your message. It is still kept here."
-          : "Returning your message…"}
+        {failed ? RETURN_REFUSED : "Returning your message…"}
       </p>
       <Button
         type="button"
@@ -3118,16 +3145,16 @@ function retryAimsAtGoneSandbox(
 
 /** Manual stage retries preserve the captured failure until the runner has read it. */
 function executePendingStageRetry(
-  send: PendingSandboxSend,
-  stage: StagedSandbox,
-  action: PendingStageRetryAction,
+  plan: PendingStageObservation,
   runner: StagedSandboxRunner,
 ): void {
+  const { send, stage, action, retrySource } = plan;
   let fresh = false;
   if (action === "retry-creation") fresh = true;
   else if (action === "retry-stage") fresh = stagedCreateNeedsFreshKey(stage);
   runner(pendingSendSurfaceKey(send.id), fresh, {
     taskId: send.epicId,
+    ...(retrySource === "press" ? { press: true as const } : {}),
     resume: false,
   });
 }
@@ -3166,7 +3193,10 @@ function usePendingStagedSendRetry(
           .getState()
           .requestRetry(surfaceKey, send.userId, action)
           .then((id) => {
-            if (id === null) toast.error("Couldn't retry this message.");
+            if (id !== null) return;
+            if (desktopUndeliveredSends())
+              toast.error("Couldn't retry this message.");
+            else notifySandboxDraftSaveFailed();
           });
       }
       executePendingStageDecision(
@@ -3174,7 +3204,7 @@ function usePendingStagedSendRetry(
           send: sends[send.id],
           stage: current,
           action,
-          manualRetry: true,
+          retrySource: "press",
           decision: plan,
           rowState: null,
         },
@@ -3504,6 +3534,7 @@ function PendingStagedSendItem(props: {
   readonly tabId: string;
 }): ReactNode {
   const { send } = props;
+  const [returnRefused, setReturnRefused] = useState(false);
   const canWithdraw = usePendingSendWithdrawal(send.id);
   const taskDraftOccupied = useNewConversationModalStore((state) =>
     isNewConversationDraftOccupied(
@@ -3562,6 +3593,7 @@ function PendingStagedSendItem(props: {
       if (!plan.effects.includes("run-stage")) return;
       runner(surfaceKey, fresh, {
         taskId: epicId,
+        press: true,
         resume: false,
       });
     },
@@ -3674,8 +3706,10 @@ function PendingStagedSendItem(props: {
             onKeepWaiting: () => retrySend("keep-waiting"),
             onCancel: () => {
               if (send.request.kind === "message") {
-                void returnPendingSandboxMessage(send.id, false, true).catch(
-                  () => undefined,
+                void returnPendingSandboxMessage(send.id, false, true).then(
+                  (result) =>
+                    setReturnRefused(result.kind === "return-refused"),
+                  () => setReturnRefused(true),
                 );
                 return;
               }
@@ -3690,6 +3724,11 @@ function PendingStagedSendItem(props: {
                 )
               )
                 recordCancelledSandboxSend(send, returned);
+              else if (send.request.kind === "chat")
+                setReturnRefused(
+                  returned.kind === "none" ||
+                    returned.kind === "return-refused",
+                );
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
@@ -3708,6 +3747,7 @@ function PendingStagedSendItem(props: {
           }}
         />
       )}
+      <ReturnRefusedNotice failed={returnRefused} />
       <PendingSendMessage send={send} />
     </div>
   );
