@@ -179,7 +179,6 @@ function draftTab(id: string): HeaderTab {
     route: `/drafts/${id}`,
     name: "Draft",
     icon: null,
-    canClose: true,
     canDuplicate: false,
     canOpenInNewWindow: false,
   };
@@ -196,15 +195,15 @@ let ITEMS: ReadonlyArray<{
 function seedTabs(tabs: ReadonlyArray<HeaderTab>): void {
   TABS = tabs;
   ITEMS = tabs.flatMap((tab) => {
-    const ref =
-      tab.kind === "epic"
-        ? { kind: "epic" as const, id: tab.epicId }
-        : tab.kind === "draft"
-          ? { kind: "draft" as const, id: tab.id }
-          : null;
-    return ref === null
-      ? []
-      : [{ kind: "tab" as const, id: tabItemId(ref), ref }];
+    if (tab.kind === "epic") {
+      const ref = { kind: "epic" as const, id: tab.epicId };
+      return [{ kind: "tab" as const, id: tabItemId(ref), ref }];
+    }
+    if (tab.kind === "draft") {
+      const ref = { kind: "draft" as const, id: tab.id };
+      return [{ kind: "tab" as const, id: tabItemId(ref), ref }];
+    }
+    return [];
   });
   for (const tab of tabs) {
     if (tab.kind !== "epic") continue;
