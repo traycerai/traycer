@@ -6,6 +6,11 @@ import type {
   OpenChatQueuedItem,
   OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  appendOptimisticQueuedItem,
+  mergeQueueWithOptimisticQueuedItems,
+  optimisticQueuedItemId,
+} from "@/stores/chats/optimistic-queue";
 import { drainingQueuePrompt } from "@/lib/chat/draining-queue-item";
 import {
   isWaitingPersonSend,
@@ -703,7 +708,7 @@ describe("splitWaitingPersonSends", () => {
     ]);
   });
 
-  it("keeps every item but a draining one in the panel of a paused queue", () => {
+  it("hands a person's pending send and a draining one to the transcript from a paused queue, and keeps its paused and non-person items in the panel", () => {
     const draining = drainingQueuePrompt(
       promptWith("m-draining", { status: "paused" }),
     );
@@ -711,13 +716,45 @@ describe("splitWaitingPersonSends", () => {
     const input: OpenChatQueueState = {
       status: "paused",
       pausedReason: "stopped",
-      items: [pending, AGENT_ITEM, draining],
+      items: [pending, PAUSED_ITEM, AGENT_ITEM, draining],
     };
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel.items).toEqual([pending, AGENT_ITEM]);
-    expect(split.waiting).toEqual([draining]);
+    expect(split.waiting).toEqual([pending, draining]);
+    expect(split.panel.items).toEqual([PAUSED_ITEM, AGENT_ITEM]);
+  });
+
+  it("never flashes an optimistic send in the panel of a paused queue, across an idle host update", () => {
+    const pausedShell = commandWith("same_turn", "paused");
+    const optimistic = promptWith("m-optimistic", {
+      queueItemId: optimisticQueuedItemId("action-opt"),
+      status: "pending",
+    });
+    const afterAppend = appendOptimisticQueuedItem(
+      { status: "paused", pausedReason: "stopped", items: [pausedShell] },
+      optimistic,
+    );
+
+    const appended = splitWaitingPersonSends(afterAppend, true);
+
+    expect(appended.waiting).toEqual([optimistic]);
+    expect(appended.panel.items).toEqual([pausedShell]);
+
+    const afterIdleMerge = mergeQueueWithOptimisticQueuedItems(
+      { status: "idle", items: [] },
+      afterAppend,
+      new Set(["action-opt"]),
+    );
+
+    expect(afterIdleMerge.status).toBe("paused");
+    const merged = splitWaitingPersonSends(afterIdleMerge, true);
+    expect(merged.waiting).toEqual([optimistic]);
+    expect(merged.panel.items).toEqual([]);
+
+    const detailed = splitWaitingPersonSends(afterIdleMerge, false);
+    expect(detailed.panel).toBe(afterIdleMerge);
+    expect(detailed.waiting).toEqual([]);
   });
 
   it("keeps an agent's paused message in the panel, where its Resume is", () => {
