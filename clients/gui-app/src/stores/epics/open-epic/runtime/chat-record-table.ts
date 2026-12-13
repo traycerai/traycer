@@ -891,7 +891,9 @@ export function createChatRecordTable(
           ? "foreign"
           : row.origin,
     }));
-    provisional.retire();
+    // Rows carried for this very viewer stay: a table that had recorded no
+    // viewer yet observes the one they were carried for.
+    provisional.dropUnlessFor(viewer);
     publishedForViewer = viewer;
     viewerSnapshotRequired = true;
   }
