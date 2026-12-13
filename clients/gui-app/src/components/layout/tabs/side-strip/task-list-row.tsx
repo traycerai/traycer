@@ -701,7 +701,7 @@ function TaskRowMarks(props: {
       data-testid="task-row-marks"
       data-marks-fit={labels ? fit : undefined}
       className={cn(
-        "relative flex items-center gap-1.5 text-ui-xs",
+        "relative flex items-center justify-end gap-1.5 text-ui-xs",
         labels ? "min-w-0 overflow-hidden" : "shrink-0",
       )}
       style={labels ? marksBoxStyle(minWidth, fullWidth) : undefined}
@@ -736,7 +736,8 @@ function TaskRowMarks(props: {
 /**
  * The marks' box: as wide as the marks drawn in full, folded or not, so the
  * room it is given (and so whether the labels fold) does not follow how they
- * are drawn now, and never narrower than their least width.
+ * are drawn now, and never narrower than their least width. Folded marks sit
+ * at its trailing edge.
  */
 function marksBoxStyle(
   minWidth: number | null,
