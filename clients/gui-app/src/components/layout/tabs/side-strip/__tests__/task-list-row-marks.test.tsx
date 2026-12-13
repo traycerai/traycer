@@ -14,6 +14,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { selectCloudNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -117,7 +118,11 @@ function controller(): TabStripController {
 }
 
 /** The task tabs' own reading, as the strip's provider answers it. */
-const tabIndicators = vi.hoisted(() => ({ failedEpics: [] as string[] }));
+const tabIndicators = vi.hoisted(() => ({
+  failedEpics: [] as string[],
+  /** Read the tab's answer off the cloud rows, as the cloud mode builds it. */
+  fromCloudRows: false,
+}));
 /** Whether the list mounts as the phone's drawer does. */
 const mountedIn = { drawer: false };
 
@@ -130,15 +135,26 @@ function Mount(): ReactNode {
     unreadDone: false,
     unreadCount: null,
   };
-  const store = createNotificationIndicatorsStore({
-    epics: Object.fromEntries(
-      tabIndicators.failedEpics.map((id) => [
-        id,
-        { ...flags, unreadFailure: true },
-      ]),
-    ),
-    chats: {},
-  });
+  const { rows } = useCloudNotificationsStore.getState();
+  const store = createNotificationIndicatorsStore(
+    tabIndicators.fromCloudRows
+      ? selectCloudNotificationIndicators(
+          rows,
+          TABS.map((tab) => tab.epicId),
+          Object.values(rows).flatMap((row) =>
+            row === undefined ? [] : [row.entry.chatId],
+          ),
+        )
+      : {
+          epics: Object.fromEntries(
+            tabIndicators.failedEpics.map((id) => [
+              id,
+              { ...flags, unreadFailure: true },
+            ]),
+          ),
+          chats: {},
+        },
+  );
   return (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
@@ -185,6 +201,7 @@ afterEach(() => {
   queryClient.clear();
   useCloudNotificationsStore.getState().reset();
   tabIndicators.failedEpics = [];
+  tabIndicators.fromCloudRows = false;
   mountedIn.drawer = false;
   coolAllEpics();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -204,6 +221,10 @@ interface Scene {
   readonly session: boolean;
   /** Chat ids that are workers under the bot `bot`. */
   readonly workers: ReadonlyArray<string>;
+  /** Chat ids that are threads of the bot `bot`. */
+  readonly threads: ReadonlyArray<string>;
+  /** The failure's chat id, when it is not the bot `chat-fail`. */
+  readonly failedChat: string | null;
 }
 
 const NOTHING: Scene = {
@@ -214,6 +235,8 @@ const NOTHING: Scene = {
   failed: false,
   session: true,
   workers: [],
+  threads: [],
+  failedChat: null,
 };
 
 const ASK_CHAT = "chat-ask";
@@ -246,6 +269,15 @@ function stage(scenes: ReadonlyArray<Scene>): void {
           hostId: HOST,
           updatedAt: 3,
         }),
+        ...scene.threads.map((id) =>
+          chatProjection(id, {
+            title: id,
+            chatKind: "thread",
+            threadOf: "bot",
+            hostId: HOST,
+            updatedAt: 2,
+          }),
+        ),
         ...scene.workers.map((id) =>
           chatProjection(id, {
             title: id,
@@ -276,7 +308,7 @@ function stage(scenes: ReadonlyArray<Scene>): void {
     ...(scene.failed
       ? [
           cloudRow({
-            entryId: "fail",
+            entryId: scene.failedChat?.replace(/^chat-/, "") ?? "fail",
             at: 900,
             epicId: scene.task,
             entry: { kind: "agent.stopped", failed: true },
@@ -563,4 +595,59 @@ describe("in the phone's drawer", () => {
     expect(marksOf(row)).toEqual([]);
     expect(within(row).queryByTestId("task-row-marks")).toBeNull();
   });
+});
+
+describe("one unread failure, read by the task's chats and by its tab from the same cloud rows", () => {
+  const CASES = [
+    { kind: "bot", chat: "chat-fail", workers: [], threads: [] },
+    {
+      kind: "worker",
+      chat: "chat-fail-worker",
+      workers: ["chat-fail-worker"],
+      threads: [],
+    },
+    {
+      kind: "thread",
+      chat: "chat-fail-thread",
+      workers: [],
+      threads: ["chat-fail-thread"],
+    },
+  ] as const;
+
+  it.each(
+    CASES.flatMap((one) => [
+      { ...one, session: true },
+      { ...one, session: false },
+    ]),
+  )(
+    "reads a failed $kind as Failed with a session $session",
+    async ({ chat, workers, threads, session }) => {
+      stage([
+        {
+          ...NOTHING,
+          session,
+          failed: true,
+          failedChat: chat,
+          workers,
+          threads,
+        },
+      ]);
+      // The tab's answer is the cloud projection of the very rows the chats read.
+      tabIndicators.fromCloudRows = true;
+      const row = await rowOf(OTHER);
+
+      expect(marksOf(row)).toEqual(["failed"]);
+    },
+  );
+
+  it.each([true, false])(
+    "reads no failure from either when nothing failed (session %s)",
+    async (session) => {
+      stage([{ ...NOTHING, session }]);
+      tabIndicators.fromCloudRows = true;
+      const row = await rowOf(OTHER);
+
+      expect(marksOf(row)).toEqual([]);
+    },
+  );
 });
