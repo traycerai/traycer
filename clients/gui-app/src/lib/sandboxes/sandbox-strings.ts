@@ -762,6 +762,8 @@ export function takingLongerDetail(
 
 export const KEEP_WAITING = "Keep waiting";
 export const CANCEL_AND_KEEP_THE_DRAFT = "Cancel and keep the draft";
+/** The cancel of a start that sent no message: nothing to keep or withdraw. */
+export const CANCEL_THE_START = "Cancel";
 
 export function couldntStartLine(name: string): string {
   return `Couldn't start ${name}`;
