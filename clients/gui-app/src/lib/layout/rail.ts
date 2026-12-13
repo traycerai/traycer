@@ -189,7 +189,9 @@ export function railPanelLockReason(
   isShown: (candidate: RailRegionId) => boolean,
 ): string | null {
   if (regionId === ALWAYS_SHOWN_RAIL_REGION) return BOTS_RAIL_PANEL_REASON;
-  return isLastShownRailPanel(regionId, isShown) ? LAST_RAIL_PANEL_REASON : null;
+  return isLastShownRailPanel(regionId, isShown)
+    ? LAST_RAIL_PANEL_REASON
+    : null;
 }
 
 export function isLastShownRailPanel(

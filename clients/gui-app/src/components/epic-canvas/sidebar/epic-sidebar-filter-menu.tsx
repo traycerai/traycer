@@ -30,9 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { SortField } from "@/lib/epic-sort";
 import { STATUS_LABELS } from "./epic-sidebar-tree-shared";
-import {
-  ArtifactDetailContent,
-} from "./epic-sidebar-view-menu-details";
+import { ArtifactDetailContent } from "./epic-sidebar-view-menu-details";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
   ARTIFACT_DETAIL_LABELS,
