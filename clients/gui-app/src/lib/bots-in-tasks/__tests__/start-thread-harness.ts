@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CreateChatRequestV16,
   SetChatArchivedRequest,
@@ -33,9 +33,9 @@ export const OTHER_HOST_ID = "other-host";
 
 export function chatRow(
   chatId: string,
-  overrides: Partial<ChatRecordSummaryV110>,
+  overrides: Partial<ChatRecordSummaryV112>,
   hostId: string,
-): ChatRecordSummaryV110 {
+): ChatRecordSummaryV112 {
   return {
     chatId,
     ownerUserId: OWNER_ID,
@@ -110,7 +110,7 @@ export interface App {
   /** How the chat's recorded greeting greets, or `null` when none is recorded. */
   readonly greetingMode: (chatId: string) => "fixed" | "none" | null;
   readonly putRows: (
-    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV110>,
+    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV112>,
   ) => void;
   readonly markChatListAnswered: () => void;
   /** Opens the chat's tab in the task's canvas, as a restored tab opens. */

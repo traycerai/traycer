@@ -68,6 +68,55 @@ describe("the thread plus", () => {
   });
 });
 
+describe("a thread branched from a message that was since deleted", () => {
+  const MESSAGE_ID = "bot-message-1";
+
+  function threadRow(
+    anchorRemovedAt: number | undefined,
+  ): (hostId: string) => ReturnType<typeof chatRow> {
+    return (hostId) =>
+      chatRow(
+        "thread-from-message",
+        {
+          parentChatId: BOT_ID,
+          threadOf: BOT_ID,
+          chatKind: "thread",
+          anchorMessageId: MESSAGE_ID,
+          anchorAt: 1_000,
+          anchorRemovedAt,
+        },
+        hostId,
+      );
+  }
+
+  it("is reopened from its message while the message stands, with no thread created", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      threadRow(undefined),
+    ]);
+
+    app.startThreadFrom(MESSAGE_ID, "A reply");
+    await settle();
+
+    expect(app.createChatRequests).toEqual([]);
+  });
+
+  it("is not reopened once the message was deleted: the same message id starts a new thread", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      threadRow(1_700_000_000_000),
+    ]);
+
+    app.startThreadFrom(MESSAGE_ID, "A replacement message");
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
+    expect(app.createChatRequests[0].chatId).not.toBe("thread-from-message");
+  });
+});
+
 describe("a thread's name", () => {
   it("a thread branched from a message with a sentence is created with that message's name", async () => {
     const app = await boot("answer");
