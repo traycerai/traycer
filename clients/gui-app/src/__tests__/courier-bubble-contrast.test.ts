@@ -61,8 +61,8 @@ const OUTLINE = matchSource(
 );
 const TAP = matchSource(
   CARDS,
-  /COURIER_TAP_RING\s*=\s*"[^"]*ring-([a-z-]+)\/(\d+)"/,
-  "COURIER_TAP_RING ending in ring-<token>/<alpha>",
+  /COURIER_TAP_RING\s*=\s*cn\(\s*"[^"]*ring-([a-z-]+)\/(\d+)"/,
+  "COURIER_TAP_RING opening with the selection ring, ring-<token>/<alpha>",
 );
 const QUOTE = matchSource(
   "components/courier/courier-quote-strip.tsx",

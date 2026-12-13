@@ -718,8 +718,13 @@ for (const phone of PHONES) {
     }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Tail:");
-      await page.locator(SCROLLER).evaluate((el) => el.scrollBy({ top: -40 }));
-      await expect(page.getByText("Jump to latest")).toBeVisible();
+      // The list rests at its end, where the pill is drawn but hidden.
+      const pill = page.getByText("Jump to latest");
+      expect(
+        await pill.evaluate((el) =>
+          Number(getComputedStyle(el.closest("button") ?? el).opacity),
+        ),
+      ).toBe(0);
       await subject.bubble.focus();
       await page.keyboard.press("Enter");
       await expect(strips(page)).toHaveCount(1);
@@ -729,11 +734,12 @@ for (const phone of PHONES) {
       await expectNoStrip(page);
       const onPill = await page.evaluate(() => {
         const active = document.activeElement;
-        return active
-          ?.closest("button")
-          ?.textContent.includes("Jump to latest");
+        return (
+          active?.closest("button")?.textContent.includes("Jump to latest") ===
+          true
+        );
       });
-      expect(onPill).not.toBe(true);
+      expect(onPill).toBe(false);
     });
 
     test("Escape in the strip takes it away, returns to the message and leaves the list where it is", async ({
@@ -985,7 +991,7 @@ for (const phone of PHONES) {
       page,
     }) => {
       await openTouch(page);
-      const subject = await subjectOf(page, "Wide:");
+      const subject = await subjectOf(page, "Cap bot:");
       const pill = page.getByText("Jump to latest");
       // The list opens at its end; the pill stands once the reader is above it.
       await page.locator(SCROLLER).evaluate((el) => el.scrollBy({ top: -300 }));

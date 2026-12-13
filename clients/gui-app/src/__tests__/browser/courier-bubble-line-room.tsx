@@ -443,7 +443,7 @@ function sideConversation(): ChatMessage[] {
             bubble(
               "bot-link",
               at(1),
-              "Linked: read [the notes](https://example.com/notes) first.",
+              "Linked: read [the notes](https://example.com/notes) first.\n\nThen the next part of the answer.\n\nAnd the last part.",
             ),
           ]),
         ]
@@ -462,7 +462,11 @@ function sideConversation(): ChatMessage[] {
     personRow(7, at(7), long("Cap own")),
     ...(MENTION ? mentionRows(at(9)) : []),
     ...(EXTRA_ROWS
-      ? [botRow(10, at(9), [bubble("tail", at(9), long("Tail"))])]
+      ? [
+          // Plain text above the last bubble, so no control sits next to it.
+          botRow(11, at(9), [bubble("plain", at(9), lines("Plain", 3))]),
+          botRow(10, at(9), [bubble("tail", at(9), long("Tail"))]),
+        ]
       : []),
     ...(GROUP ? groupRows(at(8)) : []),
     ...(STREAM ? [streamRow(at(30), false)] : []),
