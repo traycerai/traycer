@@ -482,24 +482,24 @@ export function handPendingSandboxSend(
     return null;
   };
   try {
-    const transfer = handOverStagedSandbox(
-      input.fromSurfaceKey,
-      surfaceKey,
+    const transfer = handOverStagedSandbox({
+      fromSurfaceKey: input.fromSurfaceKey,
+      toSurfaceKey: surfaceKey,
       userId,
       stage,
-      () => sourceStillCurrent() && ownership.isCurrent() && input.stageCurrent?.() !== false &&
+      current: () => sourceStillCurrent() && ownership.isCurrent() && input.stageCurrent?.() !== false &&
         sourceStillCurrent() && ownership.isCurrent() &&
         !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id),
-      {
+      patch: {
         clientRequestId,
         ownerId: null,
         sendTaken: true,
         openTerminal: input.request.kind === "terminal",
       },
-      guardedDesktopLanding
+      restoreCurrent: guardedDesktopLanding
         ? () => input.unwindCurrent?.() === true && sourceStillCurrent() && ownership.isCurrent()
         : null,
-    );
+    });
     if (transfer === null) {
       forgetPendingSandboxSendHanded(id);
       ownership.release();

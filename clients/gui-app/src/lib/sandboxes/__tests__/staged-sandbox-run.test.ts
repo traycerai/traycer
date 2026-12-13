@@ -331,20 +331,20 @@ describe("replacing a composer sandbox choice", () => {
       signal.throwIfAborted();
 
       const source = stageOf();
-      const handoff = handOverStagedSandbox(
-        surfaceKey,
-        key,
-        null,
-        source,
-        () => readStagedSandbox(surfaceKey) === source,
-        {
+      const handoff = handOverStagedSandbox({
+        fromSurfaceKey: surfaceKey,
+        toSurfaceKey: key,
+        userId: null,
+        stage: source,
+        current: () => readStagedSandbox(surfaceKey) === source,
+        patch: {
           clientRequestId: source.clientRequestId,
           ownerId: null,
           sendTaken: true,
           openTerminal: false,
         },
-        null,
-      );
+        restoreCurrent: null,
+      });
       expect(handoff?.uncertain).toBe(false);
       picking = store.pick(surfaceKey, RESTING, RESTING.hostId);
       await Promise.race([
