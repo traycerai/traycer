@@ -19,14 +19,14 @@ const REQUEST: SnowflakeBrowserSessionRequest = {
   route: "route-1",
 };
 
-function authorizationBody(authorizeUrl: string): unknown {
+function authorizationBody(authorizeUrl: string, expiresAt: number): unknown {
   return {
     authorization: {
       id: "auth_1",
       accountHost: ACCOUNT_HOST,
       authorizeUrl,
       clientId: "client-1",
-      expiresAt: Date.now() + 60_000,
+      expiresAt,
     },
   };
 }
@@ -60,11 +60,16 @@ function stubBroker(authorizeResponse: Response): Mock<typeof fetch> {
 }
 
 function stubBrokerAuthorizing(authorizeUrl: string): Mock<typeof fetch> {
-  return stubBroker(jsonResponse(200, authorizationBody(authorizeUrl)));
+  return stubBroker(
+    jsonResponse(200, authorizationBody(authorizeUrl, Date.now() + 60_000)),
+  );
 }
 
 interface Fixture {
   readonly platform: SnowflakeBrowserSessionPlatform;
+  readonly listenLoopback: Mock<
+    (expectedState: string) => Promise<SnowflakeLoopback>
+  >;
   readonly openBrowser: Mock<(url: string) => Promise<void>>;
   readonly close: Mock<() => void>;
   readonly waitForCallback: Mock<
@@ -91,11 +96,12 @@ function createFixture(
     waitForCallback,
     close,
   };
+  const listenLoopback = vi.fn<
+    (expectedState: string) => Promise<SnowflakeLoopback>
+  >(() => Promise.resolve(loopback));
   return {
-    platform: {
-      listenLoopback: () => Promise.resolve(loopback),
-      openBrowser,
-    },
+    platform: { listenLoopback, openBrowser },
+    listenLoopback,
     openBrowser,
     close,
     waitForCallback,
@@ -142,6 +148,7 @@ describe("runSnowflakeBrowserSession", () => {
     expect(params.get("redirect_uri")).toBe(REDIRECT_URI);
     expect(params.get("code_challenge_method")).toBe("S256");
     expect(params.get("state")).not.toBe("");
+    expect(fixture.listenLoopback).toHaveBeenCalledWith(params.get("state"));
 
     const [redeem] = redeemCalls(fetchMock);
     const body = JSON.parse(String(redeem.body)) as {
@@ -226,6 +233,31 @@ describe("runSnowflakeBrowserSession", () => {
 
     expect(result).toEqual({ kind: "cancelled" });
     expect(redeemCalls(fetchMock)).toHaveLength(0);
+  });
+
+  it("opens no browser when the authorization has no time left", async () => {
+    const fetchMock = stubBroker(
+      jsonResponse(
+        200,
+        authorizationBody(
+          `https://${ACCOUNT_HOST}/oauth/authorize`,
+          Date.now() - 1,
+        ),
+      ),
+    );
+    const fixture = createFixture(() => null);
+
+    const result = await runSnowflakeBrowserSession(fixture.platform, REQUEST);
+
+    expect(result).toEqual({
+      kind: "refused",
+      status: 410,
+      code: "snowflake_authorization_expired",
+    });
+    expect(fixture.openBrowser).not.toHaveBeenCalled();
+    expect(fixture.waitForCallback).not.toHaveBeenCalled();
+    expect(redeemCalls(fetchMock)).toHaveLength(0);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
   });
 
   it("closes the loopback and opens no browser when the authorize is refused", async () => {

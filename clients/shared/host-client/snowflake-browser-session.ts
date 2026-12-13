@@ -22,9 +22,9 @@ import {
 export const SNOWFLAKE_SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 
 /**
- * What the browser sent to the loopback listener: the query of its one
- * request, or `null` when nothing came in time (the person closed the tab or
- * walked away).
+ * What the browser sent to the loopback listener: the query of the one
+ * request that carried the expected `state`, or `null` when none came in time
+ * (the person closed the tab or walked away).
  */
 export interface SnowflakeLoopback {
   /** `http://127.0.0.1:<port>`, exactly as sent to the browser. */
@@ -35,7 +35,8 @@ export interface SnowflakeLoopback {
 
 /** What only a desktop shell can supply: a loopback port and a browser. */
 export interface SnowflakeBrowserSessionPlatform {
-  listenLoopback(): Promise<SnowflakeLoopback>;
+  /** Listens for the one callback that carries `expectedState`. */
+  listenLoopback(expectedState: string): Promise<SnowflakeLoopback>;
   openBrowser(url: string): Promise<void>;
 }
 
@@ -68,7 +69,9 @@ export async function runSnowflakeBrowserSession(
   platform: SnowflakeBrowserSessionPlatform,
   request: SnowflakeBrowserSessionRequest,
 ): Promise<SnowflakeBrowserSessionResult> {
-  const loopback = await platform.listenLoopback();
+  const codeVerifier = randomUrlSafe(48);
+  const state = randomUrlSafe(32);
+  const loopback = await platform.listenLoopback(state);
   try {
     const authorized = await authorizeSnowflakeSessionViaHttp(
       request.authnBaseUrl,
@@ -84,8 +87,18 @@ export async function runSnowflakeBrowserSession(
       authorization.accountHost,
     );
     if (signInUrl === null) return { kind: "mismatch" };
-    const codeVerifier = randomUrlSafe(48);
-    const state = randomUrlSafe(32);
+    const budgetMs = Math.min(
+      SNOWFLAKE_SIGN_IN_TIMEOUT_MS,
+      authorization.expiresAt - Date.now(),
+    );
+    // No time left to sign in: the browser is not opened for nothing.
+    if (budgetMs <= 0) {
+      return {
+        kind: "refused",
+        status: 410,
+        code: "snowflake_authorization_expired",
+      };
+    }
     signInUrl.searchParams.set("response_type", "code");
     signInUrl.searchParams.set("client_id", authorization.clientId);
     signInUrl.searchParams.set("redirect_uri", loopback.redirectUri);
@@ -96,12 +109,7 @@ export async function runSnowflakeBrowserSession(
     signInUrl.searchParams.set("code_challenge_method", "S256");
     signInUrl.searchParams.set("state", state);
     await platform.openBrowser(signInUrl.toString());
-    const callback = await loopback.waitForCallback(
-      Math.min(
-        SNOWFLAKE_SIGN_IN_TIMEOUT_MS,
-        Math.max(0, authorization.expiresAt - Date.now()),
-      ),
-    );
+    const callback = await loopback.waitForCallback(budgetMs);
     if (callback === null) return { kind: "cancelled" };
     if (callback.get("state") !== state) return { kind: "mismatch" };
     const code = callback.get("code");

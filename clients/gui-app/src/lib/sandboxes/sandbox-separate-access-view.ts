@@ -75,7 +75,7 @@ const REFUSAL_LINE: Readonly<Record<string, string>> = {
   snowflake_route_not_found:
     "This connection changed since you started. Try again.",
   snowflake_route_unsupported:
-    "This connection signs in with a client certificate, so a separate session can't use it.",
+    "A separate session can't be used with this connection.",
   snowflake_authorization_invalid:
     "The sign-in didn't match this connection. Nothing was approved.",
   snowflake_authorization_expired:

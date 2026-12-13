@@ -57,6 +57,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 import { SandboxSeparateAccess } from "@/components/hosts/sandbox-separate-access";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
 
 const V6A_SENTENCE =
   "Azure access is approved and verified for this sandbox on its own, with no extra key and the same Azure charges.";
@@ -133,6 +134,7 @@ beforeEach(() => {
     },
   };
   mocks.binding = binding;
+  vi.mocked(toastFromAuthError).mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -153,6 +155,20 @@ describe("<SandboxSeparateAccess /> Azure", () => {
       expect(binding.auth.revokeSandboxAccess).toHaveBeenCalledWith(
         "env-1",
         "acc-1",
+      ),
+    );
+  });
+
+  it("tells the person they can't withdraw an approval they cannot see", async () => {
+    binding.auth.revokeSandboxAccess.mockResolvedValue({ kind: "not-found" });
+    renderAccess(summaryOf({ capabilities: [], session: null }));
+
+    fireEvent.click(screen.getByText("Withdraw"));
+
+    await waitFor(() =>
+      expect(vi.mocked(toastFromAuthError)).toHaveBeenCalledWith(
+        new Error("You can't withdraw this access."),
+        "Couldn't withdraw this access.",
       ),
     );
   });

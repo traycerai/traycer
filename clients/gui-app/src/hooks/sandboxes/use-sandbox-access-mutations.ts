@@ -98,8 +98,10 @@ export function useSandboxAccessDecide(
 
 /**
  * `POST .../sandbox-access/:accessId/revoke`: withdraw access approved for
- * one sandbox. A repeat answers the same, and an approval that is already
- * gone (`not-found`) has nothing left to withdraw; both refresh the summary.
+ * one sandbox. A repeat withdrawal answers `200` like the first. `not-found`
+ * means this person cannot see the approval (a team member who does not
+ * decide its requests), so it is an error, not a withdrawal. Either way the
+ * summary refreshes.
  */
 export function useSandboxAccessRevoke(
   environmentId: string | null,
@@ -125,8 +127,9 @@ export function useSandboxAccessRevoke(
           );
           switch (result.kind) {
             case "ok":
-            case "not-found":
               return;
+            case "not-found":
+              throw new Error("You can't withdraw this access.");
             case "unauthorized":
               throw new Error("Sign in again to withdraw this access.");
             case "network-error":

@@ -12,11 +12,14 @@ const DONE_PAGE =
 
 /**
  * A one-shot listener on `127.0.0.1` for the Snowflake sign-in to come back
- * to: any free port, the first request's query, then closed. Nothing it
- * receives is logged. Requests that are not a plain `GET` are refused and do
- * not end the wait.
+ * to: any free port, the query of the first request that carries
+ * `expectedState`, then closed. Nothing it receives is logged. Anything else
+ * (another method, another `state`, none) is refused and does not end the
+ * wait, so another process on this computer cannot cut the sign-in short.
  */
-export async function listenSnowflakeLoopback(): Promise<SnowflakeLoopback> {
+export async function listenSnowflakeLoopback(
+  expectedState: string,
+): Promise<SnowflakeLoopback> {
   let settle: ((query: URLSearchParams | null) => void) | null = null;
   let received: URLSearchParams | null = null;
   const server = createServer(
@@ -26,7 +29,7 @@ export async function listenSnowflakeLoopback(): Promise<SnowflakeLoopback> {
         return;
       }
       const query = new URL(request.url, "http://127.0.0.1").searchParams;
-      if (!query.has("state")) {
+      if (query.get("state") !== expectedState) {
         response.writeHead(404).end();
         return;
       }

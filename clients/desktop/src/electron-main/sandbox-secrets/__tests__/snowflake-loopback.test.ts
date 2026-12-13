@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SnowflakeLoopback } from "@traycer-clients/shared/host-client/snowflake-browser-session";
 import { listenSnowflakeLoopback } from "../snowflake-loopback";
 
+const STATE = "state-1";
+
 const open: SnowflakeLoopback[] = [];
 
 async function listen(): Promise<SnowflakeLoopback> {
-  const loopback = await listenSnowflakeLoopback();
+  const loopback = await listenSnowflakeLoopback(STATE);
   open.push(loopback);
   return loopback;
 }
@@ -49,39 +51,44 @@ describe("listenSnowflakeLoopback", () => {
     const waiting = loopback.waitForCallback(5_000);
 
     const response = await send(
-      `${loopback.redirectUri}/?state=s1&code=c1`,
+      `${loopback.redirectUri}/?state=${STATE}&code=c1`,
       "GET",
     );
 
     expect(response.status).toBe(200);
     expect(response.cacheControl).toBe("no-store");
     const query = await waiting;
-    expect(query?.get("state")).toBe("s1");
+    expect(query?.get("state")).toBe(STATE);
     expect(query?.get("code")).toBe("c1");
   });
 
   it("returns a query that arrived before the wait began", async () => {
     const loopback = await listen();
 
-    await send(`${loopback.redirectUri}/?state=s1&code=c1`, "GET");
+    await send(`${loopback.redirectUri}/?state=${STATE}&code=c1`, "GET");
 
     const query = await loopback.waitForCallback(5_000);
     expect(query?.get("code")).toBe("c1");
   });
 
-  it("refuses a POST and a GET without state, and keeps waiting for the real callback", async () => {
+  it("refuses a POST, a GET without state and one with another state, and keeps waiting for the real callback", async () => {
     const loopback = await listen();
     const waiting = loopback.waitForCallback(5_000);
 
     const post = await send(
-      `${loopback.redirectUri}/?state=x&code=bad`,
+      `${loopback.redirectUri}/?state=${STATE}&code=bad`,
       "POST",
     );
     const noState = await send(`${loopback.redirectUri}/?code=bad`, "GET");
-    await send(`${loopback.redirectUri}/?state=s2&code=good`, "GET");
+    const otherState = await send(
+      `${loopback.redirectUri}/?state=forged&code=bad`,
+      "GET",
+    );
+    await send(`${loopback.redirectUri}/?state=${STATE}&code=good`, "GET");
 
     expect(post.status).toBe(405);
     expect(noState.status).toBe(404);
+    expect(otherState.status).toBe(404);
     const query = await waiting;
     expect(query?.get("code")).toBe("good");
   });
@@ -89,11 +96,11 @@ describe("listenSnowflakeLoopback", () => {
   it("keeps the first callback when a second arrives", async () => {
     const loopback = await listen();
 
-    await send(`${loopback.redirectUri}/?state=first&code=c1`, "GET");
-    await send(`${loopback.redirectUri}/?state=second&code=c2`, "GET");
+    await send(`${loopback.redirectUri}/?state=${STATE}&code=c1`, "GET");
+    await send(`${loopback.redirectUri}/?state=${STATE}&code=c2`, "GET");
 
     const query = await loopback.waitForCallback(5_000);
-    expect(query?.get("state")).toBe("first");
+    expect(query?.get("code")).toBe("c1");
   });
 
   it("settles a pending wait with null when closed", async () => {
@@ -116,7 +123,7 @@ describe("listenSnowflakeLoopback", () => {
     loopback.close();
 
     await expect(
-      send(`${loopback.redirectUri}/?state=s&code=c`, "GET"),
+      send(`${loopback.redirectUri}/?state=${STATE}&code=c`, "GET"),
     ).rejects.toThrow();
   });
 });
