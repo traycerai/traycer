@@ -482,13 +482,13 @@ describe("a bot's archived threads", () => {
     thread("latest", { archivedAt: 30 }),
     thread("middle", { archivedAt: 20 }),
     thread("live", {}),
-    thread("never-used", { archivedAt: 40, title: "" }),
+    thread("untitled", { archivedAt: 5, title: "" }),
     OLD_BOT,
     thread("old-first", { threadOf: "old-bot", archivedAt: 7 }),
     thread("old-latest", { threadOf: "old-bot", archivedAt: 9 }),
   ];
 
-  it("lists a live bot's used archived threads, most recently archived first, as rows and as ids", () => {
+  it("lists every archived thread of a live bot, untitled too, most recently archived first, as rows and as ids", () => {
     const found = summarizeTaskBots(inputOf(chats, {})).find(
       (summary) => summary.chat.id === "bot",
     );
@@ -498,8 +498,14 @@ describe("a bot's archived threads", () => {
       "latest",
       "middle",
       "first",
+      "untitled",
     ]);
-    expect(found.archivedThreadIds).toEqual(["latest", "middle", "first"]);
+    expect(found.archivedThreadIds).toEqual([
+      "latest",
+      "middle",
+      "first",
+      "untitled",
+    ]);
   });
 
   it("lists an archived bot's archived threads, most recently archived first, as rows and as ids", () => {
@@ -515,6 +521,45 @@ describe("a bot's archived threads", () => {
       "old-first",
     ]);
     expect(archived.threadIds).toEqual(["old-latest", "old-first"]);
+  });
+
+  it("lists an untitled archived bot that has an archived thread, and not one that has none", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("blank-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
+        thread("blank-bot-thread", {
+          threadOf: "blank-bot",
+          archivedAt: 6,
+        }),
+        chat("bare-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
+      ],
+      artifactIds: [],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id)).toEqual(["blank-bot"]);
+    expect(archived[0].threadIds).toEqual(["blank-bot-thread"]);
+  });
+
+  it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {
+    const found = summarizeTaskBots(
+      inputOf(
+        [
+          BOT,
+          thread("kept", { archivedAt: 10 }),
+          chat("typed-agent", {
+            chatKind: "agent",
+            threadOf: "bot",
+            archivedAt: 11,
+          }),
+          thread("moving", { archivedAt: 12, pendingMove: true }),
+        ],
+        {},
+      ),
+    ).find((summary) => summary.chat.id === "bot");
+
+    expect(found?.archivedThreads.map((row) => row.id)).toEqual(["kept"]);
+    expect(found?.archivedThreadIds).toEqual(["kept"]);
   });
 
   it("lists none for a bot with no archived thread", () => {

@@ -214,6 +214,7 @@ interface TestState {
   rowRenders: string[];
   chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   permissionRole: "owner" | "editor" | null;
+  connectionStatus: "open" | "closed";
   /**
    * The host's `epic.setChatArchived` support, as the registry reports it:
    * `true` advertised, `false` known absent, `null` no handshake yet. One knob
@@ -320,6 +321,7 @@ const testState = vi.hoisted<TestState>(() => ({
   rowRenders: [],
   chatHarnessIds: {},
   permissionRole: "owner",
+  connectionStatus: "open",
   archiveSupport: true,
   archiveVisibility: "unarchived",
   archivedIds: [],
@@ -1359,7 +1361,7 @@ vi.mock("@/lib/epic-selectors", async () => {
       testState.tree.nodeById[artifactId]?.status ?? null,
     useEpicChatHarnessId: (nodeId: string) =>
       testState.chatHarnessIds[nodeId] ?? null,
-    useEpicConnectionStatus: () => "open",
+    useEpicConnectionStatus: () => testState.connectionStatus,
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
     useEpicNodeHostId: (nodeId: string) =>
@@ -1878,6 +1880,7 @@ describe("epic sidebar selection mode", () => {
     testState.activityTierById = new Map();
     testState.chatHarnessIds = {};
     testState.permissionRole = "owner";
+    testState.connectionStatus = "open";
     testState.archiveSupport = true;
     testState.archiveVisibility = "unarchived";
     testState.archivedIds = [];
@@ -2248,6 +2251,37 @@ describe("epic sidebar selection mode", () => {
     expect(labels.at(-1)).toBe("Delete");
     expect(labels.at(-2)).toBe("Copy ID");
   });
+
+  it.each([
+    {
+      cause: "the person is demoted to a viewer",
+      lose: () => {
+        testState.permissionRole = null;
+      },
+    },
+    {
+      cause: "the connection closes",
+      lose: () => {
+        testState.connectionStatus = "closed";
+      },
+    },
+  ])(
+    "closes an open delete confirmation when $cause, and sends no delete",
+    async ({ lose }) => {
+      seedChatTree();
+      const view = render(<ChatsTreeHost />);
+      fireEvent.click(dropdownItem("delete-chat-root"));
+      await screen.findByTestId("confirm-destructive-dialog");
+
+      lose();
+      view.rerender(<ChatsTreeHost />);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+      expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not say deleting an agent deletes the agents nested under it", async () => {
     // Deleting an agent removes that one record; its nested agents are kept

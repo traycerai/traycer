@@ -32,6 +32,8 @@ import {
   setRunningChats,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
+import { displayTitle } from "@/lib/display-title";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
@@ -104,6 +106,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 
 const sends = vi.hoisted(() => ({
   archive: vi.fn(),
+  archiveMany: vi.fn(),
   rename: vi.fn(),
   deleteChat: vi.fn(),
   visibility: vi.fn(),
@@ -113,6 +116,10 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
   useEpicArchiveChat: () => ({ mutate: sends.archive, isPending: false }),
+  useEpicArchiveChats: () => ({
+    mutateAsync: sends.archiveMany,
+    isPending: false,
+  }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
   useEpicDeleteChat: () => ({
     mutateAsync: sends.deleteChat,
@@ -197,11 +204,76 @@ function warmTask(extra: ReturnType<typeof chatProjection>[] = []): void {
   });
 }
 
-function setRole(role: "owner" | "viewer"): void {
+/** The task again, with more chats in it than the shared set holds. */
+function warmTaskWith(extra: ReturnType<typeof chatProjection>[]): void {
+  coolAllEpics();
+  warmTask(extra);
+}
+
+function setRole(role: "owner" | null): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   act(() => {
     handle.store.setState({ permissionRole: role });
+  });
+}
+
+function setConnection(status: "open" | "closed"): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState({ connectionStatus: status });
+  });
+}
+
+/** The chat migration's verdict: these chats are set aside, read-only. */
+function setAside(chatIds: ReadonlyArray<string>): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState({
+      chatMigration: {
+        generation: "generation-1",
+        seq: 1,
+        result: {
+          runId: 1,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: false,
+          exemptChatIds: [],
+          uncheckedChatIds: [],
+          setAsideChatIds: chatIds.map((chatId) => ({
+            ownerUserId: ME,
+            chatId,
+          })),
+          counts: {
+            labelled: 0,
+            unchecked: 0,
+            setAside: chatIds.length,
+            waiting: 0,
+          },
+        },
+        lastFinished: null,
+      },
+    });
+  });
+}
+
+/** What the host's archive of a chat does to the task's rows. */
+function markArchived(chatId: string, archivedAt: number): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState((state) => ({
+      chats: {
+        ...state.chats,
+        byId: {
+          ...state.chats.byId,
+          [chatId]: { ...state.chats.byId[chatId], archivedAt },
+        },
+      },
+    }));
   });
 }
 
@@ -263,6 +335,7 @@ const MANAGE_METHODS = {
 beforeEach(() => {
   for (const spy of Object.values(sends)) spy.mockReset();
   sends.rename.mockResolvedValue({});
+  sends.archiveMany.mockResolvedValue([{ status: "fulfilled" }]);
   sends.deleteChat.mockResolvedValue({
     deleted: true,
     publicationChatId: null,
@@ -291,6 +364,7 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useBotLeavingStore.setState(useBotLeavingStore.getInitialState(), true);
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+  useDesktopDialogStore.setState({ reportIssueAvailable: false });
 });
 
 function entryLabels(): string[] {
@@ -458,7 +532,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("shows every entry disabled to a person who cannot edit", async () => {
-      setRole("viewer");
+      setRole(null);
       renderTab("bots");
       await OPENERS[kind](LIVE);
 
@@ -641,33 +715,254 @@ describe("Show archived in the Bots tab", () => {
 describe("a thread row with no menu", () => {
   it("is a set-aside thread", () => {
     renderTab("bots");
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("not warm");
-    act(() => {
-      handle.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            runId: 1,
-            quiet: false,
-            outcome: "done",
-            reason: null,
-            kindlessAreUpdating: false,
-            exemptChatIds: [],
-            uncheckedChatIds: [],
-            setAsideChatIds: [{ ownerUserId: ME, chatId: LIVE }],
-            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
-          },
-          lastFinished: null,
-        },
-      });
-    });
+    setAside([LIVE]);
 
     const row = screen.getAllByTestId("task-panel-thread-row")[0];
     expect(row.dataset.chatPowers).toBe("set-aside");
     expect(screen.queryByTestId(`epic-sidebar-more-${LIVE}`)).toBeNull();
     fireEvent.contextMenu(row);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
+  });
+});
+
+describe("an archived set-aside thread", () => {
+  it.each([
+    { whose: "a live bot's", chatId: "t-old" },
+    { whose: "an archived bot's", chatId: "t-old-bot" },
+  ])(
+    "under $whose bot offers Report alone: no menu host, no more button, no context menu",
+    ({ chatId }) => {
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      showArchived(true);
+      renderTab("bots");
+      setAside([chatId]);
+
+      const row = screen
+        .getAllByTestId("task-panel-archived-thread-row")
+        .find((candidate) => candidate.dataset.chatId === chatId);
+      if (row === undefined) throw new Error("no archived thread row");
+      expect(row.dataset.chatPowers).toBe("set-aside");
+      expect(
+        screen.queryByTestId(`task-panel-thread-menu-host-${chatId}`),
+      ).toBeNull();
+      expect(screen.queryByTestId(`epic-sidebar-more-${chatId}`)).toBeNull();
+      fireEvent.contextMenu(row);
+      expect(screen.queryAllByRole("menuitem")).toEqual([]);
+      expect(
+        within(row).getByRole("button", { name: "Report issue" }),
+      ).not.toBeNull();
+    },
+  );
+});
+
+describe("a live thread that turns set-aside while its menu is open", () => {
+  it("closes the menu and sends nothing", async () => {
+    renderTab("bots");
+    await openMore(LIVE);
+    expect(entryLabels()).toEqual(THREAD_MENU);
+
+    setAside([LIVE]);
+
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
+    expect(screen.queryByTestId(`epic-sidebar-more-${LIVE}`)).toBeNull();
+    expect(sends.archive).not.toHaveBeenCalled();
+    expect(sends.deleteChat).not.toHaveBeenCalled();
+  });
+
+  it("closes the delete confirmation and sends no delete", async () => {
+    renderTab("bots");
+    await openMore(LIVE);
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId(`epic-sidebar-delete-${LIVE}`));
+    expect(await screen.findByRole("dialog")).not.toBeNull();
+
+    setAside([LIVE]);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(sends.deleteChat).not.toHaveBeenCalled();
+  });
+});
+
+describe("Show archived lists every archived thread, titled or not", () => {
+  const FALLBACK = displayTitle("", "thread");
+
+  function archivedRow(chatId: string): HTMLElement {
+    const row = screen
+      .getAllByTestId("task-panel-archived-thread-row")
+      .find((candidate) => candidate.dataset.chatId === chatId);
+    if (row === undefined) throw new Error(`no archived row for ${chatId}`);
+    return row;
+  }
+
+  it.each([
+    { what: "an untitled thread", extra: {} },
+    {
+      what: "an untitled thread with an anchor message",
+      extra: { anchorMessageId: "message-1" },
+    },
+  ])(
+    "lists $what with its fallback title, its menu and its place in the count and in Restore",
+    async ({ extra }) => {
+      setCloudChats([published("t-blank", "private")]);
+      warmTaskWith([thread("t-blank", "", { archivedAt: 60, ...extra })]);
+      showArchived(true);
+      renderTab("bots");
+
+      expect(archivedRow("t-blank").textContent).toContain(FALLBACK);
+      const line = screen.getByTestId("task-panel-archived-threads-row");
+      expect(line.textContent).toContain("2 archived threads");
+      await openMore("t-blank");
+      expect(entryLabels()).toEqual([
+        "Rename",
+        "Unarchive",
+        "Share with task",
+        "Delete",
+      ]);
+
+      await userEvent.setup().keyboard("{Escape}");
+      await userEvent
+        .setup()
+        .click(within(line).getByRole("button", { name: "Restore" }));
+      await waitFor(() => {
+        expect(sends.archiveMany).toHaveBeenCalledTimes(1);
+      });
+      const [call] = sends.archiveMany.mock.calls[0] as [
+        { chats: ReadonlyArray<{ chatId: string }> },
+      ];
+      expect(call.chats.map((chat) => chat.chatId).sort()).toEqual([
+        "t-blank",
+        "t-old",
+      ]);
+    },
+  );
+
+  it("keeps a live untitled anchored thread's row, with Unarchive and Delete, once it is archived from its own menu", async () => {
+    setCloudChats([published("t-anchored", "private")]);
+    warmTaskWith([thread("t-anchored", "", { anchorMessageId: "message-2" })]);
+    showArchived(true);
+    renderTab("bots");
+    await openMore("t-anchored");
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId("epic-sidebar-archive-item-t-anchored"));
+    expect(sends.archive).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: "t-anchored",
+      hostId: HOST,
+      archived: true,
+    });
+
+    markArchived("t-anchored", 70);
+
+    expect(archivedRow("t-anchored").textContent).toContain(FALLBACK);
+    await openMore("t-anchored");
+    expect(entryLabels()).toEqual([
+      "Rename",
+      "Unarchive",
+      "Share with task",
+      "Delete",
+    ]);
+    expect(
+      screen.getByTestId("task-panel-archived-threads-row").textContent,
+    ).toContain("2 archived threads");
+  });
+
+  it("lists a titled archived thread under an untitled archived bot, with the bot's own row and fallback title", async () => {
+    warmTaskWith([
+      bot("bot-blank", "", { archivedAt: 42 }),
+      thread("t-kept", "Kept thread", {
+        threadOf: "bot-blank",
+        archivedAt: 43,
+      }),
+    ]);
+    showArchived(true);
+    renderTab("bots");
+
+    const botRow = screen
+      .getAllByTestId("task-panel-archived-bot-row")
+      .find((candidate) => candidate.dataset.chatId === "bot-blank");
+    if (botRow === undefined) throw new Error("no archived row for the bot");
+    expect(botRow.textContent).toContain(displayTitle("", "bot"));
+    expect(botRow.textContent).toContain("1 thread");
+    expect(archivedRow("t-kept").textContent).toContain("Kept thread");
+
+    await userEvent
+      .setup()
+      .click(within(botRow).getByRole("button", { name: "Restore" }));
+    await waitFor(() => {
+      expect(sends.archiveMany).toHaveBeenCalledTimes(2);
+    });
+    const [threads] = sends.archiveMany.mock.calls[1] as [
+      { chats: ReadonlyArray<{ chatId: string }> },
+    ];
+    expect(threads.chats.map((chat) => chat.chatId)).toEqual(["t-kept"]);
+  });
+
+  it("lists neither an agent that states a parent bot nor a chat the host is still moving", () => {
+    warmTaskWith([
+      chatProjection("agent-typed", {
+        title: "Typed agent",
+        chatKind: "agent",
+        threadOf: BOT,
+        hostId: HOST,
+        userId: ME,
+        archivedAt: 80,
+      }),
+      thread("t-moving", "Moving thread", {
+        archivedAt: 81,
+        pendingMove: true,
+      }),
+    ]);
+    showArchived(true);
+    renderTab("bots");
+
+    expect(
+      screen
+        .getAllByTestId("task-panel-archived-thread-row")
+        .map((row) => row.dataset.chatId)
+        .sort(),
+    ).toEqual(["t-old", "t-old-bot"]);
+    expect(
+      screen.getByTestId("task-panel-archived-threads-row").textContent,
+    ).toContain("1 archived thread");
+  });
+});
+
+describe.each<{ tab: "bots" | "threads" }>([
+  { tab: "bots" },
+  { tab: "threads" },
+])("an open delete confirmation in the $tab tab", ({ tab }) => {
+  async function openConfirmation(): Promise<void> {
+    renderTab(tab);
+    await openMore(LIVE);
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId(`epic-sidebar-delete-${LIVE}`));
+    expect(await screen.findByRole("dialog")).not.toBeNull();
+  }
+
+  it("closes when the person is demoted to a viewer, and sends no delete", async () => {
+    await openConfirmation();
+
+    setRole(null);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(sends.deleteChat).not.toHaveBeenCalled();
+  });
+
+  it("closes when the connection closes, and sends no delete", async () => {
+    await openConfirmation();
+
+    setConnection("closed");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(sends.deleteChat).not.toHaveBeenCalled();
   });
 });
