@@ -33,7 +33,7 @@ const SETTINGS: ChatRunSettings = {
 };
 
 function registration(
-  overrides: Partial<RegisterInitialChatHandoffInput> = {},
+  overrides: Partial<RegisterInitialChatHandoffInput>,
 ): RegisterInitialChatHandoffInput {
   return {
     ...SCOPE,
@@ -51,7 +51,7 @@ function registration(
 }
 
 function register(): void {
-  useInitialChatHandoffStore.getState().register(registration());
+  useInitialChatHandoffStore.getState().register(registration({}));
 }
 
 function statusOf(): string | null {

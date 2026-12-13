@@ -51,12 +51,10 @@ it("keeps persisted A drafts out of B's blank renderer when the host listing fai
   ).toEqual(content("outgoing-clean"));
 
   const reopened = await readWindows();
-  const { DesktopAuthSession } = await import(
-    "../../../../../desktop/src/electron-main/auth/desktop-auth-session"
-  );
-  const { DesktopStateAdmissions } = await import(
-    "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions"
-  );
+  const { DesktopAuthSession } =
+    await import("../../../../../desktop/src/electron-main/auth/desktop-auth-session");
+  const { DesktopStateAdmissions } =
+    await import("../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions");
   const incomingSession = new DesktopAuthSession();
   const incomingAdmissions = new DesktopStateAdmissions(incomingSession);
   const stopFollowing = reopened.followAccounts(incomingAdmissions);
@@ -142,10 +140,11 @@ it("keeps persisted A drafts out of B's blank renderer when the host listing fai
         returnedAdmission.admissionId,
       ),
     ).toBe(true);
-    expect(reopened.landingProjection("first")).toMatchObject({
-      landingDrafts: expect.arrayContaining([
-        expect.objectContaining({ id: "outgoing-clean" }),
-      ]),
+    const restored = reopened.landingProjection("first");
+    expect(restored.landingDrafts.map(({ id }) => id)).toContain(
+      "outgoing-clean",
+    );
+    expect(restored).toMatchObject({
       activeLandingDraftId: "outgoing-clean",
       activeRoute: "/draft/outgoing-clean",
     });
