@@ -37,6 +37,7 @@ import {
   type ReactNode,
 } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { QueueMessageInputContext } from "./queue-message-input-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1925,6 +1926,16 @@ function ReceivedAgentBadge(props: {
         data-testid="queued-message-sender-badge"
       >
         <Inbox className="size-3 shrink-0" aria-hidden />
+        <TaskChatMark
+          chat={{
+            chatId: props.sender.agentId,
+            ownerUserId: null,
+            hostId: null,
+          }}
+          className="size-3"
+          mascotSize={12}
+          fallback={null}
+        />
         <span className="min-w-0 max-w-[8rem] truncate">{name}</span>
       </span>
     </TooltipWrapper>

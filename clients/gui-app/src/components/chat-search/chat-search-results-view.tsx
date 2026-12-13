@@ -43,6 +43,7 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyboard-nav";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
 
@@ -266,11 +267,25 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             })
           }
         >
-          <span className="max-w-full truncate font-medium text-foreground">
-            <ChatSearchHighlightedText
-              text={title}
-              ranges={title === match.title ? match.titleHighlights : []}
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
+            <OpenTaskChatMark
+              epicId={match.epicId}
+              chat={{
+                chatId: match.chatId,
+                ownerUserId:
+                  match.ownerUserId.length > 0 ? match.ownerUserId : null,
+                hostId: null,
+              }}
+              className="size-3.5"
+              mascotSize={14}
+              fallback={null}
             />
+            <span className="min-w-0 truncate font-medium">
+              <ChatSearchHighlightedText
+                text={title}
+                ranges={title === match.title ? match.titleHighlights : []}
+              />
+            </span>
           </span>
           <RowMeta>
             <TaskLabel epicId={match.epicId} listedTitle={taskTitle} />
@@ -368,13 +383,27 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             })
           }
         >
-          <span
-            className={cn(
-              "max-w-full truncate text-foreground",
-              variant === "full" ? "font-semibold" : "font-medium",
-            )}
-          >
-            {displayChatTitle(match.title, match.epicId, match.chatId)}
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
+            <OpenTaskChatMark
+              epicId={match.epicId}
+              chat={{
+                chatId: match.chatId,
+                ownerUserId:
+                  match.ownerUserId.length > 0 ? match.ownerUserId : null,
+                hostId: null,
+              }}
+              className="size-3.5"
+              mascotSize={14}
+              fallback={null}
+            />
+            <span
+              className={cn(
+                "min-w-0 truncate",
+                variant === "full" ? "font-semibold" : "font-medium",
+              )}
+            >
+              {displayChatTitle(match.title, match.epicId, match.chatId)}
+            </span>
           </span>
           {variant === "full" ? (
             <RowMeta>
