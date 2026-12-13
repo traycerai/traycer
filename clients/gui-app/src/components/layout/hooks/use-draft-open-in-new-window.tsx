@@ -270,6 +270,12 @@ async function moveUnmarkedDraft(
   moved: LandingDraftTab | undefined,
 ): Promise<void> {
   const { draftId, state } = move;
+  // Main does not check structural lock or grouping, so the last check
+  // runs with no await before the move IPC.
+  if (!stillMovable(move, { kind: "draft", id: draftId })) {
+    if (move.sourceCurrent()) await discardDraftImageHandoff(draftId);
+    return;
+  }
   const result = await requestMove(draftId, admissionId, undefined);
   if (result.result !== "moved") {
     if (move.sourceCurrent()) await discardDraftImageHandoff(draftId);
