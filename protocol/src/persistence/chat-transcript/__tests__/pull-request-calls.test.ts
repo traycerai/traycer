@@ -174,6 +174,29 @@ describe("pullRequestCallOf", () => {
       ).toEqual({ repository: "acme/a" });
     });
 
+    it("escapes only shell-special characters inside double quotes and preserves literal backslashes", () => {
+      expect(
+        pullRequestCallOfCommand('gh pr create --repo "Acme/\\Repo"'),
+      ).toEqual({ repository: null });
+      expect(
+        pullRequestCallOfCommand('gh pr create --repo "Acme/A\\\\"'),
+      ).toEqual({ repository: null });
+
+      expect(
+        pullRequestCallOfCommand(
+          'gh pr create --title "a \\"b\\"" --repo Acme/A',
+        ),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand('gh pr create --title "a\\\\b" --repo Acme/A'),
+      ).toEqual({ repository: "acme/a" });
+      expect(
+        pullRequestCallOfCommand(
+          'gh pr create --title "cost \\$5" --repo Acme/A',
+        ),
+      ).toEqual({ repository: "acme/a" });
+    });
+
     it("fails closed on pipes, ||, expansions, here-docs, printf tricks, echo, other binaries/subcommands, and unbalanced quotes", () => {
       expect(
         pullRequestCallOfCommand("git push | gh pr create --repo Acme/A"),
