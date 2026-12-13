@@ -194,16 +194,31 @@ for (const profile of PROFILES) {
       await expect(page.locator(CARD)).toHaveCount(0);
     });
 
-    test("Escape gives focus back to the Message details button", async ({
+    test("Escape gives focus back to the Message details button when a key opened the card", async ({
+      page,
+    }) => {
+      const button = await reachButton(page, profile, "bot", false);
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator(CARD)).toBeVisible();
+
+      await page.keyboard.press("Escape");
+
+      await expect(page.locator(CARD)).toHaveCount(0);
+      await expect(button).toBeFocused();
+    });
+
+    test("Escape does not put focus on the Message details button when the pointer opened the card", async ({
       page,
     }) => {
       await openCard(page, profile, "bot", false);
 
       await page.keyboard.press("Escape");
 
+      await expect(page.locator(CARD)).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "Message details" }),
-      ).toBeFocused();
+      ).not.toBeFocused();
     });
   });
 }

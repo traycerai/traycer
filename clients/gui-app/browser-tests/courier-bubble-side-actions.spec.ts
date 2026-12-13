@@ -778,7 +778,7 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
   ];
 
   for (const item of CASES) {
-    test(`Escape after a click on Message details, the pointer away: ${item.name}, the card closes, the actions hide and focus stays on the button`, async ({
+    test(`Escape after a click on Message details, the pointer away: ${item.name}, the card closes, the actions hide within 200ms and the button is not focused`, async ({
       page,
     }) => {
       await openSide(page, item.query);
@@ -796,11 +796,71 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
       await expectHiddenSoon(subject.actions);
-      expect(await activeLabel(page)).toBe("Message details");
+      expect(await activeLabel(page)).not.toBe("Message details");
     });
   }
 
-  test("opened and closed with the keyboard, the actions stay shown for the key's focus on Message details", async ({
+  test("Escape after a click on Message details, the pointer away: no Message details tooltip shows afterwards", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Message details" }).click();
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    await pointAway(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    // Past the tooltip's open delay, and then some.
+    await nextFrames(page, 80);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect(
+      page.getByText("Message details", { exact: true }).filter({
+        visible: true,
+      }),
+    ).toHaveCount(0);
+    expect(await hiddenNow(subject.actions)).toBe("0|none");
+    expect(await activeLabel(page)).not.toBe("Message details");
+  });
+
+  test("Details opened with the mouse and closed by a click on the message box: Shift+Tab back to Details shows the strip and the button's ring", async ({
+    page,
+  }) => {
+    await openSide(page, "&group=1");
+    const subject = await subjectOf(page, "Reply to teammate:");
+    await page
+      .locator(SCROLLER)
+      .evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await nextFrames(page, 10);
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Message details" }).click();
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    await page.locator(COMPOSER).click();
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await pointAway(page);
+    await expectHiddenSoon(subject.actions);
+
+    const details = subject.line.getByRole("button", {
+      name: "Message details",
+    });
+    let reached = false;
+    for (let press = 0; press < 12 && !reached; press += 1) {
+      await page.keyboard.press("Shift+Tab");
+      reached = await details.evaluate((el) => el === document.activeElement);
+    }
+    expect(reached).toBe(true);
+    await expectActionsShown(subject.actions);
+    expect(await hiddenNow(subject.actions)).toBe("1|auto");
+    expect(await details.evaluate((el) => el.matches(":focus-visible"))).toBe(
+      true,
+    );
+    // The ring is drawn: a focused button with no ring is the bug.
+    expect(
+      await details.evaluate((el) => getComputedStyle(el).boxShadow),
+    ).not.toBe("none");
+  });
+
+  test("opened and closed with the keyboard, focus is on Message details and the actions stay shown", async ({
     page,
   }) => {
     await openSide(page, "");
