@@ -5,6 +5,25 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
 
 export type Block = Record<string, unknown>;
 
+export const REACTION_STAMP = { messageId: "m-1", emoji: "\u{1F44D}" };
+
+export const ARTIFACT_STAMP = {
+  artifactId: "a-1",
+  title: "Doc",
+  manifest: { files: {}, capturedAt: 1 },
+  originChatId: "chat-1",
+};
+
+export const INPUT_REQUEST_STAMP = {
+  requestId: "req-1",
+  input: {
+    title: "Confirm",
+    fields: [],
+  },
+  secret: null,
+  settlement: null,
+};
+
 export const PERMISSION_REQUEST_STAMP = {
   requestId: "req-perm-1",
   input: null,
@@ -25,6 +44,8 @@ export const RECEIPT_PROVIDER_NOTICE = {
     steps: [],
   },
 };
+
+export const FAILURE_DETAIL = { reason: "rate_limit" };
 
 let blockSeq = 0;
 
@@ -55,6 +76,18 @@ export const reasoning = (extra: Block): Block =>
 
 export const toolCall = (extra: Block): Block =>
   blockBase("tool_call", { toolName: "Read", error: null, ...extra });
+
+export const sendToPerson = (extra: Block): Block =>
+  toolCall({
+    toolName: "traycer_send_message",
+    agentMessageSend: {
+      receiverAgentId: "person",
+      message: "done",
+      responseId: null,
+      expectReply: false,
+    },
+    ...extra,
+  });
 
 export const subagent = (extra: Block): Block =>
   blockBase("subagent", {
@@ -88,6 +121,18 @@ export const approval = (extra: Block): Block =>
     toolName: "Bash",
     description: null,
     decision: null,
+    ...extra,
+  });
+
+export const interview = (extra: Block): Block =>
+  blockBase("interview", {
+    toolName: null,
+    title: null,
+    description: null,
+    questions: [],
+    answers: [],
+    error: null,
+    metadata: null,
     ...extra,
   });
 
