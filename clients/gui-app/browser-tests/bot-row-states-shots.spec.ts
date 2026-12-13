@@ -749,3 +749,206 @@ for (const form of SURFACE_FORMS) {
     });
   }
 }
+
+/** A bot's name beside its marks: what is painted, the floor it carries, what its text takes. */
+interface NameBox {
+  readonly text: string;
+  readonly painted: number;
+  /** The inline `min-width` the name carries, in px; 0 when it carries none. */
+  readonly minWidth: number;
+  /** Its `scrollWidth` with no floor on it: the layout width of its text. */
+  readonly natural: number;
+  readonly floor: number;
+  readonly fit: string | null;
+}
+
+function readNameBox(item: Locator): Promise<NameBox> {
+  return item.evaluate((element) => {
+    const name = element.querySelector<HTMLElement>(
+      '[data-testid="bot-name-beside-marks"]',
+    );
+    const marks = element.querySelector('[data-testid="bot-state-marks"]');
+    if (name === null || marks === null) throw new Error("no name and marks");
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    const carried = name.style.minWidth;
+    const painted = name.getBoundingClientRect().width;
+    // Read with its floor lifted and put back at once, before any paint.
+    name.style.minWidth = "";
+    const natural = name.scrollWidth;
+    name.style.minWidth = carried;
+    return {
+      text: name.textContent,
+      painted,
+      minWidth: Number.parseFloat(carried) || 0,
+      natural,
+      floor: 6 * rem,
+      fit: marks.getAttribute("data-marks-fit"),
+    };
+  });
+}
+
+const LONG_TITLE = "Quarterly changelog and release notes writer";
+
+/** The bot is retitled in the task's store while its card or menu is drawn. */
+function rename(page: Page, title: string): Promise<unknown> {
+  return page.evaluate(
+    `window.__botRowProbe.renameSurfaceBot(${JSON.stringify(title)})`,
+  );
+}
+
+interface Surface {
+  readonly name: string;
+  readonly query: string;
+  readonly open: (page: Page) => Promise<Locator>;
+}
+
+const SURFACES: ReadonlyArray<Surface> = [
+  {
+    name: "hover card",
+    query: `surface=card&drawer=1&col=${String(drawerWidth(390))}`,
+    open: (page) => Promise.resolve(page.getByTestId("task-hover-card-bot")),
+  },
+  {
+    name: "phone menu",
+    query: "surface=menu",
+    open: async (page) => {
+      await page.getByRole("button", { name: "Open tabs" }).click();
+      const menu = page.getByTestId("mobile-open-tabs");
+      await expect(menu).toBeVisible();
+      // Its opening scale has finished, so what is read is unscaled.
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished)),
+      );
+      return menu.getByRole("menuitemradio").first();
+    },
+  },
+];
+
+/** Mounts the surface with `title` and reads its name's box once it is laid out. */
+async function mount(page: Page, surface: Surface, title: string) {
+  await page.goto(
+    `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
+  );
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  const item = await surface.open(page);
+  await expect(item.getByTestId("bot-state-marks")).toBeVisible();
+  await nextFrames(page, 6);
+  return item;
+}
+
+/** What a row freshly drawn with `title` gets, read on a page of its own. */
+async function freshNameBox(
+  page: Page,
+  surface: Surface,
+  title: string,
+): Promise<NameBox> {
+  const other = await page.context().newPage();
+  try {
+    await other.setViewportSize({ width: 390, height: 844 });
+    await other.emulateMedia({ colorScheme: "dark" });
+    return await readNameBox(await mount(other, surface, title));
+  } finally {
+    await other.close();
+  }
+}
+
+test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    colorScheme: "dark",
+  });
+
+  for (const surface of SURFACES) {
+    test(`on the ${surface.name}, a long name renamed to "A" drops its 6rem floor and the marks keep their words`, async ({
+      page,
+    }) => {
+      const item = await mount(page, surface, LONG_TITLE);
+      const before = await readNameBox(item);
+      expect(before.text).toBe(LONG_TITLE);
+      expect(
+        before.minWidth,
+        "a long name carries the floor",
+      ).toBeGreaterThanOrEqual(before.floor - 1);
+
+      await rename(page, "A");
+
+      await expect.poll(async () => (await readNameBox(item)).text).toBe("A");
+      await nextFrames(page, 6);
+      const after = await readNameBox(item);
+      const fresh = await freshNameBox(page, surface, "A");
+      expect(after.painted).toBeLessThanOrEqual(after.natural + 2);
+      expect(after.painted).toBeLessThan(after.floor / 2);
+      expect(
+        after.minWidth,
+        "the old floor is gone, and the same as a fresh row's",
+      ).toBeCloseTo(fresh.minWidth, 1);
+      expect(after.fit, "the marks keep every word").toBe("full");
+      expect(after.fit).toBe(fresh.fit);
+    });
+
+    test(`on the ${surface.name}, "A" renamed to a long title gets the 6rem floor again`, async ({
+      page,
+    }) => {
+      const item = await mount(page, surface, "A");
+      const before = await readNameBox(item);
+      expect(before.text).toBe("A");
+      expect(before.minWidth).toBeLessThanOrEqual(before.natural + 1);
+
+      await rename(page, LONG_TITLE);
+
+      await expect
+        .poll(async () => (await readNameBox(item)).text)
+        .toBe(LONG_TITLE);
+      await nextFrames(page, 6);
+      const after = await readNameBox(item);
+      const fresh = await freshNameBox(page, surface, LONG_TITLE);
+      expect(after.minWidth, "the floor is back").toBeGreaterThanOrEqual(
+        after.floor - 1,
+      );
+      expect(after.minWidth).toBeLessThanOrEqual(after.floor + 1);
+      expect(after.minWidth).toBeCloseTo(fresh.minWidth, 1);
+      expect(after.painted).toBeGreaterThanOrEqual(after.floor - 1);
+    });
+
+    // Titles on both sides of the 6rem boundary: a row renamed from a long
+    // title to one is read as a row freshly drawn with it is.
+    for (const title of ["A", "Changelog", "Changelog writer"]) {
+      test(`on the ${surface.name}, a row renamed from a long title to "${title}" reads as a fresh one does`, async ({
+        page,
+      }) => {
+        const item = await mount(page, surface, LONG_TITLE);
+        await rename(page, title);
+        await expect
+          .poll(async () => (await readNameBox(item)).text)
+          .toBe(title);
+        await nextFrames(page, 6);
+        const renamed = await readNameBox(item);
+        const fresh = await freshNameBox(page, surface, title);
+        expect(renamed.minWidth, "the same inline min-width").toBeCloseTo(
+          fresh.minWidth,
+          1,
+        );
+        expect(renamed.fit, "the same fold").toBe(fresh.fit);
+        expect(renamed.natural).toBeCloseTo(fresh.natural, 0);
+      });
+    }
+  }
+
+  test("on the phone menu, once it has opened, the floor is read at full scale", async ({
+    page,
+  }) => {
+    const menu = SURFACES.find((surface) => surface.name === "phone menu");
+    if (menu === undefined) throw new Error("no phone menu surface");
+    for (const title of [LONG_TITLE, "Changelog"]) {
+      const item = await mount(page, menu, title);
+      const name = await readNameBox(item);
+      // min(6rem, its unscaled width), not 0.95 of it as the opening scale gives.
+      expect(name.minWidth, title).toBeCloseTo(
+        Math.min(name.floor, name.natural),
+        0,
+      );
+    }
+  });
+});

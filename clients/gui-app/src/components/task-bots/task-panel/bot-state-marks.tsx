@@ -294,12 +294,20 @@ export function BotNameBesideMarks(props: {
 /**
  * The least of 6rem and the full width of `ref`'s text, read again whenever
  * the element changes size; `null` until it is laid out.
+ *
+ * The floor belongs to the title it was read for. When the title changes the
+ * old floor is dropped for that render, so the text is read from an element
+ * no longer held at the old title's width, before the frame is painted.
  */
 function useNameFloor(
   ref: RefObject<HTMLSpanElement | null>,
   title: string,
 ): number | null {
-  const [floor, setFloor] = useState<number | null>(null);
+  const [read, setRead] = useState<{
+    readonly title: string;
+    readonly floor: number;
+  } | null>(null);
+  const floor = read !== null && read.title === title ? read.floor : null;
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null || typeof ResizeObserver === "undefined") {
@@ -312,7 +320,11 @@ function useNameFloor(
         getComputedStyle(document.documentElement).fontSize,
       );
       const next = Math.min(natural, NAME_FLOOR_REM * rem);
-      setFloor((previous) => (previous === next ? previous : next));
+      setRead((previous) =>
+        previous !== null && previous.title === title && previous.floor === next
+          ? previous
+          : { title, floor: next },
+      );
     };
     update();
     const observer = new ResizeObserver(update);
