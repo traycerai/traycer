@@ -881,6 +881,13 @@ async function mount(page: Page, surface: Surface, title: string) {
     `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
   );
   await page.waitForFunction("window.__botRowProbe?.ready === true");
+  // The app font is loaded before the row is drawn: a row's floor is read once,
+  // when it first renders, so a row drawn in the fallback font keeps its width.
+  await page.evaluate(async () => {
+    await document.fonts.load('400 14px "Figtree Variable"');
+    await document.fonts.load('500 14px "Figtree Variable"');
+    await document.fonts.ready;
+  });
   const item = await surface.open(page);
   await expect(item.getByTestId("bot-state-marks")).toBeVisible();
   await settleFonts(page);
