@@ -361,6 +361,17 @@ describe("the appearance a thread names", () => {
     expect(await sentThread(app)).not.toHaveProperty("anchorOccurrence");
   });
 
+  it("names none for a block held only by a running turn's stand-in record", async () => {
+    const app = await bootReading(7);
+    app
+      .acquireSession(BOT_ID)
+      .load([holder("transient-live-assistant:turn-1", ["b-1"])]);
+
+    app.startThreadFrom("b-1", "hello", { kind: "block" });
+
+    expect(await sentThread(app)).not.toHaveProperty("anchorOccurrence");
+  });
+
   it("names none for a block when the bot's chat is not held here", async () => {
     const app = await bootReading(7);
 

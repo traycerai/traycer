@@ -1200,6 +1200,67 @@ describe("useRenderedMessages", () => {
     ]);
   });
 
+  it.each([
+    ["from none to two occurrences", [undefined, "occ-x", "occ-y"]],
+    [
+      "from an occurrence to another and to none",
+      ["occ-x", "occ-y", undefined],
+    ],
+  ] as const)(
+    "a steered row nested in a turn follows its occurrence %s across renders",
+    (_order, occurrences) => {
+      const content = {
+        type: "doc" as const,
+        content: [
+          {
+            type: "paragraph" as const,
+            content: [{ type: "text" as const, text: "continue" }],
+          },
+        ],
+      };
+      const assistant = assistantMessage("turn-steer-occurrence", 2000);
+      assistant.blocks = [
+        plainTextBlock("answer-before-steer", 2001, "Before."),
+        {
+          type: "steer",
+          blockId: "steer:occurrence",
+          status: "completed",
+          timestamp: 2002,
+          queueItemId: "queue-occurrence",
+          messageId: "message-steer-occurrence",
+          mode: "safe_point",
+          sender: null,
+          content,
+        },
+        plainTextBlock("answer-after-steer", 2003, "After."),
+      ];
+      const steeredWith = (
+        occurrenceId: string | undefined,
+      ): Extract<Message, { role: "user" }> => ({
+        ...userMessage("message-steer-occurrence"),
+        message: { kind: "user" as const, content, browserAnnotations: [] },
+        timestamp: 2002,
+        ...(occurrenceId === undefined ? {} : { occurrenceId }),
+      });
+      const renderedOccurrence = (
+        messages: ReturnType<typeof renderRenderedMessages>["result"],
+      ): string | null =>
+        messages.current.find((row) => row.id === "message-steer-occurrence")
+          ?.occurrenceId ?? null;
+
+      const rendering = renderRenderedMessages({
+        messages: [assistant, steeredWith(occurrences[0])],
+      });
+      const seen = [renderedOccurrence(rendering.result)];
+      for (const occurrenceId of occurrences.slice(1)) {
+        rendering.patch({ messages: [assistant, steeredWith(occurrenceId)] });
+        seen.push(renderedOccurrence(rendering.result));
+      }
+
+      expect(seen).toEqual(occurrences.map((id) => id ?? null));
+    },
+  );
+
   it("retains a hidden trailing retry boundary below a steer while the turn is still running", () => {
     const content = {
       type: "doc" as const,
