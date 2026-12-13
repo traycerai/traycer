@@ -67,6 +67,10 @@ import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { SECRETS_EMPTY_TEXT } from "@/lib/sandboxes/secrets-page-copy";
 import { secretRowFixture } from "./secret-row-test-support";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { sandboxHostListItemFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { authQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const AT = Date.UTC(2026, 9, 20, 9, 30);
 
@@ -843,6 +847,82 @@ describe("a removed secret the list has moved to removed", () => {
         "Removing · no longer usable · waiting for 2 hosts to delete their copies · Retry",
       );
     });
+  });
+
+  /**
+   * Once the row reads the registry, it reads `off` as off: a suspended
+   * sandbox and a computer the registry reads offline alike.
+   */
+  async function registryWithOff(
+    harness: TeamPageHarness,
+    off: readonly HostListItem[],
+  ): Promise<void> {
+    await screen.findByTestId("secret-removal-status");
+    const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+    act(() => {
+      harness.queryClient.setQueryData(
+        authQueryKeys.registeredHosts(
+          requireTeamEnvironmentAuthnBinding().auth,
+          userId,
+        ),
+        { hosts: off },
+      );
+    });
+  }
+
+  const suspendedSandbox = (hostId: string): HostListItem =>
+    sandboxHostListItemFixture(hostId, "suspended", false);
+  const offlineComputer = (hostId: string): HostListItem => {
+    const host = sandboxHostListItemFixture(hostId, null, false);
+    return {
+      ...host,
+      kind: "personal",
+      status: { ...host.status, connectivity: "offline" },
+    };
+  };
+
+  it("counts the owed hosts that are off apart from the hosts waited on, a sleeping sandbox and an offline computer alike", async () => {
+    const pending = removal("cleanup_requested");
+    const owed = (hostId: string, hostName: string) => ({
+      target: "host" as const,
+      hostId,
+      hostName,
+      state: "requested" as const,
+      at: AT,
+      failedAt: null,
+    });
+    const harness = mountRow(
+      removedHost({
+        ...pending,
+        targets: [
+          ...pending.targets,
+          owed("host-b", "test-box"),
+          owed("host-c", "laptop"),
+        ],
+      }),
+    );
+    await registryWithOff(harness, [
+      suspendedSandbox("host-b"),
+      offlineComputer("host-c"),
+    ]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("secret-removal-status").textContent).toBe(
+        "Removing · no longer usable · waiting for dev-box to delete its copy · 2 that are off delete theirs when they next start · Retry",
+      );
+    });
+  });
+
+  it("offers no Retry while only hosts that are off hold a copy", async () => {
+    const harness = mountRow(removedHost(removal("cleanup_requested")));
+    await registryWithOff(harness, [offlineComputer("host-a")]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("secret-removal-status").textContent).toBe(
+        "Removing · no longer usable · 1 that is off deletes its copy when it next starts",
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("shows no row for a destroyed removal, only the empty state", async () => {

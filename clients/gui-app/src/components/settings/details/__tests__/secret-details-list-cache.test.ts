@@ -24,6 +24,8 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { DetailsStatus } from "@/lib/settings-details-entry";
+import { sandboxHostListItemFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { authQueryKeys } from "@/lib/query-keys";
 import {
   beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
@@ -236,5 +238,54 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
       { environmentId: ENVIRONMENT },
     ]);
     expect(harness.paramsOf("environment.secrets.versions")).toEqual([]);
+  });
+});
+
+describe("loadSecretDetails for a removal that waits only on a host that is off", () => {
+  it("says it deletes its copy when it next starts and offers no Retry", async () => {
+    const owed = {
+      ...REMOVED.removal,
+      targets: REMOVED.removal.targets.map((target) => ({
+        ...target,
+        failedAt: null,
+      })),
+    };
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.list": () => ({ environments: [] }),
+      "environment.secrets.list": () => ({
+        secrets: [],
+        removed: [{ ...REMOVED, removal: owed }],
+      }),
+      "environment.secrets.versions": () => ({ versions: [], removal: owed }),
+    });
+    harness.queryClient.setDefaultOptions({
+      queries: { retry: false, gcTime: Infinity },
+    });
+    // The viewer's registry, as the app last read it: dev-box is off.
+    harness.queryClient.setQueryData(
+      authQueryKeys.registeredHosts(
+        requireTeamEnvironmentAuthnBinding().auth,
+        VIEWER,
+      ),
+      { hosts: [sandboxHostListItemFixture("host-a", "stopped", false)] },
+    );
+
+    const loaded = await loadSecretDetails(
+      { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
+      {
+        auth: null,
+        environmentCloud: beginEnvironmentCloudOperation(teamCloud, () =>
+          Promise.resolve(),
+        ),
+        environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
+        queryClient: harness.queryClient,
+      },
+      STATUS,
+    );
+
+    expect(loaded.status.summary).toBe(
+      "Cleanup requested · 1 that is off deletes its copy when it next starts",
+    );
+    expect(loaded.status.retryable).toBe(false);
   });
 });

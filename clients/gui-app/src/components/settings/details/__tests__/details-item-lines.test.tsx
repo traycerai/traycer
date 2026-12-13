@@ -97,6 +97,7 @@ describe("pendingRemovalSummary", () => {
           },
         ]),
         [],
+        new Set(),
       ),
     ).toBe("Cleanup requested · waiting for dev-box");
   });
@@ -115,8 +116,39 @@ describe("pendingRemovalSummary", () => {
           },
         ]),
         [host("dev-box", "applied")],
+        new Set(),
       ),
     ).toBe("Cleanup requested · waiting for dev-box");
+  });
+
+  it("says how many owed hosts are off and delete theirs when they next start", () => {
+    const owed = (name: string) => ({
+      target: "host" as const,
+      hostId: `id-${name}`,
+      hostName: name,
+      state: "requested" as const,
+      at: AT,
+      failedAt: null,
+    });
+    const removal = removalOf([
+      owed("running-a"),
+      owed("running-b"),
+      owed("off-a"),
+      owed("off-b"),
+      { ...owed("done"), state: "confirmed" },
+    ]);
+    const off = new Set(["id-off-a", "id-off-b"]);
+    expect(pendingRemovalSummary(removal, [], off)).toBe(
+      "Cleanup requested · waiting for 2 hosts · 2 that are off delete theirs when they next start",
+    );
+    expect(
+      pendingRemovalSummary(removalOf([owed("off-a"), owed("off-b")]), [], off),
+    ).toBe(
+      "Cleanup requested · 2 that are off delete theirs when they next start",
+    );
+    expect(pendingRemovalSummary(removalOf([owed("off-a")]), [], off)).toBe(
+      "Cleanup requested · 1 that is off deletes its copy when it next starts",
+    );
   });
 });
 
