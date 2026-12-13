@@ -103,6 +103,9 @@ interface Reading {
   /** The right edge of the last drawn part, and of the marks' box. */
   readonly partsRight: number | null;
   readonly markRight: number | null;
+  /** The left edge of the first drawn part, and of the marks' box. */
+  readonly partsLeft: number | null;
+  readonly markLeft: number | null;
   readonly hasTime: boolean;
   readonly foldedWordsKept: boolean;
   readonly chips: number;
@@ -137,6 +140,8 @@ function read(row: Locator): Promise<Reading> {
         parts: [],
         partsRight: null,
         markRight: null,
+        partsLeft: null,
+        markLeft: null,
         pips: [],
         more: null,
         fit: null,
@@ -197,6 +202,8 @@ function read(row: Locator): Promise<Reading> {
       parts: found.map((part) => part.name),
       partsRight: found.length === 0 ? null : partsRight,
       markRight: markBox.right,
+      partsLeft: found.length === 0 ? null : (found[0]?.left ?? null),
+      markLeft: markBox.left,
       pips: drawn(marks, "[data-pip]").map(
         (pip) => pip.getAttribute("data-pip") ?? "",
       ),
@@ -403,6 +410,29 @@ for (const form of [PHONE, DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
             `${id}: the gap inside the marks' box, after its last mark`,
           )
           .toBeLessThanOrEqual(1);
+        // No empty room inside the box, and none between the name and the
+        // marks unless the name shows its whole text.
+        const insideGap =
+          reading.partsLeft === null || reading.markLeft === null
+            ? 0
+            : reading.partsLeft - reading.markLeft;
+        expect
+          .soft(
+            insideGap,
+            `${id}: the empty room inside the marks' box, before its first mark`,
+          )
+          .toBeLessThanOrEqual(1);
+        const nameGap =
+          reading.partsLeft === null
+            ? 0
+            : reading.partsLeft - reading.nameRight;
+        const wholeName = reading.nameWidth >= reading.nameNatural - 1;
+        expect
+          .soft(
+            nameGap <= 6 + 1 || wholeName,
+            `${id}: ${String(nameGap)}px between a cut name and its marks`,
+          )
+          .toBe(true);
       }
       // Each form of the list folds its selected all-three row.
       expect(folded, "rows folded").toBeGreaterThan(0);
