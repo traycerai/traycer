@@ -910,6 +910,7 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         selection: null,
         setSelection: () => undefined,
         resolvedHostId: testState.placementHostId,
+        readResolvedHostId: () => testState.placementHostId,
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
