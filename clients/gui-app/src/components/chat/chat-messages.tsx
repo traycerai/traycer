@@ -4754,8 +4754,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onListMetricsChange = useCallback(
     (metrics: { readonly topOffsetAdjustment: number }): void => {
-      // The header plus the list's alignItemsAtEndPadding (the timeline sets
-      // no stylePaddingTop): the getTopOffsetAdjustment pad restore re-adds.
+      // The list header's size (the timeline sets no stylePaddingTop and no
+      // alignItemsAtEnd): the getTopOffsetAdjustment pad restore re-adds.
       listTopOffsetAdjustmentRef.current = metrics.topOffsetAdjustment;
     },
     [],
