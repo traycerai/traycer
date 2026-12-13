@@ -89,9 +89,12 @@ export function CourierViewEyeSuppressed(props: {
   readonly when: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  if (!props.when) return props.children;
+  // Always the provider, so opening the conversation remounts nothing under it.
+  const scope = use(ViewEyeScopeContext);
   return (
-    <ViewEyeScopeContext value={null}>{props.children}</ViewEyeScopeContext>
+    <ViewEyeScopeContext value={props.when ? null : scope}>
+      {props.children}
+    </ViewEyeScopeContext>
   );
 }
 
