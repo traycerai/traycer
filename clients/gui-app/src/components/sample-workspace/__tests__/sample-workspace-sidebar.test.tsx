@@ -496,3 +496,18 @@ describe("the sample sidebar's body", () => {
     expect(tile.getAttribute("data-ghost")).not.toBe("1");
   });
 });
+
+describe("the sample sidebar's name row", () => {
+  it("heads the column, above the icon rail and the body", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const name = screen.getByText("Sample task");
+    const follows = (later: HTMLElement, earlier: HTMLElement): boolean =>
+      (earlier.compareDocumentPosition(later) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    expect(follows(toolbar(), name)).toBe(true);
+    expect(follows(sidebarBody(), name)).toBe(true);
+    expect(toolbar().contains(name)).toBe(false);
+  });
+});

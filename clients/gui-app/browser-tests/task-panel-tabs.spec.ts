@@ -172,6 +172,28 @@ test.describe("phone drawer rail row on touch, 390 wide", () => {
     deviceScaleFactor: 1,
   });
 
+  test("the drawer's head reads the title, More and Close, then the tab row, and Close closes the drawer", async ({
+    page,
+  }) => {
+    await openDrawer(page, "");
+
+    const [title, more, close, row] = await Promise.all([
+      page.getByRole("heading", { name: "In this task" }).boundingBox(),
+      page.getByTestId("task-panel-more").boundingBox(),
+      page.getByTestId("task-panel-close").boundingBox(),
+      tabList(page).boundingBox(),
+    ]);
+    if (title === null || more === null || close === null || row === null) {
+      throw new Error("no layout");
+    }
+    expect(title.x + title.width).toBeLessThanOrEqual(more.x + 1);
+    expect(more.x + more.width).toBeLessThanOrEqual(close.x + 1);
+    expect(close.y + close.height).toBeLessThanOrEqual(row.y + 1);
+
+    await page.getByTestId("task-panel-close").click();
+    await expect(page.getByTestId("task-panel-drawer-closed")).toBeAttached();
+  });
+
   test("More and its items are 44px touch targets", async ({ page }) => {
     // File Tree is off in the shipped layout, so it is the one under More.
     await openDrawer(page, "");

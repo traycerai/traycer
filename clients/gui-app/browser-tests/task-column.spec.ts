@@ -12,7 +12,11 @@ declare global {
   interface Window {
     __taskColumnProbe?: {
       readonly setCollapsed: (collapsed: boolean) => void;
+      readonly toggleSidebar: () => boolean;
       readonly showSimulators: () => void;
+      readonly showAllPanelsIndividually: () => void;
+      readonly showOverflowWithTrailingStack: () => void;
+      readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
     };
   }
@@ -49,7 +53,7 @@ function panel(page: Page) {
   return page.getByTestId("epic-sidebar");
 }
 
-test("expanded: the rail row, the task's header, and a Close that collapses", async ({
+test("expanded: the task's name row heads the column over the rail, with its menu at the right end and no Close button", async ({
   page,
 }) => {
   await openColumn(page);
@@ -81,10 +85,55 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
   await page.keyboard.press("Escape");
   await shot(page, "expanded");
 
-  await page.getByTestId("epic-sidebar-close").click();
+  await expect(page.getByTestId("epic-sidebar-close")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Close panel" })).toHaveCount(
+    0,
+  );
+  const [columnBox, headerBox, menuBox, railBox] = await Promise.all([
+    page.getByTestId("epic-sidebar-column").boundingBox(),
+    page.getByTestId("epic-sidebar-task-header").boundingBox(),
+    page.getByTestId("task-panel-more").boundingBox(),
+    rail.boundingBox(),
+  ]);
+  if (
+    columnBox === null ||
+    headerBox === null ||
+    menuBox === null ||
+    railBox === null
+  ) {
+    throw new Error("no layout");
+  }
+  // The name row is the column's first row, over the rail's icons.
+  expect(headerBox.y + headerBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(headerBox.y - columnBox.y).toBeLessThan(railBox.y - headerBox.y);
+  // The menu is level with the name and past its text, at the row's right end.
+  expect(menuBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(menuBox.x).toBeGreaterThanOrEqual(headerBox.x);
+  expect(
+    columnBox.x + columnBox.width - (menuBox.x + menuBox.width),
+  ).toBeLessThan(16);
+});
 
-  await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+test("the lit rail icon collapses the column, and any strip icon reopens it with its name row", async ({
+  page,
+}) => {
+  await openColumn(page);
+  const column = page.getByTestId("epic-sidebar-column");
+  // Bots is the panel a task opens on, so its icon is the lit one.
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
+
+  await page.getByTestId("epic-rail-bots").click();
+  await expect(column).toBeHidden();
   await expect(page.getByTestId("epic-sidebar-task-header")).toHaveCount(0);
+  await expect(page.getByTestId("epic-sidebar-rail")).toHaveAttribute(
+    "data-orientation",
+    "vertical",
+  );
+
+  await page.getByTestId("epic-rail-terminals").click();
+  await expect(column).toBeVisible();
+  await expect(page.getByTestId("epic-sidebar-task-header")).toBeVisible();
 });
 
 test.describe("collapsed", () => {
@@ -220,6 +269,151 @@ test.describe("collapsed warning status (dark)", () => {
     await page.getByTestId("task-panel-more").click();
     await expect(page.getByTestId("epic-connection-status")).toBeVisible();
     await nextFrames(page, 2);
+  });
+});
+
+async function expectLitRailIconInView(
+  page: Page,
+  expectedTestId: string,
+): Promise<void> {
+  const rail = page.getByTestId("epic-sidebar-rail");
+  await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+  const lit = rail.locator('[aria-current="true"]');
+  await expect(lit).toHaveCount(1);
+  await expect(lit).toHaveAttribute("data-testid", expectedTestId);
+  await nextFrames(page, 2);
+  const metrics = await rail.evaluate((el) => {
+    const btn = el.querySelector<HTMLElement>('[aria-current="true"]');
+    if (btn === null) throw new Error("no lit rail button");
+    const railBox = el.getBoundingClientRect();
+    const btnBox = btn.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const start = railBox.left + (Number.parseFloat(style.paddingLeft) || 0);
+    const end = railBox.right - (Number.parseFloat(style.paddingRight) || 0);
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      btnLeft: btnBox.left,
+      btnRight: btnBox.right,
+      start,
+      end,
+    };
+  });
+  expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+  expect(metrics.btnLeft).toBeGreaterThanOrEqual(metrics.start - 1);
+  expect(metrics.btnRight).toBeLessThanOrEqual(metrics.end + 1);
+}
+
+test.describe("overflowing horizontal rail reveal at 768 (dark)", () => {
+  test.use({ viewport: { width: 768, height: 800 }, colorScheme: "dark" });
+
+  test("clicking the last icon in the collapsed vertical strip brings the lit icon wholly into the horizontal rail", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+    });
+    await nextFrames(page, 2);
+    await setCollapsed(page, true);
+
+    await page.getByTestId("epic-rail-comments").click();
+
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("collapsing and reopening via app.sidebar.toggle keeps the last lit icon in view", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    const collapsed = await page.evaluate(
+      () => window.__taskColumnProbe?.toggleSidebar() ?? false,
+    );
+    expect(collapsed).toBe(true);
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+
+    const reopened = await page.evaluate(
+      () => window.__taskColumnProbe?.toggleSidebar() ?? false,
+    );
+    expect(reopened).toBe(true);
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("resizing from 1280 to 768 keeps the last lit icon in view", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("reveals a trailing stack icon when a stacked member is lit on reopen and on resize to 768", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showOverflowWithTrailingStack();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+    await expectLitRailIconInView(page, "epic-rail-sharing");
+
+    await page.evaluate(() => window.__taskColumnProbe?.toggleSidebar());
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+    await page.evaluate(() => window.__taskColumnProbe?.toggleSidebar());
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-sharing");
+  });
+
+  test("revealing the lit icon on panel change and on resize leaves document.activeElement unchanged", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+    });
+    await nextFrames(page, 2);
+
+    const more = page.getByTestId("task-panel-more");
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await expectLitRailIconInView(page, "epic-rail-comments");
+    await expect(more).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await nextFrames(page, 2);
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+    await expectLitRailIconInView(page, "epic-rail-comments");
+    await expect(more).toBeFocused();
   });
 });
 
