@@ -3,13 +3,15 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV17,
   hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeServerFrameSchemaV110,
+  hostChatRecordsSubscribeServerFrameSchemaV111,
   type ChatRecordRemovalReason,
   type ChatRecordSummaryStreamV16,
-  type ChatRecordSummaryStreamV110,
+  type ChatRecordSummaryStreamV111,
   type HostChatRecordsSubscribeServerFrameV16,
   type HostChatRecordsSubscribeServerFrameV17,
   type HostChatRecordsSubscribeServerFrameV19,
   type HostChatRecordsSubscribeServerFrameV110,
+  type HostChatRecordsSubscribeServerFrameV111,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -53,13 +55,16 @@ export type ChatRecordDelta =
        *
        * `publicId` is required on the `@1.7` wire and absent below it, so the
        * key's presence says the frame stated it. The bot facts come from
-       * `@1.9` and the description from `@1.10`; on an older stream they are
-       * absent.
+       * `@1.9`, the description from `@1.10` and a thread's
+       * `anchorRemovedAt` from `@1.11`; on an older stream they are absent.
+       * From `@1.11` a row without `anchorRemovedAt` says the thread's
+       * starting message is not known to be removed, withdrawing one an
+       * earlier row stated.
        */
       readonly record: ChatRecordSummaryStreamV16 &
         Partial<
           Pick<
-            ChatRecordSummaryStreamV110,
+            ChatRecordSummaryStreamV111,
             | "publicId"
             | "appearance"
             | "threadOf"
@@ -68,6 +73,7 @@ export type ChatRecordDelta =
             | "chatKind"
             | "oldHistory"
             | "description"
+            | "anchorRemovedAt"
           >
         >;
     }
@@ -119,7 +125,8 @@ type ParsedFrame =
         | HostChatRecordsSubscribeServerFrameV16
         | HostChatRecordsSubscribeServerFrameV17
         | HostChatRecordsSubscribeServerFrameV19
-        | HostChatRecordsSubscribeServerFrameV110;
+        | HostChatRecordsSubscribeServerFrameV110
+        | HostChatRecordsSubscribeServerFrameV111;
     }
   | { readonly success: false };
 
@@ -134,7 +141,7 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 10;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 11;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
@@ -156,7 +163,11 @@ function parseNegotiatedFrame(
   }
   // EXACT minors, never `>=`. An unsettled handshake (`null`) parses at
   // `@1.6`, the floor, which states no public id and no bot facts. `@1.9`
-  // adds the bot facts to the chat row, and `@1.10` the description.
+  // adds the bot facts to the chat row, `@1.10` the description and `@1.11`
+  // a thread's `anchorRemovedAt`.
+  if (negotiated !== null && negotiated.minor === 11) {
+    return hostChatRecordsSubscribeServerFrameSchemaV111.safeParse(envelope);
+  }
   if (negotiated !== null && negotiated.minor === 10) {
     return hostChatRecordsSubscribeServerFrameSchemaV110.safeParse(envelope);
   }

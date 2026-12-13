@@ -203,6 +203,18 @@ kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
 1.3 first, this line is renumbered above main's at the merge
 (`LIST_CLOUD_CHATS_KIND_MINOR`).
 
+### Logged change: a thread states that its starting message was removed
+
+`epic.listChatRecords` 1.12, `host.chatRecords.subscribe` 1.11 and
+`epic.listCloudChats` 1.4 add optional `anchorRemovedAt` to a thread's row: the
+host's clock when it first knew that an edit or a delete in the bot's chat
+removed the message the thread was started from. No record changes on this
+surface. A peer below these minors strips the key and draws the thread's start
+as before; a caller reads its absence as "not known to be removed". On the
+records list and stream a row the chat's own host serves states it in full, so
+a later row without the key withdraws it; the cloud list carries only confirmed
+values.
+
 ## Frozen epic-schema guard
 
 `epic-schema-surface-compat.test.ts` resolves the latest epic schema through the
