@@ -3,6 +3,7 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
+import { DraftDetail } from "@/components/composer/drafts/draft-detail";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
@@ -33,6 +34,7 @@ import {
   resolveSelectedId,
   type DraftInventoryRow,
 } from "@/lib/drafts/draft-inventory";
+import { isPoolDraftRow, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import {
   Analytics,
   AnalyticsEvent,
@@ -64,14 +66,30 @@ function filterAllows(
   return row.epicId === activeEpicId ? filter.thisTask : filter.otherTasks;
 }
 
-/** Mounted only while open, keeping keystroke subscriptions out of app chrome. */
-export function DraftsDialog(props: {
-  readonly hostId: string | null;
-  readonly entryPoint: DraftsDialogEntryPoint;
-  /** The epic of the active tab, or `null` outside a task. */
-  readonly activeEpicId: string | null;
-  readonly onClose: () => void;
-}): ReactNode {
+/**
+ * Mounted only while open, keeping keystroke subscriptions out of app chrome.
+ * Opened from the menu or the palette it starts on the list; opened on one
+ * draft served by Traycer cloud (`initialDetail`) it starts on that draft, and
+ * Back leads to the list.
+ */
+export function DraftsDialog(
+  props: {
+    readonly hostId: string | null;
+    /** The epic of the active tab, or `null` outside a task. */
+    readonly activeEpicId: string | null;
+    readonly onClose: () => void;
+  } & (
+    | {
+        readonly entryPoint: DraftsDialogEntryPoint;
+        readonly initialDetail?: never;
+      }
+    | {
+        /** Its opener already recorded the list opening. */
+        readonly initialDetail: PoolDraftRow;
+        readonly entryPoint?: never;
+      }
+  ),
+): ReactNode {
   const { activeEpicId } = props;
   const onPool = useServingPeerHostId() === POOL_HOST_ID;
   // While this machine's host starts, a Start page draft only a host can
@@ -86,18 +104,24 @@ export function DraftsDialog(props: {
   const actions = useDraftInventoryActions(hostId, "avatar_menu");
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);
+  const [detail, setDetail] = useState<PoolDraftRow | null>(
+    props.initialDetail ?? null,
+  );
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState(ALL_DRAFTS);
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(
+    props.initialDetail?.id ?? null,
+  );
+  const { entryPoint } = props;
   useEffect(() => {
-    if (recordedOpen.current) return;
+    if (entryPoint === undefined || recordedOpen.current) return;
     recordedOpen.current = true;
     Analytics.getInstance().track(AnalyticsEvent.DraftsListOpened, {
       surface: "avatar_menu",
-      entry_point: props.entryPoint,
+      entry_point: entryPoint,
       draft_count: analyticsCountBucket(rows.length),
     });
-  }, [props.entryPoint, rows.length]);
+  }, [entryPoint, rows.length]);
 
   const query = search.trim().toLowerCase();
   const visibleRows = rows.filter(
@@ -126,6 +150,13 @@ export function DraftsDialog(props: {
   };
 
   const openRow = (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+    // A draft whose computer is offline opens here, inside Drafts.
+    if (isPoolDraftRow(row)) {
+      actions.openRow(row, input, query !== "");
+      setHighlightedId(row.id);
+      setDetail(row);
+      return;
+    }
     openingRow.current = true;
     useNewConversationModalOpenStore.getState().close();
     props.onClose();
@@ -142,133 +173,160 @@ export function DraftsDialog(props: {
       <DialogContent
         className="flex max-h-[80dvh] flex-col overflow-hidden sm:max-w-2xl"
         aria-describedby={undefined}
+        showCloseButton={detail === null}
+        onEscapeKeyDown={(event) => {
+          if (detail === null) return;
+          event.preventDefault();
+          setDetail(null);
+        }}
         onCloseAutoFocus={(event) => {
           if (openingRow.current) event.preventDefault();
         }}
       >
-        <DialogHeader>
-          <DialogTitle>Drafts</DialogTitle>
-        </DialogHeader>
-        <Command
-          shouldFilter={false}
-          loop
-          variant="embedded"
-          value={selectedId ?? ""}
-          onValueChange={setHighlightedId}
-          className="min-h-0 flex-1"
-        >
-          <div className="flex items-start pr-1">
-            <div className="min-w-0 flex-1">
-              <CommandInput
-                placeholder="Search drafts"
-                value={search}
-                onValueChange={setSearch}
-                onKeyDown={(event) => {
-                  // Claimed before cmdk so the open is a keyboard one; cmdk
-                  // skips a prevented event. A composing Enter is the IME's.
-                  if (
-                    event.key !== "Enter" ||
-                    event.nativeEvent.isComposing ||
-                    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
-                    event.keyCode === 229
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  const highlighted = visibleRows.find(
-                    (row) => row.id === selectedId,
-                  );
-                  if (highlighted !== undefined) {
-                    openRow(highlighted, "keyboard");
-                  }
-                }}
-              />
-            </div>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  type="button"
-                  variant={filtered ? "secondary" : "ghost"}
-                  size="icon-sm"
-                  aria-label="Filter drafts"
-                  className="mt-1.5"
-                  // cmdk would take the Enter for the highlighted row.
-                  onKeyDown={(event) => event.stopPropagation()}
-                >
-                  <ListFilter aria-hidden />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent
-                align="end"
-                className="w-auto"
-                onKeyDown={(event) => event.stopPropagation()}
-              >
-                {activeEpicId === null ? null : (
-                  <FilterOption
-                    label="This task"
-                    checked={filter.thisTask}
-                    onChange={(thisTask) =>
-                      changeFilter({ ...filter, thisTask })
-                    }
+        {detail !== null ? (
+          <DraftDetail
+            key={detail.id}
+            row={detail}
+            sourceChip={draftRowSourceChip(detail, activeEpicId, "all")}
+            onBack={() => setDetail(null)}
+            onCopy={(content, input) =>
+              actions.copyRow({ ...detail, content }, input)
+            }
+          />
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Drafts</DialogTitle>
+            </DialogHeader>
+            <Command
+              shouldFilter={false}
+              loop
+              variant="embedded"
+              value={selectedId ?? ""}
+              onValueChange={setHighlightedId}
+              className="min-h-0 flex-1"
+            >
+              <div className="flex items-start pr-1">
+                <div className="min-w-0 flex-1">
+                  <CommandInput
+                    placeholder="Search drafts"
+                    value={search}
+                    onValueChange={setSearch}
+                    onKeyDown={(event) => {
+                      // Claimed before cmdk so the open is a keyboard one; cmdk
+                      // skips a prevented event. A composing Enter is the IME's.
+                      if (
+                        event.key !== "Enter" ||
+                        event.nativeEvent.isComposing ||
+                        // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
+                        event.keyCode === 229
+                      ) {
+                        return;
+                      }
+                      event.preventDefault();
+                      const highlighted = visibleRows.find(
+                        (row) => row.id === selectedId,
+                      );
+                      if (highlighted !== undefined) {
+                        openRow(highlighted, "keyboard");
+                      }
+                    }}
                   />
+                </div>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      variant={filtered ? "secondary" : "ghost"}
+                      size="icon-sm"
+                      aria-label="Filter drafts"
+                      className="mt-1.5"
+                      // cmdk would take the Enter for the highlighted row.
+                      onKeyDown={(event) => event.stopPropagation()}
+                    >
+                      <ListFilter aria-hidden />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="end"
+                    className="w-auto"
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
+                    {activeEpicId === null ? null : (
+                      <FilterOption
+                        label="This task"
+                        checked={filter.thisTask}
+                        onChange={(thisTask) =>
+                          changeFilter({ ...filter, thisTask })
+                        }
+                      />
+                    )}
+                    <FilterOption
+                      label="Other tasks"
+                      checked={filter.otherTasks}
+                      onChange={(otherTasks) =>
+                        changeFilter({ ...filter, otherTasks })
+                      }
+                    />
+                    <FilterOption
+                      label="New tasks"
+                      checked={filter.startPages}
+                      onChange={(startPages) =>
+                        changeFilter({ ...filter, startPages })
+                      }
+                    />
+                  </PopoverContent>
+                </Popover>
+              </div>
+              <CommandList className="max-h-none min-h-0 flex-1">
+                {visibleRows.length === 0 ? (
+                  <p className="py-6 text-center text-ui-sm text-muted-foreground">
+                    {rows.length === 0 ? "No drafts yet" : "No drafts match"}
+                  </p>
+                ) : (
+                  <CommandGroup>
+                    {visibleRows.map((row) => (
+                      <DraftRow
+                        key={row.id}
+                        row={row}
+                        sourceChip={draftRowSourceChip(
+                          row,
+                          activeEpicId,
+                          "all",
+                        )}
+                        mobile
+                        onHighlight={() => setHighlightedId(row.id)}
+                        onOpen={(input) => openRow(row, input)}
+                        onCopy={(input) => actions.copyRow(row, input)}
+                        onDelete={
+                          // A draft served by Traycer cloud is deleted there,
+                          // with no computer needed.
+                          (onPool || hostStarting) &&
+                          row.kind === "landing" &&
+                          !isPoolDraftRow(row) &&
+                          !canDeleteLandingDraft(
+                            row.ownerHostId !== null || row.foreign,
+                            hostId,
+                          )
+                            ? null
+                            : (input) => {
+                                setHighlightedId(
+                                  neighbourRowId(visibleRows, row.id),
+                                );
+                                actions.deleteRow(row, input);
+                              }
+                        }
+                        deleteDisabledReason={
+                          hostStarting ? HOST_PROGRESS_IDLE_HEADING : null
+                        }
+                      />
+                    ))}
+                  </CommandGroup>
                 )}
-                <FilterOption
-                  label="Other tasks"
-                  checked={filter.otherTasks}
-                  onChange={(otherTasks) =>
-                    changeFilter({ ...filter, otherTasks })
-                  }
-                />
-                <FilterOption
-                  label="New tasks"
-                  checked={filter.startPages}
-                  onChange={(startPages) =>
-                    changeFilter({ ...filter, startPages })
-                  }
-                />
-              </PopoverContent>
-            </Popover>
-          </div>
-          <CommandList className="max-h-none min-h-0 flex-1">
-            {visibleRows.length === 0 ? (
-              <p className="py-6 text-center text-ui-sm text-muted-foreground">
-                {rows.length === 0 ? "No drafts yet" : "No drafts match"}
-              </p>
-            ) : (
-              <CommandGroup>
-                {visibleRows.map((row) => (
-                  <DraftRow
-                    key={row.id}
-                    row={row}
-                    sourceChip={draftRowSourceChip(row, activeEpicId, "all")}
-                    mobile
-                    onHighlight={() => setHighlightedId(row.id)}
-                    onOpen={(input) => openRow(row, input)}
-                    onCopy={(input) => actions.copyRow(row, input)}
-                    onDelete={
-                      (onPool || hostStarting) &&
-                      row.kind === "landing" &&
-                      !canDeleteLandingDraft(
-                        row.ownerHostId !== null || row.foreign,
-                        hostId,
-                      )
-                        ? null
-                        : (input) => {
-                            setHighlightedId(
-                              neighbourRowId(visibleRows, row.id),
-                            );
-                            actions.deleteRow(row, input);
-                          }
-                    }
-                    deleteDisabledReason={
-                      hostStarting ? HOST_PROGRESS_IDLE_HEADING : null
-                    }
-                  />
-                ))}
-              </CommandGroup>
-            )}
-          </CommandList>
-        </Command>
+              </CommandList>
+            </Command>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

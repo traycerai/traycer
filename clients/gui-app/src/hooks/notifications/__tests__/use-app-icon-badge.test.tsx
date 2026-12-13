@@ -643,9 +643,10 @@ describe("useAppIconBadge", () => {
     act(() => {
       applyHostSummary(0, ATTENTION_OVER_CAP);
     });
-    expect(renderedInteger("notifications-attention-count")).toBe(
-      ATTENTION_OVER_CAP,
-    );
+    // Every badge caps at 99+; only the app icon publishes the real count.
+    expect(
+      screen.getByTestId("notifications-attention-count").textContent.trim(),
+    ).toBe("99+");
     expect(
       screen
         .getByTestId("mobile-nav-notifications-attention-count")

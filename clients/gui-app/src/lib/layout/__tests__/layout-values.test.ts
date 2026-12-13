@@ -38,11 +38,10 @@ describe("HideableRegionId (checked indirectly, since it is a compile-time type)
 });
 
 describe("what each preset ships", () => {
-  it("shows Bots, Threads and Skills in every preset and round-trips a hidden override", () => {
+  it("shows Bots and Threads in every preset and round-trips a hidden override", () => {
     for (const preset of Object.values(PRESET_VALUES)) {
       expect(preset.railBots).toEqual({ shown: "shown" });
       expect(preset.railThreads).toEqual({ shown: "shown" });
-      expect(preset.railSkills).toEqual({ shown: "shown" });
     }
 
     expect(
@@ -331,10 +330,10 @@ describe("resolvePersistedOverrides on toolActivity/thinking/timestamps", () => 
   });
 });
 
-describe("resolvePersistedOverrides migrates a stored `auto` off the seven plain rail panels (L-93 overturned)", () => {
-  it("reads a stored auto on railAgents (and the other six) back as shown", () => {
+describe("resolvePersistedOverrides migrates a stored `auto` off the plain rail panels (L-93 overturned)", () => {
+  it("reads a stored auto on railBots (and the other six) back as shown", () => {
     const overrides = resolvePersistedOverrides({
-      railAgents: { shown: "auto" },
+      railBots: { shown: "auto" },
       railTerminals: { shown: "auto" },
       railBrowsers: { shown: "auto" },
       railArtifacts: { shown: "auto" },
@@ -343,7 +342,7 @@ describe("resolvePersistedOverrides migrates a stored `auto` off the seven plain
       railSharing: { shown: "auto" },
     });
 
-    expect(overrides.railAgents).toEqual({ shown: "shown" });
+    expect(overrides.railBots).toEqual({ shown: "shown" });
     expect(overrides.railTerminals).toEqual({ shown: "shown" });
     expect(overrides.railBrowsers).toEqual({ shown: "shown" });
     expect(overrides.railArtifacts).toEqual({ shown: "shown" });
@@ -364,24 +363,33 @@ describe("resolvePersistedOverrides migrates a stored `auto` off the seven plain
 
   it("ignores a stored value this build has no case for, on either kind of rail panel", () => {
     const overrides = resolvePersistedOverrides({
-      railAgents: { shown: "queue" },
+      railTerminals: { shown: "queue" },
       railFileTree: {},
       railPullRequests: { shown: "queue" },
     });
 
-    expect(overrides.railAgents).toBeUndefined();
+    expect(overrides.railTerminals).toBeUndefined();
     expect(overrides.railFileTree).toBeUndefined();
     expect(overrides.railPullRequests).toBeUndefined();
   });
 
   it("still reads a plain shown/hidden literal straight through on both kinds", () => {
     const overrides = resolvePersistedOverrides({
-      railAgents: { shown: "hidden" },
+      railTerminals: { shown: "hidden" },
       railPullRequests: { shown: "shown" },
     });
 
-    expect(overrides.railAgents).toEqual({ shown: "hidden" });
+    expect(overrides.railTerminals).toEqual({ shown: "hidden" });
     expect(overrides.railPullRequests).toEqual({ shown: "shown" });
+  });
+
+  it("drops what a record stored for the Workers panel, which this build has no region for", () => {
+    const overrides = resolvePersistedOverrides({
+      railAgents: { shown: "hidden" },
+      railTerminals: { shown: "hidden" },
+    });
+
+    expect(Object.keys(overrides)).toEqual(["railTerminals"]);
   });
 });
 

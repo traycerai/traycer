@@ -26,6 +26,8 @@ interface UseComposerDictationArgs {
 export interface ComposerDictation {
   readonly dictationControl: ComposerDictationControl | null;
   readonly dictationPreparing: DictationPreparingStatus | null;
+  /** A speech session can still write a transcript into this composer. */
+  readonly dictationSessionOpen: boolean;
 }
 
 /**
@@ -163,5 +165,6 @@ export function useComposerDictation(
   return {
     dictationControl,
     dictationPreparing: dictationAvailability.preparing,
+    dictationSessionOpen: dictation.sessionOpen,
   };
 }

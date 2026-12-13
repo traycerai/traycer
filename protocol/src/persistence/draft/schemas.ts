@@ -389,11 +389,18 @@ export type DraftWorkspaceSnapshot = z.infer<
  * Host-local state. Meaningful on the owning host only. `workspace` is
  * the host-tagged snapshot (decision log #11); a foreign claim must not
  * project it as universal.
+ *
+ * `handsBackPoolEdits` is stamped by an owning host that takes back an edit
+ * saved through the pool while it was offline. The server accepts a pool edit
+ * of an ordinary draft only when the row's current head carries it, so a host
+ * that would republish its older text over the edit never gets one. Absent on
+ * every head such a host did not publish; parsers that predate it strip it.
  */
 export const draftHostLocalSchema = lazySchema(() =>
   z.object({
     hostId: z.string().min(1),
     workspace: draftWorkspaceSnapshotSchema.nullable(),
+    handsBackPoolEdits: z.literal(true).optional(),
   }),
 );
 export type DraftHostLocal = z.infer<typeof draftHostLocalSchema>;

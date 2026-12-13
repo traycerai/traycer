@@ -17,6 +17,8 @@ import {
 } from "@/lib/epic-tree-cascade";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 interface AgentDeleteConfirmDialogProps extends ConfirmDestructiveDialogProps {
   readonly nodeId: string;
@@ -36,6 +38,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   const [includeNestedAgents, setIncludeNestedAgents] = useState(false);
   const [wasOpen, setWasOpen] = useState(props.open);
   const deletion = useEpicDeleteAgentSubtree();
+  const handle = useOpenEpicHandle();
   const ids = useEpicStore(
     useShallow((state) =>
       props.open ? agentSubtreeDeleteIds(state.tree, props.nodeId) : [],
@@ -95,10 +98,31 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
           props.onConfirm();
           return;
         }
+        // A bot this deletes is leaving from here on, so no other bot's
+        // archive or delete counts on it while the delete runs.
+        const leavingBots = beginBotsDelete(
+          handle.epicId,
+          handle.store.getState(),
+          ids,
+        );
+        if (leavingBots === null) return;
         settleDetachedEpicMutation(
           (async () => {
-            if (await deletion.deleteSubtree(props.nodeId, ids))
-              props.onOpenChange(false);
+            const result = await deletion.deleteSubtree(
+              props.nodeId,
+              ids,
+              null,
+            );
+            // Per bot: one deleted before the run stopped is still leaving.
+            for (const botId of leavingBots) {
+              settleBotDelete(
+                handle.epicId,
+                botId,
+                handle.store,
+                result.deletedIds.has(botId),
+              );
+            }
+            if (result.complete) props.onOpenChange(false);
           })(),
           "sidebar tree",
           "delete nested agents",

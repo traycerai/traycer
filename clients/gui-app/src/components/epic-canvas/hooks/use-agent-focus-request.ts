@@ -727,7 +727,7 @@ function focusOpenAnswer(
     kind: "open",
     target: {
       id: agent.identity.chatId,
-      name: titleOrUntitled(agent.title, "agent"),
+      name: titleOrUntitled(agent.title, "chat"),
       hostId: agent.ownerHostId,
       type: "chat",
     },

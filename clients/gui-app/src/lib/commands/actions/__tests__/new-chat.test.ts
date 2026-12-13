@@ -24,6 +24,7 @@ import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -40,8 +41,7 @@ function allTabRefs(
 
 const registryMock = vi.hoisted(() => {
   const listeners = new Set<() => void>();
-  // The task panel's reading of a chat (`chatTitleKindIn`) takes the task's
-  // chat and artifact id lists, so the state carries them.
+  // The task panel's reading of a chat also takes its migration state.
   const state = {
     chats: {
       allIds: [] as string[],
@@ -61,6 +61,9 @@ const registryMock = vi.hoisted(() => {
     },
     artifacts: { allIds: [] as string[] },
     deletedArtifacts: { allIds: [] as string[] },
+    get chatMigration() {
+      return EMPTY_CHAT_MIGRATION_SLICE;
+    },
   };
   const handle = {
     store: {

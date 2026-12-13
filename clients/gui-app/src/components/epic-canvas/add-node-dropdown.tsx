@@ -87,14 +87,10 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent
-        side={
-          placement?.side ?? (menuPlacement === "header" ? "right" : "bottom")
-        }
-        align={
-          placement?.align ?? (menuPlacement === "header" ? "start" : "end")
-        }
+        side={placement?.side ?? "bottom"}
+        align={placement?.align ?? "end"}
         sideOffset={menuPlacement === "header" ? 8 : 4}
-        avoidCollisions={menuPlacement !== "header"}
+        avoidCollisions={placement === null || menuPlacement !== "header"}
         className="w-[min(90vw,11rem)]"
         data-testid={menuTestId}
       >

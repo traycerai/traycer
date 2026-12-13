@@ -24,6 +24,7 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -259,6 +260,11 @@ export function stagedChatAgentReadiness(
 }
 
 /** What a surface's send hands to its task. */
+/** The id of the agent a send creates, the same on every retry and reload. */
+export function pendingSandboxSendChatId(sendId: string): string {
+  return uuidv5(`pending-sandbox-send:${sendId}:chat`, uuidv5.URL);
+}
+
 export interface PendingSandboxSendInput {
   /** The surface whose stage the send takes. */
   readonly fromSurfaceKey: string;
@@ -357,6 +363,16 @@ export function handPendingSandboxSend(
     }
     forgetPendingSandboxSendHanded(id);
     ownership.release();
+    switch (input.request.kind) {
+      case "terminal":
+        toast.error("Couldn't create the terminal.");
+        break;
+      case "fork":
+        toast.error("Couldn't fork the agent.");
+        break;
+      default:
+        toast.error("Your message couldn't be saved. Try again.");
+    }
     return null;
   };
   try {

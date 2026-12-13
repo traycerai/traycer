@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { FileText } from "lucide-react";
 import type {
   PrChecksRollup,
@@ -75,35 +75,60 @@ export const COURIER_TAP_RING =
   "pointer-coarse:group-focus-within/courier-bubble:ring-2 pointer-coarse:group-focus-within/courier-bubble:ring-inset pointer-coarse:group-focus-within/courier-bubble:ring-info-foreground/80";
 
 /**
+ * A bubble's widest, off a touch screen, where its actions stand beside it:
+ * the room the strip needs (`rail`) is kept free in its column, down to a
+ * 13rem reading width, and the bubble never exceeds its own cap (`share` of
+ * the column). It is the same from the first paint whatever shows, so the
+ * actions showing never moves anything. The bot's strip holds four 28px
+ * buttons (8rem and the 1px rule with the 8px gap); the person's five, with
+ * Edit, whether Edit is offered at the moment or not.
+ */
+const COURIER_BOT_BUBBLE_WIDTH =
+  "max-w-[min(100%,max(13rem,calc(100%_-_8rem_-_1px)))]";
+export const COURIER_PERSON_BUBBLE_WIDTH =
+  "max-w-[min(86%,max(13rem,calc(100%_-_9.75rem_-_1px)))]";
+
+/**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
- * click or tap, not from Tab: holding focus is what shows the actions in the
- * line under it where there is no hover.
+ * click or tap, not from Tab: on a touch screen holding focus is what shows
+ * the actions in the line under it. With a mouse only a key's focus shows
+ * them, so a click leaves nothing showing once the pointer goes.
  *
  * Its text is set closer than the transcript's prose, and its inline code is
  * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The
  * chat's column is its measure: a long reply reaches the column's edge rather
- * than stopping at prose's own line cap.
+ * than stopping at prose's own line cap, less the room the bot's actions stand
+ * in beside its bubbles where they do (`besideActions`), which the greeting
+ * keeps too so it is no wider than the bubbles under it.
  */
 export function CourierBotBubble(props: {
+  readonly ref: Ref<HTMLDivElement> | null;
   readonly focusable: boolean;
+  readonly besideActions: boolean;
   readonly children: ReactNode;
 }) {
+  const { ref, focusable, besideActions, children } = props;
   return (
     <div
+      ref={ref}
       data-courier-bubble=""
-      tabIndex={props.focusable ? -1 : undefined}
+      data-courier-bubble-box={focusable ? "" : undefined}
+      tabIndex={focusable ? -1 : undefined}
       className={cn(
-        "w-fit max-w-full min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
         COURIER_BOT_BUBBLE,
-        // The outline brightens while the bubble's actions show.
-        props.focusable &&
+        // The outline brightens while the bubble's actions show, as
+        // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
+        focusable &&
           cn(
-            "transition-colors pointer-fine:group-hover/courier-bubble:border-foreground/25 pointer-fine:group-focus-within/courier-bubble:border-foreground/25",
+            "transition-colors pointer-fine:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
+            "pointer-fine:group-has-[[data-courier-line]:hover]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",
             COURIER_TAP_RING,
           ),
       )}
     >
-      {props.children}
+      {children}
     </div>
   );
 }

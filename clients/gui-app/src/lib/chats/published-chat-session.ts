@@ -413,6 +413,7 @@ export function publishedChatSessionState(
     lastFallbackOutcome: undefined,
     // A copy runs no turn, so nothing holds it on a line.
     opencodeLineHeld: undefined,
+    retirementHold: null,
     // Live-only state the host never publishes: a frozen copy has no turn to
     // be thinking in.
     thinkingTokens: null,
@@ -465,6 +466,7 @@ export function publishedChatSessionState(
     retry: () => undefined,
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
+    retryKeepingTranscript: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.

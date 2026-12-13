@@ -47,7 +47,7 @@ describe("bucketItems", () => {
     expect(order).toEqual(["actions", "theme", "help"]);
   });
 
-  it("renders Tracy's bots under their own heading right after Tasks", () => {
+  it("renders the task's bots under the Bots heading right after Tasks", () => {
     const items: ReadonlyArray<CommandItem> = [
       stub({ id: "a", label: "Open settings", group: "actions" }),
       stub({ id: "b", label: "Tracy", group: "bots", scope: "bots" }),
@@ -57,7 +57,7 @@ describe("bucketItems", () => {
       bucketItems(items).map((bucket) => [bucket.id, bucket.label]),
     ).toEqual([
       ["epics", "Tasks"],
-      ["bots", "Tracy"],
+      ["bots", "Bots"],
       ["actions", "Actions"],
     ]);
   });

@@ -26,6 +26,7 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type {
+  TaskBotState,
   TaskBotSummary,
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
@@ -34,12 +35,9 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import {
-  setWorkingAgentsOpen,
-  useWorkingAgentsOpen,
-} from "@/stores/task-bots/working-agents-open-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -75,7 +73,6 @@ interface PanelDragProbe {
   readonly dragging: () => boolean;
   readonly openedChatIds: () => ReadonlyArray<string>;
   readonly settingsOpenFor: () => string | null;
-  readonly agentsOpenFor: (chatId: string) => boolean;
   readonly clickedControls: () => ReadonlyArray<string>;
   readonly archiveThread: () => void;
   readonly reset: () => void;
@@ -98,6 +95,13 @@ const BOT_ID = "panel-drag-bot";
 const WORKING_BOT_ID = "panel-drag-working";
 const THREAD_ID = "panel-drag-thread";
 const NOW = Date.now();
+useAuthStore.setState({
+  profile: {
+    userId: OWNER_ID,
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 function taskChat(
   id: string,
@@ -117,6 +121,7 @@ function taskChat(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: OWNER_ID,
+    starterUserId: OWNER_ID,
     pendingMove: false,
   };
 }
@@ -125,21 +130,33 @@ const BOT = taskChat(BOT_ID, "Release helper", null);
 const WORKING_BOT = taskChat(WORKING_BOT_ID, "Build runner", null);
 const THREAD = taskChat(THREAD_ID, "Fix the login page", BOT_ID);
 
+const REST: TaskBotState = {
+  activity: "idle",
+  needsYou: null,
+  failed: false,
+  ownFailed: false,
+  activeWorkers: 0,
+};
+
 function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
   return [
     {
       chat: BOT,
-      state: { kind: "idle" },
+      state: REST,
       threads: threadArchived
         ? []
         : [{ chat: THREAD, botId: BOT_ID, working: false, needsYou: false }],
       archivedThreadIds: threadArchived ? [THREAD_ID] : [],
+      failedHostIds: [],
+      archivedThreads: threadArchived ? [THREAD] : [],
     },
     {
       chat: WORKING_BOT,
-      state: { kind: "working", agents: 3 },
+      state: { ...REST, activity: "working", activeWorkers: 3 },
       threads: [],
       archivedThreadIds: [],
+      failedHostIds: [],
+      archivedThreads: [],
     },
   ];
 }
@@ -304,19 +321,6 @@ function mentions(box: MessageBoxId): ReadonlyArray<string> {
   return ids;
 }
 
-let agentsOpen: Readonly<Record<string, boolean>> = {};
-
-/** Mirrors the working-agents-open store through its own hook. */
-export function AgentsOpenMirror(props: {
-  readonly chatId: string;
-}): ReactNode {
-  const open = useWorkingAgentsOpen(props.chatId);
-  useEffect(() => {
-    agentsOpen = { ...agentsOpen, [props.chatId]: open };
-  }, [open, props.chatId]);
-  return null;
-}
-
 let publishThreadArchived: (archived: boolean) => void = () => undefined;
 
 function buildProbe(): PanelDragProbe {
@@ -327,7 +331,6 @@ function buildProbe(): PanelDragProbe {
     openedChatIds,
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
-    agentsOpenFor: (chatId) => agentsOpen[chatId] ?? false,
     clickedControls: () => [...clickedControls],
     archiveThread: () => {
       seedChats(NOW);
@@ -338,7 +341,6 @@ function buildProbe(): PanelDragProbe {
       publishThreadArchived(false);
       useEpicCanvasStore.setState(seededCanvas, true);
       closeBotSettings();
-      setWorkingAgentsOpen(WORKING_BOT_ID, false);
       clickedControls.length = 0;
       editors.here?.setContent(EMPTY, null);
       editors["other-tab"]?.setContent(EMPTY, null);
@@ -364,6 +366,7 @@ function MessageBox(props: {
       <ComposerAttachmentDropZone
         viewTabId={props.viewTabId}
         hostId={HOST_ID}
+        chatId={null}
         editorRef={editorRef}
       >
         <div
@@ -488,9 +491,6 @@ export function PanelDragFixture(): ReactNode {
               </div>
             </div>
           </RootDndProvider>
-          {bots.map((bot) => (
-            <AgentsOpenMirror key={bot.chat.id} chatId={bot.chat.id} />
-          ))}
         </SnapshotLoadingProvider>
       </EpicSessionContext>
     </FixtureProviders>

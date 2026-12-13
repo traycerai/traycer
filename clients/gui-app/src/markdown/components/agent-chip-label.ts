@@ -3,7 +3,7 @@ import { displayTitle } from "@/lib/display-title";
 
 /**
  * The label an agent chip draws for a known agent: its title, or its kind's
- * untitled name ("New bot", "New thread", "Untitled agent").
+ * untitled name ("New bot", "New thread", "Untitled worker").
  */
 export function titleOrUntitled(
   title: string | null,

@@ -27,6 +27,7 @@ import type { HostPageViewBridge } from "./host-page-view";
 import type {
   NotificationFeedDeliveryResult,
   NotificationFeedOccurrence,
+  NotificationSenderMark,
 } from "../notifications/feed-delivery";
 import type { Disposable } from "./uri-callback";
 import type { AuthIdentityValidationResult } from "../auth/auth-validation-types";
@@ -2471,6 +2472,11 @@ export interface INotificationHost {
     feedSource: NotificationFeedSource | null,
     foregroundAppLocal: NotificationForegroundAppLocal | null,
     feedOccurrences: ReadonlyArray<NotificationFeedOccurrence> | null,
+    /**
+     * The picture an app-local notification about one chat shows; a feed
+     * notification carries its own on each occurrence instead.
+     */
+    senderMark: NotificationSenderMark | null,
   ): Promise<NotificationShowOutcome>;
   onClick(handler: (payload: unknown) => void): Disposable;
   onForegroundDisplay(

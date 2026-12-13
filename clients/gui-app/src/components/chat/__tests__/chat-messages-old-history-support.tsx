@@ -5,6 +5,7 @@ import {
   ChatMessages,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -16,7 +17,10 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type {
+  OrdinalRange,
+  TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
@@ -42,6 +46,19 @@ export interface SceneProps {
   readonly messages: readonly ChatMessage[];
   /** The browser height cap the list slices a long chat under; `null` keeps it whole. */
   readonly heightCap: number | null;
+  /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
+  readonly courierSkin: boolean;
+  readonly visible: boolean;
+  /** The message actions the list draws its rows with; `null` draws none. */
+  readonly getMessageActions:
+    | ((message: ChatMessage) => ChatMessageActions | null)
+    | null;
+  /** The viewport report the list makes, as the tile hands it to the session store. */
+  readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
+}
+
+function noMessageActions(): null {
+  return null;
 }
 
 function Scene(props: SceneProps): ReactElement {
@@ -49,7 +66,7 @@ function Scene(props: SceneProps): ReactElement {
   // The windowed line reads a host connection these tests do not provide.
   const windowed = props.transcriptWindow !== null;
   return (
-    <CourierSkinContext value>
+    <CourierSkinContext value={props.courierSkin}>
       <CourierOldHistoryContext value={props.oldHistory}>
         <CourierConversationScope
           taskId={props.epicId}
@@ -68,6 +85,9 @@ function Scene(props: SceneProps): ReactElement {
           >
             <ElementHeightCapOverrideContext value={props.heightCap}>
               <ChatMessages
+                // As the chat tile keys it: the conversation and the full
+                // transcript list different rows, so a switch remounts the list.
+                key={props.courierSkin ? "courier" : "transcript"}
                 taskTitle="Old bot"
                 taskId={props.chatId}
                 epicId={props.epicId}
@@ -75,16 +95,16 @@ function Scene(props: SceneProps): ReactElement {
                 payerHostId={windowed ? null : props.hostId}
                 messages={props.messages}
                 transcriptWindow={props.transcriptWindow}
-                onVisibleOrdinalRangeChange={() => undefined}
+                onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
                 onFindReadOrdinalChange={() => undefined}
                 baselineEpoch={0}
                 hydrationSequence={0}
                 coldRewrittenMessageIds={new Set()}
                 backgroundItems={undefined}
-                getMessageActions={() => null}
+                getMessageActions={props.getMessageActions ?? noMessageActions}
                 nextStepActions={null}
                 instanceId="instance-fold"
-                visible
+                visible={props.visible}
                 systemOverlayActive={false}
                 scrollRequest={props.scrollRequest}
                 onScrollRequestSettled={null}

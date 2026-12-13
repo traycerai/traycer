@@ -699,10 +699,10 @@ export async function answerHydrate(index: number): Promise<void> {
 /**
  * The marks of messages the host has not accepted yet: a transcript row whose
  * header reads "<sender> - Sending" (its hidden announcement is not counted),
- * and "Sending…" under a bubble in a bot's conversation.
+ * or a bubble with a Sending label.
  */
 export function pendingRows(): HTMLElement[] {
-  return screen.queryAllByText(/ - Sending$|^Sending…$/);
+  return screen.queryAllByText(/ - Sending$|^Sending…$/u);
 }
 
 export function rowsWithText(text: string): HTMLElement[] {

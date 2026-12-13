@@ -1,16 +1,10 @@
 /**
- * The phone header's chat, from the tile that names it to a hosted chat's
- * Detailed view eye.
- *
- * THE PROOF: a live chat renders in the stable host's own React root, outside
- * the phone tile that decides whether the header carries the chat's Detailed
- * view switch, so `MobileHeaderChatContext` reaches it only through the
- * environment the tile's slot publishes and the bridge restores. The real
- * slot publishes into the real registry and the real bridge restores from it,
- * in a second root as the host mounts it; `renderTile` is the real
- * `CourierDetailedViewToggle` for a chat. Without the publish or the restore
- * the eye stays drawn over a conversation whose header menu holds the same
- * switch.
+ * A hosted chat in the phone tile whose header names it. A live chat renders
+ * in the stable host's own React root, outside the tile; the real slot
+ * publishes into the real registry and the real bridge restores from it, in a
+ * second root as the host mounts it. The view eye in the chat's footer row is
+ * drawn for the header's chat as for every other chat: the task panel drawer
+ * holds the same switch as well, but the eye no longer yields to it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -21,7 +15,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  CourierRowEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
 import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
 import {
@@ -77,10 +74,14 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
   renderTile: (): ReactNode => (
     <>
       <span data-chat={INSTANCE_ID}>
-        <CourierDetailedViewToggle chatId={INSTANCE_ID} hasMessages />
+        <CourierViewEyeScope chatId={INSTANCE_ID} loaded hasMessages>
+          <CourierRowEye />
+        </CourierViewEyeScope>
       </span>
       <span data-chat="another-chat">
-        <CourierDetailedViewToggle chatId="another-chat" hasMessages />
+        <CourierViewEyeScope chatId="another-chat" loaded hasMessages>
+          <CourierRowEye />
+        </CourierViewEyeScope>
       </span>
     </>
   ),
@@ -179,12 +180,12 @@ describe("a hosted chat in the phone tile whose header names it", () => {
     reset();
   });
 
-  it("draws no eye for the header's chat and still draws it for another chat", async () => {
+  it("draws the eye for the header's chat, as for another chat", async () => {
     renderSlot(INSTANCE_ID);
 
     await renderHostedBody();
 
-    expect(eyeFor(INSTANCE_ID)).toBeNull();
+    expect(eyeFor(INSTANCE_ID)).not.toBeNull();
     expect(eyeFor("another-chat")).not.toBeNull();
   });
 

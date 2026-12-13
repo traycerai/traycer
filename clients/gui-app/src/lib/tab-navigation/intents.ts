@@ -113,6 +113,11 @@ export type TabActivationIntent =
       readonly kind: "new-draft";
       readonly settings: ChatRunSettings | null;
       readonly groupId?: string;
+      /**
+       * The draft is opened to be marked a New task or New factory, so it is
+       * never one the mirror holds (`CoordinatedTabActivationTarget`).
+       */
+      readonly forMarker?: true;
     };
 
 const DEFAULT_EPIC_FOCUS: EpicRouteFocus = {
@@ -171,6 +176,14 @@ export function newDraftTabIntent(
   settings: ChatRunSettings | null,
 ): Extract<TabActivationIntent, { kind: "new-draft" }> {
   return { kind: "new-draft", settings };
+}
+
+/** A new draft opened to be marked a New task or New factory. */
+export function newMarkedDraftTabIntent(): Extract<
+  TabActivationIntent,
+  { kind: "new-draft" }
+> {
+  return { kind: "new-draft", settings: null, forMarker: true };
 }
 
 export function openEpicTabIntent(input: {

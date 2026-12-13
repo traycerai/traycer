@@ -219,6 +219,10 @@ export function CanvasSelectionProvider(
     error: CanvasPageError;
   } | null>(null);
   const requestSequence = useRef(0);
+  // A pick made while commenting opens a comment, not an edit, so leaving the
+  // mode takes it away rather than leaving it selected under the edit bar.
+  // What was picked before the mode began stays.
+  const pickedWhileCommenting = useRef(false);
   const pick = useCallback(
     (
       path: string,
@@ -229,6 +233,7 @@ export function CanvasSelectionProvider(
       const entry = registry.get(path);
       const bridge = entry.bridge;
       if (bridge === null || entry.sha256 === null) return;
+      pickedWhileCommenting.current = registry.view?.commenting === true;
       const servedSha256 = entry.sha256;
       const sequence = ++requestSequence.current;
       const generation = useCanvasSelectionStore
@@ -319,14 +324,51 @@ export function CanvasSelectionProvider(
     }
     setErrorAttachment(null);
   }, [artifactId, selectionOwner, registry, parent]);
+  // Leaving comment mode settles this view's unsent comment the way Escape
+  // does: typed text is asked about, and kept along with the mode if the
+  // person says so; an empty box just closes.
+  const leaveCommentMode = useCallback((): boolean => {
+    const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+    if (ownsAnchoredDraft(draft, owner)) {
+      if (!yieldOpenDraft(epicId, false)) return false;
+      useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
+    }
+    if (pickedWhileCommenting.current) {
+      pickedWhileCommenting.current = false;
+      const state = useCanvasSelectionStore.getState();
+      requestSequence.current += 1;
+      state.retire(selectionOwner, null);
+      const left = useCanvasSelectionStore.getState();
+      if (
+        left.selection?.artifactId === artifactId &&
+        left.selectionOwner === null
+      )
+        left.clear();
+    }
+    return true;
+  }, [epicId, owner, artifactId, selectionOwner]);
   const events = useMemo<CanvasFrameEvents>(
     () => ({
       ...parent,
       commentsEnabled,
       onCanvasView: (view) => {
-        registry.setView(view);
-        parent?.onCanvasView?.(view);
+        // The Comments control turns the mode off through the view, so it
+        // passes the same gate as the canvas's own keys.
+        const gated =
+          view === null
+            ? null
+            : {
+                ...view,
+                setCommenting: (enabled: boolean): void => {
+                  if (!enabled && view.commenting && !leaveCommentMode())
+                    return;
+                  view.setCommenting(enabled);
+                },
+              };
+        registry.setView(gated);
+        parent?.onCanvasView?.(gated);
       },
+      onLeaveCommentMode: leaveCommentMode,
       onPaneComment: (point) => {
         if (!commentsEnabled || !yieldOpenDraft(epicId, false)) return;
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
@@ -607,6 +649,7 @@ export function CanvasSelectionProvider(
       registry,
       retire,
       escapeSelection,
+      leaveCommentMode,
       scope,
       selectionOwner,
       commentsEnabled,

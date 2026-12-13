@@ -6,6 +6,7 @@ import {
   describeVersionSkew,
   hostAppVersionFromDirectoryEntry,
   hostIsBehindClient,
+  hostIsNotBehindClient,
 } from "@/lib/host/version-skew-copy";
 
 const HOST_UPGRADE = {
@@ -168,5 +169,56 @@ describe("hostIsBehindClient", () => {
         clientAppVersion: "1.3.0",
       }),
     ).toBe(false);
+  });
+});
+
+describe("hostIsNotBehindClient", () => {
+  it.each([
+    ["the same version", "1.3.0", "1.3.0"],
+    ["a newer host", "1.4.0", "1.3.0"],
+  ])("is true for %s", (_what, hostAppVersion, clientAppVersion) => {
+    expect(hostIsNotBehindClient({ hostAppVersion, clientAppVersion })).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["a host behind the client", "1.2.0", "1.3.0"],
+    ["an unparseable host version", "not-a-version", "1.3.0"],
+    ["an unparseable client version", "1.3.0", "not-a-version"],
+    ["no host version", null, "1.3.0"],
+    ["no client version", "1.3.0", null],
+    ["neither version", null, null],
+  ])("is false for %s", (_what, hostAppVersion, clientAppVersion) => {
+    expect(hostIsNotBehindClient({ hostAppVersion, clientAppVersion })).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ["a pre-release of the client's own core", "2.1.0-rc.1", "2.1.0"],
+    ["a newer host", "2.2.0", "2.1.0"],
+    [
+      "a date-cored staging build, which reads as newer",
+      "2026.12.11-staging",
+      "2.1.0",
+    ],
+    ["a client on a local build against a real host", "2.1.0", "0.0.0"],
+  ])("is true for %s", (_what, hostAppVersion, clientAppVersion) => {
+    expect(hostIsNotBehindClient({ hostAppVersion, clientAppVersion })).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["a version that is not SemVer", "2.1", "2.1.0"],
+    ["a version with a suffix glued to the core", "2.1.0foo", "2.1.0"],
+    ["a dashed date, which is not SemVer", "2026-12-11", "2.1.0"],
+    ["a host on a local build", "0.0.0-local", "2.1.0"],
+    ["an older patch", "2.0.9", "2.1.0"],
+  ])("is false for %s", (_what, hostAppVersion, clientAppVersion) => {
+    expect(hostIsNotBehindClient({ hostAppVersion, clientAppVersion })).toBe(
+      false,
+    );
   });
 });

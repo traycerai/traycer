@@ -22,6 +22,7 @@ import type {
   ChatOldHistory,
   ChatRecordHeadStamp,
   ChatRecordSummaryV110,
+  ChatRecordSummaryV111,
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV16,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1954,6 +1955,46 @@ describe("a chat's old-history state follows its record", () => {
       );
 
     expect(store.getState().chats.byId["chat-1"]).toBe(before);
+    session.handle.dispose();
+  });
+});
+
+describe("a bot's description follows its record", () => {
+  function recordWith(
+    overrides: Partial<ChatRecordSummaryV111>,
+  ): ChatRecordSummaryV111 {
+    return { ...record({}), publicId: null, ...overrides };
+  }
+
+  it("reaches the chat's projection, and republishes it only when the text changes", () => {
+    const session = newSession(seedChats([]));
+    const { store } = session.handle;
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 1, description: "Reviews pull requests" })],
+        null,
+      );
+    const first = store.getState().chats.byId["chat-1"];
+    expect(first.description).toBe("Reviews pull requests");
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 2, description: "Reviews pull requests" })],
+        null,
+      );
+    expect(store.getState().chats.byId["chat-1"]).toBe(first);
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 3, description: "Triages issues" })],
+        null,
+      );
+    const changed = store.getState().chats.byId["chat-1"];
+    expect(changed).not.toBe(first);
+    expect(changed.description).toBe("Triages issues");
     session.handle.dispose();
   });
 });

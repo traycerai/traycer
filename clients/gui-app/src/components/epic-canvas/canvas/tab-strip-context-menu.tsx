@@ -41,9 +41,9 @@ export interface TabStripContextMenuProps {
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
   /**
-   * The task panel row a chat tab's reveal lands on;
-   * `null` for every other tab. A tab whose row is not in the panel offers
-   * no reveal.
+   * The task panel row a chat tab's reveal lands on; `null` for every other
+   * tab. A tab offers the reveal only while the panel has a row for its chat:
+   * a bot, or a thread while Threads can be shown. No panel lists a worker.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
@@ -91,6 +91,8 @@ function RevealRowInSidebarItem(props: {
   readonly row: PanelRowRef;
   readonly onSelect: () => void;
 }): ReactNode {
+  // Only bots and threads have rows: no list holds a worker or any other
+  // chat, so there is nothing to reveal on its tab.
   if (!useTaskPanelHasRow(props.row)) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }

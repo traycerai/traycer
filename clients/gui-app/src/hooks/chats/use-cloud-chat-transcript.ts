@@ -1,8 +1,6 @@
 import { useMemo } from "react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
+  type UseCloudChatReadArgs,
   useCloudChatHasCloudAuthorization,
   useCloudChatPayloadList,
   useCloudChatRead,
@@ -21,18 +19,9 @@ import {
  * without a renderer. This hook is only the wiring: two queries in, one state
  * out.
  */
-export function useCloudChatTranscript(args: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly identity: CloudChatIdentity | null;
-  readonly expectedOwnerHostId?: string | undefined;
-  readonly enabled: boolean;
-  /**
-   * The head digest the epic's RECORD row carries for this chat, or `null`
-   * when it carries none. Joins the read's key and drives the payload list's
-   * head-edge refetch - see `useCloudChatRead` / `useCloudChatPayloadList`.
-   */
-  readonly recordHeadSha256: string | null;
-}): CloudChatTranscriptState {
+export function useCloudChatTranscript(
+  args: UseCloudChatReadArgs,
+): CloudChatTranscriptState {
   // Both take the record head: the read keys on it, the list re-asks on its
   // edge, so a new publication moves the two together.
   const read = useCloudChatRead(args);

@@ -54,6 +54,7 @@ import {
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { HostEndpointProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { RemoteDialInterest } from "@traycer-clients/shared/host-transport/remote/remote-dial-demand";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   appHostCredentialMintFlow,
@@ -237,6 +238,7 @@ function liveLocalRow(
 
 /** What {@link buildHostStreamClient} builds a host's stream client from. */
 export interface HostStreamClientBuildParams {
+  readonly dialDemand?: RemoteDialInterest;
   readonly target: HostDirectoryEntry;
   readonly endpoint: HostEndpointProvider;
   readonly bearer: BearerSourceProvider;
@@ -345,6 +347,7 @@ function buildSharedSessionTransport(
       HostRpcRegistry,
       HostStreamRpcRegistry
     >({
+      ...(params.dialDemand && { dialDemand: params.dialDemand }),
       hostId: params.target.hostId,
       userId: params.userId,
       relayAttachUrl: params.target.websocketUrl,
@@ -669,7 +672,14 @@ export function useHostStreamClientBindingFor(
   observedTarget: HostDirectoryEntry | null,
   auth: StreamAuthRevalidator | null,
 ): HostStreamClientBinding | null {
-  const target = observedTarget;
+  return useHostStreamClientBindingWithDemand(observedTarget, auth, undefined);
+}
+
+export function useHostStreamClientBindingWithDemand(
+  target: HostDirectoryEntry | null,
+  auth: StreamAuthRevalidator | null,
+  dialDemand: RemoteDialInterest | undefined,
+): HostStreamClientBinding | null {
   const runtimeBinding = useHostBinding();
   if (runtimeBinding === null) {
     throw new Error(
@@ -741,6 +751,7 @@ export function useHostStreamClientBindingFor(
     [
       auth,
       authnBaseUrl,
+      dialDemand,
       dialKey,
       endpointPublicKey,
       endpointPqPublicKey,
@@ -832,6 +843,7 @@ export function useHostStreamClientBindingFor(
     // the reference count.
     const lease = acquireHostStreamClient(
       {
+        ...(dialDemand && { dialDemand }),
         kind: endpointKind,
         hostId: endpointHostId,
         userId,
@@ -841,8 +853,9 @@ export function useHostStreamClientBindingFor(
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
-      () =>
+      (demand) =>
         buildHostStreamClient({
+          dialDemand: demand,
           target: memoizedTarget,
           endpoint: () => endpoint,
           bearer: () => globalClient.getRequestContext()?.credentials ?? null,
@@ -891,6 +904,7 @@ export function useHostStreamClientBindingFor(
   }, [
     auth,
     authnBaseUrl,
+    dialDemand,
     dialKey,
     endpointHostId,
     endpointKind,

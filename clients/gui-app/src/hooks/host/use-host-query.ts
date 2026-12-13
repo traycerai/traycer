@@ -24,6 +24,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   callEnvironmentIdOf,
   hostRpcRouteOf,
@@ -73,6 +74,7 @@ import {
   stampHostRpcMethod,
 } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
+import { admitTaskContextsWrite } from "@/lib/cloud-epic-tasks-query/cache";
 
 type ConditionHostRpcMethod = {
   [
@@ -130,12 +132,15 @@ export interface UseHostQueryWithResponseMapOptions<
   TData,
   TRequestContext = undefined,
 > extends HostQueryEntryArgs<Registry, Method> {
+  /** The drafts directory rechecks the viewer's recorded scope at dispatch. */
+  readonly poolDraftsScopeId?: () => string | null;
   /**
    * Opt into the method's declared response allowance without losing query
    * cancellation. HostClient rejects values the scheduling policy disallows;
    * omitted keeps the ordinary transport response deadline.
    */
   readonly responseTimeoutMs?: number;
+  readonly copyReadRetryId?: string | undefined;
   /**
    * The wire payload for THIS dispatch, derived from `params` at the moment
    * the request goes out. Omitted (the default) sends `params` itself.
@@ -228,7 +233,7 @@ export type UseHostQueryOptions<
     Method,
     ResponseOfMethod<Registry, Method>
   >,
-  "mapResponse"
+  "mapResponse" | "poolDraftsScopeId"
 >;
 
 function runHostQueryPreflight(
@@ -461,13 +466,28 @@ export function useHostQueryWithResponseMap<
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
     getConditionPollEpisodeCoordinator(queryClient);
-  const { queryKey, servingHostId, canExecute, computerNeeded } =
-    useHostQueryEntry<Registry, Method>({
-      client,
-      method,
-      params,
-      cacheKeyIdentity: args.cacheKeyIdentity,
-    });
+  const {
+    queryKey,
+    servingHostId,
+    canExecute,
+    computerNeeded: needsComputer,
+  } = useHostQueryEntry<Registry, Method>({
+    client,
+    method,
+    params,
+    cacheKeyIdentity: args.cacheKeyIdentity,
+  });
+  const poolDraftsDirectory = (payload: unknown): boolean =>
+    method === "epic.listCloudChats" &&
+    servingHostId === POOL_HOST_ID &&
+    typeof payload === "object" &&
+    payload !== null &&
+    "taskId" in payload &&
+    typeof payload.taskId === "string" &&
+    payload.taskId === args.poolDraftsScopeId?.();
+  const requiresComputer = (payload: unknown) =>
+    needsComputer && !poolDraftsDirectory(payload);
+  const computerNeeded = requiresComputer(params);
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
     (hostRpcRouteOf(method) === "account-wide" ||
@@ -511,6 +531,8 @@ export function useHostQueryWithResponseMap<
         const buildRequest = args.buildRequest;
         const payload =
           buildRequest === undefined ? params : buildRequest(params);
+        // A queued read can outlive the viewer's drafts scope.
+        if (requiresComputer(payload)) throw computerNeededError(method);
         const requirement = args.requiredHostMethodVersion?.() ?? null;
         const requestContext = args.captureRequestContext?.(signal);
         if (
@@ -528,9 +550,13 @@ export function useHostQueryWithResponseMap<
         }
         const responseTimeoutMs = args.responseTimeoutMs;
         let response: ResponseOfMethod<Registry, Method>;
-        if (responseTimeoutMs !== undefined) {
+        if (
+          responseTimeoutMs !== undefined ||
+          args.copyReadRetryId !== undefined
+        ) {
           response = await client.requestWithOptions(method, payload, {
-            responseTimeoutMs,
+            responseTimeoutMs: responseTimeoutMs ?? null,
+            copyReadRetryId: args.copyReadRetryId,
             idempotencyKey: null,
             requiredHostMethodVersion: requirement,
             signal,
@@ -570,6 +596,19 @@ export function useHostQueryWithResponseMap<
       ...(computerNeeded ? { retry: false } : {}),
       ...(method === "host.status"
         ? { structuralSharing: shareHostStatus }
+        : {}),
+      ...(method === "epic.getTaskContexts"
+        ? {
+            structuralSharing: (previous: unknown, incoming: unknown) => {
+              const share = baseOptions.structuralSharing;
+              let shared: unknown = incoming;
+              if (typeof share === "function")
+                shared = share(previous, incoming);
+              else if (share !== false)
+                shared = replaceEqualDeep(previous, incoming);
+              return admitTaskContextsWrite(queryKey, shared);
+            },
+          }
         : {}),
       // A throw inside a caller-supplied `select` is stored by the observer
       // as `result.error` - the same `HostRpcError`-typed channel the queryFn

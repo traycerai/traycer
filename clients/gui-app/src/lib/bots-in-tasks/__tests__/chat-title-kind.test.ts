@@ -12,6 +12,10 @@ import {
 import { chatTitleKindIn, taskChatCensus } from "../task-chat-census";
 import { censusOf, type TaskChatSource } from "../classify-task-chat";
 import { NEW_THREAD_TITLE } from "../open-task-pane";
+import {
+  EMPTY_CHAT_MIGRATION_SLICE,
+  type ChatMigrationResult,
+} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 function source(
   id: string,
@@ -61,12 +65,14 @@ function taskState(
     },
     artifacts: { allIds: artifactIds, byId: {} },
     deletedArtifacts: { allIds: deletedArtifactIds, byId: {} },
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
 
 const KNOWN_ARTIFACTS = censusOf({
   chatIds: ["root", "child"],
   artifactIds: ["art-1"],
+  uncheckedChatIds: [],
 });
 
 describe("chatTitleKind", () => {
@@ -203,6 +209,29 @@ describe("taskChatCensus", () => {
       expect(first.artifactIds?.has("art-gone")).toBe(true);
     });
 
+    it("builds a fresh census when the chats its computer could not check change", () => {
+      const state = stateOf();
+      const first = taskChatCensus(state);
+      const result: ChatMigrationResult = {
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        exemptChatIds: [],
+        uncheckedChatIds: [{ chatId: "a", ownerUserId: "user-1" }],
+        setAsideChatIds: [],
+        counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+      };
+      const next = taskChatCensus({
+        ...state,
+        chatMigration: { ...EMPTY_CHAT_MIGRATION_SLICE, result },
+      });
+      expect(next).not.toBe(first);
+      expect([...next.uncheckedChatIds]).toEqual(["a"]);
+      expect(first.uncheckedChatIds.size).toBe(0);
+    });
+
     it("keeps answers right after the id lists change and change back", () => {
       const state = stateOf();
       const before = taskChatCensus(state);
@@ -303,11 +332,11 @@ describe("statedChatTitleKind", () => {
 });
 
 describe("CHAT_TITLE_KIND_LABELS", () => {
-  it("names each kind, and an unsettled chat an Agent", () => {
+  it("names each kind, a bot's chat a Worker and an unsettled chat an Agent", () => {
     expect(CHAT_TITLE_KIND_LABELS).toEqual({
       bot: "Bot",
       thread: "Thread",
-      agent: "Agent",
+      agent: "Worker",
       chat: "Agent",
     });
   });
@@ -317,7 +346,7 @@ describe("displayTitle by chat kind", () => {
   it.each([
     ["bot", "New bot"],
     ["thread", "New thread"],
-    ["agent", "Untitled agent"],
+    ["agent", "Untitled worker"],
     ["chat", "Untitled agent"],
   ] as const)("names an untitled %s %s", (kind, expected) => {
     expect(displayTitle("", kind)).toBe(expected);

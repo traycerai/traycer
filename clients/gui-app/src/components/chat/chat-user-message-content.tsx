@@ -35,6 +35,8 @@ import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 
 const MENTION_ICON_CLASS = "size-3.5 shrink-0 text-muted-foreground";
 // muted-fill-ok: transcript chip on bg-background, bordered besides
@@ -206,8 +208,13 @@ function MentionChipIcon({
   if (mention.contextType === "browser-tab") {
     return <Globe2 className={MENTION_ICON_CLASS} aria-hidden />;
   }
-  // A node is drawn the way the sidebar draws it, tinted by kind: the kind,
-  // unlike a PR's state above, does not go stale on the reader.
+  // A chat mention of the open task wears its mark; a terminal or a chat from
+  // another task keeps the static node icon.
+  if (mention.contextType === "chat" && mention.chatId !== null) {
+    return (
+      <ChatMentionChipIcon epicId={mention.epicId} chatId={mention.chatId} />
+    );
+  }
   if (mention.contextType === "chat" || mention.contextType === "terminal") {
     return (
       <StaticEpicNodeIcon
@@ -233,9 +240,30 @@ function MentionChipIcon({
 }
 
 /**
- * The message bubble shared by live turns and passive sample scenes. A bot's
- * conversation fills it instead of outlining it.
+ * A chat mention's icon in a plain-text sent message: the mark its chat wears
+ * when the mention names a chat of the task open here, matching
+ * `ComposerMentionDecorator`.
  */
+function ChatMentionChipIcon(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+}): ReactElement {
+  const openEpicId = useMaybeOpenEpicId();
+  const glyph = (
+    <StaticEpicNodeIcon type="chat" className={NODE_MENTION_ICON_CLASS} />
+  );
+  if (props.epicId !== openEpicId) return glyph;
+  return (
+    <TaskChatMark
+      chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
+      className={NODE_MENTION_ICON_CLASS}
+      mascotSize={14}
+      fallback={glyph}
+    />
+  );
+}
+
+/** The message bubble shared by live turns and passive sample scenes. */
 export function UserMessageBubble({
   children,
 }: {

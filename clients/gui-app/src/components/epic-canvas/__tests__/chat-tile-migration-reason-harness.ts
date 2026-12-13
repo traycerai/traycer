@@ -25,7 +25,7 @@ export const UNKNOWN_NOTICE =
 export const UNCHECKED_NOTICE =
   "We couldn't finish checking this bot. It's read-only for now.";
 export const AGENT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 export const SET_ASIDE_NOTICE =
   "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
 export const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];

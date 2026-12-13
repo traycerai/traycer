@@ -56,6 +56,10 @@ import {
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  useHostLocalTasksStore,
+  type TaskSyncTarget,
+} from "@/stores/layout/host-local-tasks-store";
+import {
   importedPendingStillSaved,
   sameImportedPending,
   selectInitialChatHandoff,
@@ -1012,6 +1016,25 @@ function sendingAccount({
   return profile.userId === accountId ? "signed-in" : "elsewhere";
 }
 
+/** The account can change between dispatch and a normal or recovered landing. */
+export function rememberTaskEnvironment(
+  userId: string | null,
+  epicId: string,
+  hostId: string,
+  target: TaskSyncTarget | undefined,
+): void {
+  const { contextMetadata, status } = useAuthStore.getState();
+  if (
+    target === undefined ||
+    userId !== contextMetadata?.userId ||
+    !authorizesCloudCapability(status)
+  )
+    return;
+  useHostLocalTasksStore
+    .getState()
+    .beginTaskSync(userId, epicId, hostId, target);
+}
+
 /**
  * Main took the deadline's outcome. Landed: its drafts went in main, and
  * the epic opens here. Given up: the send is over, its handoff failed, and
@@ -1029,6 +1052,24 @@ function applySettled(
     // write and any retry of it.
     if (sendingAccount(stamp) !== "signed-in") return;
     markEpicCreatedThisSession(stamp.epicId, stamp.hostId);
+    // The owner was resolved after stamping. The handoff saved before the
+    // create carries that choice even if the draft has since been edited.
+    const handoff = selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      {
+        userId: stamp.accountId,
+        hostId: stamp.hostId,
+        epicId: stamp.epicId,
+      },
+    );
+    if (handoff?.hostId === stamp.hostId) {
+      rememberTaskEnvironment(
+        stamp.accountId,
+        stamp.epicId,
+        stamp.hostId,
+        handoff.taskEnvironment,
+      );
+    }
     useEpicCanvasStore.getState().openEpicTabInBackground(stamp.epicId, "");
     toast.info("Task created in the background.");
     return;

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -38,6 +39,8 @@ const BOT = "bot-1";
 const CREATES_THREADS = { "epic.createChat": { major: 1, minor: 6 } };
 
 beforeEach(() => {
+  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   recordNegotiatedHostManifest(HOST, CREATES_THREADS);
 });
 
@@ -59,6 +62,7 @@ function BubbleOfBot(): React.ReactNode {
       author="Bot"
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
       quoted={{ kind: "message", messageId: "m-1" }}
+      details={null}
       more={[]}
     />
   );
@@ -144,6 +148,7 @@ function BubbleOf(props: {
       author="Bot"
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
       quoted={{ kind: "message", messageId: "m-1" }}
+      details={null}
       more={[]}
     />
   );

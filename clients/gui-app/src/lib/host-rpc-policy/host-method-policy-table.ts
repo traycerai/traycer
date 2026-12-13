@@ -1043,6 +1043,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "chat.give": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "sandboxSetup.recordTaskStarted": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1414,6 +1415,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Setting a bot's description persists it (optional host capability).
+  "epic.setChatDescription": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Archiving a chat or terminal-agent record persists its archived flag
   // (optional host capability).
   "epic.setChatArchived": {
@@ -1717,6 +1724,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // applies an upsert as a whole-document LWW, so an older body arriving last
   // would win.
   "drafts.upsert": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.mutateWhole": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
@@ -2895,6 +2907,11 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "diagnostics.logs.list": { ...LATEST_SCHEDULING, poll: null },
   "diagnostics.logs.tail": { ...LATEST_SCHEDULING, poll: null },
+  "host.usage.sandboxResources": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
   // A bounded read over settled facts (Usage page + epic cost badge). The
   // Settings panel controls its own refetch (window/metric change, manual
   // retry) and opts out of polling; the ambient epic cost badge opts in

@@ -2,6 +2,7 @@ import { MessageSquare } from "lucide-react";
 import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import {
   locatedAgentFromLookup,
   useAgentReferenceQuery,
@@ -68,7 +69,7 @@ function HostAnsweredAgentChip(props: {
   readonly hostClient: HostClient<HostRpcRegistry>;
 }): ReactNode {
   const { agent } = props;
-  const label = titleOrUntitled(agent.title, "agent");
+  const label = titleOrUntitled(agent.title, "chat");
   const openByAddress = useAgentAddressOpen({
     source: "host",
     askedTaskId: props.askedTaskId,
@@ -81,9 +82,22 @@ function HostAnsweredAgentChip(props: {
       openByAddress(event, agent, neverLegacyWinner),
     [openByAddress, agent],
   );
+  const defaultIcon = <MessageSquare className="size-3.5" aria-hidden />;
   return (
     <TraycerReferenceChip
-      icon={<MessageSquare className="size-3.5" aria-hidden />}
+      icon={
+        <OpenTaskChatMark
+          epicId={agent.identity.taskId}
+          chat={{
+            chatId: agent.identity.chatId,
+            ownerUserId: agent.identity.ownerUserId,
+            hostId: agent.ownerHostId,
+          }}
+          className="size-3.5"
+          mascotSize={14}
+          fallback={defaultIcon}
+        />
+      }
       title={label}
       refKind="chat"
       onOpen={onOpen}

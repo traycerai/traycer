@@ -1,6 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { LivePulse } from "@/components/ui/live-pulse";
 import {
   useEpicArtifactSyncReading,
   useEpicHasFreshCloudSyncStatus,
@@ -20,7 +18,6 @@ import type {
   EpicWriteCommandAlert,
 } from "@/lib/epic-sync-pill-state";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   useEpicChatBackupStatus,
   type EpicChatBackupStatus,
@@ -43,7 +40,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
- * Small inline status pill that the active Epic header renders. It selects the
+ * The task's sync status, which its menu's button, status line and live
+ * region and the task's hover card read. It selects the
  * highest-severity signal across artifact/Yjs durability, the host's routing
  * truth for the epic (local, promoting, an offline mirror, a stale local copy
  * - `epic-durability-plane.ts`), chat publication, remote-terminal
@@ -88,61 +86,15 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
  * broken while it was working. A host-link drop gets no such grace - there,
  * an unsent edit exists only in this window and the copy is the warning.
  */
-export interface EpicConnectionPillProps {
+interface EpicConnectionStatusInput {
   readonly epicId: string;
   /**
    * The host's routing truth for the epic, or `null` when there is nothing
-   * to say (or before the snapshot that would say it has loaded - the status
-   * row gates it, because a not-yet-loaded epic must not read as "Storage
-   * status unknown" for the second it takes to load).
+   * to say (or before the snapshot that would say it has loaded - callers
+   * gate it, because a not-yet-loaded epic must not read as "Storage status
+   * unknown" for the second it takes to load).
    */
   readonly durability: EpicDurabilityPlane | null;
-}
-
-export function EpicConnectionPill(props: EpicConnectionPillProps) {
-  const { state, selected, rawSelected, linkDownTooLong } =
-    usePillReading(props);
-  const { indicator } = selected;
-
-  return (
-    <>
-      {/*
-       * Below the pill, like every other control in this row. The status row
-       * is the topmost content row in the window, so a `top` tooltip has
-       * nowhere to go but up into the title bar, where it covers the
-       * minimize/maximize/close buttons. `end` alignment keeps the wider
-       * multi-plane copy from running off the right edge.
-       */}
-      <TooltipWrapper
-        label={tooltipFor(rawSelected)}
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
-      >
-        <button
-          type="button"
-          data-testid="epic-connection-pill"
-          data-status={state}
-          data-source={selected.source}
-          aria-label={buttonNameFor(indicator.label, rawSelected)}
-          className={cn(
-            "inline-flex min-w-0 items-center gap-1 text-ui-xs font-medium text-current focus:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            indicator.containerClassName,
-          )}
-        >
-          <ConnectionPillDot indicator={indicator} />
-          {/* What gives way in a short row, every other item being a control.
-              The tooltip and the button's name keep the whole of it. */}
-          {indicator.label === null ? null : (
-            <span className="truncate">{indicator.label}</span>
-          )}
-        </button>
-      </TooltipWrapper>
-      <span className="sr-only" role="status" aria-live="polite">
-        {warningAnnouncement(state, rawSelected, linkDownTooLong)}
-      </span>
-    </>
-  );
 }
 
 /** The pill's reading, for a surface that says it in words instead. */
@@ -159,12 +111,9 @@ export interface EpicConnectionStatus {
 /** Calm is `steady` or `activity`; `warning` and `danger` ask a person to look. */
 export type EpicConnectionSeverity = PillIndicator["severity"];
 
-/**
- * Hands {@link EpicConnectionPill}'s reading to `children`, for a surface that
- * says it in words rather than drawing the pill.
- */
+/** Hands the task's sync status to `children`, for a surface that says it. */
 export function EpicConnectionStatusReader(
-  props: EpicConnectionPillProps & {
+  props: EpicConnectionStatusInput & {
     readonly children: (status: EpicConnectionStatus) => ReactNode;
   },
 ): ReactNode {
@@ -250,7 +199,7 @@ interface PillReading {
   readonly linkDownTooLong: boolean;
 }
 
-function usePillReading(props: EpicConnectionPillProps): PillReading {
+function usePillReading(props: EpicConnectionStatusInput): PillReading {
   const derived = useEpicSyncPillState();
   const hostTransportStatus = useEpicHostTransportStatus();
   // A cloud-only drop (host reachable, edits durable on the host) reads as
@@ -409,11 +358,7 @@ function useSyncPillDisplayState(
 
 interface PillIndicator {
   readonly severity: "steady" | "activity" | "warning" | "danger";
-  readonly containerClassName: string;
-  readonly dotClassName: string;
   readonly label: string | null;
-  readonly showAgentSpinner: boolean;
-  readonly dotTone: "active" | "idle" | null;
   readonly tooltip: string | null;
   readonly ariaLabel: string;
 }
@@ -452,25 +397,6 @@ interface SelectedIndicator {
   readonly alsoReported: ReadonlyArray<PillIndicator>;
 }
 
-/**
- * The hover copy: the selected plane's sentence, then one line per other
- * reported plane. A single-plane case stays a plain string so the tooltip
- * reads exactly as it always has.
- */
-function tooltipFor(selected: SelectedIndicator): ReactNode {
-  if (selected.alsoReported.length === 0) return selected.indicator.tooltip;
-  // A real list, winner first: one entry per reported plane, in the order
-  // the accessible name reads them.
-  return (
-    <ul className="flex flex-col gap-1">
-      <li>{selected.indicator.tooltip ?? selected.indicator.ariaLabel}</li>
-      {selected.alsoReported.map((other) => (
-        <li key={other.ariaLabel}>{other.tooltip ?? other.ariaLabel}</li>
-      ))}
-    </ul>
-  );
-}
-
 /** The accessible name and live announcement: every reported plane, selected first. */
 function accessibleNameFor(selected: SelectedIndicator): string {
   return [
@@ -478,61 +404,6 @@ function accessibleNameFor(selected: SelectedIndicator): string {
     ...selected.alsoReported.map((other) => other.ariaLabel),
   ].join(" ");
 }
-
-/**
- * The button's name starts with the label it shows, so a person can say the
- * label they see to click the pill (WCAG 2.5.3, label in name).
- */
-function buttonNameFor(
-  visibleLabel: string | null,
-  selected: SelectedIndicator,
-): string {
-  const name = accessibleNameFor(selected);
-  if (visibleLabel === null || name.startsWith(visibleLabel)) return name;
-  // "Syncing…" already ends its sentence; "Offline" does not.
-  const separator = visibleLabel.endsWith("…") ? " " : ". ";
-  return `${visibleLabel}${separator}${name}`;
-}
-
-function ConnectionPillDot(props: { indicator: PillIndicator }) {
-  const { indicator } = props;
-  if (indicator.showAgentSpinner) {
-    return (
-      <AgentSpinningDots
-        testId="epic-connection-pill-dot"
-        variant="dots"
-        className={cn("shrink-0", indicator.dotClassName)}
-      />
-    );
-  }
-  if (indicator.dotTone !== null) {
-    // Still in every state: the states this dot reads last as long as a task
-    // stays open, so a ring here would redraw the window the whole time.
-    return (
-      <LivePulse
-        size="xs"
-        tone={indicator.dotTone}
-        running={false}
-        ariaLabel={indicator.ariaLabel}
-        className={cn("shrink-0", indicator.dotClassName)}
-      />
-    );
-  }
-  return (
-    <span
-      data-testid="epic-connection-pill-dot"
-      className={cn("size-1.5 shrink-0 rounded-full", indicator.dotClassName)}
-      aria-hidden
-    />
-  );
-}
-
-const QUIET_CONTAINER_CLASS =
-  "h-5 px-1.5 py-0 text-overline italic leading-none text-muted-foreground";
-const AMBER_CONTAINER_CLASS =
-  "rounded-md bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:text-amber-400";
-const RED_CONTAINER_CLASS =
-  "rounded-md bg-red-500/10 px-2 py-0.5 text-red-700 dark:text-red-400";
 
 /**
  * The two link-down states, and how each reads before and after
@@ -575,11 +446,7 @@ function linkDownIndicator(
   const message = linkDownTooLong ? copy.stalledMessage : copy.message;
   return {
     severity: "warning",
-    containerClassName: AMBER_CONTAINER_CLASS,
-    dotClassName: "text-amber-500",
     label: linkDownTooLong ? copy.stalledLabel : copy.label,
-    showAgentSpinner: true,
-    dotTone: null,
     tooltip: message,
     ariaLabel: message,
   };
@@ -770,12 +637,7 @@ function indicatorForWriteCommandAlert(
   const copy = WRITE_COMMAND_ALERT_COPY[alert];
   return {
     severity: copy.severity,
-    containerClassName:
-      copy.severity === "danger" ? RED_CONTAINER_CLASS : AMBER_CONTAINER_CLASS,
-    dotClassName: copy.severity === "danger" ? "bg-red-500" : "bg-amber-500",
     label: copy.label,
-    showAgentSpinner: false,
-    dotTone: null,
     tooltip: copy.message,
     ariaLabel: copy.message,
   };
@@ -795,22 +657,14 @@ function indicatorForArtifactSync(
   if (status.kind === "retrying") {
     return {
       severity: "activity",
-      containerClassName: QUIET_CONTAINER_CLASS,
-      dotClassName: "",
       label: null,
-      showAgentSpinner: false,
-      dotTone: "idle",
       tooltip: status.sentence,
       ariaLabel: status.sentence,
     };
   }
   return {
     severity: "warning",
-    containerClassName: QUIET_CONTAINER_CLASS,
-    dotClassName: "bg-warning",
     label: null,
-    showAgentSpinner: false,
-    dotTone: null,
     tooltip: status.sentence,
     ariaLabel: status.sentence,
   };
@@ -825,32 +679,10 @@ function indicatorForArtifactSync(
  * ("Not synced yet") is never selected over the artifact leg's own steady
  * verdict, which already says the same thing in its tooltip.
  */
-const DURABILITY_DOT_CLASS: Readonly<
-  Record<EpicDurabilityPlane["severity"], string>
-> = {
-  steady: "",
-  activity: "",
-  warning: "bg-amber-500",
-  danger: "bg-red-500",
-};
-
-const DURABILITY_DOT_TONE: Readonly<
-  Record<EpicDurabilityPlane["severity"], PillIndicator["dotTone"]>
-> = {
-  steady: "active",
-  activity: "idle",
-  warning: null,
-  danger: null,
-};
-
 function indicatorForDurability(plane: EpicDurabilityPlane): PillIndicator {
   return {
     severity: plane.severity,
-    containerClassName: QUIET_CONTAINER_CLASS,
-    dotClassName: DURABILITY_DOT_CLASS[plane.severity],
     label: null,
-    showAgentSpinner: false,
-    dotTone: DURABILITY_DOT_TONE[plane.severity],
     tooltip: plane.sentence,
     ariaLabel: plane.sentence,
   };
@@ -867,11 +699,7 @@ function indicatorForTerminalCatalogUnavailable(): PillIndicator {
     "Remote terminal discovery is unavailable. Showing terminals from this host only. It will recover automatically.";
   return {
     severity: "warning",
-    containerClassName: QUIET_CONTAINER_CLASS,
-    dotClassName: "bg-amber-500",
     label: null,
-    showAgentSpinner: false,
-    dotTone: null,
     tooltip: message,
     ariaLabel: message,
   };
@@ -909,11 +737,7 @@ function indicatorForPresenceDegraded(
   const copy = PRESENCE_DEGRADED_COPY[reason];
   return {
     severity: "warning",
-    containerClassName: AMBER_CONTAINER_CLASS,
-    dotClassName: "bg-amber-500",
     label: copy.label,
-    showAgentSpinner: false,
-    dotTone: null,
     tooltip: copy.message,
     ariaLabel: copy.message,
   };
@@ -922,12 +746,7 @@ function indicatorForPresenceDegraded(
 function indicatorForChatBackup(status: EpicChatBackupStatus): PillIndicator {
   return {
     severity: status.severity,
-    containerClassName: QUIET_CONTAINER_CLASS,
-    dotClassName:
-      status.severity === "warning" ? "bg-amber-500" : "bg-muted-foreground",
     label: null,
-    showAgentSpinner: false,
-    dotTone: null,
     tooltip: status.tooltip,
     ariaLabel: status.ariaLabel,
   };
@@ -941,11 +760,7 @@ function indicatorForChatBackup(status: EpicChatBackupStatus): PillIndicator {
 function indicatorForCommGraphFeed(health: CommGraphFeedHealth): PillIndicator {
   return {
     severity: health.severity,
-    containerClassName: QUIET_CONTAINER_CLASS,
-    dotClassName: "bg-amber-500",
     label: null,
-    showAgentSpinner: false,
-    dotTone: null,
     tooltip: health.tooltip,
     ariaLabel: health.ariaLabel,
   };
@@ -964,11 +779,7 @@ function indicatorFor(
     case "synced":
       return {
         severity: "steady",
-        containerClassName: QUIET_CONTAINER_CLASS,
-        dotClassName: "",
         label: null,
-        showAgentSpinner: false,
-        dotTone: "active",
         tooltip: "All changes synced",
         ariaLabel: "All changes synced",
       };
@@ -979,22 +790,14 @@ function indicatorFor(
     case "hostPending":
       return {
         severity: "activity",
-        containerClassName: QUIET_CONTAINER_CLASS,
-        dotClassName: "",
         label: null,
-        showAgentSpinner: false,
-        dotTone: "idle",
         tooltip: "Saving changes",
         ariaLabel: "Saving changes",
       };
     case "offlineWithUnsavedChanges":
       return {
         severity: "warning",
-        containerClassName: AMBER_CONTAINER_CLASS,
-        dotClassName: "text-amber-500",
         label: "Offline — saving changes…",
-        showAgentSpinner: true,
-        dotTone: null,
         tooltip:
           "Offline, and some recent changes are still being saved. Keep this window open.",
         ariaLabel:
@@ -1003,11 +806,7 @@ function indicatorFor(
     case "offlineWithHostPending":
       return {
         severity: "warning",
-        containerClassName: AMBER_CONTAINER_CLASS,
-        dotClassName: "bg-amber-500",
         label: "Offline — changes pending",
-        showAgentSpinner: false,
-        dotTone: null,
         // Names the SERVING HOST, not "Traycer": in this state the window is
         // no longer the last holder and it is the host's flush that is still
         // unknown (`use-cloud-link-grace.ts`), so from a phone or a browser
@@ -1025,11 +824,7 @@ function indicatorFor(
     case "offlineChangesSavedLocally":
       return {
         severity: "warning",
-        containerClassName: AMBER_CONTAINER_CLASS,
-        dotClassName: "bg-amber-500",
         label: "Offline — changes saved",
-        showAgentSpinner: false,
-        dotTone: null,
         tooltip:
           "Offline. Your changes are saved and sync when the connection is back.",
         ariaLabel:
@@ -1044,11 +839,7 @@ function indicatorFor(
     case "storedLocally":
       return {
         severity: "steady",
-        containerClassName: QUIET_CONTAINER_CLASS,
-        dotClassName: "",
         label: null,
-        showAgentSpinner: false,
-        dotTone: "active",
         tooltip: "Saved. Not synced yet.",
         ariaLabel: "Saved. Not synced yet.",
       };
@@ -1060,9 +851,6 @@ function indicatorFor(
     case "unprotected":
       return {
         severity: "danger",
-        containerClassName:
-          "rounded-md bg-destructive/10 px-2 py-0.5 text-destructive",
-        dotClassName: "bg-destructive",
         // Prospective AND scoped to new edits in all three strings, on
         // purpose. Prospective: this state is reached on protection alone
         // (`epic-sync-pill-state.ts` consults no dirty bit for it), so a
@@ -1072,8 +860,6 @@ function indicatorFor(
         // SESSION is unprotected, so an unqualified "not backed up" would
         // claim the task's durable copy does not exist either.
         label: "Offline — new edits not backed up",
-        showAgentSpinner: false,
-        dotTone: null,
         tooltip:
           "Offline. Anything you edit now is not backed up and exists only in this window. Reconnect, or copy anything you cannot lose.",
         ariaLabel:
@@ -1086,11 +872,7 @@ function indicatorFor(
     case "connected":
       return {
         severity: "activity",
-        containerClassName: QUIET_CONTAINER_CLASS,
-        dotClassName: "bg-muted-foreground",
         label: "Connected",
-        showAgentSpinner: false,
-        dotTone: null,
         tooltip: "Connected",
         ariaLabel: "Connected",
       };
@@ -1106,11 +888,7 @@ function indicatorFor(
     case "offline":
       return {
         severity: "danger",
-        containerClassName: RED_CONTAINER_CLASS,
-        dotClassName: "bg-red-500",
         label: "Offline",
-        showAgentSpinner: false,
-        dotTone: null,
         // No "changes will sync when reconnected" here. This is the one state
         // where an unsent edit exists only in this window's memory, so a
         // durability promise is exactly backwards: closing the window is what

@@ -503,24 +503,27 @@ describe("comm-graph tile schema", () => {
     expect(parsed.view.mode).toBe("graph");
   });
 
-  it("renames a tile saved under the old copy on load, by kind not by name", () => {
-    const parsed = parseTileRef({
-      id: commGraphTileId(EPIC_ID),
-      instanceId: "inst-1",
-      type: "comm-graph",
-      name: "Communication graph",
-      hostId: UNKNOWN_HOST_PLACEHOLDER,
-      epicId: EPIC_ID,
-      view: { x: 0, y: 0, zoom: 1, mode: "office" },
-    });
-    expect(parsed?.type).toBe("comm-graph");
-    if (parsed === null || parsed.type !== "comm-graph") return;
-    // Matched on tile kind, not on the persisted name - a comm-graph tile
-    // saved under any prior name always renders under the current one.
-    expect(parsed.name).toBe("Agent office");
-    // The saved office/graph view mode is untouched by the rename.
-    expect(parsed.view.mode).toBe("office");
-  });
+  it.each(["Communication graph", "Agent office"])(
+    "renames a tile saved as %s on load, by kind not by name, keeping its view",
+    (savedName) => {
+      const parsed = parseTileRef({
+        id: commGraphTileId(EPIC_ID),
+        instanceId: "inst-1",
+        type: "comm-graph",
+        name: savedName,
+        hostId: UNKNOWN_HOST_PLACEHOLDER,
+        epicId: EPIC_ID,
+        view: { x: 0, y: 0, zoom: 1, mode: "office" },
+      });
+      expect(parsed?.type).toBe("comm-graph");
+      if (parsed === null || parsed.type !== "comm-graph") return;
+      // Matched on tile kind, not on the persisted name - a comm-graph tile
+      // saved under any prior name always renders under the current one.
+      expect(parsed.name).toBe("Worker office");
+      // The saved office/graph view mode is untouched by the rename.
+      expect(parsed.view.mode).toBe("office");
+    },
+  );
 
   it("recomputes the id on rehydrate rather than trusting the persisted one", () => {
     const parsed = parseTileRef({

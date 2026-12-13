@@ -1,4 +1,6 @@
 import { use, useMemo, useState } from "react";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -17,6 +19,31 @@ import {
 } from "@/lib/notifications/notification-feed-mode-context";
 
 export type NotificationFeedMode = "local" | "cloud" | "upgrade-required";
+
+/** Undecided while a stream still owes an answer and no required input has failed. */
+export type NegotiatedNotificationFeedMode = NotificationFeedMode | "undecided";
+
+type StreamInputAnswer = "pass" | "fail" | "unanswered";
+
+/**
+ * A missing client or explicit `unsupported` wins even over a retained version.
+ * A sibling reconnect can clear support while this stream retains its version.
+ * With no version, INCOMPATIBLE means this feed has stopped trying.
+ */
+function answerStreamInput(
+  support: StreamMethodSupport | null,
+  version: SchemaVersion | null,
+  refused: boolean,
+  meetsFloor: (version: SchemaVersion) => boolean,
+): StreamInputAnswer {
+  if (support === null || support === "unsupported") return "fail";
+  if (version === null) return refused ? "fail" : "unanswered";
+  return meetsFloor(version) ? "pass" : "fail";
+}
+
+function meetsLocalFeedFloor(version: SchemaVersion): boolean {
+  return version.major === 1 && version.minor >= 2;
+}
 
 const NO_HOST_IDS: readonly string[] = [];
 
@@ -126,96 +153,51 @@ export function useNotificationFeedModeSettling(): boolean {
   return use(NotificationFeedModeSettlingContext);
 }
 
-interface HeldNotificationFeedMode {
-  readonly servingHostId: string | null;
-  readonly negotiated: NotificationFeedMode;
-  readonly cloudFeedSupport: StreamMethodSupport | null;
-  readonly settled: NotificationFeedMode;
-  readonly settling: boolean;
-}
-
 export interface HeldNotificationFeedModeResult {
-  /** The mode consumers render and decide on. */
   readonly mode: NotificationFeedMode;
   /**
-   * `true` while `mode` is a held `cloud` and the same host's handshake has
-   * not landed. The hold keeps the rows and the lanes; it must NOT keep
-   * sending the `home: "local"` partition selector, because the host coming
-   * back can be a ROLLBACK to a release below the five-method floor - one
-   * that negotiates lower per-method versions and strips the selector, so a
-   * `list` merges whole-origin rows into the cloud lane and a mark-all reaches
-   * cloud-home rows the user never saw. So partition-dependent unary calls
-   * (`useMergedNotificationsActions`' pagination and mark-all, the mixed-mode
-   * indicator queries) wait for this to clear; the new handshake either
-   * reconfirms `cloud` or settles to `local`, and both resume them.
+   * Keep rendering mixed rows while the host renegotiates, but pause
+   * pagination, bulk actions and indicator requests. A rolled-back host
+   * could silently strip `home: "local"` and apply a clear to every row.
    */
   readonly settling: boolean;
 }
 
 /**
- * The negotiated mode, HELD across a stream client's re-negotiation.
+ * The session and its consumers need the same decision in the same render.
+ * Switching to local even for one render resets the mixed rows and cursors.
+ * A new host starts local until it qualifies for mixed mode on its own.
  *
- * A rebuilt stream client reports every method's support as `unknown` until
- * its handshake lands, so `useNotificationFeedModeFor` reads `local` for a
- * beat even when the same cloud-capable host is coming right back. That beat
- * is "not yet re-decided", not a capability downgrade. The session body used
- * to apply this hold privately, inside its stream-transition effect - which
- * left every OTHER consumer of the mode context (`useMergedNotificationsActions`,
- * the indicator hooks, the sidebar) reading the raw `local` for that beat:
- * a `list` fired then omitted the `home: "local"` partition selector, and a
- * mark-all reached cloud-home rows. The hold therefore lives here, in the
- * value the shell publishes, so the session body and the context agree.
- *
- * `null` support (no client at all) is NOT held: there is no handshake in
- * flight to wait for, and the negotiated `local` is the genuine answer.
- *
- * Held for the SAME serving host only. The hold exists for a rebuild of one
- * host's client; a relay-only shell can also switch its serving host from A
- * to B, and B's fresh client reports `unknown` for the same beat. Carrying
- * A's `cloud` across that switch would have every consumer send the
- * `home: "local"` partition selector on B's unary calls before B's own
- * negotiation said B supports it - and an older B strips the selector, so
- * whole-origin rows merge into the cloud lane and a mark-all reaches
- * cloud-home rows (the exact failure the five-method floor in
- * `useNotificationFeedModeFor` exists to prevent). So a host change settles
- * to B's raw negotiation - `local`, the single safe view - and B's own
- * handshake re-decides from there.
- *
- * Derived state, adjusted during render rather than in an effect: the settled
- * mode must be visible in the same commit as the negotiation change, or the
- * beat this exists to remove would still reach one render's worth of
- * consumers.
+ * A handshake can supply a missing version or rule out a required method.
+ * A failed unary floor, loss of a required client or terminal incompatibility
+ * on the unanswered feed also settles local.
  */
 export function useHeldNotificationFeedMode(
-  negotiated: NotificationFeedMode,
-  cloudFeedSupport: StreamMethodSupport | null,
+  negotiated: NegotiatedNotificationFeedMode,
   servingHostId: string | null,
 ): HeldNotificationFeedModeResult {
-  const [held, setHeld] = useState<HeldNotificationFeedMode>({
+  const [held, setHeld] = useState<{
+    readonly servingHostId: string | null;
+    readonly mode: NotificationFeedMode;
+  }>({
     servingHostId,
-    negotiated,
-    cloudFeedSupport,
-    settled: negotiated,
-    settling: false,
+    mode: negotiated === "undecided" ? "local" : negotiated,
   });
-  if (
-    held.servingHostId !== servingHostId ||
-    held.negotiated !== negotiated ||
-    held.cloudFeedSupport !== cloudFeedSupport
-  ) {
-    const sameHost = held.servingHostId === servingHostId;
-    const holding = sameHost && cloudFeedSupport === "unknown";
-    const settled = holding ? held.settled : negotiated;
-    // Only a held `cloud` is a liability: a held `local` sends no selector.
-    const settling = holding && settled === "cloud";
-    setHeld({ servingHostId, negotiated, cloudFeedSupport, settled, settling });
-    return { mode: settled, settling };
+  const sameHost = held.servingHostId === servingHostId;
+  const previous = sameHost ? held.mode : "local";
+  const mode = negotiated === "undecided" ? previous : negotiated;
+  if (!sameHost || held.mode !== mode) {
+    setHeld({ servingHostId, mode });
   }
-  return { mode: held.settled, settling: held.settling };
+  return { mode, settling: negotiated === "undecided" && mode === "cloud" };
 }
 
 /**
- * Negotiates the feed mode against ONE explicit stream client.
+ * With a computer, any failed floor settles local. Passing all floors
+ * selects cloud. While a stream still owes an answer, the previous mode
+ * can stand. An INCOMPATIBLE close stops retries for that feed until the
+ * host version changes. It ends a wait for a missing answer without
+ * invalidating a known version or changing the client's shared manifest.
  *
  * A cloud-capable host is mixed-plane only once all durable-home projections
  * negotiated. An older host may advertise the relay but still expose whole
@@ -274,21 +256,19 @@ export function useHeldNotificationFeedMode(
  * itself. Only the cloud projection is read from it; the local
  * projection and the four partitioned unary methods are the serving host's.
  *
- * `cachedCloudFeedVersion` is the version the cloud feed's serving tier had
- * negotiated when the replica tier last stored its feed. While that tier's
- * client reports `unknown` - a cold start with the pool unreachable, before
- * any handshake - it answers the CLOUD-PROJECTION floor in place of the live
- * read, so the replica's cached feed can paint. Only that floor: the five
- * host floors are always the serving host's live negotiation, so no
- * partition selector reaches a host that has not negotiated it. `unsupported`
- * is never overridden, and the first handshake re-decides.
+ * The replica's `cachedCloudFeedVersion` can answer the cloud floor while
+ * live support is unknown and no version is available, so a cached page
+ * can paint at startup. The computer's five floors require live evidence.
  */
 export function useNotificationFeedModeFor(
   client: IHostStreamClient<HostStreamRpcRegistry> | null,
   cloudFeedClient: IHostStreamClient<HostStreamRpcRegistry> | null,
-  hostId: string | null,
+  {
+    hostId,
+    cloudOnly,
+  }: { readonly hostId: string | null; readonly cloudOnly: boolean },
   cachedCloudFeedVersion: SchemaVersion | null,
-): NotificationFeedMode {
+): NegotiatedNotificationFeedMode {
   const liveCloudFeedSupport = useStreamMethodSupportFor(
     cloudFeedClient,
     "host.notifications.cloudFeed.subscribe",
@@ -297,17 +277,22 @@ export function useNotificationFeedModeFor(
     cloudFeedClient,
     "host.notifications.cloudFeed.subscribe",
   );
-  const answeredFromCache =
-    liveCloudFeedSupport === "unknown" && cachedCloudFeedVersion !== null;
-  const cloudFeedSupport = answeredFromCache
-    ? "supported"
-    : liveCloudFeedSupport;
-  const cloudFeedVersion = answeredFromCache
-    ? cachedCloudFeedVersion
-    : liveCloudFeedVersion;
+  const cloudFeedVersion =
+    liveCloudFeedVersion ??
+    (liveCloudFeedSupport === "unknown" ? cachedCloudFeedVersion : null);
+  const localFeedSupport = useStreamMethodSupportFor(
+    client,
+    "host.notifications.feed.subscribe",
+  );
   const localFeedVersion = useStreamMethodSchemaVersionFor(
     client,
     "host.notifications.feed.subscribe",
+  );
+  const localRefused = useHostNotificationsStore(
+    (state) => state.refusedFeedClientId === client?.instanceId,
+  );
+  const cloudRefused = useCloudNotificationsStore(
+    (state) => state.refusedFeedClientId === cloudFeedClient?.instanceId,
   );
   const partitionHostIds = useMemo(
     (): readonly string[] => (hostId === null ? NO_HOST_IDS : [hostId]),
@@ -329,6 +314,14 @@ export function useNotificationFeedModeFor(
     partitionHostIds,
     "host.notifications.indicatorState",
   );
+  // With no computer the cloud feed stands alone. No partition selector
+  // is sent, so support or a cached page suffices without the mixed floors.
+  if (cloudOnly) {
+    if (liveCloudFeedSupport === "supported") return "cloud";
+    if (liveCloudFeedSupport !== "unknown") return "local";
+    if (cachedCloudFeedVersion !== null) return "cloud";
+    return cloudRefused ? "local" : "undecided";
+  }
   /**
    * `>= 2`, NOT `>= 1`: the cloud feed's `partitionSnapshot` arm lives on
    * `@1.2`. It was authored as `@1.1` and re-minted when mainline shipped its
@@ -342,9 +335,20 @@ export function useNotificationFeedModeFor(
    * in the summary. The host is already correct on its side and serves such a
    * peer the whole relay feed; this is the half that decides whether to ask.
    */
-  const hasCloudProjection = servesCloudNotificationPartition(cloudFeedVersion);
-  const hasLocalProjection =
-    localFeedVersion?.major === 1 && localFeedVersion.minor >= 2;
+  const streamAnswers = [
+    answerStreamInput(
+      liveCloudFeedSupport,
+      cloudFeedVersion,
+      cloudRefused,
+      servesCloudNotificationPartition,
+    ),
+    answerStreamInput(
+      localFeedSupport,
+      localFeedVersion,
+      localRefused,
+      meetsLocalFeedFloor,
+    ),
+  ];
   const hasPartitionedList = meetsHostFloor(
     listVersions,
     hostId,
@@ -369,13 +373,11 @@ export function useNotificationFeedModeFor(
     1,
     NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR,
   );
-  return cloudFeedSupport === "supported" &&
-    hasCloudProjection &&
-    hasLocalProjection &&
+  const unaryFloorsMet =
     hasPartitionedList &&
     hasPartitionedMarkAllRead &&
     hasPartitionedClearAll &&
-    hasPartitionedIndicatorState
-    ? "cloud"
-    : "local";
+    hasPartitionedIndicatorState;
+  if (!unaryFloorsMet || streamAnswers.includes("fail")) return "local";
+  return streamAnswers.includes("unanswered") ? "undecided" : "cloud";
 }

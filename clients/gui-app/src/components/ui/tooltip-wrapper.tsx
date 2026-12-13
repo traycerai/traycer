@@ -1,4 +1,12 @@
-import { createContext, use, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Slot } from "radix-ui";
 import {
   Tooltip,
@@ -34,6 +42,16 @@ import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
 export const TooltipsSuppressedContext = createContext(false);
 
 export const TooltipsSuppressedProvider = TooltipsSuppressedContext.Provider;
+
+/**
+ * True where a label opens on its trigger's focus only when that focus shows,
+ * as a key's does: the phone's task list. There a tap that closes a menu or a
+ * dialog hands focus back to the control that opened it, and a label opened by
+ * that focus stays over the list, saying what the person can already read. A
+ * key's focus (Tab, or Escape out of the menu) still opens it, and so does a
+ * pointer's hover.
+ */
+export const TooltipsOnVisibleFocusContext = createContext(false);
 
 interface TooltipWrapperProps {
   readonly children: ReactNode;
@@ -82,12 +100,23 @@ export function TooltipWrapper(props: TooltipWrapperProps) {
     ...rest
   } = props;
   const suppressed = use(TooltipsSuppressedContext);
+  const visibleFocusOnly = use(TooltipsOnVisibleFocusContext);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  // A callback, because `asChild` makes the trigger whatever element the
+  // child is, not only the button the primitive's ref is typed for.
+  const setTrigger = useCallback((node: HTMLElement | null) => {
+    triggerRef.current = node;
+  }, []);
   if (suppressed || label === null || label === undefined || label === "") {
     return <Slot.Root {...rest}>{children}</Slot.Root>;
   }
   return (
-    <TooltipWithAnchorHold open={open} onOpenChange={onOpenChange}>
-      <TooltipTrigger asChild {...rest}>
+    <TooltipWithAnchorHold
+      open={open}
+      onOpenChange={onOpenChange}
+      triggerRef={visibleFocusOnly ? triggerRef : null}
+    >
+      <TooltipTrigger ref={setTrigger} asChild {...rest}>
         {children}
       </TooltipTrigger>
       <TooltipContent
@@ -107,19 +136,36 @@ function TooltipWithAnchorHold(props: {
   readonly children: ReactNode;
   readonly open: boolean | undefined;
   readonly onOpenChange: ((open: boolean) => void) | undefined;
+  /**
+   * The trigger, where its label refuses to open on a focus that does not
+   * show (`TooltipsOnVisibleFocusContext`); `null` elsewhere.
+   */
+  readonly triggerRef: RefObject<HTMLElement | null> | null;
 }) {
-  const { children, open, onOpenChange } = props;
+  const { children, open, onOpenChange, triggerRef } = props;
   const [shown, setShown] = useState(false);
   useOverlayAnchorHold(open ?? shown);
   return (
     <Tooltip
-      open={open}
+      // Held here where an open can be refused: Radix asks before it opens
+      // only a label whose open state it is given.
+      open={triggerRef === null ? open : (open ?? shown)}
       onOpenChange={(next) => {
+        if (next && focusedUnseen(triggerRef?.current ?? null)) return;
         setShown(next);
         onOpenChange?.(next);
       }}
     >
       {children}
     </Tooltip>
+  );
+}
+
+/** Whether `trigger` holds the focus without showing it, as after a tap. */
+function focusedUnseen(trigger: HTMLElement | null): boolean {
+  return (
+    trigger !== null &&
+    trigger === document.activeElement &&
+    !trigger.matches(":focus-visible")
   );
 }

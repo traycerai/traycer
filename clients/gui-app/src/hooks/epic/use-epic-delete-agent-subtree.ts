@@ -4,6 +4,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { agentSubtreeDeleteIds } from "@/lib/epic-tree-cascade";
 import {
   agentSubtreeDeleteBlockedReason,
+  hasChatThatStaysUnder,
   agentSubtreeDeleteTargets,
 } from "@/lib/epics/agent-subtree-delete";
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
@@ -19,10 +20,35 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+/**
+ * A caller's own check before each delete, against the task as it is then:
+ * why the delete must stop before `remainingIds` (the chats not deleted yet,
+ * in order), or `null` to go on.
+ */
+export type SubtreeDeleteRecheck = (
+  state: OpenEpicState,
+  remainingIds: readonly string[],
+) => string | null;
 
 interface SubtreeDeleteInput {
   readonly nodeId: string;
   readonly confirmedIds: readonly string[];
+  readonly recheck: SubtreeDeleteRecheck | null;
+  /** Filled in as each delete goes through. */
+  readonly deletedIds: Set<string>;
+}
+
+/** What a subtree delete did. */
+export interface SubtreeDeleteResult {
+  /** Every chat was deleted. */
+  readonly complete: boolean;
+  /**
+   * The chats whose delete its host took, also when the run stopped
+   * partway: confirmed, or accepted and not confirmed yet.
+   */
+  readonly deletedIds: ReadonlySet<string>;
 }
 
 const DELETE_METHOD = "epic.deleteChat";
@@ -60,7 +86,7 @@ export function useEpicDeleteAgentSubtree() {
       ),
   });
   async function deleteSubtreeOnPress(
-    { nodeId, confirmedIds }: SubtreeDeleteInput,
+    { nodeId, confirmedIds, recheck, deletedIds }: SubtreeDeleteInput,
     write: WritePress,
   ): Promise<void> {
     const state = handle.store.getState();
@@ -82,12 +108,22 @@ export function useEpicDeleteAgentSubtree() {
     let deletedCount = 0;
     for (const target of targets) {
       // A member can start working or lose its route while an earlier delete waits.
-      const reason = agentSubtreeDeleteBlockedReason(
-        handle.store.getState(),
-        handle.epicId,
-        ids.slice(deletedCount),
-        sessionHostId,
-      );
+      const now = handle.store.getState();
+      const remaining = ids.slice(deletedCount);
+      const reason =
+        agentSubtreeDeleteBlockedReason(
+          now,
+          handle.epicId,
+          remaining,
+          sessionHostId,
+        ) ??
+        (recheck === null ? null : recheck(now, remaining)) ??
+        // A chat moved under it while an earlier delete waited stays: its
+        // parent is not deleted from under it. Last, so a caller's own
+        // reason for the same change is the one said.
+        (hasChatThatStaysUnder(now, target.id, deletedIds)
+          ? `“${target.name}” has a chat under it that isn't being deleted.`
+          : null);
       if (reason !== null) {
         failDeletion(
           write,
@@ -128,7 +164,8 @@ export function useEpicDeleteAgentSubtree() {
         throw new Error(`${progress}${reason}`);
       });
       if (response.outcome === "requested") {
-        if (!response.deleted) rollback();
+        if (response.deleted) deletedIds.add(target.id);
+        else rollback();
         failDeletion(
           write,
           `${progress}Deletion was requested on its host and is not confirmed yet.`,
@@ -139,19 +176,23 @@ export function useEpicDeleteAgentSubtree() {
         failDeletion(write, `${progress}Deletion was refused.`);
       }
       deletedCount += 1;
+      deletedIds.add(target.id);
     }
   }
   const deleteSubtree = (
     nodeId: string,
     confirmedIds: readonly string[],
-  ): Promise<boolean> => {
-    if (running.current) return Promise.resolve(false);
+    recheck: SubtreeDeleteRecheck | null,
+  ): Promise<SubtreeDeleteResult> => {
+    const deletedIds = new Set<string>();
+    if (running.current)
+      return Promise.resolve({ complete: false, deletedIds });
     running.current = true;
     return mutation
-      .mutateAsync({ nodeId, confirmedIds })
+      .mutateAsync({ nodeId, confirmedIds, recheck, deletedIds })
       .then(
-        () => true,
-        () => false,
+        () => ({ complete: true, deletedIds }),
+        () => ({ complete: false, deletedIds }),
       )
       .finally(() => {
         running.current = false;

@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { AgentMessageDelivery } from "@traycer/protocol/persistence/epic/content-blocks";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
@@ -21,6 +21,18 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
 import { a2aSendDeliveryView } from "@/components/chat/segments/a2a-send-delivery";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import { ChatRowSendRecordContext } from "@/components/chat/chat-row-turn-context";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { CourierReactionsContext } from "@/components/courier/courier-reactions-context";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 
@@ -51,8 +63,17 @@ vi.mock("@/lib/epic-selectors", () => ({
   useMaybeOpenEpicId: () => "epic-1",
 }));
 
+const openTask = vi.hoisted(() => ({
+  /** The open task's real session, held by every test. */
+  handle: null as OpenEpicStoreHandle | null,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
+  useMaybeOpenEpicHandle: () => openTask.handle,
+  useOpenEpicHandle: () => {
+    if (openTask.handle === null) throw new Error("no open task in this test");
+    return openTask.handle;
+  },
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -93,7 +114,7 @@ function render(ui: ReactNode) {
   );
 }
 
-function renderSend(options: SendOptions) {
+function sendElement(options: SendOptions): ReactNode {
   const receiver = options.receiver ?? COURIER_PERSON_RECIPIENT;
   const expectReply = options.expectReply ?? false;
   const input = {
@@ -102,7 +123,7 @@ function renderSend(options: SendOptions) {
     responseId: null,
     expectReply,
   };
-  return render(
+  return (
     <ToolSegment
       headerFindUnitId={null}
       id={SEGMENT_ID}
@@ -133,8 +154,12 @@ function renderSend(options: SendOptions) {
       startedAt={1_700_000_000_000}
       durationMs={null}
       variant={options.variant ?? "card"}
-    />,
+    />
   );
+}
+
+function renderSend(options: SendOptions) {
+  return render(sendElement(options));
 }
 
 function delivery(state: AgentMessageDelivery["state"]): AgentMessageDelivery {
@@ -158,9 +183,16 @@ function root(): HTMLElement {
   return screen.getByTestId("person-message-text");
 }
 
+beforeEach(() => {
+  warmEpic("epic-1", []);
+  openTask.handle = __getOpenEpicRegistryForTests().peek("epic-1");
+});
+
 afterEach(() => {
   useToolOpenStore.getState().reset("default");
   cleanup();
+  openTask.handle = null;
+  coolAllEpics();
 });
 
 describe("a message to the person, in the card variant", () => {
@@ -342,5 +374,108 @@ describe("what keeps its card", () => {
     expect(screen.queryByTestId("person-message-text")).toBeNull();
     expect(screen.getByText("Message to you")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
+  });
+});
+
+describe("the people's reactions to a message to the person", () => {
+  const RECORD_ID = "record-1";
+  const SEND_ROW: ChatMessage = {
+    ...makeMessage(1, "assistant"),
+    persistentMessageId: RECORD_ID,
+    segments: [
+      {
+        id: SEGMENT_ID,
+        kind: "tool",
+        toolName: TOOL_NAME,
+        inputSummary: null,
+        inputDetail: null,
+        taskTodoItems: null,
+        error: null,
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: MESSAGE,
+          responseId: null,
+          expectReply: false,
+        },
+        managedCommand: null,
+        agentMessageReceipt: null,
+        agentMessageDelivery: null,
+        botSendReceipt: null,
+        status: "completed",
+        isStreaming: false,
+        endState: null,
+        stopped: false,
+        progress: null,
+        backgroundOutput: null,
+        backgroundTask: false,
+        imageResults: [],
+        artifact: null,
+        mcpApp: null,
+        feedbackDraft: null,
+        startedAt: 1,
+        durationMs: null,
+        parentId: null,
+      },
+    ],
+  };
+
+  function reaction(
+    index: number,
+    emoji: "❤️" | "🎉" | "👀",
+    senderUserId: string | null,
+    senderLabel: string | null,
+  ): ChatMessage {
+    return {
+      ...makeMessage(index, "user"),
+      structuredContent: personReactionContent({
+        onMessageId: RECORD_ID,
+        onBlockId: SEGMENT_ID,
+        emoji,
+      }),
+      senderLabel,
+      ...(senderUserId === null ? {} : { senderUserId }),
+    };
+  }
+
+  function renderWithReactions(rows: ReadonlyArray<ChatMessage>): void {
+    render(
+      <CourierReactionsContext
+        value={{
+          reactions: pairCourierReactions([SEND_ROW, ...rows]),
+          viewerUserId: "viewer",
+        }}
+      >
+        <ChatRowSendRecordContext value={() => RECORD_ID}>
+          {sendElement({})}
+        </ChatRowSendRecordContext>
+      </CourierReactionsContext>,
+    );
+  }
+
+  function lines(): ReadonlyArray<string> {
+    return screen
+      .queryAllByTestId("courier-reaction-line")
+      .map((line) => line.textContent);
+  }
+
+  it("says each person's reaction on a plain line under the message, the viewer's first", () => {
+    renderWithReactions([
+      reaction(2, "🎉", "ada", "Ada"),
+      reaction(3, "👀", "grace", "Grace"),
+      reaction(4, "❤️", null, null),
+    ]);
+
+    expect(lines()).toEqual([
+      "You reacted with❤️",
+      "Ada reacted with🎉",
+      "Grace reacted with👀",
+    ]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says nothing without a reaction", () => {
+    renderWithReactions([]);
+
+    expect(lines()).toEqual([]);
   });
 });

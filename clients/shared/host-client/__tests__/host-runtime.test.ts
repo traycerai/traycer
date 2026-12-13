@@ -1230,6 +1230,9 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       () => true,
     );
     const relayPeer = new RemoteMuxTestPeer();
+    relayPeer.optionalRpcManifest = {
+      "worktree.getBinding": { major: 1, minor: 0 },
+    };
     relayPeer.openAckCapabilities = offersUpdate
       ? [SESSION_CAPABILITY_CREDENTIAL_UPDATE]
       : [];

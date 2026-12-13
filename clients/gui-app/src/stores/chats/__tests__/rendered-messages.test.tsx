@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -3912,6 +3913,7 @@ describe("useRenderedMessages", () => {
           timestamp: 3000,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
       activeTurn,
@@ -4410,6 +4412,7 @@ function withdrawnPendingMessage(
     timestamp,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 }
 
@@ -4990,6 +4993,7 @@ describe("useRenderedMessages setup card integration", () => {
           timestamp: 1010,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
     });
@@ -5018,6 +5022,7 @@ describe("useRenderedMessages setup card integration", () => {
           timestamp: 3000,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
     });
@@ -5045,6 +5050,7 @@ describe("useRenderedMessages setup card integration", () => {
           timestamp: 1010,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
       queuedPromptMessageIds: new Set(["echo-msg"]),
@@ -8500,5 +8506,210 @@ describe("useRenderedMessages: object artifact creation cards", () => {
       ]);
       expect(futureStart.rowIds).toEqual(receiptStart.rowIds);
     });
+  });
+});
+
+describe("useRenderedMessages: a bot's messages and reactions", () => {
+  type AssistantRecord = Extract<Message, { role: "assistant" }>;
+  type RecordBlock = AssistantRecord["blocks"][number];
+
+  /** A tool call block; `to` names the receiver of a send, `reaction` a stamped reaction. */
+  function toolBlock(
+    blockId: string,
+    timestamp: number,
+    extra: {
+      readonly to?: string;
+      readonly reaction?: { messageId: string; emoji: "👍" | "✅" | null };
+    },
+  ): RecordBlock {
+    const toolName =
+      extra.reaction === undefined
+        ? "mcp__traycer_a2a__traycer_send_message"
+        : "mcp__traycer_a2a__traycer_react";
+    return {
+      type: "tool_call",
+      blockId,
+      toolName,
+      ...toolCallInputFields(toolName, {}),
+      error: null,
+      agentMessageSend:
+        extra.to === undefined
+          ? null
+          : {
+              receiverAgentId: extra.to,
+              message: "Hello",
+              responseId: `${blockId}-response`,
+              expectReply: false,
+            },
+      request: null,
+      managedCommand: null,
+      sandbox: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      stopped: false,
+      status: "completed",
+      timestamp,
+      startedAt: timestamp,
+      endedAt: timestamp,
+      imageResults: [],
+      ...(extra.reaction === undefined
+        ? {}
+        : { personReaction: extra.reaction }),
+    };
+  }
+
+  function record(
+    messageId: string,
+    timestamp: number,
+    blocks: ReadonlyArray<RecordBlock>,
+  ): AssistantRecord {
+    return {
+      ...assistantMessage("turn-1", timestamp),
+      messageId,
+      blocks: [...blocks],
+    };
+  }
+
+  it("maps each send to the person to the record that held it, for a turn folded from two records", () => {
+    const first = record("record-first", 2000, [
+      toolBlock("send-a", 2001, { to: COURIER_PERSON_RECIPIENT }),
+      toolBlock("other-tool", 2002, { to: "agent-2" }),
+    ]);
+    const second = record("record-second", 2400, [
+      toolBlock("send-b", 2401, { to: COURIER_PERSON_RECIPIENT }),
+    ]);
+
+    const { result } = renderRenderedMessages({ messages: [first, second] });
+
+    expect(result.current).toHaveLength(1);
+    const row = result.current[0];
+    expect(row.persistentMessageId).toBe("record-second");
+    // Only the sends to the person are mapped: the send to another agent is not.
+    expect([...(row.sendRecordIds ?? [])]).toEqual([
+      ["send-a", "record-first"],
+    ]);
+    expect(row.turnMessageIds).toEqual(["record-first", "record-second"]);
+  });
+
+  it("maps a send in each of three records to its own record", () => {
+    const records = [
+      record("record-1", 2000, [
+        toolBlock("send-1", 2001, { to: COURIER_PERSON_RECIPIENT }),
+      ]),
+      record("record-2", 2200, [
+        toolBlock("send-2", 2201, { to: COURIER_PERSON_RECIPIENT }),
+      ]),
+      record("record-3", 2400, [
+        toolBlock("send-3", 2401, { to: COURIER_PERSON_RECIPIENT }),
+      ]),
+    ];
+
+    const { result } = renderRenderedMessages({ messages: records });
+
+    // The last record's sends are the row's own `persistentMessageId`, so
+    // only the earlier ones are mapped.
+    expect([...(result.current[0]?.sendRecordIds ?? [])]).toEqual([
+      ["send-1", "record-1"],
+      ["send-2", "record-2"],
+    ]);
+  });
+
+  it("gives a single-record turn no sendRecordIds", () => {
+    const only = record("record-only", 2000, [
+      toolBlock("send-a", 2001, { to: COURIER_PERSON_RECIPIENT }),
+    ]);
+
+    const { result } = renderRenderedMessages({ messages: [only] });
+
+    expect(result.current[0]?.sendRecordIds).toBeUndefined();
+  });
+
+  it("carries a tool block's personReaction onto the tool segment, a clear included", () => {
+    const reacts = record("record-react", 2000, [
+      toolBlock("react-1", 2001, {
+        reaction: { messageId: "m-1", emoji: "👍" },
+      }),
+      toolBlock("react-2", 2002, {
+        reaction: { messageId: "m-1", emoji: null },
+      }),
+      toolBlock("plain", 2003, { to: COURIER_PERSON_RECIPIENT }),
+    ]);
+
+    const { result } = renderRenderedMessages({ messages: [reacts] });
+
+    const tools = (result.current[0]?.segments ?? []).flatMap((segment) =>
+      segment.kind === "tool" ? [segment] : [],
+    );
+    expect(tools.map((tool) => tool.personReaction)).toEqual([
+      { messageId: "m-1", emoji: "👍" },
+      { messageId: "m-1", emoji: null },
+      undefined,
+    ]);
+  });
+
+  it("maps every send of a turn of four records, each with several, to the record that held it", () => {
+    const records = ["a", "b", "c", "d"].map((letter, index) =>
+      record(`record-${letter}`, 2000 + index * 100, [
+        toolBlock(`send-${letter}1`, 2001 + index * 100, {
+          to: COURIER_PERSON_RECIPIENT,
+        }),
+        toolBlock(`other-${letter}`, 2002 + index * 100, { to: "agent-2" }),
+        toolBlock(`send-${letter}2`, 2003 + index * 100, {
+          to: COURIER_PERSON_RECIPIENT,
+        }),
+      ]),
+    );
+
+    const { result } = renderRenderedMessages({ messages: records });
+
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]?.persistentMessageId).toBe("record-d");
+    // The last record's sends are the row's own record, so only the earlier
+    // records' are mapped, each to its own.
+    expect([...(result.current[0]?.sendRecordIds ?? [])]).toEqual([
+      ["send-a1", "record-a"],
+      ["send-a2", "record-a"],
+      ["send-b1", "record-b"],
+      ["send-b2", "record-b"],
+      ["send-c1", "record-c"],
+      ["send-c2", "record-c"],
+    ]);
+  });
+
+  it("reads an early record's sends no more often for a turn of more records", () => {
+    function readsOfFirstSend(records: number): number {
+      let reads = 0;
+      const first = toolBlock("send-first", 2001, {
+        to: COURIER_PERSON_RECIPIENT,
+      });
+      const counted = Object.defineProperty({ ...first }, "agentMessageSend", {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return first.type === "tool_call" ? first.agentMessageSend : null;
+        },
+      });
+      const messages = [
+        record("record-0", 2000, [counted]),
+        ...Array.from({ length: records - 1 }, (_unused, index) =>
+          record(`record-${String(index + 1)}`, 2100 + index * 100, [
+            toolBlock(`send-${String(index + 1)}`, 2101 + index * 100, {
+              to: COURIER_PERSON_RECIPIENT,
+            }),
+          ]),
+        ),
+      ];
+      renderRenderedMessages({ messages });
+      return reads;
+    }
+
+    expect(readsOfFirstSend(8)).toBe(readsOfFirstSend(3));
   });
 });

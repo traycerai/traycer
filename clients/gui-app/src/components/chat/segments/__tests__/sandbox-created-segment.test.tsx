@@ -831,7 +831,7 @@ describe("the sandbox card of a create call", () => {
       {
         id: "sbx-creating",
         overrides: { state: "creating" },
-        offered: ["Open"],
+        offered: ["Open", "Destroy"],
       },
       {
         id: "sbx-failed",
@@ -1329,6 +1329,19 @@ describe("the sandbox card of a create call", () => {
         "sbx-destroy",
         false,
       ),
+    );
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
+  it("destroys a sandbox still being created once its name is typed", async () => {
+    serveList([row("sbx-making", { state: "creating" })]);
+    mount(<CreateCallRegion sandboxId="sbx-making" />);
+
+    await confirmOnCard("destroy", "sbx-making");
+
+    expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+      "sbx-making",
+      false,
     );
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });

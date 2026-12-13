@@ -27,6 +27,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // touch and pinch, and this script takes its presses instead.
   const page = config.canvasLinks === "native";
   let mode: CanvasMode = page ? "play" : "edit";
+  // Whether the app has a shield over this board while it plays (comment
+  // mode): a covered board is not being tried out.
+  let covered = false;
   const reading = (): boolean => page && mode === "play";
   let textTarget: Element | null = null;
   let hasTextTarget = false;
@@ -620,6 +623,11 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (page) pageModeChanged();
       return {};
     },
+    "traycer/canvas/set-covered": (params) => {
+      if (typeof params.covered !== "boolean") return null;
+      covered = params.covered;
+      return {};
+    },
   };
   const answer = (
     method: unknown,
@@ -854,9 +862,60 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     ((target instanceof HTMLInputElement &&
       ARROW_INPUT_TYPES.has(target.type)) ||
       target.closest(ARROW_OWNERS) !== null);
-  // A bare Escape is a board's in both modes: it steps selection out while
-  // editing and leaves Play, so the page never keeps it. A page being read
-  // keeps its own; one being commented on gives it up to leave the mode. A
+  // What the page did with a key, read once the key's dispatch is over. A
+  // handler that closes a popup rarely cancels the key, and a native dialog
+  // closes with no handler at all, so a change the key made counts as much
+  // as a cancel: an element added or removed, an attribute whose value is
+  // not what it was, a field edited, a dialog or popover closing. A setter
+  // that writes the value already there (a class removed twice) is no change.
+  const ANSWER_EVENTS = ["input", "cancel", "beforetoggle"] as const;
+  const watchAnswer = (event: KeyboardEvent): (() => boolean) => {
+    let heard = false;
+    const hear = (): void => {
+      heard = true;
+    };
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((batch) => records.push(...batch));
+    observer.observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+    });
+    for (const type of ANSWER_EVENTS) window.addEventListener(type, hear, true);
+    return () => {
+      records.push(...observer.takeRecords());
+      observer.disconnect();
+      for (const type of ANSWER_EVENTS)
+        window.removeEventListener(type, hear, true);
+      if (heard || event.defaultPrevented) return true;
+      const before = new Map<Element, Map<string, string | null>>();
+      for (const record of records) {
+        if (record.type === "childList") {
+          const nodes = [...record.addedNodes, ...record.removedNodes];
+          if (nodes.some((node) => node instanceof Element)) return true;
+          continue;
+        }
+        if (!(record.target instanceof Element) || !record.attributeName)
+          continue;
+        const values =
+          before.get(record.target) ?? new Map<string, string | null>();
+        if (!values.has(record.attributeName))
+          values.set(record.attributeName, record.oldValue);
+        before.set(record.target, values);
+      }
+      for (const [element, values] of before)
+        for (const [name, value] of values)
+          if (element.getAttribute(name) !== value) return true;
+      return false;
+    };
+  };
+  // A bare Escape on a board that is not being tried out is the board's: it
+  // steps selection out while editing and leaves comment mode, so the page
+  // never keeps it. A page being read keeps its own; one being commented on
+  // gives it up to leave the mode. A board being tried out asks its page
+  // first, so a popup, menu or dialog in it closes, and an Escape the page
+  // did nothing with goes on to the board, never both from one press. A
   // fullscreen board takes it in two steps: while a control that reads
   // arrows has the keyboard, Escape only lets go of it, so the next arrow
   // steps the board and the next Escape leaves.
@@ -864,13 +923,23 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "keydown",
     (event) => {
       if (reading() || event.code !== "Escape" || !bare(event)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (fullscreen && mode === "play" && ownsArrows(event.target)) {
-        event.target.blur();
+      const settle = (): void => {
+        if (fullscreen && mode === "play" && ownsArrows(event.target)) {
+          event.target.blur();
+          return;
+        }
+        forwardShortcut(event);
+      };
+      if (mode !== "play" || covered) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        settle();
         return;
       }
-      forwardShortcut(event);
+      const answered = watchAnswer(event);
+      setTimeout(() => {
+        if (!answered()) settle();
+      }, 0);
     },
     true,
   );

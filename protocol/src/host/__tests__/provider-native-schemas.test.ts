@@ -1262,18 +1262,16 @@ describe("registry method-name fold", () => {
     expect(Math.max(...listMajors)).toBeGreaterThan(6);
   });
 
-  it("retains every released-floor method name (104)", () => {
-    // The released-method-names fixture freezes 104 unary names as the
-    // epoch-4 released floor - optional capabilities that landed later (e.g.
-    // host.notifications.*, providers.submitLoginCode) are excluded from
-    // this floor by design and legitimately grow hostRpcRegistry beyond it.
-    // A subset check (every floor name still present) is the correct
-    // invariant here, not exact-set equality - that's inherently fragile
-    // against ordinary optional-method growth.
+  it("retains every released-floor method name", () => {
+    // The released floor is `host.status` alone; every other method,
+    // including those that landed after the epoch-4 floor (e.g.
+    // host.notifications.*), rides the optional channel and legitimately grows
+    // hostRpcRegistry beyond it. A subset check (every floor name still
+    // present) is the invariant, not exact-set equality.
     const names = Object.keys(hostRpcRegistry);
     for (const method of releasedMethodNames) {
       expect(names).toContain(method);
     }
-    expect(releasedMethodNames).toHaveLength(104);
+    expect(releasedMethodNames).toEqual(["host.status"]);
   });
 });

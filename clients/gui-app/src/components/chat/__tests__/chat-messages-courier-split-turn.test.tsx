@@ -5,7 +5,6 @@ import type {
   ApprovalSegment,
   ArtifactOperationSegment,
   ChatMessage,
-  SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
 import { makeMessageAt } from "./chat-message-fixtures";
@@ -20,6 +19,7 @@ import {
   scene,
   sendTool,
   settle,
+  subagentWithSend,
   userRow,
 } from "./chat-messages-old-history-helpers";
 import {
@@ -47,32 +47,6 @@ function artifactOp(id: string): ArtifactOperationSegment {
     artifactId: "canvas-deck",
     title: "Seed deck",
     change: null,
-  };
-}
-
-function subagentWithSend(
-  id: string,
-  sendId: string,
-  message: string,
-): SubagentSegment {
-  return {
-    id,
-    kind: "subagent",
-    name: "Deck worker",
-    agentType: "worker",
-    task: "Update slides",
-    progressUpdates: [],
-    result: null,
-    isStreaming: false,
-    endState: null,
-    stopped: false,
-    startedAt: 1,
-    durationMs: null,
-    spawnToolCallId: null,
-    parentId: null,
-    workflowMeta: null,
-    toolImageResults: [],
-    children: [sendTool(sendId, message)],
   };
 }
 

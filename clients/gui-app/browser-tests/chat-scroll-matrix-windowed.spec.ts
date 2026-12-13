@@ -59,7 +59,10 @@ function intentFrom(view: ChatScrollView): ReaderIntent {
   return intent;
 }
 
-async function pickItem(page: Page, index: number): Promise<ReaderIntent> {
+async function pickItem(
+  page: Page,
+  index: number,
+): Promise<Extract<ReaderIntent, { kind: "picked" }>> {
   const items = await page.evaluate(() => window.__chatScrollProbe.pickItems());
   const messageId = items.at(index);
   if (messageId === undefined) throw new Error(`no pick item ${String(index)}`);
@@ -249,6 +252,114 @@ test.describe("W4: minimap picks into cold turns", () => {
       await nextFrames(page, 40);
       await page.evaluate(() => window.__chatScrollProbe.stopStream());
       await expectAtRest(page, intent, "W4 pick 30 while streaming");
+    });
+  });
+
+  test("a streaming pick holds its landing as the target range hydrates", async ({
+    page,
+  }) => {
+    await openAtRest(page, "");
+    await withTimeline(page, async () => {
+      // An earlier viewport has already loaded the reply below the pick.
+      // It can hold its own position when the intervening rows change size.
+      const loadedReply = 63;
+      await page.evaluate(
+        (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+        loadedReply,
+      );
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (ordinal) =>
+              window.__chatScrollProbe
+                .hydratedRange()
+                ?.spans.some(
+                  ({ fromOrdinal, toOrdinal }) =>
+                    fromOrdinal <= ordinal && ordinal < toOrdinal,
+                ),
+            loadedReply,
+          ),
+        )
+        .toBe(true);
+      await page.evaluate(() => {
+        const probe = window.__chatScrollProbe;
+        probe.holdOrdinal(null);
+        probe.holdRanges();
+        probe.startStream(50);
+      });
+      const intent = await pickItem(page, 30);
+      const placeholder = (): Promise<boolean | null> =>
+        page.evaluate(
+          (id) => window.__chatScrollProbe.isPlaceholder(id),
+          intent.messageId,
+        );
+      await expect.poll(placeholder).toBe(true);
+      await page.evaluate(() => window.__chatScrollProbe.stopStream());
+      await expectAtRest(page, intent, "W4 held target placeholder");
+      expect(await placeholder()).toBe(true);
+      await page.evaluate(() => {
+        window.__chatScrollProbe.startStream(50);
+        window.__chatScrollProbe.releaseRanges();
+      });
+      await expect.poll(placeholder).toBe(false);
+      await page.evaluate(() => window.__chatScrollProbe.stopStream());
+      await expectAtRest(page, intent, "W4 target range delivered");
+    });
+  });
+
+  test("a near-tail pick follows its row key when a cold reply above it splits", async ({
+    page,
+  }) => {
+    await openAtRest(page, "&splitTurn=149&tailBytes=256");
+    const splitOrdinal = 299;
+    const splitReplyIsLoaded = (): Promise<boolean> =>
+      page.evaluate((ordinal) => {
+        const spans = window.__chatScrollProbe.windowState()?.spans ?? [];
+        return spans.some(
+          ({ fromOrdinal, toOrdinal }) =>
+            fromOrdinal <= ordinal && toOrdinal > ordinal,
+        );
+      }, splitOrdinal);
+    expect(await splitReplyIsLoaded()).toBe(false);
+    await page.evaluate((ordinal) => {
+      const probe = window.__chatScrollProbe;
+      probe.holdRanges();
+      probe.holdOrdinal(ordinal);
+    }, splitOrdinal);
+    await pointAtTranscript(page);
+    await wheel(page, [-4200], 0);
+    await nextFrames(page, 4);
+    await withTimeline(page, async () => {
+      const target = await page.evaluate(() => {
+        const probe = window.__chatScrollProbe;
+        const items = probe.pickItems();
+        const messageId = items.at(-1);
+        if (messageId === undefined) throw new Error("missing tail user row");
+        probe.pick(items.length - 1);
+        probe.releaseRangesIn(80);
+        return messageId;
+      });
+      expect(target).toBe("message-318");
+      await expect.poll(splitReplyIsLoaded).toBe(true);
+      await expectAtRest(
+        page,
+        { kind: "picked", messageId: target },
+        "near-tail pick after the reply splits",
+      );
+      const targetTop = await page.evaluate(
+        (id) => window.__chatScrollProbe.rowTop(id),
+        target,
+      );
+      expect(targetTop).not.toBeNull();
+      const top = targetTop ?? 0;
+      const { fromEnd } = await readView(page);
+      // A target near the tail can land at the bottom clamp instead of 48px.
+      const landingError =
+        top >= 48 ? Math.min(Math.abs(top - 48), fromEnd) : Math.abs(top - 48);
+      expect(
+        landingError,
+        `target top ${String(top)}, from end ${String(fromEnd)}`,
+      ).toBeLessThanOrEqual(2);
     });
   });
 

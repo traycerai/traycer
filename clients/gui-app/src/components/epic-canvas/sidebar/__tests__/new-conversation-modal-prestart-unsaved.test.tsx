@@ -1,7 +1,9 @@
 import { testState } from "./new-conversation-modal-test-mocks";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  MODAL_EPIC_ID,
   installModalPrestartHost,
   modalPrestart,
   mountPrestartModal,
@@ -16,6 +18,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  vi.restoreAllMocks();
   const { resetUndeliveredSendsForTests } =
     await import("@/lib/persist/undelivered-sends-port");
   resetUndeliveredSendsForTests();
@@ -43,5 +46,16 @@ it("closes the stream when the message cannot be saved, and creates nothing", as
   await waitFor(() => {
     expect(session.closed).toBe(true);
   });
+  expect(
+    await screen.findByText("Your message couldn't be saved. Try again."),
+  ).toBeTruthy();
   expect(testState.createChat).not.toHaveBeenCalled();
+  expect(testState.placementHostId).toBe("host-a");
+  expect(
+    useNewConversationModalStore.getState().draftPatchesByEpicId[MODAL_EPIC_ID]
+      ?.content,
+  ).toMatchObject({
+    type: "doc",
+    content: [{ content: [{ type: "text", text: "hello" }] }],
+  });
 });

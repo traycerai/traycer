@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import type { Selection } from "@tiptap/pm/state";
+import type { EditorState, Selection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { carrySelection } from "@/editor-core/carry-selection";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
@@ -24,6 +24,8 @@ interface FocusOwner {
   binding: Binding | null;
   doc: ProseMirrorNode;
   selection: Selection;
+  /** The state `capture()` read the selection at, while that read is current. */
+  capturedAt: EditorState | null;
 }
 
 export interface EditorFocusScope {
@@ -90,6 +92,7 @@ export function createEditorFocusScope(): EditorFocusScope {
         binding,
         doc: view.state.doc,
         selection: readEditorSelection(view),
+        capturedAt: null,
       };
       document.addEventListener("focusin", onFocusIn, true);
       document.addEventListener("pointerdown", onPointer, true);
@@ -128,6 +131,7 @@ export function createEditorFocusScope(): EditorFocusScope {
     owner.binding = binding;
     owner.doc = view.state.doc;
     owner.selection = readEditorSelection(view);
+    owner.capturedAt = null;
   }
 
   return {
@@ -157,6 +161,7 @@ export function createEditorFocusScope(): EditorFocusScope {
               if (view.editable) {
                 owner.doc = view.state.doc;
                 owner.selection = readEditorSelection(view);
+                owner.capturedAt = null;
               }
               const blurred = owner;
               // Wait for this DOM operation to finish before focusing a view
@@ -173,6 +178,22 @@ export function createEditorFocusScope(): EditorFocusScope {
               restore();
             }
             return () => {
+              // The view is already destroyed here, but its state still holds
+              // the caret as of its last edit; the scope may be remounted
+              // against a body that has moved on since focus. A capture() of
+              // this same state may have read a browser range that is ahead
+              // of it, so that one stands.
+              if (
+                owner?.binding === attached &&
+                view.editable &&
+                owner.capturedAt !== view.state
+              ) {
+                owner.doc = view.state.doc;
+                owner.selection = view.isDestroyed
+                  ? view.state.selection
+                  : readEditorSelection(view);
+                owner.capturedAt = null;
+              }
               dom.removeEventListener("focusin", onFocus);
               dom.removeEventListener("focusout", onBlur);
               if (binding === attached) binding = null;
@@ -189,6 +210,7 @@ export function createEditorFocusScope(): EditorFocusScope {
           ) {
             owner.doc = binding.view.state.doc;
             owner.selection = readEditorSelection(binding.view);
+            owner.capturedAt = binding.view.state;
           }
         },
         restore: (editor) => {

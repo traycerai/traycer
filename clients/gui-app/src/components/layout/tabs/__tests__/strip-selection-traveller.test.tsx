@@ -280,8 +280,8 @@ describe("the sliding selection box follows its destination's pane live", () => 
   });
 
   it("is not moved by another draft's panel", () => {
-    const draft = newDraft();
     const other = newDraft();
+    const draft = newDraft();
     const items = seedStrip([TASK_A, draft]);
     startSlideTo(items, items[1]);
 

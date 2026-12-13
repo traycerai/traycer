@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { use, useCallback, useEffect, useRef, type ReactNode } from "react";
+import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -6,12 +7,20 @@ import {
   TaskPanel,
   TaskPanelLoading,
 } from "@/components/task-bots/task-panel/task-panel";
-import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import {
+  TaskPanelDrawerContext,
+  TaskPanelDrawerFrontItemsContext,
+} from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  drawerPanelForTaskPanelView,
+  useTaskPanelStore,
+} from "@/stores/task-bots/task-panel-store";
 
 interface MobileTaskPanelDrawerProps {
   readonly epicId: string;
@@ -21,6 +30,16 @@ interface MobileTaskPanelDrawerProps {
    * changes.
    */
   readonly frontInstanceId: string | null;
+  /**
+   * The chat that tile shows, with the host its tile is bound to and the
+   * tile's instance, whose session its menu reads; `null` for any other tile
+   * and while none is on screen.
+   */
+  readonly frontChat: {
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly instanceId: string;
+  } | null;
 }
 
 /**
@@ -28,6 +47,8 @@ interface MobileTaskPanelDrawerProps {
  * in a drawer from the right over the task. It opens wherever the desktop
  * opens the panel (`showTaskPanel`), and closes on its own close, a tap beside
  * it, once something it opened takes the screen, and once another task does.
+ * Its menu also switches the chat behind it to or from Detailed view, and
+ * closes the drawer on it so the person sees the chat change.
  */
 export function MobileTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
@@ -41,7 +62,7 @@ export function MobileTaskPanelDrawer(
 function PresentedTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
 ): ReactNode {
-  const { epicId, tabId } = props;
+  const { epicId, tabId, frontChat } = props;
   const open = useMobileTaskPanelStore((state) => state.openTabId === tabId);
   const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
   const close = useCallback(() => {
@@ -53,6 +74,11 @@ function PresentedTaskPanelDrawer(
   useCloseOnFrontTileChange(props.frontInstanceId, close);
   useApplyPendingView(epicId, tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  // A task being repointed keeps its handle but takes no input; the drawer
+  // portals out of the canvas's inert box, so it goes inert itself.
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const contentRef = useRef<HTMLDivElement | null>(null);
   return (
     <Sheet
@@ -66,6 +92,7 @@ function PresentedTaskPanelDrawer(
         showCloseButton={false}
         className="gap-0 pb-safe-bottom data-[side=right]:w-[87%]"
         data-testid="mobile-task-panel-drawer"
+        inert={readOnly}
         data-mobile-shell-touch-scope=""
         ref={contentRef}
         // Escape in a text field with text in it is the field's: it clears
@@ -85,19 +112,35 @@ function PresentedTaskPanelDrawer(
       >
         <SheetTitle className="sr-only">In this task</SheetTitle>
         <TaskPanelDrawerContext value={close}>
-          {/* Not a column: its menus open under their buttons. */}
-          <ColumnEdgeContext.Provider value={null}>
-            <SidebarProvider
-              defaultOpen
-              className="h-full min-h-0 w-full flex-col"
-            >
-              {sessionReady ? (
-                <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-              ) : (
-                <TaskPanelLoading key={epicId} epicId={epicId} tabId={tabId} />
-              )}
-            </SidebarProvider>
-          </ColumnEdgeContext.Provider>
+          <TaskPanelDrawerFrontItemsContext
+            value={
+              frontChat === null ? null : (
+                <DetailedViewMenuItem
+                  chat={frontChat}
+                  onSwitched={close}
+                  separatorBefore
+                />
+              )
+            }
+          >
+            {/* Not a column: its menus open under their buttons. */}
+            <ColumnEdgeContext.Provider value={null}>
+              <SidebarProvider
+                defaultOpen
+                className="h-full min-h-0 w-full flex-col"
+              >
+                {sessionReady ? (
+                  <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                ) : (
+                  <TaskPanelLoading
+                    key={epicId}
+                    epicId={epicId}
+                    tabId={tabId}
+                  />
+                )}
+              </SidebarProvider>
+            </ColumnEdgeContext.Provider>
+          </TaskPanelDrawerFrontItemsContext>
         </TaskPanelDrawerContext>
       </SheetContent>
     </Sheet>
@@ -136,7 +179,9 @@ function useApplyPendingView(epicId: string, tabId: string): void {
     if (request.threadFilter !== null) {
       store.setThreadFilter(tabId, request.threadFilter);
     }
-    store.showView(tabId, request.view);
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(tabId, drawerPanelForTaskPanelView(request.view));
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
   }, [epicId, pending, tabId]);
 }

@@ -2,6 +2,7 @@ import { MessageSquare } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 
 /**
  * The comments toggle where comments cannot be left right now, kept in its
@@ -38,6 +39,8 @@ export function FrameCommentsToolbar(props: {
       align={undefined}
     >
       <Button
+        // Turning comments off asks an unsent comment its question itself.
+        {...(props.active ? COMMENT_OPENER : {})}
         size="icon-sm"
         variant={props.active ? "secondary" : "ghost"}
         aria-label={

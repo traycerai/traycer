@@ -1,0 +1,384 @@
+import { describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  AgentSender,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  appendLiveRecords,
+  applyIndexChange,
+  applyRangeResponse,
+  applySkeletonChunk,
+  applyWindowedSnapshot,
+  emptyTranscriptWindow,
+  hydratedRecords,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import {
+  useRenderedMessages,
+  type RenderedMessagesDisplayContext,
+} from "@/stores/chats/rendered-messages";
+import {
+  courierHidesUnloadedRow,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
+import {
+  transcriptListRows,
+  transcriptRowsForView,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+const BINDING = {
+  epicId: "epic-1",
+  ownerId: "bot-1",
+  ownerKind: "chat" as const,
+  viewTabId: "tab-1",
+};
+
+const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
+  resolveUserSenderLabel: (sender) =>
+    sender.type === "agent" ? (sender.displayName ?? "Agent") : "You",
+  resolveUserSenderAvatarUrl: () => null,
+  resolveAgentSenderDisplay: () => ({
+    senderLabel: "Bot",
+    providerLabel: "Claude",
+    modelLabel: null,
+  }),
+  resolveAgentReasoningLabel: () => null,
+  resolveAgentServiceTierLabel: () => null,
+  contentBlocksPreview: () => "",
+};
+
+function doc(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function personMsg(
+  id: string,
+  text: string,
+  timestamp: number,
+): Extract<Message, { role: "user" }> {
+  return {
+    role: "user",
+    messageId: id,
+    sender: { type: "user", userId: "owner-1" },
+    message: { kind: "user", content: doc(text), browserAnnotations: [] },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
+function agentSender(agentId: string): AgentSender {
+  return {
+    type: "agent",
+    harnessId: "claude",
+    agentId,
+    displayName: `Worker ${agentId}`,
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  };
+}
+
+function agentSentMsg(
+  id: string,
+  agentId: string,
+  text: string,
+  timestamp: number,
+): Extract<Message, { role: "user" }> {
+  return {
+    role: "user",
+    messageId: id,
+    sender: agentSender(agentId),
+    message: { kind: "user", content: doc(text), browserAnnotations: [] },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
+function hiddenAssistantMsg(
+  id: string,
+  turnId: string,
+  text: string,
+  timestamp: number,
+): Extract<Message, { role: "assistant" }> {
+  return {
+    role: "assistant",
+    messageId: id,
+    turnId,
+    sender: agentSender("bot-1"),
+    blocks: [
+      {
+        blockId: `${id}-text`,
+        type: "text",
+        status: "completed",
+        timestamp,
+        text,
+        providerNotice: null,
+      },
+    ],
+    startedAt: timestamp,
+    timestamp,
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+function renderedOf(window: TranscriptWindow): readonly ChatMessage[] {
+  const { messages, events, rowContext } = hydratedRecords(window);
+  return renderHook(() =>
+    useRenderedMessages(
+      {
+        ...BINDING,
+        messages,
+        events,
+        rowContext,
+        pendingUserMessages: [],
+        withdrawnMessageId: null,
+        liveAssistantMessage: null,
+        activeTurn: null,
+        runStatus: "idle",
+        setupCardWindows: [],
+      },
+      DISPLAY_CONTEXT,
+    ),
+  ).result.current;
+}
+
+/** The bots view's list, through the real chain; `withView: false` stops
+ *  before the view's filter. */
+function botsRows(
+  window: TranscriptWindow,
+  withView: boolean,
+): readonly TranscriptListRow[] {
+  const all = renderedOf(window);
+  const drawn = projectCourierTranscript({
+    messages: all,
+    judgingApprovalIds: new Set<string>(),
+  });
+  const rows = transcriptListRows({
+    window,
+    rendered: drawn,
+    splitLongTurns: true,
+    oldHistory: null,
+  });
+  if (!withView) return rows;
+  const drawnIds = new Set(drawn.map((row) => row.id));
+  return transcriptRowsForView(rows, {
+    withheldRowIds: new Set(
+      all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
+    ),
+    hidesUnloadedRow: courierHidesUnloadedRow,
+  });
+}
+
+function plan(rows: readonly TranscriptListRow[]): readonly string[] {
+  return rows.map((row) => `${row.kind}:${row.key}`);
+}
+
+function skelUser(
+  rowId: string,
+  createdAt: number,
+  preview: string,
+  byteLength = 128,
+): RowSkeletonEntry {
+  return {
+    rowId,
+    createdAt,
+    role: "user",
+    byteLength,
+    bodyDigest: `d-${rowId}`,
+    preview,
+  };
+}
+
+function skelAgent(
+  rowId: string,
+  createdAt: number,
+  byteLength = 400,
+): RowSkeletonEntry {
+  return {
+    rowId,
+    createdAt,
+    role: "user",
+    byteLength,
+    bodyDigest: `d-${rowId}`,
+    sentByAgent: true,
+  };
+}
+
+function skelAssistant(
+  turnId: string,
+  createdAt: number,
+  byteLength = 200,
+): RowSkeletonEntry {
+  return {
+    rowId: `assistant:${turnId}`,
+    createdAt,
+    role: "assistant",
+    byteLength,
+    bodyDigest: `d-assistant:${turnId}`,
+  };
+}
+
+/** A chat of one earlier person message and one hidden agent message, then the
+ *  person's newest message, an agent message and a bot turn, all held live and
+ *  named by the index. */
+function chatWithLiveTail(): TranscriptWindow {
+  const uPrev = personMsg("u-prev", "Owner previous sent bubble", 1000);
+  const aOld = agentSentMsg("a-old", "worker-0", "old hidden worker msg", 1100);
+  let win = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: 1,
+      rowCount: 2,
+      indexRevision: 1,
+      tail: {
+        fromOrdinal: 0,
+        rowIds: ["u-prev", "a-old"],
+        messages: [uPrev, aOld],
+        events: [],
+      },
+    },
+    null,
+    null,
+  );
+  win = applySkeletonChunk(win, {
+    epoch: 1,
+    fromOrdinal: 0,
+    entries: [
+      skelUser("u-prev", 1000, "Owner previous sent bubble"),
+      skelAgent("a-old", 1100, 400),
+    ],
+    isFinal: true,
+  });
+  win = appendLiveRecords(win, {
+    messages: [
+      personMsg("u-new", "Owner newest message first line...", 2000),
+      agentSentMsg("a-new", "worker-1", "worker msg", 2100),
+      hiddenAssistantMsg("bot-new", "turn-2", "tool work", 2200),
+    ],
+    events: [],
+  });
+  return applyIndexChange(win, {
+    epoch: 1,
+    rowCount: 5,
+    indexRevision: 2,
+    changes: [
+      {
+        type: "appended",
+        entries: [
+          skelUser("u-new", 2000, "Owner newest message first line..."),
+          skelAssistant("turn-2", 2100, 44),
+          skelAgent("a-new", 2200, 400),
+        ],
+      },
+    ],
+    activeTurnId: null,
+  });
+}
+
+function reindexedAt(
+  win: TranscriptWindow,
+  epoch: number,
+  rowCount: number,
+): TranscriptWindow {
+  return applyIndexChange(win, {
+    epoch,
+    rowCount,
+    indexRevision: 1,
+    changes: [{ type: "reindexed" }],
+    activeTurnId: null,
+  });
+}
+
+describe("the bots view during a void", () => {
+  it("draws no placeholder for a row it hides, and keeps the person's newest message as its preview", () => {
+    // A real void at the next epoch, as a finished turn's renumbering sends.
+    const voided = reindexedAt(chatWithLiveTail(), 2, 5);
+    expect(voided.invalidated).toBe(true);
+
+    // The list alone draws every row not held as a placeholder.
+    expect(plan(botsRows(voided, false))).toEqual([
+      "hydrated:u-prev",
+      "placeholder:a-old",
+      "placeholder:u-new",
+      "placeholder:assistant:turn-2",
+      "placeholder:a-new",
+    ]);
+    const shown = botsRows(voided, true);
+    // The hidden rows draw nothing - the old one whose body the stale tier
+    // holds, and the agent's message the index marks - and the bot turn that
+    // is not loaded keeps its placeholder.
+    expect(plan(shown)).toEqual([
+      "hydrated:u-prev",
+      "placeholder:u-new",
+      "placeholder:assistant:turn-2",
+    ]);
+    const newest = shown[1];
+    expect(newest.kind === "placeholder" ? newest.entry?.preview : null).toBe(
+      "Owner newest message first line...",
+    );
+  });
+
+  it("keeps the preview of the person's message when a range answers it as incomplete", () => {
+    let win = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount: 2,
+        indexRevision: 1,
+        tail: {
+          fromOrdinal: 0,
+          rowIds: ["u-0"],
+          messages: [personMsg("u-0", "Earlier message", 1000)],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    win = applySkeletonChunk(win, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: [
+        skelUser("u-0", 1000, "Earlier message"),
+        skelUser("u-1", 2000, "The message just sent"),
+      ],
+      isFinal: true,
+    });
+    win = applyRangeResponse(
+      win,
+      {
+        requestId: "r-1",
+        epoch: 1,
+        fromOrdinal: 1,
+        rowIds: ["u-1"],
+        incompleteRowIds: ["u-1"],
+        messages: [],
+        events: [],
+        rowContext: {},
+        reachedStart: false,
+        reachedEnd: true,
+      },
+      null,
+      null,
+    );
+
+    const shown = botsRows(win, true);
+
+    expect(plan(shown)).toEqual(["hydrated:u-0", "placeholder:u-1"]);
+    const sent = shown[1];
+    expect(sent.kind === "placeholder" ? sent.entry?.preview : null).toBe(
+      "The message just sent",
+    );
+  });
+});

@@ -17,6 +17,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -53,6 +54,7 @@ import {
   reserveLandingImageBudget,
   resetLandingImageBudgetReservationsForTesting,
 } from "@/lib/composer/landing-image-budget";
+import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
@@ -61,12 +63,15 @@ import {
   collectDraftMirrorDirtyWrites,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   applyLandingDraftDesktopProjection,
   applyLandingHostDocuments,
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
+  isOpenLandingDraft,
   LANDING_DRAFT_PERSIST_KEY,
   landingDraftRememberSynced,
   setLandingDraftDesktopProjectionBridge,
@@ -100,6 +105,17 @@ import {
 } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import * as idb from "idb-keyval";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { localEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+
+interface DictationMock {
+  state: "idle" | "requesting" | "recording" | "transcribing";
+  /** A speech session can still deliver a transcript, whatever the state. */
+  sessionOpen: boolean;
+  /** Use the real dictation hook, over faked speech and audio boundaries. */
+  real: boolean;
+  listeners: Set<() => void>;
+}
 
 const mocks = vi.hoisted(() => ({
   reportableErrorToast: vi.fn(),
@@ -135,6 +151,19 @@ const mocks = vi.hoisted(() => ({
   >(() => null),
   /** The `drafts.putBlob` request the placement client received. */
   putBlob: vi.fn<FileAttachmentUploadClient["requestWithOptions"]>(),
+  /** The image the toolbar's attach-image button hands over, as the picker does. */
+  pickedImage: {
+    current: new File([new Uint8Array([1])], "picked.png", {
+      type: "image/png",
+    }),
+  },
+  /** The dictation state every mounted composer reads. */
+  dictation: ((): DictationMock => ({
+    state: "idle",
+    sessionOpen: false,
+    real: false,
+    listeners: new Set<() => void>(),
+  }))(),
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -281,8 +310,8 @@ vi.mock(
         instance.settleFileAttachment(id, settlement),
       insertImageAttachments: (attrs, at) =>
         instance.insertImageAttachments(attrs, at),
-      insertMentionAttachment: (mention) =>
-        instance.insertMentionAttachment(mention),
+      insertMentionAttachment: (mention, where) =>
+        instance.insertMentionAttachment(mention, where),
       beginPathInsertion: () => instance.beginPathInsertion(),
       removeImageAttachmentById: (id) => instance.removeImageAttachmentById(id),
       rewriteImageAttachmentHashById: (id, rewrite) => {
@@ -504,6 +533,8 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
 vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
   useRunnerHost: () => ({
+    requestMicrophoneAccess: () => Promise.resolve("granted"),
+    deviceDictation: null,
     fileDrops: {
       resolveDroppedFilePaths: (files: ReadonlyArray<File>) =>
         mocks.resolveDroppedFilePaths(files),
@@ -545,8 +576,30 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 // Typing arms the new-chat prestart, whose connection reads the host's stream
 // transport; this suite holds no stream runtime, so the transport is absent.
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
-  useSurfaceHostStreamBinding: () => null,
+  useSurfaceHostStreamBinding: () =>
+    mocks.dictation.real ? { wsStreamClient: {} } : null,
 }));
+// The real dictation hook streams to the person's selected host.
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    ...actual,
+    useEffectiveHostId: () =>
+      mocks.dictation.real ? localEntry.hostId : actual.useEffectiveHostId(),
+  };
+});
+vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-directory-entry")
+    >();
+  return {
+    ...actual,
+    useHostDirectoryEntry: (hostId: string | null) =>
+      mocks.dictation.real ? localEntry : actual.useHostDirectoryEntry(hostId),
+  };
+});
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
@@ -599,11 +652,89 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useLandingRunWorkingDirectory: () => null,
 }));
 
-vi.mock("@/hooks/composer/use-composer-dictation", () => ({
-  useComposerDictation: () => ({
-    dictationControl: null,
-    dictationPreparing: null,
-  }),
+vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
+  const { useSyncExternalStore } = await import("react");
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/composer/use-composer-dictation")
+    >();
+  const subscribe = (listener: () => void) => {
+    mocks.dictation.listeners.add(listener);
+    return () => mocks.dictation.listeners.delete(listener);
+  };
+  return {
+    ...actual,
+    // The real hook, over the faked speech boundary, when a case asks for it;
+    // the flag does not change while a case runs.
+    useComposerDictation: (
+      args: Parameters<typeof actual.useComposerDictation>[0],
+    ) => {
+      if (mocks.dictation.real) return actual.useComposerDictation(args);
+      const state = useSyncExternalStore(
+        subscribe,
+        () => mocks.dictation.state,
+      );
+      const sessionOpen = useSyncExternalStore(
+        subscribe,
+        () => mocks.dictation.sessionOpen,
+      );
+      return {
+        dictationControl:
+          state === "idle"
+            ? null
+            : {
+                state,
+                onToggle: () => undefined,
+                onStop: () => undefined,
+                onCancel: () => undefined,
+                getStream: () => null,
+              },
+        dictationPreparing: null,
+        dictationSessionOpen: sessionOpen,
+      };
+    },
+  };
+});
+
+// Around the real dictation hook: readiness and the hotkey are not under test.
+vi.mock("@/hooks/composer/use-dictation-availability", () => ({
+  useDictationAvailability: () => ({ ready: true, preparing: null }),
+}));
+vi.mock("@/hooks/composer/use-dictation-hotkey", () => ({
+  useDictationHotkey: () => undefined,
+}));
+
+const speech = vi.hoisted(() => {
+  interface FakeSpeechCallbacks {
+    readonly onReady: () => void;
+    readonly onTranscript: (frame: {
+      readonly text: string;
+      readonly isFinal: boolean;
+    }) => void;
+    readonly onFlushed: () => void;
+  }
+  class FakeSpeechStreamClient {
+    static instances: FakeSpeechStreamClient[] = [];
+    readonly callbacks: FakeSpeechCallbacks;
+    flushCalls = 0;
+    closeCalls = 0;
+    constructor(options: { readonly callbacks: FakeSpeechCallbacks }) {
+      this.callbacks = options.callbacks;
+      FakeSpeechStreamClient.instances.push(this);
+    }
+    sendAudio(): void {}
+    flush(): void {
+      this.flushCalls += 1;
+    }
+    close(): void {
+      this.closeCalls += 1;
+    }
+  }
+  return { FakeSpeechStreamClient };
+});
+
+vi.mock("@traycer-clients/shared/host-transport/speech-stream-client", () => ({
+  SpeechStreamClient: speech.FakeSpeechStreamClient,
 }));
 
 vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
@@ -648,8 +779,34 @@ vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
   ComposerToolbar: (props: {
     readonly attachmentPending: boolean;
     readonly canSubmit: boolean;
+    readonly onAttachImages: (files: ReadonlyArray<File>) => void;
+    readonly dictation: {
+      readonly onToggle: () => void;
+      readonly onStop: () => void;
+    } | null;
   }) => (
     <div data-testid="lifecycle-toolbar">
+      <button
+        type="button"
+        data-testid="lifecycle-attach-images"
+        onClick={() => {
+          props.onAttachImages([mocks.pickedImage.current]);
+        }}
+      />
+      <button
+        type="button"
+        data-testid="lifecycle-dictation-toggle"
+        onClick={() => {
+          props.dictation?.onToggle();
+        }}
+      />
+      <button
+        type="button"
+        data-testid="lifecycle-dictation-stop"
+        onClick={() => {
+          props.dictation?.onStop();
+        }}
+      />
       <span data-testid="lifecycle-attachment-pending">
         {String(props.attachmentPending)}
       </span>
@@ -714,6 +871,10 @@ beforeEach(async () => {
   mocks.scheduleLandingImageReconcile.mockImplementation(() => undefined);
   mocks.rewriteResults.length = 0;
   mocks.capturedHandle.current = null;
+  mocks.dictation.state = "idle";
+  mocks.dictation.sessionOpen = false;
+  mocks.dictation.real = false;
+  speech.FakeSpeechStreamClient.instances = [];
   mocks.projectHostDraftFocus.mockClear();
   mocks.deferEditorReady = false;
   mocks.deferredEditorReady = null;
@@ -790,6 +951,25 @@ function KeyedLandingComposerHarness(): ReactElement {
       initialSettings={null}
       workspaceControls={() => null}
     />
+  );
+}
+
+/** A keyed real composer for every draft that is open, as the tab host mounts them. */
+function OpenDraftsHarness(): ReactElement {
+  const drafts = useLandingDraftStore((state) => state.drafts);
+  return (
+    <>
+      {drafts.filter(isOpenLandingDraft).map((draft) => (
+        <div key={draft.id} data-testid={`open-draft-${draft.id}`}>
+          <LandingComposer
+            draftId={draft.id}
+            pendingCreateId={null}
+            initialSettings={null}
+            workspaceControls={() => null}
+          />
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -1039,6 +1219,179 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     expect(
       JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
     ).toContain("draft before pool and across pool");
+  });
+});
+
+const FACTORY_IDEA_TEXT = "/factory-onboarding lets build a factory for ";
+
+function draftText(draftId: string): string {
+  const content = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId)?.content;
+  return JSON.stringify(content ?? null);
+}
+
+describe("a new task's Start a factory idea (real editor)", () => {
+  afterEach(() => {
+    useLandingSendStamps.setState({ view: null });
+  });
+
+  function mountLanding(intro: "task" | "factory" | null): string {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    if (intro !== null) {
+      useLandingDraftStore.getState().setDraftIntro(draftId, {
+        kind: intro,
+        environment: {
+          id: "personal",
+          bucket: "personal",
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: intro === "factory" ? "green" : null,
+        openedAt: 1,
+        accountId: null,
+        hostId: null,
+      });
+    }
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    return draftId;
+  }
+
+  function ideas(): HTMLElement {
+    return screen.getByTestId("new-task-ideas");
+  }
+
+  // `fireEvent` clicks the button even when it is `inert`: jsdom does
+  // not block a click on an inert subtree as a browser does, so a press on a
+  // row that is not offered reaches the handler and its own re-check.
+  function pressIdea(): void {
+    fireEvent.click(within(ideas()).getByText("Start a factory"));
+  }
+
+  function boxText(): string {
+    return extractPlainTextFromComposerJSONContent(editorDocument());
+  }
+
+  it("fills the empty box with the set-up words as the person's own edit, then stays in place not offered, and is offered again once the box is emptied", async () => {
+    const draftId = mountLanding(null);
+    await waitForEditorReady();
+    expect(ideas().getAttribute("data-offered")).toBe("true");
+    expect(ideas().firstElementChild?.hasAttribute("inert")).toBe(false);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start a factory" }),
+    );
+
+    expect(boxText()).toBe(FACTORY_IDEA_TEXT);
+    await waitFor(() => {
+      expect(draftText(draftId)).toContain(FACTORY_IDEA_TEXT);
+    });
+    expect(ideas().getAttribute("data-offered")).toBe("false");
+    expect(ideas().firstElementChild?.hasAttribute("inert")).toBe(true);
+
+    await userEvent.clear(screen.getByTestId("composer-editor"));
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("true");
+    });
+  });
+
+  it("is offered on a new task and not once the box holds typed text", async () => {
+    mountLanding("task");
+    await waitForEditorReady();
+    expect(ideas().getAttribute("data-offered")).toBe("true");
+
+    await userEvent.type(screen.getByTestId("composer-editor"), "ship it");
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+  });
+
+  it("is not offered for three spaces in the box, and a press puts nothing in it", async () => {
+    mountLanding(null);
+    await waitForEditorReady();
+
+    await userEvent.type(screen.getByTestId("composer-editor"), "   ");
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+    pressIdea();
+    expect(boxText()).toBe("   ");
+  });
+
+  it("is not offered for a box holding only a line break, and a press puts nothing in it", async () => {
+    mountLanding(null);
+    await waitForEditorReady();
+
+    await userEvent.click(screen.getByTestId("composer-editor"));
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+    pressIdea();
+    expect(boxText()).not.toContain(FACTORY_IDEA_TEXT.trim());
+  });
+
+  it("is not offered while a send of the draft is stamped from elsewhere, and a press puts nothing in the box", async () => {
+    const draftId = mountLanding(null);
+    await waitForEditorReady();
+    expect(ideas().getAttribute("data-offered")).toBe("true");
+
+    act(() => {
+      useLandingSendStamps.setState({
+        view: {
+          coverage: "complete",
+          stamps: {
+            [draftId]: {
+              epicId: "epic-sent-elsewhere",
+              hostId: "host-test",
+              accountId: "account-test",
+              sentAt: 1,
+              fingerprint: "fingerprint-test",
+            },
+          },
+          clearedStamps: {},
+          retiredDraftIds: [],
+          deliveryRevision: 0,
+          deliveries: [],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+    pressIdea();
+    expect(boxText()).toBe("");
+  });
+
+  it("is not offered on a new factory", async () => {
+    mountLanding("factory");
+    await waitForEditorReady();
+
+    expect(screen.queryByTestId("new-task-ideas")).toBeNull();
   });
 });
 
@@ -2652,6 +3005,80 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
   });
 
+  it("keeps a pasted image whose draft another draft was opened over before the debounce flush, listed in the Drafts control, with one open draft once it settles", async () => {
+    const bytes = bytesOf([7, 7, 7]);
+    const hash = await sha256Hex(bytes);
+    const first = useLandingDraftStore.getState().createDraft(null);
+
+    render(<OpenDraftsHarness />);
+    await waitForEditorReady();
+    pasteComposerContent(imageOnlyContent(bytesToBase64(bytes), "held.png"));
+    // The image is being stored: the editor's live snapshot is ahead of the
+    // stored draft, and the debounce has not flushed it.
+    await waitFor(() => expect(setGates.has(hash)).toBe(true));
+
+    const second = useLandingDraftStore.getState().createDraft(null);
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.filter(isOpenLandingDraft)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([first, second].sort());
+
+    await act(async () => {
+      setGates.get(hash)?.release();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      draftRuntimeRegistry.flushAll();
+      await Promise.resolve();
+    });
+    const storedHashes = (draftId: string) =>
+      collectImageAtoms(
+        useLandingDraftStore.getState().drafts.find((d) => d.id === draftId)
+          ?.content ?? emptyDoc(),
+      ).map((atom) => atom.hash);
+    await waitFor(() => expect(storedHashes(first)).toEqual([hash]));
+    await waitFor(() =>
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter(isOpenLandingDraft)
+          .map(({ id }) => id),
+      ).toEqual([second]),
+    );
+
+    // A reload: the image is in the saved draft, which the control lists.
+    const saved = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    if (saved === null) throw new Error("expected the saved drafts");
+    cleanup();
+    draftRuntimeRegistry.resetForTesting();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+    await useLandingDraftStore.persist.rehydrate();
+
+    expect(storedHashes(first)).toEqual([hash]);
+    expect(
+      listDraftInventory({
+        scope: {
+          surface: "landing",
+          activeDraftId: useLandingDraftStore.getState().activeDraftId,
+        },
+        filter: "current",
+        landing: useLandingDraftStore.getState().drafts,
+        composer: {},
+        newChat: {},
+        openChatDraftKeys: new Set(),
+        liveSessionHostIds: new Set(),
+      }).map(({ id }) => id),
+    ).toContain(first);
+    expect(
+      useLandingDraftStore.getState().drafts.filter(isOpenLandingDraft),
+    ).toHaveLength(1);
+  });
+
   it("leaves a non-storable format INLINE and stores no bytes for it", async () => {
     // The landing composer long carried its own copy of the pending-image
     // ingest, and that copy had no notion of a storable format: it started a
@@ -3415,6 +3842,433 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
       });
     },
   );
+});
+
+describe("attachment work and dictation keep their draft open on this device", () => {
+  const REPORT_PATH = "/Users/me/report.pdf";
+
+  function rowOfDraft(draftId: string) {
+    return useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === draftId);
+  }
+
+  /** The person opens one draft, then a second, over the source draft. */
+  function openTwoOtherDrafts(): void {
+    useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.getState().createDraft(null);
+  }
+
+  /** The source draft is still open and its editor is still mounted. */
+  function expectHeldOpen(draftId: string): void {
+    expect(rowOfDraft(draftId)?.closedOnThisDevice).toBeUndefined();
+    expect(screen.getByTestId(`open-draft-${draftId}`)).toBeTruthy();
+  }
+
+  async function reloadFromSaved(): Promise<void> {
+    const saved = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    if (saved === null) throw new Error("expected the saved drafts");
+    cleanup();
+    draftRuntimeRegistry.resetForTesting();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+    await useLandingDraftStore.persist.rehydrate();
+  }
+
+  /**
+   * Starts the work held at its first async step, opens two other drafts,
+   * checks the source stays open, lets the work land, and checks the content
+   * is in the draft, in the saved drafts after a reload, and that only then
+   * is the draft closed on this device.
+   */
+  async function expectHeldThenLanded(args: {
+    readonly draftId: string;
+    readonly start: () => Promise<void> | void;
+    readonly finish: () => Promise<void>;
+    readonly landed: (content: JsonContent) => boolean;
+  }): Promise<void> {
+    const { draftId } = args;
+    await args.start();
+    openTwoOtherDrafts();
+    expectHeldOpen(draftId);
+
+    await args.finish();
+    await act(async () => {
+      draftRuntimeRegistry.flushAll();
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(args.landed(rowOfDraft(draftId)?.content ?? emptyDoc())).toBe(
+        true,
+      ),
+    );
+    await waitFor(() =>
+      expect(rowOfDraft(draftId)?.closedOnThisDevice).toBe(true),
+    );
+
+    await reloadFromSaved();
+    expect(args.landed(rowOfDraft(draftId)?.content ?? emptyDoc())).toBe(true);
+    expect(rowOfDraft(draftId)?.closed).toBe(false);
+  }
+
+  function pngFile(bytes: Uint8Array<ArrayBuffer>, name: string): File {
+    return new File([bytes], name, { type: "image/png" });
+  }
+
+  function hasImageHash(hash: string): (content: JsonContent) => boolean {
+    return (content) =>
+      collectImageAtoms(content).some((atom) => atom.hash === hash);
+  }
+
+  it("holds a clipboard image file through its decode and its store write, then keeps it in the draft and the saved drafts", async () => {
+    const bytes = distinctPngBytes(21);
+    const hash = await sha256Hex(bytes);
+    const double = installDecodeOrderDouble();
+    const first = useLandingDraftStore.getState().createDraft(null);
+    render(<OpenDraftsHarness />);
+    await waitForEditorReady();
+
+    await expectHeldThenLanded({
+      draftId: first,
+      start: async () => {
+        fireEvent.paste(screen.getByTestId("composer-editor"), {
+          clipboardData: fileTransfer([pngFile(bytes, "clip.png")]),
+        });
+        await waitFor(() => expect(double.gates).toHaveLength(1));
+      },
+      finish: async () => {
+        double.gates[0]?.();
+        await waitFor(() => expect(setGates.has(hash)).toBe(true));
+        // Still held at the store write, after the decode is over.
+        expectHeldOpen(first);
+        await act(async () => {
+          setGates.get(hash)?.release();
+          await Promise.resolve();
+        });
+      },
+      landed: hasImageHash(hash),
+    });
+  });
+
+  it("holds a dropped file through its read and upload on the staged sandbox route, attaches it once, and keeps it in the saved drafts", async () => {
+    mocks.localHostId = "host-test";
+    mocks.placementClient = putOnlyRequester(mocks.putBlob);
+    mocks.putBlob.mockResolvedValue({ ok: true });
+    mocks.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const report = pdfFile("report.pdf");
+    Object.defineProperty(report, "arrayBuffer", { value: () => read.promise });
+    const first = useLandingDraftStore.getState().createDraft(null);
+    render(<OpenDraftsHarness />);
+    await waitForEditorReady();
+    stageOnLandingSurface(STAGED_NEW_TARGET);
+
+    await expectHeldThenLanded({
+      draftId: first,
+      start: () => {
+        fireEvent.drop(screen.getByTestId("composer-editor"), {
+          dataTransfer: fileTransfer([report]),
+        });
+      },
+      finish: async () => {
+        read.resolve(new TextEncoder().encode("pdf body").buffer);
+        await waitFor(() => expect(mocks.putBlob).toHaveBeenCalledTimes(1));
+      },
+      landed: (content) => JSON.stringify(content).includes("report.pdf"),
+    });
+    expect(mocks.putBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds a dropped path while it resolves, then types it into the draft and the saved drafts", async () => {
+    mocks.localHostId = "host-test";
+    mocks.placementClient = putOnlyRequester(mocks.putBlob);
+    const resolved = Promise.withResolvers<string[]>();
+    mocks.resolveDroppedFilePaths.mockReturnValue(resolved.promise);
+    const first = useLandingDraftStore.getState().createDraft(null);
+    render(<OpenDraftsHarness />);
+    await waitForEditorReady();
+
+    await expectHeldThenLanded({
+      draftId: first,
+      start: () => {
+        dropReport();
+      },
+      finish: async () => {
+        resolved.resolve([REPORT_PATH]);
+        await Promise.resolve();
+      },
+      landed: (content) => JSON.stringify(content).includes(REPORT_PATH),
+    });
+  });
+
+  it("holds the draft for an image the attach picker hands over, as for a paste", async () => {
+    const bytes = distinctPngBytes(22);
+    const hash = await sha256Hex(bytes);
+    mocks.pickedImage.current = pngFile(bytes, "picked.png");
+    const double = installDecodeOrderDouble();
+    const first = useLandingDraftStore.getState().createDraft(null);
+    render(<OpenDraftsHarness />);
+    await waitForEditorReady();
+
+    await expectHeldThenLanded({
+      draftId: first,
+      start: async () => {
+        fireEvent.click(screen.getByTestId("lifecycle-attach-images"));
+        await waitFor(() => expect(double.gates).toHaveLength(1));
+      },
+      finish: async () => {
+        double.gates[0]?.();
+        await waitFor(() => expect(setGates.has(hash)).toBe(true));
+        await act(async () => {
+          setGates.get(hash)?.release();
+          await Promise.resolve();
+        });
+      },
+      landed: hasImageHash(hash),
+    });
+  });
+
+  it.each(["requesting", "recording", "transcribing"] as const)(
+    "keeps the draft open while dictation is %s, then lands the transcript in it before the draft is closed here",
+    async (state) => {
+      const first = useLandingDraftStore.getState().createDraft(null);
+      render(<OpenDraftsHarness />);
+      await waitForEditorReady();
+      const editor = mocks.capturedHandle.current;
+      if (editor === null) throw new Error("expected the editor");
+
+      await expectHeldThenLanded({
+        draftId: first,
+        start: () => {
+          act(() => {
+            mocks.dictation.state = state;
+            for (const listener of mocks.dictation.listeners) listener();
+          });
+        },
+        finish: async () => {
+          editor.insertDictatedText("spoken words");
+          await act(async () => {
+            mocks.dictation.state = "idle";
+            for (const listener of mocks.dictation.listeners) listener();
+            await Promise.resolve();
+          });
+        },
+        landed: (content) => JSON.stringify(content).includes("spoken words"),
+      });
+    },
+  );
+
+  describe("a dictation whose session outlives its button", () => {
+    const FALLBACK_MS = 15_000;
+    const CAP_MS = 60_000;
+    const globalWithAudio = globalThis as { AudioContext?: unknown };
+    let originalAudioContext: unknown;
+    let originalMediaDevices: PropertyDescriptor | undefined;
+
+    class FakeScriptProcessor {
+      onaudioprocess: unknown = null;
+      connect(): void {}
+      disconnect(): void {}
+    }
+    class FakeAudioContext {
+      state = "running";
+      readonly sampleRate = 16_000;
+      readonly destination = {};
+      createMediaStreamSource(): {
+        connect(): void;
+        disconnect(): void;
+      } {
+        return { connect: () => undefined, disconnect: () => undefined };
+      }
+      createScriptProcessor(): FakeScriptProcessor {
+        return new FakeScriptProcessor();
+      }
+      resume(): Promise<void> {
+        return Promise.resolve();
+      }
+      close(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+
+    beforeEach(() => {
+      mocks.dictation.real = true;
+      useSettingsStore.setState({ voiceInputEnabled: true });
+      originalAudioContext = globalWithAudio.AudioContext;
+      globalWithAudio.AudioContext = FakeAudioContext;
+      originalMediaDevices = Object.getOwnPropertyDescriptor(
+        navigator,
+        "mediaDevices",
+      );
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          getUserMedia: () =>
+            Promise.resolve({ getTracks: () => [{ stop: () => undefined }] }),
+        },
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      globalWithAudio.AudioContext = originalAudioContext;
+      if (originalMediaDevices !== undefined) {
+        Object.defineProperty(navigator, "mediaDevices", originalMediaDevices);
+      } else {
+        Reflect.deleteProperty(navigator, "mediaDevices");
+      }
+    });
+
+    /** Runs the clock, and the work-settled pass the store queues behind it. */
+    async function advance(ms: number): Promise<void> {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    }
+
+    /**
+     * Dictation in draft A, stopped, then the person opens another draft and
+     * the clock runs to `finalAtMs` after Stop (`null`: past the cap with no
+     * transcript). Returns what the speech client was told.
+     */
+    async function dictateThenSwitch(args: {
+      readonly finalAtMs: number | null;
+    }): Promise<{ readonly draftId: string; readonly closeCalls: number }> {
+      const first = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(first, typed("Prior text"), null);
+      render(<OpenDraftsHarness />);
+      await waitForEditorReady();
+
+      fireEvent.click(screen.getByTestId("lifecycle-dictation-toggle"));
+      await waitFor(() =>
+        expect(speech.FakeSpeechStreamClient.instances).toHaveLength(1),
+      );
+      const client = speech.FakeSpeechStreamClient.instances[0];
+      act(() => {
+        client.callbacks.onReady();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("lifecycle-dictation-stop")).toBeTruthy();
+      });
+      // Edits made so far are written before the clock is faked, so no write
+      // from before it is left waiting on a timer that never runs.
+      await act(async () => {
+        draftRuntimeRegistry.flushAll();
+        await Promise.resolve();
+      });
+      vi.useFakeTimers();
+      fireEvent.click(screen.getByTestId("lifecycle-dictation-stop"));
+      expect(client.flushCalls).toBe(1);
+
+      // The person opens another draft while the transcript is on its way.
+      useLandingDraftStore.getState().createDraft(null);
+      await advance(0);
+      expectHeldOpen(first);
+
+      // The button gives up waiting at the fallback; the session does not.
+      await advance(FALLBACK_MS);
+      expectHeldOpen(first);
+      if (args.finalAtMs === null) {
+        await advance(CAP_MS);
+      } else {
+        await advance(args.finalAtMs - FALLBACK_MS);
+        expectHeldOpen(first);
+        await act(async () => {
+          client.callbacks.onTranscript({
+            text: "late words",
+            isFinal: true,
+          });
+          await Promise.resolve();
+        });
+        // The words are in, but the host has not said it is done.
+        expectHeldOpen(first);
+        await act(async () => {
+          client.callbacks.onFlushed();
+          await Promise.resolve();
+        });
+      }
+      // The inserted words are written to the draft after the edit debounce.
+      await advance(1_000);
+      vi.useRealTimers();
+      return { draftId: first, closeCalls: client.closeCalls };
+    }
+
+    it.each([16_000, 59_000])(
+      "keeps the draft open for a final transcript that arrives %i ms after Stop, lands it, and closes the draft only once the session has ended",
+      async (finalAtMs) => {
+        const { draftId, closeCalls } = await dictateThenSwitch({ finalAtMs });
+
+        await waitFor(() =>
+          expect(rowOfDraft(draftId)?.closedOnThisDevice).toBe(true),
+        );
+        expect(closeCalls).toBe(1);
+        await act(async () => {
+          draftRuntimeRegistry.flushAll();
+          await Promise.resolve();
+        });
+        const landed = (content: JsonContent | undefined) =>
+          JSON.stringify(content).includes("late words");
+        expect(landed(rowOfDraft(draftId)?.content)).toBe(true);
+        await reloadFromSaved();
+        expect(landed(rowOfDraft(draftId)?.content)).toBe(true);
+        expect(JSON.stringify(rowOfDraft(draftId)?.content)).toContain(
+          "Prior text",
+        );
+      },
+    );
+
+    it("lets go of the draft at the late-final cap when no transcript comes, keeping its prior text", async () => {
+      const { draftId, closeCalls } = await dictateThenSwitch({
+        finalAtMs: null,
+      });
+
+      await waitFor(() =>
+        expect(rowOfDraft(draftId)?.closedOnThisDevice).toBe(true),
+      );
+      expect(closeCalls).toBe(1);
+      expect(JSON.stringify(rowOfDraft(draftId)?.content)).toContain(
+        "Prior text",
+      );
+      expect(JSON.stringify(rowOfDraft(draftId)?.content)).not.toContain(
+        "late words",
+      );
+    });
+  });
+
+  it("releases the hold when the image store rejects, keeps the prior text, and then closes the draft here", async () => {
+    const bytes = distinctPngBytes(23);
+    const hash = await sha256Hex(bytes);
+    const double = installDecodeOrderDouble();
+    const first = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(first, typed("Prior text"), null);
+    render(<OpenDraftsHarness />);
+    await waitForEditorReady();
+    fireEvent.paste(screen.getByTestId("composer-editor"), {
+      clipboardData: fileTransfer([pngFile(bytes, "clip.png")]),
+    });
+    await waitFor(() => expect(double.gates).toHaveLength(1));
+    openTwoOtherDrafts();
+    expectHeldOpen(first);
+
+    double.gates[0]?.();
+    await waitFor(() => expect(setGates.has(hash)).toBe(true));
+    await act(async () => {
+      setGates.get(hash)?.reject(new Error("the image store refused it"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(rowOfDraft(first)?.closedOnThisDevice).toBe(true),
+    );
+    expect(JSON.stringify(rowOfDraft(first)?.content)).toContain("Prior text");
+    expect(collectImageAtoms(rowOfDraft(first)?.content ?? emptyDoc())).toEqual(
+      [],
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------

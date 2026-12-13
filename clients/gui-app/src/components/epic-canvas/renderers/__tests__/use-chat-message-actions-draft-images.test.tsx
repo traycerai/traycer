@@ -42,8 +42,12 @@ import type {
   ChatTileUiAction,
   InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import {
+  WAITING_STATUS_LABEL,
+  type ChatMessage as ChatMessageModel,
+} from "@/stores/composer/chat-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import { fakeChatActions } from "./use-chat-message-actions-fixtures";
 import type { HostRpcRegistry } from "@/lib/host";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
@@ -200,44 +204,6 @@ function inlineEdit(overrides: Partial<InlineEditState>): InlineEditState {
     pendingClientActionId: null,
     pendingMessageId: null,
     ...overrides,
-  };
-}
-
-function fakeChatActions(
-  editUserMessage: ChatActions["editUserMessage"],
-): ChatActions {
-  return {
-    sendMessage: () => null,
-    deleteMessageSuffix: () => null,
-    editUserMessage,
-    revertFileChanges: () => null,
-    stopTurn: () => null,
-    stopBackgroundItem: () => null,
-    stopAllBackgroundItems: () => null,
-    stopBackgroundSession: () => null,
-    pauseQueue: () => null,
-    resumeQueue: () => null,
-    queueEdit: () => null,
-    queueSettingsUpdate: () => null,
-    submitQueueEdit: () => null,
-    checkSendDelivery: () => undefined,
-    restampQueuedItemSettings: () => undefined,
-    updateActivePermissionMode: () => null,
-    updateActiveProfile: () => null,
-    queueCancel: () => null,
-    queueReorder: () => null,
-    queueSteerNow: () => null,
-    queueAbortSteer: () => null,
-    approvalDecision: () => null,
-    fileEditApprovalDecision: () => null,
-    restoreCheckpoint: () => null,
-    interviewAnswer: () => null,
-    interviewSkip: () => null,
-    interviewDeliveryRetry: () => null,
-    ackFailedSendRestoration: () => undefined,
-    ackAcceptedAction: () => undefined,
-    takeSetupFailedRestoration: () => null,
-    messageDeliveryRestored: () => null,
   };
 }
 
@@ -1036,11 +1002,11 @@ describe("opening prompt delivery status beside the setup card or working row", 
     expect(deliveryPhaseFor("preparing", false, true)).toBeNull();
   });
 
-  it("pending beside the working row still shows 'Sending'", () => {
+  it("pending beside the working row still shows a status", () => {
     expect(deliveryPhaseFor("pending", false, true)).toBe("pending");
   });
 
-  it("pending beside a setup card still shows 'Sending'", () => {
+  it("pending beside a setup card still shows a status", () => {
     expect(deliveryPhaseFor("pending", true, false)).toBe("pending");
   });
 
@@ -1054,6 +1020,20 @@ describe("opening prompt delivery status beside the setup card or working row", 
         ...baseMessage(),
         persistentMessageId: null,
         statusLabel: "Sending",
+      }),
+    ).toMatchObject({ type: "user", enabled: false, deliveryPhase: "pending" });
+  });
+
+  it("offers a send the host has acknowledged and no turn has taken the same delivering actions", () => {
+    const { result } = renderHook(
+      () => useChatMessageActions(baseInput({ messageDelivery: null })),
+      { wrapper },
+    );
+    expect(
+      result.current.messageActionsFor({
+        ...baseMessage(),
+        persistentMessageId: null,
+        statusLabel: WAITING_STATUS_LABEL,
       }),
     ).toMatchObject({ type: "user", enabled: false, deliveryPhase: "pending" });
   });

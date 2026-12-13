@@ -335,12 +335,9 @@ describe("task create, a host that admits the open and serves a manifest this CL
     world = await openWorld(home, heldEndingIn(30 * 60_000));
     newUnaryDoor();
     unary.expired = ANSWERS_AT_ONCE("admit");
-    // A method this CLI requires, and not the one it calls.
     unary.servedManifest = (asked) => {
-      expect(asked).toHaveProperty(["agent.list"]);
-      return Object.fromEntries(
-        Object.entries(asked).filter(([method]) => method !== "agent.list"),
-      );
+      expect(Object.keys(asked)).toEqual(["host.status"]);
+      return {};
     };
 
     const error = errorOf(await runTaskCreate(KEY));
@@ -357,7 +354,7 @@ describe("task create, a host that admits the open and serves a manifest this CL
     ).toEqual(["open", "fatalError"]);
     expect(unary.requests).toEqual([]);
     expect(error.message).not.toMatch(/may have been created/);
-    expect(error.message).toContain("agent.list");
+    expect(error.message).toContain("host.status");
     expect(await recordOfKey()).toEqual({ kind: "absent" });
     await rerunCreatesExactlyOnce();
   }, 30_000);

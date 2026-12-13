@@ -3,7 +3,10 @@ import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
-import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import {
+  ColumnCoversScreenContext,
+  ColumnEdgeContext,
+} from "@/components/layout/column-edge-context";
 import {
   SideStripAccount,
   SideStripHostStatus,
@@ -13,12 +16,14 @@ import { SIDE_STRIP_INSET_CLASS } from "@/components/layout/tabs/side-strip/side
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import { TaskList } from "@/components/layout/tabs/side-strip/task-list";
 import { TaskListEnvironmentSwitcher } from "@/components/layout/tabs/side-strip/task-list-environment-switcher";
+import { TaskListLoneSectionNew } from "@/components/layout/tabs/side-strip/task-list-section-new";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
 import { TabStripIndicatorScope } from "@/components/layout/tabs/tab-strip-indicator-scope";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { HoverCardGroup } from "@/components/ui/hover-card";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
@@ -111,6 +116,14 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
     if (!(event.target instanceof Element)) return;
     const control = event.target.closest('input, button, [role="tab"]');
     if (!(control instanceof HTMLElement)) return;
+    // The lift of a touch held on a row until its menu opened, which the row
+    // swallows: the drawer stays for the menu.
+    if (
+      control.closest(
+        '[data-slot="context-menu-trigger"][data-state="open"]',
+      ) !== null
+    )
+      return;
     if (control.getAttribute("role") === "tab") {
       onClose();
       if (control.dataset.tabKind !== "epic") return;
@@ -127,7 +140,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   };
   return (
     <TaskListInDrawerContext value>
-      <ColumnEdgeContext.Provider value="left">
+      <DrawerScope>
         <HoverCardGroup openDelayMs={0}>
           <div
             data-testid="mobile-task-list"
@@ -157,15 +170,34 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
             {controller.dialogs}
           </div>
         </HoverCardGroup>
-      </ColumnEdgeContext.Provider>
+      </DrawerScope>
     </TaskListInDrawerContext>
   );
 }
 
 /**
- * The list's one row of controls: the environment switcher, the bell and
- * History, then back and forward where the shell has them. The bell and
- * History open over the task, so the drawer gives way to them.
+ * The drawer is a left column for how its rows join the task, but one that
+ * covers the screen: its menus open over it rather than past its right edge.
+ * A tap there that closes a menu or a dialog hands focus back to its control,
+ * so a label opens on focus only when the focus shows, as a key's does.
+ */
+function DrawerScope(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <ColumnEdgeContext value="left">
+      <ColumnCoversScreenContext value>
+        <TooltipsOnVisibleFocusContext value>
+          {props.children}
+        </TooltipsOnVisibleFocusContext>
+      </ColumnCoversScreenContext>
+    </ColumnEdgeContext>
+  );
+}
+
+/**
+ * The list's one row of controls: the environment switcher, the "+" of the
+ * list's only section while it draws no heading, the bell and History, then
+ * back and forward where the shell has them. The bell and History open over
+ * the task, so the drawer gives way to them.
  */
 function MobileTaskListTop(props: { readonly onClose: () => void }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -187,6 +219,7 @@ function MobileTaskListTop(props: { readonly onClose: () => void }) {
       }}
     >
       <TaskListEnvironmentSwitcher rowRef={rowRef} />
+      <TaskListLoneSectionNew buttonClassName="size-8.5" />
       <MobileNotificationsButton />
       <HistoryButton />
       <div aria-hidden className="min-w-0 flex-1" />

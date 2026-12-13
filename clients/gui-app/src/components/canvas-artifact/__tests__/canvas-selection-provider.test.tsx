@@ -27,6 +27,7 @@ import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibili
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { CanvasFrameEvents } from "../canvas-frame";
+import type { CanvasCommentView } from "../canvas-frame-registry";
 import {
   disposeBridges,
   realBridgeWithPages,
@@ -205,6 +206,8 @@ interface MountedProvider {
   readonly nodeKeyDowns: Mock<(event: unknown) => void>;
   /** Every path the provider told its parent frame events had been selected as the board. */
   readonly boardSelects: readonly (string | null)[];
+  /** The view the provider last passed up, the one the Comments control calls. */
+  readonly reportedView: () => CanvasCommentView | null;
   /** Moves the provider's pane in or out of focus without remounting it. */
   readonly setPaneFocused: (focused: boolean) => void;
 }
@@ -223,6 +226,7 @@ function mountProviderInPane(
   const host = bridge();
   const pending: Deferred[] = [];
   const boardSelects: (string | null)[] = [];
+  let reportedView: CanvasCommentView | null = null;
   const layoutStore = new CanvasLayoutStore(new Y.Doc(), artifactId);
   const nodeKeyDowns = vi.fn<(event: unknown) => void>();
   // The overlay keeps the selection alive by asking the page where it is.
@@ -256,6 +260,9 @@ function mountProviderInPane(
     onBridge: () => undefined,
     onStatus: () => undefined,
     onEditPointer: () => undefined,
+    onCanvasView: (view) => {
+      reportedView = view;
+    },
     onBoardSelect: (path) => {
       boardSelects.push(path);
     },
@@ -305,6 +312,7 @@ function mountProviderInPane(
     },
     nodeKeyDowns,
     boardSelects,
+    reportedView: () => reportedView,
     setPaneFocused: (focused) => view.rerender(paneTree(focused)),
   };
 }
@@ -578,6 +586,143 @@ describe("CanvasSelectionProvider comment mode", () => {
     pressEscape();
 
     expect(setCommenting).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("CanvasSelectionProvider turning Comments off", () => {
+  const EPIC_ID = "epic-1";
+  const DISCARD_QUESTION =
+    "Discard this comment draft? Unsaved text will be lost.";
+
+  /** A canvas that went into comment mode, as the Comments control sees it. */
+  function commentingProvider(
+    setCommenting: Mock<(enabled: boolean) => void>,
+  ): MountedProvider {
+    const provider = mountProvider("artifact-a");
+    reportCommentingView(provider, false, setCommenting);
+    reportCommentingView(provider, true, setCommenting);
+    return provider;
+  }
+
+  function turnCommentsOff(provider: MountedProvider): void {
+    const view = provider.reportedView();
+    if (view === null) throw new Error("no view was reported");
+    act(() => view.setCommenting(false));
+  }
+
+  /** The new-comment box a click on blank canvas opens, with or without typed text. */
+  function openNewCommentBox(provider: MountedProvider, typed: boolean): void {
+    act(() =>
+      provider.events().onPaneComment?.({
+        screen: { x: 300, y: 200 },
+        canvas: { x: 40, y: -12 },
+        page: "flow",
+      }),
+    );
+    const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+    if (draft === undefined) throw new Error("the click opened no box");
+    if (typed)
+      act(() =>
+        useAnchoredDraftStore.getState().updateDraft(EPIC_ID, draft.draftId, {
+          content: {
+            type: "doc",
+            content: [
+              { type: "paragraph", content: [{ type: "text", text: "hi" }] },
+            ],
+          },
+        }),
+      );
+  }
+
+  it("drops what was picked while commenting, so no edit bar shows", async () => {
+    const setCommenting = vi.fn<(enabled: boolean) => void>();
+    const provider = commentingProvider(setCommenting);
+    await answer(provider.pick(), element("div.a"));
+    expect(elementPanel()).not.toBeNull();
+
+    turnCommentsOff(provider);
+
+    expect(selectedSelector()).toBeNull();
+    expect(elementPanel()).toBeNull();
+    expect(setCommenting).toHaveBeenCalledWith(false);
+  });
+
+  it("still drops a pick made while commenting after the editor republishes its view", async () => {
+    const setCommenting = vi.fn<(enabled: boolean) => void>();
+    const provider = commentingProvider(setCommenting);
+    await answer(provider.pick(), element("div.a"));
+    // A viewport change makes the editor report no view and then the view again.
+    act(() => provider.events().onCanvasView?.(null));
+    reportCommentingView(provider, true, setCommenting);
+
+    turnCommentsOff(provider);
+
+    expect(selectedSelector()).toBeNull();
+    expect(elementPanel()).toBeNull();
+  });
+
+  it("keeps what was selected before Comments was turned on", async () => {
+    const setCommenting = vi.fn<(enabled: boolean) => void>();
+    const provider = mountProvider("artifact-a");
+    reportCommentingView(provider, false, setCommenting);
+    await answer(provider.pick(), element("div.a"));
+    reportCommentingView(provider, true, setCommenting);
+
+    turnCommentsOff(provider);
+
+    expect(selectedSelector()).toBe("div.a");
+    expect(setCommenting).toHaveBeenCalledWith(false);
+  });
+
+  describe("with an unsent comment", () => {
+    beforeEach(() => {
+      commentsFlag.enabled = true;
+    });
+
+    it("asks what Escape asks, and keeps the box, its text and the mode when declined", () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const setCommenting = vi.fn<(enabled: boolean) => void>();
+      const provider = commentingProvider(setCommenting);
+      openNewCommentBox(provider, true);
+
+      turnCommentsOff(provider);
+
+      expect(confirm).toHaveBeenCalledWith(DISCARD_QUESTION);
+      expect(setCommenting).not.toHaveBeenCalled();
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.content,
+      ).toBeDefined();
+    });
+
+    it("closes the box and turns Comments off when the question is accepted", () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const setCommenting = vi.fn<(enabled: boolean) => void>();
+      const provider = commentingProvider(setCommenting);
+      openNewCommentBox(provider, true);
+
+      turnCommentsOff(provider);
+
+      expect(confirm).toHaveBeenCalledWith(DISCARD_QUESTION);
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+      ).toBeUndefined();
+      expect(setCommenting).toHaveBeenCalledWith(false);
+    });
+
+    it("closes an empty box without asking", () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const setCommenting = vi.fn<(enabled: boolean) => void>();
+      const provider = commentingProvider(setCommenting);
+      openNewCommentBox(provider, false);
+
+      turnCommentsOff(provider);
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+      ).toBeUndefined();
+      expect(setCommenting).toHaveBeenCalledWith(false);
+    });
   });
 });
 

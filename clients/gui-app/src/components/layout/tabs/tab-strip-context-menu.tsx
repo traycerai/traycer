@@ -94,8 +94,6 @@ interface TabContextMenuContentProps {
   /** Switches the epic tab title into the inline editable input. */
   readonly onEditTitle: (() => void) | null;
   readonly onSetTaskPinned: (pinned: boolean) => void;
-  /** Items the surface adds for its own rows, above the tab's; `null` for none. */
-  readonly leadingItems: ReactNode;
   readonly onSetAddressedTaskPinned?: AddressedTaskPin;
 }
 
@@ -458,18 +456,15 @@ export function TabContextMenuContent(
 
   return (
     <ContextMenuContent
+      // Opened where the row was pressed, it opens toward the wider side and
+      // keeps to the room there, which on a phone is less than its width.
+      className="max-w-(--radix-popper-available-width)"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         // An "Edit group…" the menu was closed for, now that it is gone.
         useGroupEditorStore.getState().openRequested();
       }}
     >
-      {props.leadingItems === null ? null : (
-        <>
-          {props.leadingItems}
-          <ContextMenuSeparator />
-        </>
-      )}
       <TabAppearanceMenu tab={tab} />
       {epicMenu}
       {showDuplicate ? (

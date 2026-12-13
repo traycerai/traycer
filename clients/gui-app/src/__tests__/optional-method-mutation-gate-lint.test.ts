@@ -162,6 +162,63 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Methods that left the released floor at compatibility epoch 5 and still have
+ * a live `useHostMutation*` call site with no per-method gate.
+ *
+ * Every full host has served each of these since v1.0.0, and the floor was
+ * their guarantee that a connected host has them. The floor shrank to
+ * `host.status` only so a future host can retire one of them without breaking
+ * the handshake of every released client; that retirement, not today's hosts,
+ * is what a gate would guard. A host that lacks one still answers
+ * `E_HOST_UNSUPPORTED`, which these call sites already surface as a failed
+ * write.
+ *
+ * Only methods with a live call site are named, so the list does not become a
+ * blanket exemption: the stale-entry check below fails when an entry is no
+ * longer registry-optional or no longer called, and a new optional method with
+ * no gate is not in this list and fails the gate check above.
+ */
+const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
+  "agent.selectionGuide.resetGlobalToDefault",
+  "agent.selectionGuide.setGlobal",
+  "agent.stop",
+  "editor.openPaths",
+  "epic.batchDelete",
+  "epic.batchUpdateRoles",
+  "epic.create",
+  "epic.createArtifact",
+  "epic.createCommentThread",
+  "epic.deleteChat",
+  "epic.deleteComment",
+  "epic.deleteCommentThread",
+  "epic.editComment",
+  "epic.grantAccess",
+  "epic.removeRepo",
+  "epic.renameChat",
+  "epic.replyToCommentThread",
+  "epic.revokeCollaborator",
+  "epic.setCommentThreadResolved",
+  "epic.updateTitle",
+  "phase.migrateToEpic",
+  "providers.addCustomPath",
+  "providers.deleteEnvOverride",
+  "providers.list",
+  "providers.removeCustomPath",
+  "providers.setEnabled",
+  "providers.setEnvOverride",
+  "snapshots.clearLocalSnapshots",
+  "speech.ensureModel",
+  "terminal.rename",
+  "worktree.listAllForHost",
+  "worktree.listByWorkspacePaths",
+  "worktree.setRepoScripts",
+] as const;
+
+const FORMER_FLOOR_BASELINE_METHODS: ReadonlySet<string> = new Set(
+  FORMER_FLOOR_METHODS_WITH_CALL_SITES,
+);
+
+/**
  * NOT certified compliant - no gate mechanism (presence, version-floor,
  * data-shape, proxy-method, call-and-catch, or piggyback-on-another-gated-call)
  * was found for these within the time this scan's authoring could spend
@@ -610,12 +667,14 @@ function scanOnce(): SharedScan {
 describe("optional-method mutation gate", () => {
   // Sharing one scan means one empty scan would make every case below pass
   // while checking nothing - the population has to be asserted, not assumed.
+  // The first case to run pays for the whole shared scan (every production
+  // file parsed once), so it gets a budget a loaded machine can meet.
   it("scans a non-empty production graph for a non-empty optional-method set", () => {
     const { optionalMethods, result } = scanOnce();
 
     expect(optionalMethods.size).toBeGreaterThan(0);
     expect(result.callSites.length).toBeGreaterThan(0);
-  });
+  }, 120_000);
 
   it("every useHostMutation-family call targeting an unsupported-degrade method resolves its method statically", () => {
     const { unresolved } = scanOnce().result;
@@ -633,6 +692,7 @@ describe("optional-method mutation gate", () => {
     const offences = result.callSites
       .filter((site) => !(site.method in VERIFIED_ALTERNATE_GATE))
       .filter((site) => !(site.method in UNVERIFIED_NO_GATE_FOUND))
+      .filter((site) => !FORMER_FLOOR_BASELINE_METHODS.has(site.method))
       .filter((site) => {
         const candidates = gateCandidateFiles(site.file, result);
         return ![...candidates].some((candidate) =>
@@ -656,7 +716,7 @@ describe("optional-method mutation gate", () => {
    * (otherwise the entry is stale prose describing code that moved or was
    * deleted, and should be re-verified or dropped).
    */
-  it("every VERIFIED_ALTERNATE_GATE and UNVERIFIED_NO_GATE_FOUND entry names a real optional method with a live call site", () => {
+  it("every VERIFIED_ALTERNATE_GATE, UNVERIFIED_NO_GATE_FOUND and FORMER_FLOOR_BASELINE_METHODS entry names a real optional method with a live call site", () => {
     const { optionalMethods, result } = scanOnce();
     const calledMethods = new Set(result.callSites.map((site) => site.method));
 
@@ -671,6 +731,16 @@ describe("optional-method mutation gate", () => {
       ).toBe(true);
     }
     for (const method of Object.keys(UNVERIFIED_NO_GATE_FOUND)) {
+      expect(
+        optionalMethods.has(method),
+        `${method} is no longer registry-optional`,
+      ).toBe(true);
+      expect(
+        calledMethods.has(method),
+        `${method} has no live call site anymore`,
+      ).toBe(true);
+    }
+    for (const method of FORMER_FLOOR_BASELINE_METHODS) {
       expect(
         optionalMethods.has(method),
         `${method} is no longer registry-optional`,

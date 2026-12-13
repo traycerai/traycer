@@ -159,7 +159,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
   "gui-app/src/components/epic-canvas/sidebar/epic-browser-sidebar-row.tsx": 1,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-artifact-search.tsx": 7,
-  "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx": 3,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-filter.ts": 2,
   // First-use dropdown mounting: Enter/Space/ArrowDown open a row dropdown on
   // its first press, and that key is replayed once the menu root mounts.
@@ -203,6 +202,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
   "gui-app/src/components/settings/controls/chord-capture-core.tsx": 2,
+  // Escape closes an open dialog while its dismiss layer is still arming: a
+  // named key, not a registered chord.
+  "gui-app/src/components/ui/dialog.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a

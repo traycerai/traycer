@@ -17,7 +17,7 @@ import {
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
 import type {
-  LeftPanelId,
+  RailPanelId,
   PanelVisibilityOverrideById,
 } from "@/lib/left-panel-ids";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -109,7 +109,7 @@ export function applyRail(nextRail: ReadonlyArray<RailEntry>): void {
  * else.
  */
 export function setRailVisibilityOverride(
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
   override: boolean | null,
 ): void {
   const regionId = railRegionForLeftPanelId(panelId);
@@ -128,7 +128,7 @@ export function setRailVisibilityOverride(
  * One panel taken out of its stack from the rail's own menu (L-181), as one
  * recorded gesture: an Undo step in a session, a plain write at rest.
  */
-export function unstackRailMember(panelId: LeftPanelId): void {
+export function unstackRailMember(panelId: RailPanelId): void {
   const arrangement = useLayoutStore.getState().arrangement;
   const next = unstackRailPanel(arrangement, railRegionForLeftPanelId(panelId));
   if (next !== arrangement) writeArrangement(next);

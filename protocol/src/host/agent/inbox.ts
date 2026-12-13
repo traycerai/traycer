@@ -1,7 +1,7 @@
 /**
  * `agent.inbox.read` - the durable inbox read of the retired terminal agents.
  *
- * A released-floor method, so it stays on the wire. Terminal agents were
+ * A released method, so it stays on the wire. Terminal agents were
  * retired in 2.0: no host creates one, so a 2.0 host finds no record to read.
  */
 import {

@@ -1,11 +1,30 @@
 import { v4 as uuidv4 } from "uuid";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
-import { openInSidePane } from "@/lib/bots-in-tasks";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  classifiableChat,
+  openInSidePane,
+  settledTaskChatRole,
+} from "@/lib/bots-in-tasks";
 import {
   openInBotsPane,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
-import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
+import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  isMobileViewport,
+  useIsMobileViewport,
+} from "@/hooks/ui/use-mobile-viewport";
+import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import { displayTitle } from "@/lib/display-title";
 import {
   readComposerDraftSnapshot,
@@ -17,15 +36,19 @@ import {
   makeOpenableNodeRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  isLeftPanelSwitchedOff,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
+  drawerPanelForTaskPanelView,
+  railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
-import type { TaskChatRow } from "./task-bots-model";
+import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
@@ -52,16 +75,6 @@ export function openBotTab(
     sessionHostId,
   });
   openInBotsPane(taskId, node);
-}
-
-/** {@link openBotTab}, with the bot's working agents listed above its message box. */
-export function openBotAgents(
-  taskId: string,
-  bot: TaskChatRow,
-  sessionHostId: string,
-): void {
-  setWorkingAgentsOpen(bot.id, true);
-  openBotTab(taskId, bot, sessionHostId);
 }
 
 /**
@@ -91,7 +104,10 @@ export function openBotWithDraft(
 
 /**
  * Shows `view` in the task's panel, opening the panel, with Threads set to
- * `threadFilter` when it is not null.
+ * `threadFilter` when it is not null. The desktop column opens the rail panel
+ * that shows it (`railPanelForTaskPanelView`), or only opens when the person
+ * switched every such panel off, which hides the controls that call this
+ * (`useTaskPanelViewReachable`); the phone's drawer shows the view.
  */
 export function showTaskPanel(
   taskId: string,
@@ -106,12 +122,38 @@ export function showTaskPanel(
   if (threadFilter !== null) {
     useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
-  useTaskPanelStore.getState().showView(tabId, view);
-  useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   // A phone draws no column: the panel is a drawer over the task.
   if (isMobileViewport()) {
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
+    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    return;
   }
+  const panelId = railPanelForTaskPanelView(view, isLeftPanelSwitchedOff);
+  if (panelId === null) {
+    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+    return;
+  }
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
+}
+
+/**
+ * Whether a control that opens `view` has somewhere to land: always in the
+ * phone's drawer, which offers every view, and on desktop while one of the
+ * rail panels that show it is not switched off.
+ */
+export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
+  const phone = useIsMobileViewport();
+  const overrides = usePanelVisibilityOverrides();
+  return (
+    phone ||
+    railPanelForTaskPanelView(
+      view,
+      (panelId) => overrides[panelId] === false,
+    ) !== null
+  );
 }
 
 /** Opens an artifact beside the chat, in the task's side pane. */
@@ -154,5 +196,72 @@ export function openAgentChat(
       ownerUserId: chat.userId,
       sessionHostId,
     }),
+  );
+}
+
+/**
+ * Opens a chat of the open task by what it is: a bot as its tab
+ * ({@link openBotTab}); a thread, an agent or an artifact's chat as its own tab
+ * beside its bot, in the task's side pane. On a phone where two tiles fit,
+ * a press inside a tile of this task, on screen (`mobileTarget`, the other
+ * tile), opens it in that other tile, so the tile pressed in keeps its place.
+ * It never changes how another chat is shown. Opens nothing while the task is
+ * not open, for a chat it does not hold, or for one whose kind is not settled
+ * yet.
+ */
+export function openTaskChat(
+  taskId: string,
+  chatId: string,
+  mobileTarget: MobileTileOpenTarget | null,
+): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const state = handle.store.getState();
+  const chat = chatRow(state.chats.byId, chatId);
+  if (chat === null) return;
+  const role = settledTaskChatRole(
+    classifiableChat(chat),
+    taskChatCensus(state),
+  );
+  if (role === null) return;
+  if (role === "bot") {
+    openBotTab(
+      taskId,
+      taskChatRowOf(chat, state.chatRecordStarters),
+      handle.hostId,
+    );
+    return;
+  }
+  const node = taskChatTileRef({
+    taskId,
+    chatId,
+    // An artifact's chat has no bot, so it keeps the general "Untitled agent".
+    name: displayTitle(chat.title, role === "artifact-chat" ? "chat" : role),
+    ownerHostId: chat.hostId,
+    ownerUserId: chat.userId,
+    sessionHostId: handle.hostId,
+  });
+  const tabs = useEpicCanvasStore.getState();
+  if (
+    mobileTarget === null ||
+    tabs.activeTabId !== mobileTarget.tabId ||
+    tabs.tabsById[mobileTarget.tabId]?.epicId !== taskId ||
+    !readMobileTwoTilesFit()
+  ) {
+    openInSidePane(taskId, node);
+    return;
+  }
+  openTileWithNavigation(
+    {
+      node,
+      target: { tabId: mobileTarget.tabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement: null,
+      dedupe: true,
+      source: "direct_ui",
+    },
+    readNestedFocusNavigation() ?? commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
   );
 }

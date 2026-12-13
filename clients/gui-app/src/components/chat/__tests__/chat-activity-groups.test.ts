@@ -1141,6 +1141,34 @@ describe("chat activity grouping", () => {
     expect(timeline[2]?.id).toBe("promoted:subagent-2");
   });
 
+  it("promotes the bot's stamped reaction call out of generic activity groups, a clear included", () => {
+    const stamped = (
+      id: string,
+      emoji: "👍" | null,
+    ): Extract<MessageSegment, { kind: "tool" }> => ({
+      ...toolSegment(id, "mcp__traycer_a2a__traycer_react", {}),
+      personReaction: { messageId: "person-1", emoji },
+    });
+    const timeline = buildCompleteTimeline([
+      toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),
+      stamped("react-1", "👍"),
+      stamped("react-2", null),
+      commandSegment("command-1", "bun test", false, null),
+    ]);
+
+    expect(timeline.map((item) => item.kind)).toEqual([
+      "activity_group",
+      "segment",
+      "segment",
+      "activity_group",
+    ]);
+    expect(
+      timeline.flatMap((item) =>
+        item.kind === "segment" ? [item.segment.id] : [],
+      ),
+    ).toEqual(["react-1", "react-2"]);
+  });
+
   it("promotes A2A send-message tools out of generic activity groups", () => {
     const timeline = buildCompleteTimeline([
       toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),

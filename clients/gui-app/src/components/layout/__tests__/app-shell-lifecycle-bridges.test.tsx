@@ -11,7 +11,6 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 const windowHost = window as { runnerHost?: unknown };
 const DESKTOP_VIEWPORT_WIDTH = 1280;
@@ -373,10 +372,9 @@ describe("<AppShell />", () => {
     windowHost.runnerHost = {};
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
     // Home hidden and the resource monitor shown are SHIPPED_DEFAULT_VALUES,
-    // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The
-    // stored placement is top; the shell draws that as the left list and does
-    // not write it back. The shipped left strip has its own cases below
-    // (`selectTabStripPlacement`).
+    // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The tabs
+    // go across the top here, the header these cases are written about; the
+    // shipped left strip has its own cases below (`selectTabStripPlacement`).
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
@@ -441,6 +439,7 @@ describe("<AppShell />", () => {
 
     await screen.findByTestId("app-shell-child");
 
+    expect(screen.getByTestId("user-menu")).not.toBeNull();
     expect(screen.getByTestId("app-status-bar")).not.toBeNull();
     expect(screen.getByTestId("app-shell-child")).not.toBeNull();
     expect(screen.getByTestId("tile-find-owner-bridge")).not.toBeNull();
@@ -485,14 +484,14 @@ describe("<AppShell />", () => {
     expect(surfaceRow?.className).not.toContain("overflow-hidden");
   });
 
-  it("draws the task list for a stored top placement and does not write it back", async () => {
+  it("makes the capped tab strip leftover a desktop drag region", async () => {
     queryClient = renderAppShell();
 
     await screen.findByTestId("app-shell-child");
 
-    expect(screen.getByTestId("side-tab-strip")).not.toBeNull();
-    expect(screen.queryByTestId("tab-strip")).toBeNull();
-    expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe("top");
+    const tabRegion = screen.getByTestId("tab-strip").parentElement;
+    expect(tabRegion).not.toBeNull();
+    expect(tabRegion?.className).toContain("[-webkit-app-region:drag]");
   });
 
   it("registers the status-bar placement toggle on desktop", async () => {
@@ -528,9 +527,34 @@ describe("<AppShell />", () => {
     expect(useLayoutStore.getState().arrangement.usageHost).toBe("status-bar");
   });
 
-  // The desktop draws no header row: the task list's foot draws the readings
-  // placed there, and its own suite owns them.
-  it("mounts no status bar under the header placement", async () => {
+  // Under the HEADER placement, since that is the only placement where this
+  // preference has a button to hide - the strip has its own switch.
+  it("hides the global resource monitor button when the preference is off", async () => {
+    selectHeaderPlacement();
+    useLayoutStore
+      .getState()
+      .setRegionValues("resourceMonitor", { shown: "hidden" });
+
+    queryClient = renderAppShell();
+
+    await screen.findByTestId("app-shell-child");
+
+    expect(screen.queryByTestId("resource-monitor-header-button")).toBeNull();
+  });
+
+  it("draws the usage controls in the strip at the default placement", async () => {
+    queryClient = renderAppShell();
+
+    await screen.findByTestId("app-shell-child");
+
+    expect(screen.getByTestId("app-status-bar")).not.toBeNull();
+    // Exactly one surface is live at a time — the whole point of a single
+    // `placement` rather than a footer toggle beside the header's controls.
+    expect(screen.queryByTestId("rate-limit-header-button")).toBeNull();
+    expect(screen.queryByTestId("resource-monitor-header-button")).toBeNull();
+  });
+
+  it("moves the usage controls to the header under the header placement", async () => {
     selectHeaderPlacement();
 
     queryClient = renderAppShell();
@@ -538,7 +562,8 @@ describe("<AppShell />", () => {
     await screen.findByTestId("app-shell-child");
 
     expect(screen.queryByTestId("app-status-bar")).toBeNull();
-    expect(screen.getByTestId("side-tab-strip")).not.toBeNull();
+    expect(screen.getByTestId("rate-limit-header-button")).not.toBeNull();
+    expect(screen.getByTestId("resource-monitor-header-button")).not.toBeNull();
   });
 
   it("mounts the strip after the content viewport and before the shell's tail", async () => {
@@ -692,8 +717,16 @@ describe("<AppShell />", () => {
     ).toBeTruthy();
   });
 
-  it("shows and hides the task list without moving the stored placement", async () => {
-    useSideTabStripStore.setState({ collapsed: false });
+  it("mounts no side strip at the top placement", async () => {
+    queryClient = renderAppShell();
+
+    await screen.findByTestId("app-shell-child");
+
+    expect(screen.queryByTestId("side-tab-strip")).toBeNull();
+    expect(screen.getByTestId("tab-strip")).not.toBeNull();
+  });
+
+  it("registers the vertical-tabs toggle in either placement", async () => {
     queryClient = renderAppShell();
 
     await screen.findByTestId("app-shell-child");
@@ -703,8 +736,9 @@ describe("<AppShell />", () => {
         true,
       );
     });
-    expect(useSideTabStripStore.getState().collapsed).toBe(true);
-    expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe("top");
+    expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe(
+      "left",
+    );
     expect(screen.getByTestId("side-tab-strip")).not.toBeNull();
 
     act(() => {
@@ -712,7 +746,6 @@ describe("<AppShell />", () => {
         true,
       );
     });
-    expect(useSideTabStripStore.getState().collapsed).toBe(false);
     expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe("top");
   });
 

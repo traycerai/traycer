@@ -5,7 +5,7 @@ describe("titleOrUntitled", () => {
   it.each([
     ["bot", "New bot"],
     ["thread", "New thread"],
-    ["agent", "Untitled agent"],
+    ["agent", "Untitled worker"],
     ["chat", "Untitled agent"],
   ] as const)("names an untitled %s %s", (kind, expected) => {
     expect(titleOrUntitled(null, kind)).toBe(expected);

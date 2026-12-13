@@ -180,7 +180,7 @@ test.describe("corners: an arc never extends past the surface frame", () => {
       sidesCanvas,
     }) => {
       const { page, setWindow } = sidesCanvas;
-      await setWindow(900, 420, 1);
+      await setWindow(900, 280, 1);
       await prepareCanvas(page, edge, edge);
       await setHomeShown(page, true);
       await activateLastTab(page);

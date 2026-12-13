@@ -66,6 +66,7 @@ import {
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
 import { poolSessionPresence } from "./pool-session-presence";
+import type { RemoteDialInterest } from "./remote-dial-demand";
 import { reportTeamMemberRemovedClose } from "../team-member-removed-close";
 
 /**
@@ -102,6 +103,7 @@ export interface CreateRemoteTransportOptions<
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
+  readonly dialDemand?: RemoteDialInterest;
   readonly mintSignal?: AbortSignal;
   readonly sendGrant?: (
     token: string,
@@ -399,8 +401,11 @@ export function createRemoteHostTransport<
   try {
     session = acquireRemoteSession(
       identity,
-      { proactiveWakeEligible: options.proactiveWakeEligible },
-      (hasObserver, identityCurrent) => {
+      {
+        proactiveWakeEligible: options.proactiveWakeEligible,
+        ...(options.dialDemand && { dialDemand: options.dialDemand }),
+      },
+      (hasObserver, identityCurrent, dialDemand) => {
         // The mint's permission check. `null` is a value the grant client
         // already handles (it is the signed-out channel), so this refuses
         // through an existing, tested path rather than inventing a failure
@@ -715,6 +720,7 @@ export function createRemoteHostTransport<
         };
         const created = new RemoteSession<RpcRegistry, StreamRegistry>({
           hasObserver,
+          dialDemand,
           hostId: options.hostId,
           attachBaseUrl: options.relayAttachUrl,
           hostStaticPublicKey,

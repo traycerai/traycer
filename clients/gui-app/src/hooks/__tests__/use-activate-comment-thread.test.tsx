@@ -15,6 +15,11 @@ import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import {
+  installShellForm,
+  SHELL_WIDTH_COLUMN_256,
+} from "../../../__tests__/mobile-level2-form-harness";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -63,6 +68,7 @@ function resetStores(): void {
     commentsPanelRevealedByTabId: {},
   });
   useMobileSwitcherStore.setState({ openTabId: null });
+  useMobileTaskPanelStore.setState({ openTabId: null });
   useCommentThreadsStore.setState({
     activeByEpicId: {},
     hoverByEpicId: {},
@@ -83,15 +89,31 @@ afterEach(() => {
 });
 
 describe("useActivateCommentThread", () => {
-  it("opens the switcher sheet on Comments for a narrow viewport", () => {
+  it("opens the task's drawer on Comments for a phone", () => {
     // The phone has no sidebar mounted, so selecting the panel alone would write
     // a selection nothing on screen reads - the anchor tap would look inert.
     activate(undefined, null);
 
-    expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
+    expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
     expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
       "comments",
     );
+  });
+
+  it("opens the tile's own sheet, not the drawer, where each tile carries its own header", () => {
+    const shell = installShellForm(SHELL_WIDTH_COLUMN_256);
+    try {
+      activate(undefined, null);
+
+      expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+      expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+      expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+        "comments",
+      );
+    } finally {
+      shell.dispose();
+    }
   });
 
   it("selects and flashes the thread so the panel opens on it", () => {
@@ -102,12 +124,12 @@ describe("useActivateCommentThread", () => {
     expect(state.flashByEpicId[EPIC_ID]?.threadId).toBe(THREAD_ID);
   });
 
-  it("leaves the sheet closed on a desktop viewport, where the sidebar holds the panel", () => {
+  it("leaves the drawer closed on a desktop viewport, where the sidebar holds the panel", () => {
     viewport.isMobile = false;
 
     activate(undefined, null);
 
-    expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
     expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
       "comments",
     );
@@ -118,7 +140,7 @@ describe("useActivateCommentThread", () => {
     (artifactType) => {
       activate(artifactType, null);
 
-      expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
       expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
         "comments",
       );
@@ -158,7 +180,7 @@ describe("useActivateCommentThread", () => {
         viewport.isMobile = true;
         activateAndReveal(artifactType, null);
 
-        expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+        expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
         expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
           "comments",
         );
@@ -175,7 +197,7 @@ describe("useActivateCommentThread", () => {
         viewport.isMobile = true;
         activateAndReveal(artifactType, document.createElement("div"));
 
-        expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+        expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
         expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
           "comments",
         );
@@ -188,7 +210,7 @@ describe("useActivateCommentThread", () => {
         viewport.isMobile = false;
         activateAndReveal(artifactType, null);
 
-        expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
+        expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
         expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
           "comments",
         );

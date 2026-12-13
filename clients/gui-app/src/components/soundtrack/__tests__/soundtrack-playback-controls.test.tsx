@@ -131,7 +131,7 @@ describe("where the music controls are drawn", () => {
   it("gives the controls to the Settings modal alone while it is open, even over a hidden surface", () => {
     render(
       <SoundtrackPageControlsContext value={false}>
-        <SoundtrackPlaybackControls placement="task" />
+        <SoundtrackPlaybackControls placement="title-strip" />
         <SoundtrackPlaybackControls placement="surface" />
         <TabSurfaceActivityContext value={{ visible: false, focused: false }}>
           <SoundtrackPlaybackControls placement="settings-modal" />
@@ -146,7 +146,7 @@ describe("where the music controls are drawn", () => {
     useSettingsStore.setState({ soundtrackPlaybackControls: false });
     render(
       <>
-        <SoundtrackPlaybackControls placement="task" />
+        <SoundtrackPlaybackControls placement="title-strip" />
         <SoundtrackPlaybackControls placement="surface" />
         <SoundtrackPlaybackControls placement="settings-modal" />
       </>,

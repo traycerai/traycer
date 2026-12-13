@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
@@ -30,7 +31,19 @@ import {
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   buildComposerClipboardHtml,
@@ -68,7 +81,10 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
+import {
+  acceptedLocalSend,
+  unacceptedLocalSend,
+} from "@/stores/chats/__tests__/unaccepted-local-send";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   focusRegisteredActiveComposer,
@@ -87,6 +103,8 @@ import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-
 // this file can make a later paste's `reserveLandingImageBudget` refuse and
 // leave that test's ingest stuck pending.
 beforeEach(() => {
+  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   installFreshIndexedDb();
   resetLandingImageBudgetReservationsForTesting();
   localHost.id = null;
@@ -133,6 +151,8 @@ const openEpicHandleMocks = vi.hoisted(() => {
   return {
     hasAttachmentBytes,
     readAttachmentBytes,
+    /** A real open task's session, which wins over `handle` while set. */
+    warm: null as OpenEpicStoreHandle | null,
     handle: null as {
       store: {
         getState: () => {
@@ -167,12 +187,14 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => openEpicHandleMocks.handle,
+  useMaybeOpenEpicHandle: () =>
+    openEpicHandleMocks.warm ?? openEpicHandleMocks.handle,
   useOpenEpicHandle: () => {
-    if (openEpicHandleMocks.handle === null) {
+    const handle = openEpicHandleMocks.warm ?? openEpicHandleMocks.handle;
+    if (handle === null) {
       throw new Error("useOpenEpicHandle requires a handle in this test");
     }
-    return openEpicHandleMocks.handle;
+    return handle;
   },
 }));
 
@@ -618,6 +640,61 @@ describe("<UserMessageBody /> agent messages", () => {
     screen.getByRole("menuitem", { name: "Copy" });
     screen.getByRole("menuitem", { name: "Edit" });
     screen.getByRole("menuitem", { name: "Delete" });
+  });
+
+  it("offers no Delete, in the chip or the touch menu, on a message that cannot be deleted from, and keeps Edit and Copy", () => {
+    render(
+      <UserMessageBody
+        actions={displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: null,
+        })}
+        message={plainUserMessage("Investigate this failure.")}
+      />,
+    );
+
+    screen.getByRole("button", { name: "Edit message" });
+    expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Edit" });
+    screen.getByRole("menuitem", { name: "Copy" });
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+  });
+
+  it("draws no touch menu when there is no Edit, no Delete and nothing to copy", () => {
+    render(
+      <UserMessageBody
+        actions={displayUserActions({ onEdit: null, onDeleteRequest: null })}
+        message={{ ...plainUserMessage(""), structuredContent: null }}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+  });
+
+  it("opens the touch menu on Delete alone, with no separator before it", () => {
+    render(
+      <UserMessageBody
+        actions={displayUserActions({
+          onEdit: null,
+          onDeleteRequest: () => undefined,
+        })}
+        message={{ ...plainUserMessage(""), structuredContent: null }}
+      />,
+    );
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Delete" });
+    expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
   });
 
   it("hands the corner to the delete confirm chip while it is open", () => {
@@ -1572,17 +1649,37 @@ describe("<UserMessageBody /> agent messages", () => {
     });
 
     describe("the sender's picture in the card's header", () => {
+      const WARM_EPIC_ID = "epic-warm-marks";
+      /** The host the resolved sender lives on; a row the task holds for it is on this host too. */
+      const PEER_HOST_ID = "host-2";
+
+      afterEach(() => {
+        openEpicHandleMocks.warm = null;
+        coolAllEpics();
+      });
+
       function senderHeader(): HTMLElement {
         const header = screen.getByText("Received message").parentElement;
         if (header === null) throw new Error("the card has no header");
         return header;
       }
 
-      function resolveSender() {
+      function pictureOf(): HTMLElement {
+        return within(senderHeader()).getByTestId("a2a-peer-picture");
+      }
+
+      /** The sender resolves to a chat of `epicId`; the open task holds `chats`. */
+      function resolveSender(
+        epicId: string,
+        chats: ReadonlyArray<ChatProjection>,
+      ) {
+        warmEpic(WARM_EPIC_ID, chats);
+        openEpicHandleMocks.warm =
+          __getOpenEpicRegistryForTests().peek(WARM_EPIC_ID);
         peerMocks.byId[CROSS_ID] = {
-          epicId: "epic-2",
+          epicId,
           agentId: CROSS_ID,
-          hostId: "host-2",
+          hostId: PEER_HOST_ID,
           title: "Cross Task Sender",
           surface: "gui",
           bot: null,
@@ -1590,15 +1687,63 @@ describe("<UserMessageBody /> agent messages", () => {
         render(<UserMessageBody actions={null} message={crossMessage(null)} />);
       }
 
-      it("is the robot glyph for an agent sender", () => {
-        resolveSender();
+      it("is the robot glyph for a sender the open task does not hold", () => {
+        resolveSender("epic-2", [
+          chatProjection("another-chat", { chatKind: "bot" }),
+        ]);
 
-        const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(within(pictureOf()).queryByTestId("worker-mark")).toBeNull();
+      });
+
+      it("is the sender bot's own mascot, not the robot glyph", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: PEER_HOST_ID }),
+        ]);
+
+        expect(
+          within(pictureOf()).getByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Cross Task Sender" }),
+        ).toBeTruthy();
+      });
+
+      it("is the robot glyph for a sender whose chat id is held on another host", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-other" }),
+        ]);
+
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(
+          within(pictureOf()).queryByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeNull();
+      });
+
+      it("is the worker mark for a worker sender", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "agent", hostId: PEER_HOST_ID }),
+        ]);
+
+        expect(within(pictureOf()).getByTestId("worker-mark")).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
+      });
+
+      it("is the thread mark for a thread sender", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, {
+            chatKind: "thread",
+            hostId: PEER_HOST_ID,
+          }),
+        ]);
+
+        expect(within(pictureOf()).getByTestId("thread-mark")).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
       });
 
       it("replaces the inbox icon the header carried", () => {
-        resolveSender();
+        resolveSender("epic-2", []);
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });
@@ -2056,8 +2201,8 @@ function imageAttachment(name: string) {
 }
 
 function displayUserActions(handlers: {
-  readonly onEdit: () => void;
-  readonly onDeleteRequest: () => void;
+  readonly onEdit: (() => void) | null;
+  readonly onDeleteRequest: (() => void) | null;
 }): ChatMessageUserActions {
   return {
     type: "user",
@@ -2090,6 +2235,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
+      clearsLaterMessages: false,
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
       onCancel: () => undefined,
@@ -2800,16 +2946,24 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
   }
 
-  /** The only action beside Reply is a Copy button: no More menu holds it. */
+  /** The only action beside Reply is a Copy button: no More menu, no Edit. */
   function expectCopyTextButtonOnly(): void {
     screen.getByRole("button", { name: "Copy text" });
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.queryByRole("menuitem")).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   }
 
-  it("offers Copy text and no Edit or Delete beside Reply, even while the message can be changed", () => {
+  function visibleStatusTexts(): readonly string[] {
+    return screen
+      .queryAllByText(/^(Sending|Setting up|Waiting|Sent\b)/u)
+      .filter((el) => el.closest(".sr-only") === null)
+      .map((el) => el.textContent);
+  }
+
+  it("offers Reply, Copy text, then Edit, and no Delete, on a message that can be changed", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -2825,8 +2979,217 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     expect(
       screen.queryByRole("button", { name: "Message actions" }),
     ).toBeNull();
-    screen.getByRole("button", { name: "Reply" });
-    expectCopyTextButtonOnly();
+    const reply = screen.getByRole("button", { name: "Reply" });
+    const copy = screen.getByRole("button", { name: "Copy text" });
+    const edit = screen.getByRole("button", { name: "Edit" });
+    expect(reply.compareDocumentPosition(copy)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(copy.compareDocumentPosition(edit)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.queryByRole("menuitem")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
+  });
+
+  describe("its time in the bubble", () => {
+    const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
+    const MARKS: CourierThreadMarks = {
+      dayBefore: new Map(),
+      botBubbleTime: new Map(),
+      personBubbleTime: new Map([
+        ["message-1", { at: SENT_AT, label: courierClockLabel(SENT_AT) }],
+      ]),
+      runEnd: new Set(),
+      cardRunTime: new Map(),
+      group: false,
+      authorStart: new Set(),
+      otherPersonRows: new Map(),
+      unreadFrom: null,
+    };
+
+    function Stamped(props: {
+      readonly bubbles: boolean;
+      readonly hidden: boolean;
+      readonly message: ChatMessageModel;
+    }): ReactNode {
+      return (
+        <LayoutOverrideContext
+          value={
+            props.hidden ? { values: { timestamps: { shown: "hidden" } } } : {}
+          }
+        >
+          <CourierThreadContext value={MARKS}>
+            <Conversation bubbles={props.bubbles}>
+              <UserMessageBody actions={null} message={props.message} />
+            </Conversation>
+          </CourierThreadContext>
+        </LayoutOverrideContext>
+      );
+    }
+
+    it("is a <time> naming the instant, read after the message text", () => {
+      render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      expect(time.tagName).toBe("TIME");
+      expect(time.getAttribute("datetime")).toBe(
+        new Date(SENT_AT).toISOString(),
+      );
+      const text = screen.getByText("Investigate this failure.");
+      expect(
+        text.compareDocumentPosition(stamp) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("shows Sending, Waiting and the time in the same corner as the bot takes a message", () => {
+      const sending = {
+        ...plainUserMessage("Investigate this failure."),
+        statusLabel: "Sending",
+      };
+      const { rerender } = render(
+        <Stamped bubbles hidden={false} message={sending} />,
+      );
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.textContent).toBe("Sending…");
+      expect(stamp.querySelector("time")).toBeNull();
+
+      rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...sending, statusLabel: "Sent" }}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.textContent).toBe("Waiting");
+
+      rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    });
+
+    it("keeps the room for its corner the same for a status and for any clock", () => {
+      const roomOf = (message: ChatMessageModel, marks: CourierThreadMarks) => {
+        const { container } = render(
+          <CourierThreadContext value={marks}>
+            <Conversation bubbles>
+              <UserMessageBody actions={null} message={message} />
+            </Conversation>
+          </CourierThreadContext>,
+        );
+        const frame = container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        cleanup();
+        return frame?.style.getPropertyValue("--courier-stamp");
+      };
+      const marksAt = (at: number): CourierThreadMarks => ({
+        ...MARKS,
+        personBubbleTime: new Map([
+          ["message-1", { at, label: courierClockLabel(at) }],
+        ]),
+      });
+      const text = plainUserMessage("Investigate this failure.");
+
+      const status = roomOf({ ...text, statusLabel: "Sending" }, MARKS);
+      const beforeNoon = roomOf(
+        text,
+        marksAt(new Date(2026, 5, 10, 11, 59).getTime()),
+      );
+      const atNoon = roomOf(
+        text,
+        marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
+      );
+
+      expect(status).toBeTruthy();
+      expect(beforeNoon).toBe(status);
+      expect(atNoon).toBe(status);
+    });
+
+    it("keeps the room for its corner the same while the message is sent, stored and taken: the widest clock's, and at least 5.75em", () => {
+      const roomOf = (message: ChatMessageModel) => {
+        const { container } = render(
+          <Stamped bubbles hidden={false} message={message} />,
+        );
+        const frame = container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        const room = {
+          label: frame?.style.getPropertyValue("--courier-stamp"),
+          least: frame?.style.getPropertyValue("--courier-stamp-min"),
+        };
+        cleanup();
+        return room;
+      };
+      const text = plainUserMessage("Investigate this failure.");
+      const sending = roomOf({ ...text, statusLabel: "Sending" });
+      const waiting = roomOf({ ...text, statusLabel: "Sent" });
+      const taken = roomOf(text);
+
+      expect(taken.label).toBeTruthy();
+      expect(sending).toEqual(taken);
+      expect(waiting).toEqual(taken);
+      expect(waiting.label).not.toContain("waiting for");
+      // A least width in the time's own em, so a typeface swap or a new
+      // minute leaves the room as it was.
+      expect(taken.least).toBe("5.75em");
+    });
+
+    it("draws a waiting message at full strength, and a send not yet acknowledged faded", () => {
+      const text = plainUserMessage("Investigate this failure.");
+      const view = render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sent" }}
+        />,
+      );
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.textContent).toBe("Waiting");
+      expect(
+        view.container.querySelector("[data-courier-stamp-body].opacity-55"),
+      ).toBeNull();
+
+      view.rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sending" }}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.textContent).toBe("Sending…");
+      expect(
+        view.container.querySelector("[data-courier-stamp-body].opacity-55"),
+      ).not.toBeNull();
+    });
+
+    it("is drawn in no stamp in the Detailed view", () => {
+      render(
+        <Stamped
+          bubbles={false}
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+    });
   });
 
   it("copies the person's text from the Copy text button, and the status reads Copied once the write lands", async () => {
@@ -2895,13 +3258,13 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    screen.getByText("Sending…");
+    expect(visibleStatusTexts()).toEqual(["Sending…"]);
     expectCopyTextButtonOnly();
   });
 
   // The label a local send carries is whatever the transcript's producer gives
   // it, so the row comes from `useRenderedMessages`, not from a literal here.
-  it("draws the product's own unaccepted local send as Sending…, fainter, with Copy only", () => {
+  it("draws the product's own unaccepted local send with Sending, fainter, with Copy only", () => {
     const send = unacceptedLocalSend({
       messageId: "message-sending",
       text: "Investigate this failure.",
@@ -2914,13 +3277,16 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    screen.getByText("Sending…");
-    expect(document.querySelector(".opacity-55")).not.toBeNull();
+    const faded = document.querySelector(".opacity-55");
+    expect(faded?.contains(screen.getByText("Investigate this failure."))).toBe(
+      true,
+    );
+    expect(faded?.contains(screen.getByText("Sending…"))).toBe(false);
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expectCopyTextButtonOnly();
   });
 
-  it("draws a stored message the host is setting up as Setting up…, not fainter, and keeps Reply", () => {
+  it("draws a stored message the host is setting up at full strength, and keeps Reply", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -2930,12 +3296,12 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    screen.getByText("Setting up…");
+    expect(visibleStatusTexts()).toEqual([]);
     expect(document.querySelector(".opacity-55")).toBeNull();
     screen.getByRole("button", { name: "Reply" });
   });
 
-  it("draws a stored message the host has not started as Sending…, not fainter, and keeps Reply", () => {
+  it("draws a stored message the host has not started at full strength, and keeps Reply", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -2945,9 +3311,120 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    screen.getByText("Sending…");
+    expect(visibleStatusTexts()).toEqual(["Waiting"]);
     expect(document.querySelector(".opacity-55")).toBeNull();
     screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws a send the host has acknowledged at full strength, and Copy only", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <Conversation bubbles>
+        <UserMessageBody actions={null} message={send} />
+      </Conversation>,
+    );
+
+    expect(visibleStatusTexts()).toEqual(["Waiting"]);
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    expectCopyTextButtonOnly();
+  });
+
+  it("keeps Sending in a chat drawn without bubbles, for a send the host has acknowledged and for a pending phase", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+    const view = render(
+      <Conversation bubbles={false}>
+        <ChatMessage
+          message={send}
+          actions={null}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+    screen.getByText("You - Sending");
+    expect(screen.queryByText(/waiting for/u)).toBeNull();
+
+    view.rerender(
+      <Conversation bubbles={false}>
+        <ChatMessage
+          message={plainUserMessage("Investigate this failure.")}
+          actions={deliveryUserActions("pending")}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+    screen.getByText("You - Sending");
+    expect(screen.queryByText(/waiting for/u)).toBeNull();
+  });
+
+  it("announces the wait without naming the bot and clears it on pickup", () => {
+    const input = {
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    };
+    const mount = (message: ChatMessageModel) => (
+      <Conversation bubbles>
+        <ChatMessage
+          message={message}
+          actions={null}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>
+    );
+    const view = render(mount(unacceptedLocalSend(input)));
+    // The row's own region: its direct child, not a nested one.
+    const rowRegion = (): Element | null =>
+      view.container.querySelector('.group\\/message > [role="status"]');
+    const region = rowRegion();
+    expect(region?.textContent).toBe("Sending");
+
+    view.rerender(mount(acceptedLocalSend(input)));
+    expect(rowRegion()).toBe(region);
+    expect(region?.textContent).toBe(
+      "Waiting for the bot to pick up this message",
+    );
+
+    view.rerender(mount(plainUserMessage(input.text)));
+    expect(rowRegion()).toBe(region);
+    expect(region?.textContent).toBe("");
+  });
+
+  it("announces a teammate's waiting message without naming the bot, and shows Waiting in its corner", () => {
+    const view = render(
+      <Conversation bubbles>
+        <ChatMessage
+          message={{
+            ...plainUserMessage("Can you also check staging?"),
+            senderUserId: "user-dana",
+            senderLabel: "Dana Okafor",
+          }}
+          actions={deliveryUserActions("pending")}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+
+    expect(
+      view.container.querySelector('.group\\/message > [role="status"]')
+        ?.textContent,
+    ).toBe("Waiting for the bot to pick up this message");
+    expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+      "Waiting",
+    );
   });
 
   it("draws an ordinary message with no status mark and not fainter", () => {
@@ -3003,28 +3480,301 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Cancel delete" });
   });
 
-  it("shows no editor for an edit in progress while the bubble view is on, and the edit is there again in the Detailed view", () => {
+  it("puts the editor where the bubble was while an edit is open, and the bubble is back when it ends", () => {
     const actions = editingUserActions(STRUCTURED_USER_CONTENT);
     const message = plainUserMessage("Investigate this failure.");
-    const wrap = (bubbles: boolean): ReactNode => (
+    const wrap = (next: ChatMessageUserActions): ReactNode => (
       <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
         <TabHostProvider hostId={TAB_HOST_ID}>
-          <Conversation bubbles={bubbles}>
-            <UserMessageBody actions={actions} message={message} />
+          <Conversation bubbles>
+            <UserMessageBody actions={next} message={message} />
           </Conversation>
         </TabHostProvider>
       </ChatExpansionTestProviders>
     );
-    const { rerender } = rtlRender(wrap(false));
+    const { rerender } = rtlRender(wrap(actions));
     screen.getByRole("button", { name: "Send edit" });
+    expect(
+      document.querySelector("[data-courier-user-message-editor]"),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
 
-    rerender(wrap(true));
+    rerender(wrap({ ...actions, editing: null }));
     expect(screen.queryByRole("button", { name: "Send edit" })).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
-    expectCopyTextButtonOnly();
+    screen.getByRole("button", { name: "Reply" });
+  });
 
-    rerender(wrap(false));
-    screen.getByRole("button", { name: "Send edit" });
+  describe("the timestamp slot during delivery", () => {
+    const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
+    const MARKS: CourierThreadMarks = {
+      dayBefore: new Map(),
+      botBubbleTime: new Map(),
+      personBubbleTime: new Map([
+        ["message-1", { at: SENT_AT, label: courierClockLabel(SENT_AT) }],
+      ]),
+      runEnd: new Set(),
+      cardRunTime: new Map(),
+      group: false,
+      authorStart: new Set(),
+      otherPersonRows: new Map(),
+      unreadFrom: null,
+    };
+    const TEXT = "Investigate this failure.";
+    const input = { messageId: "message-1", text: TEXT, timestamp: SENT_AT };
+    const STATES: readonly {
+      readonly name: string;
+      readonly message: ChatMessageModel;
+      readonly actions: ChatMessageUserActions | null;
+      readonly detailedLabel: string;
+      readonly label: string | null;
+    }[] = [
+      {
+        name: "sending",
+        label: "Sending…",
+        message: unacceptedLocalSend(input),
+        actions: null,
+        detailedLabel: "Sending",
+      },
+      {
+        name: "setting up",
+        label: null,
+        message: plainUserMessage(TEXT),
+        actions: deliveryUserActions("preparing"),
+        detailedLabel: "Setting up",
+      },
+      {
+        name: "waiting",
+        label: "Waiting",
+        message: acceptedLocalSend(input),
+        actions: null,
+        detailedLabel: "Sending",
+      },
+      {
+        name: "taken",
+        label: null,
+        message: plainUserMessage(TEXT),
+        actions: null,
+        detailedLabel: "",
+      },
+    ];
+
+    function row(
+      message: ChatMessageModel,
+      actions: ChatMessageUserActions | null,
+      options: { readonly bubbles?: boolean; readonly hidden?: boolean },
+    ): ReactNode {
+      return (
+        <LayoutOverrideContext
+          value={
+            options.hidden === true
+              ? { values: { timestamps: { shown: "hidden" } } }
+              : {}
+          }
+        >
+          <CourierThreadContext value={MARKS}>
+            <Conversation bubbles={options.bubbles ?? true}>
+              <ChatMessage
+                message={message}
+                actions={actions}
+                backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+                nextStepActions={null}
+              />
+            </Conversation>
+          </CourierThreadContext>
+        </LayoutOverrideContext>
+      );
+    }
+
+    it.each(STATES)(
+      "$name keeps delivery feedback independent of the timestamp preference",
+      ({ name, label, message, actions }) => {
+        const view = render(row(message, actions, {}));
+        const stamp = screen.getByTestId("courier-bubble-stamp");
+        if (name === "setting up") {
+          expect(
+            view.container.querySelector('.group\\/message > [role="status"]')
+              ?.textContent,
+          ).toBe("Setting up");
+        }
+        if (label !== null) {
+          expect(
+            within(stamp).getByText(label).getAttribute("aria-hidden"),
+          ).toBe("true");
+        } else {
+          expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+          expect(stamp.querySelector("time")?.getAttribute("datetime")).toBe(
+            new Date(SENT_AT).toISOString(),
+          );
+        }
+        view.rerender(row(message, actions, { hidden: true }));
+        expect(view.container.querySelector("time")).toBeNull();
+        if (label !== null) {
+          expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+            label,
+          );
+        } else {
+          expect(
+            view.container.querySelector("[data-courier-stamp-frame]"),
+          ).toBeNull();
+          expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+        }
+      },
+    );
+
+    it.each(STATES.slice(0, 3))(
+      "$name: the Detailed view keeps its sender line status, with no corner time",
+      ({ message, actions, detailedLabel }) => {
+        render(row(message, actions, { bubbles: false }));
+
+        expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+        screen.getByText(`You - ${detailedLabel}`);
+      },
+    );
+
+    it("draws the person's time in the foreground colour, as the bot's draws its own muted", () => {
+      render(row(STATES[3].message, null, {}));
+
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.className).toContain("text-ui-xs");
+      expect(stamp.className).toContain("tabular-nums");
+      expect(stamp.className).toContain("text-foreground");
+      expect(stamp.className).not.toContain("text-muted-foreground");
+    });
+  });
+
+  describe("what sending an edit clears", () => {
+    function editorNote(clearsLaterMessages: boolean): string | null {
+      const base = editingUserActions(STRUCTURED_USER_CONTENT);
+      const { editing } = base;
+      if (editing === null) throw new Error("Expected an open edit");
+      render(
+        <Conversation bubbles>
+          <UserMessageBody
+            actions={{ ...base, editing: { ...editing, clearsLaterMessages } }}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+      const holder = document.querySelector(
+        "[data-courier-user-message-editor]",
+      );
+      return holder?.querySelector(":scope > p")?.textContent ?? null;
+    }
+
+    it("says what sending clears when messages follow", () => {
+      expect(editorNote(true)).toBe(
+        "Sending replaces this and clears the messages after it.",
+      );
+    });
+
+    it("says nothing when no message follows", () => {
+      expect(editorNote(false)).toBeNull();
+    });
+
+    it("is not on the Detailed view's editor", () => {
+      const base = editingUserActions(STRUCTURED_USER_CONTENT);
+      const { editing } = base;
+      if (editing === null) throw new Error("Expected an open edit");
+      render(
+        <Conversation bubbles={false}>
+          <UserMessageBody
+            actions={{
+              ...base,
+              editing: { ...editing, clearsLaterMessages: true },
+            }}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+      screen.getByRole("button", { name: "Send edit" });
+      expect(screen.queryByText(/Sending replaces this/)).toBeNull();
+    });
+  });
+
+  describe("Edit on the bubble's line", () => {
+    function renderBubble(actions: ChatMessageUserActions) {
+      render(
+        <Conversation bubbles>
+          <UserMessageBody
+            actions={actions}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+    }
+
+    it("is there for a message that may be edited, and opens the edit", () => {
+      const onEdit = vi.fn();
+      renderBubble(
+        displayUserActions({ onEdit, onDeleteRequest: () => undefined }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(onEdit).toHaveBeenCalledTimes(1);
+    });
+
+    it("is not there for a message that may not be edited, and the rest of the line stays", () => {
+      renderBubble({
+        ...displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: () => undefined,
+        }),
+        onEdit: null,
+      });
+      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+      screen.getByRole("button", { name: "Reply" });
+      expectCopyTextButtonOnly();
+    });
+
+    it("is not there while the message cannot be changed", () => {
+      renderBubble({
+        ...displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: () => undefined,
+        }),
+        enabled: false,
+      });
+      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    });
+  });
+
+  describe("Edit and Delete in the Detailed view", () => {
+    function openDetailed(actions: ChatMessageUserActions): void {
+      render(
+        <Conversation bubbles={false}>
+          <UserMessageBody
+            actions={actions}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+    }
+
+    it("leave out Edit and keep Delete on a message that may not be edited", () => {
+      openDetailed({
+        ...displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: () => undefined,
+        }),
+        onEdit: null,
+      });
+      expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
+      screen.getByRole("button", { name: "Delete message" });
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Message actions" }),
+        { button: 0 },
+      );
+      expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
+      screen.getByRole("menuitem", { name: "Delete" });
+    });
+
+    it("show Edit on a message that may be edited", () => {
+      const onEdit = vi.fn();
+      openDetailed(
+        displayUserActions({ onEdit, onDeleteRequest: () => undefined }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+      expect(onEdit).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("still offers Edit and Delete for the same message in the Detailed view", () => {
@@ -3051,6 +3801,106 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       key: "Enter",
     });
     expect(onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  describe("its Message details", () => {
+    const CREATED_AT = new Date(2026, 2, 3, 9, 15, 30).getTime();
+    const SENT_AT = new Date(2026, 2, 3, 9, 20, 45).getTime();
+
+    async function openDetails(
+      message: ChatMessageModel,
+    ): Promise<HTMLElement> {
+      render(
+        <TooltipProvider>
+          <Conversation bubbles>
+            <UserMessageBody actions={null} message={message} />
+          </Conversation>
+        </TooltipProvider>,
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Message details" }),
+      );
+      return screen.getByTestId("courier-message-details");
+    }
+
+    function detailsMessage(
+      extra: Partial<ChatMessageModel>,
+    ): ChatMessageModel {
+      return {
+        ...plainUserMessage("Investigate this failure."),
+        createdAt: CREATED_AT,
+        ...extra,
+      };
+    }
+
+    it("says when it was sent by its send time, not the position it sorts at, and offers no Open item", async () => {
+      const card = await openDetails(detailsMessage({ sentAt: SENT_AT }));
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(SENT_AT),
+      );
+      expect(card.textContent).not.toContain(formatFullTimestamp(CREATED_AT));
+      expect(
+        within(card).queryByRole("button", { name: "Open in Detailed view" }),
+      ).toBeNull();
+    });
+
+    it("says when it was sent by its creation time when no send time is recorded", async () => {
+      const card = await openDetails(detailsMessage({}));
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(CREATED_AT),
+      );
+    });
+
+    it.each(["safe_point", "interrupt_restart"] as const)(
+      "says a message steered by %s went into the running turn",
+      async (mode) => {
+        const card = await openDetails(
+          detailsMessage({ steerBadge: { status: "steered", mode } }),
+        );
+
+        expect(
+          within(card).getByText("Delivery").nextSibling?.textContent,
+        ).toBe("Steered into the running turn");
+      },
+    );
+
+    it.each([
+      { name: "not steered", steerBadge: null },
+      {
+        name: "still waiting to be steered",
+        steerBadge: { status: "requested", mode: "safe_point" } as const,
+      },
+    ])("says nothing of delivery for a message $name", async (input) => {
+      const card = await openDetails(
+        detailsMessage({ steerBadge: input.steerBadge }),
+      );
+
+      expect(within(card).queryByText("Delivery")).toBeNull();
+    });
+
+    it("has no Message details button while the message is still being sent", () => {
+      render(
+        <TooltipProvider>
+          <Conversation bubbles>
+            <UserMessageBody
+              actions={null}
+              message={unacceptedLocalSend({
+                messageId: "message-sending",
+                text: "Investigate this failure.",
+                timestamp: 1,
+              })}
+            />
+          </Conversation>
+        </TooltipProvider>,
+      );
+
+      expect(
+        screen.queryByRole("button", { name: "Message details" }),
+      ).toBeNull();
+      screen.getByRole("button", { name: "Copy text" });
+    });
   });
 });
 

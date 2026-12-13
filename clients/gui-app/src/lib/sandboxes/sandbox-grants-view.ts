@@ -5,7 +5,7 @@ import {
   type SandboxGrant,
   type SandboxGrantsSummary,
 } from "@traycer/protocol/host/sandbox-secrets";
-import { sandboxEgressRefusalCopyFor } from "@/lib/sandboxes/sandbox-egress-refusal-copy";
+import { sandboxEgressRefusalCopyFor } from "@traycer/protocol/host/sandbox-egress-refusal-copy";
 import {
   grantRotationLine,
   type SecretRotationLine,

@@ -99,7 +99,7 @@ function openGettingStartedCard(
       navigateToSettingsSection("providers");
       return;
     case "task":
-      startNewTask({ replace: false });
+      startNewTask({ replace: false, environmentId: null });
       return;
     case "secret":
       ctx.setPick(null);

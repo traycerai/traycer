@@ -29,10 +29,10 @@ function title(page: Page, text: string): Locator {
   return page.getByText(text, { exact: true }).first();
 }
 
-/** The thread's row under its bot: the box with the elbow, `ms-3`. */
+/** The thread's row under its bot: the box that carries its test id. */
 function threadRow(page: Page, text: string): Locator {
   return title(page, text).locator(
-    "xpath=ancestor::*[contains(@class, 'ms-3 flex')][1]",
+    "xpath=ancestor::*[@data-testid='task-panel-thread-row'][1]",
   );
 }
 

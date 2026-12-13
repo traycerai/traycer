@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -20,19 +21,20 @@ import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
+import { useHostStreamClientBindingWithDemand } from "@/hooks/host/use-host-stream-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useAuthService, useHostClient } from "@/lib/host";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
-import { useStreamMethodSchemaVersionFor } from "@/lib/host/stream-runtime-context";
-import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import {
-  holdsOtherOriginDial,
-  releaseOtherOriginDial,
-  subscribeOtherOriginDialAdmission,
-  tryAcquireOtherOriginDial,
-} from "@/providers/other-origin-feed-admission";
+  useStreamMethodSchemaVersionFor,
+  useStreamMethodSupportFor,
+} from "@/lib/host/stream-runtime-context";
+import {
+  hostTransportKeyFor,
+  remoteAwareOwnerIdentityKey,
+} from "@/lib/host/transport-key";
+import { OtherOriginDial } from "@/providers/other-origin-feed-admission";
 import {
   selectCloudLaneServing,
   useCloudNotificationsStore,
@@ -127,10 +129,6 @@ function OtherOriginCopyDeltaStream(props: {
   const dead = useHostLease(hostId)?.status === "dead";
   const entry = useHostDirectoryEntryForHostId(hostId);
   const streamAuth = useStreamAuthRevalidator();
-  const binding = useHostStreamClientBindingFor(
-    reachable && !dead ? entry : null,
-    streamAuth,
-  );
   const hostClient = useHostClient();
   const requestContextUserId = useRequestContextUserId(hostClient);
   // The binding is this host's only while its owner identity is the one this
@@ -140,6 +138,50 @@ function OtherOriginCopyDeltaStream(props: {
     reachable && !dead ? entry : null,
     requestContextUserId,
   );
+  const notServed = useSyncExternalStore(
+    subscribeOriginStreamNotServed,
+    () => ownerIdentity !== null && isOriginStreamNotServed(ownerIdentity),
+    () => false,
+  );
+  const demand = useMemo(
+    () =>
+      new OtherOriginDial(
+        hostId,
+        () =>
+          ownerIdentity !== null &&
+          !isOriginStreamNotServed(ownerIdentity) &&
+          OTHER_ORIGIN_CLOUD_LANE.copyVersion() !== null,
+      ),
+    [hostId, ownerIdentity],
+  );
+  // Host-level readiness is only a hint to try a warm binding. A miss
+  // still goes through the session's permit check before a grant.
+  const ready = useSyncExternalStore(
+    subscribeRemoteSessionReadiness,
+    () => entry?.kind !== "remote" || hasReadyRemoteSession(hostId),
+    () => false,
+  );
+  const eligible =
+    ownerIdentity !== null &&
+    !notServed &&
+    hostTransportKeyFor(entry, ready) !== null;
+  const activated = useSyncExternalStore(
+    demand.subscribe,
+    demand.isActivated,
+    () => false,
+  );
+  useLayoutEffect(
+    () => (eligible ? demand.mount() : undefined),
+    [demand, eligible],
+  );
+  useLayoutEffect(() => {
+    if (eligible) demand.start(ready);
+  }, [demand, eligible, ready]);
+  const binding = useHostStreamClientBindingWithDemand(
+    eligible && activated ? entry : null,
+    streamAuth,
+    demand,
+  );
   const client =
     binding !== null &&
     ownerIdentity !== null &&
@@ -148,39 +190,23 @@ function OtherOriginCopyDeltaStream(props: {
       : null;
   // Unknown until a transport to the host has started: the pinned
   // subscribe below starts it, and refuses a host below `@1.9`.
-  const mayOfferCopyDelta = mayServeCopyDelta(
-    useStreamMethodSchemaVersionFor(
-      client,
-      "host.notifications.feed.subscribe",
-    ),
+  const support = useStreamMethodSupportFor(
+    client,
+    "host.notifications.feed.subscribe",
   );
-  const notServed = useSyncExternalStore(
-    subscribeOriginStreamNotServed,
-    () =>
-      client !== null &&
-      ownerIdentity !== null &&
-      isOriginStreamNotServed(ownerIdentity),
-    () => false,
+  const version = useStreamMethodSchemaVersionFor(
+    client,
+    "host.notifications.feed.subscribe",
   );
-  const sessionReady = useSyncExternalStore(
-    subscribeRemoteSessionReadiness,
-    () => hasReadyRemoteSession(hostId),
-    () => false,
-  );
-  const wantsFeed =
-    client !== null &&
-    ownerIdentity !== null &&
-    mayOfferCopyDelta &&
-    !notServed;
-  const dialPermitted = useOtherOriginDialPermit(
-    hostId,
-    wantsFeed,
-    sessionReady,
-  );
+  const mayOfferCopyDelta =
+    support !== "unsupported" && mayServeCopyDelta(version);
+  useLayoutEffect(() => {
+    if (client === null || ownerIdentity === null) return;
+    if (!mayOfferCopyDelta) noteOriginStreamNotServed(ownerIdentity, hostId);
+  }, [client, hostId, ownerIdentity, mayOfferCopyDelta]);
   const authService = useAuthService();
   useEffect(() => {
     if (
-      !dialPermitted ||
       client === null ||
       ownerIdentity === null ||
       !mayOfferCopyDelta ||
@@ -218,7 +244,6 @@ function OtherOriginCopyDeltaStream(props: {
       clearDialInitiator(hostId, "other-origin-copy-delta");
     };
   }, [
-    dialPermitted,
     client,
     ownerIdentity,
     mayOfferCopyDelta,
@@ -227,46 +252,6 @@ function OtherOriginCopyDeltaStream(props: {
     authService,
   ]);
   return null;
-}
-
-/**
- * Ready sessions are permitted at once and do not take a dial slot.
- * A feed that still has to dial takes one of the feed slots, or waits
- * in the order it started waiting.
- *
- * The slot set is the permit. Reading it through the store, and taking
- * it in a layout effect, means a grant is visible to the stream effect
- * of the same commit: a session that was ready and then is not keeps its
- * stream when a slot is free, and drops it when the slots are full.
- * Releasing here, including when the feed no longer wants a dial, drops
- * the slot and any queue entry.
- */
-function useOtherOriginDialPermit(
-  hostId: string,
-  wantsFeed: boolean,
-  sessionReady: boolean,
-): boolean {
-  const holding = useSyncExternalStore(
-    subscribeOtherOriginDialAdmission,
-    () => holdsOtherOriginDial(hostId),
-    () => false,
-  );
-  useLayoutEffect(() => {
-    if (!wantsFeed || sessionReady) {
-      releaseOtherOriginDial(hostId);
-      return undefined;
-    }
-    const take = (): void => {
-      tryAcquireOtherOriginDial(hostId);
-    };
-    take();
-    const unsubscribe = subscribeOtherOriginDialAdmission(take);
-    return () => {
-      unsubscribe();
-      releaseOtherOriginDial(hostId);
-    };
-  }, [hostId, wantsFeed, sessionReady]);
-  return wantsFeed && (sessionReady || holding);
 }
 
 /** `feed.subscribe` is not known to fall below `@1.9`, the minor that

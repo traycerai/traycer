@@ -156,8 +156,8 @@ async function open(page: Page): Promise<void> {
 }
 
 /**
- * Press the toggle. Each press asks synchronously in its pointerdown, before
- * the click flips the mode, so the mode changing is that press's terminal.
+ * Press the toggle and wait for the mode to flip. Only for a press that does
+ * flip it: turning Comments on, or off with no typed text to ask about.
  */
 async function pressComments(page: Page, on: boolean): Promise<void> {
   await commentsToggle(page).click();
@@ -372,25 +372,25 @@ test("accepting the question moves the draft to the picked element, empty", asyn
   await expect(page.getByText(WORDS)).toHaveCount(0);
 });
 
-test("the first pick after Comments is turned back on asks once", async ({
+test("declining the question Comments asks keeps the mode, and the next pick asks once", async ({
   page,
 }) => {
   const answers = answerConfirms(page);
   await open(page);
   await openDirtyDraft(page);
 
-  // The mode's own toggle is an outside press too: each press of it asks, and
-  // declining keeps the draft. Each press ends when the mode has flipped.
-  await pressComments(page, false);
-  await pressComments(page, true);
+  // The toggle asks once, from its click, and declining keeps the box, its
+  // text and the mode.
+  await commentsToggle(page).click();
+  await expectQuestions(answers, 1);
+  await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
   await expect(draftText(page)).toHaveText(WORDS);
-  const before = answers.asked.length;
 
   await gesture(
     page,
     "#note",
     () => mouseClick(page, "#note"),
-    () => expectQuestions(answers, before + 1),
+    () => expectQuestions(answers, 2),
   );
 
   await expect(draftText(page)).toHaveText(WORDS);

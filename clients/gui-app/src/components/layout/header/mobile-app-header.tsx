@@ -30,7 +30,7 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
  * below md (see `AppHeader`), so desktop is untouched. While the form draws the
  * strip, the strip carries the menu and Notifications, so the header gives up
  * the hamburger and the bell. On a task showing one tile, the title is the tab
- * in front and the task's menu follows the bell, both drawn by that task's
+ * in front and the task's panel button follows the bell, both drawn by that task's
  * view. While the focus layout serves a composer or a terminal, the row gives
  * its height up; it stays mounted, so its chords stay registered.
  */
@@ -58,7 +58,7 @@ export function MobileAppHeader(): ReactNode {
   const epicId = useMobileHeaderEpicId(epicTabId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
   // An epic tab whose one-tile view names its front tab here: the view draws
-  // that name, and the task's menu after the bell, into the two slots.
+  // that name, and the panel button after the bell, into the two slots.
   const frontTab = useMobileHeaderStore(
     (state) => epicTabId !== null && state.frontTabTabIds.has(epicTabId),
   );

@@ -54,10 +54,10 @@ function renderBaselineTabs(): { list: HTMLElement; trigger: HTMLElement } {
 
 function renderCategoryBar(): { list: HTMLElement; trigger: HTMLElement } {
   const { container } = render(
-    <Tabs defaultValue="chats">
+    <Tabs defaultValue="artifacts">
       <SwitcherCategoryTabs
         categories={{ bar: LEFT_PANEL_DEFINITIONS, more: [] }}
-        activeCategory="chats"
+        activeCategory="artifacts"
         onSelect={() => {}}
         trailing={null}
       />
@@ -66,7 +66,7 @@ function renderCategoryBar(): { list: HTMLElement; trigger: HTMLElement } {
   const scope = within(container);
   return {
     list: scope.getByRole("tablist", { name: "Tab categories" }),
-    trigger: scope.getByRole("tab", { name: "Agents" }),
+    trigger: scope.getByRole("tab", { name: "Artifacts" }),
   };
 }
 

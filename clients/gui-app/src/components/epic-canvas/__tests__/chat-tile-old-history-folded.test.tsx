@@ -20,6 +20,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  installAnimationDouble,
+  type AnimationDoubles,
+} from "@/components/chat/__tests__/animation-double";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   CHAT_ARTIFACT,
@@ -40,12 +44,17 @@ import {
   publishBot,
 } from "./chat-tile-old-history-harness";
 
+let animations: AnimationDoubles | null = null;
+
 beforeEach(() => {
+  animations = installAnimationDouble();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
 afterEach(() => {
+  animations?.restore();
+  animations = null;
   cleanUpQueueEditTileTest();
 });
 
@@ -136,6 +145,9 @@ describe("find in an old chat drawn as a conversation", () => {
 describe("her message sent while an old turn is still running", () => {
   const HER_ITEM_ID = "her";
   const HER_MESSAGE_ID = `message-${HER_ITEM_ID}`;
+  /** Her row in the transcript: the turn rail's tick for it carries the id too. */
+  const herRow = (): string =>
+    `[data-testid="chat-messages-scroll"] [data-message-id="${HER_MESSAGE_ID}"]`;
   const FOLDED_AT_HER_MESSAGE: ChatOldHistory = {
     version: 1,
     state: "folded",
@@ -167,15 +179,18 @@ describe("her message sent while an old turn is still running", () => {
     const fold = await screen.findByTestId("old-history-fold");
     // The old turn's rows are behind the fold; hers is below it, not in it.
     expect(screen.queryByText("Host chat content")).toBeNull();
-    const row = document.querySelector(`[data-message-id="${HER_MESSAGE_ID}"]`);
+    const row = document.querySelector(herRow());
     if (row === null) throw new Error("expected her waiting row");
     expect(fold.contains(row)).toBe(false);
-    expect(within(row as HTMLElement).getByText("Sending…")).not.toBeNull();
+    expect(
+      within(row as HTMLElement).getByTestId("courier-bubble-stamp")
+        .textContent,
+    ).toBe("Waiting");
     expect(row.textContent).toContain("edited queue item");
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
 
-  it("in the Detailed view waits as a queue row, with nothing folded and no Sending row", async () => {
+  it("in the Detailed view waits as a queue row, with nothing folded and no waiting row", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     hostState.turnRunning = true;
     await openTile({ version: 1, state: "unfolded" }, PLAIN);
@@ -190,9 +205,7 @@ describe("her message sent while an old turn is still running", () => {
     expect(screen.getByText("Host chat content")).not.toBeNull();
     expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
     expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
-    expect(
-      document.querySelectorAll(`[data-message-id="${HER_MESSAGE_ID}"]`),
-    ).toHaveLength(0);
+    expect(document.querySelectorAll(herRow())).toHaveLength(0);
   });
 
   it("is one row, no longer waiting, once the host has stored it, and the old turn stays behind the fold", async () => {
@@ -209,14 +222,13 @@ describe("her message sent while an old turn is still running", () => {
     });
     await settleLegendList();
 
+    expect(document.querySelectorAll(herRow())).toHaveLength(1);
     expect(
-      document.querySelectorAll(`[data-message-id="${HER_MESSAGE_ID}"]`),
-    ).toHaveLength(1);
-    expect(screen.queryByText("Sending…")).toBeNull();
-    expect(
-      document.querySelector(`[data-message-id="${HER_MESSAGE_ID}"]`)
-        ?.textContent,
-    ).toContain("edited queue item");
+      document.querySelector(herRow() + " [data-courier-bubble-stamp] time"),
+    ).not.toBeNull();
+    expect(document.querySelector(herRow())?.textContent).toContain(
+      "edited queue item",
+    );
     expect(screen.queryByText("Host chat content")).toBeNull();
   });
 });

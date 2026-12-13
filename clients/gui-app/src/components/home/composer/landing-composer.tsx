@@ -11,6 +11,7 @@ import {
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
@@ -31,7 +32,7 @@ import {
 } from "react";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { createStore } from "zustand/vanilla";
-import { useStore } from "zustand";
+import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -71,11 +72,15 @@ import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
-import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
+import {
+  type ComposerDictation,
+  useComposerDictation,
+} from "@/hooks/composer/use-composer-dictation";
 import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-paste";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import {
   composerAttachmentsHoldSend,
+  isAttachmentIngestPending,
   useComposerFileRoute,
 } from "@/hooks/composer/use-composer-paste";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
@@ -189,6 +194,7 @@ import {
   type ComposerHostNoticeState,
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
+import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -196,7 +202,7 @@ import {
   introDraftMarker,
   introDraftOwnerNow,
   introDraftPinsOwner,
-  useIntroDraft,
+  useNewFactoryDraft,
   useIntroDraftOwner,
 } from "@/components/task-bots/intro-drafts";
 import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
@@ -209,10 +215,7 @@ import {
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import {
-  ComposerDraftsControl,
-  type ComposerDraftsControlProps,
-} from "@/components/composer/drafts/composer-drafts-control";
+import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { useDraftAuthorityControl } from "@/hooks/drafts/use-draft-authority";
 
@@ -527,6 +530,19 @@ export function LandingComposer(props: LandingComposerProps) {
   );
 }
 
+function hasPendingDictation({
+  dictationControl,
+  dictationSessionOpen,
+}: ComposerDictation): boolean {
+  const state = dictationControl?.state ?? "idle";
+  return (
+    dictationSessionOpen ||
+    state === "requesting" ||
+    state === "recording" ||
+    state === "transcribing"
+  );
+}
+
 function ComputerLandingComposer(
   props: LandingComposerProps & {
     readonly composerSurfaceKey: string;
@@ -549,8 +565,8 @@ function ComputerLandingComposer(
   // list belongs to the environment it was started under.
   const placementOwner = useLandingOwner(resolvedHostId);
   const owner = useIntroDraftOwner(props.draftId, placementOwner);
-  // A draft opened from the task list starts with the answer to its greeting.
-  const greeting = useIntroDraft(props.draftId) !== null;
+  // Only a new factory opens on a greeting; a new task opens on the start page.
+  const greeting = useNewFactoryDraft(props.draftId) !== null;
   const hostClient = placementTarget.client;
   const activityEnabled = useSurfaceActivity();
   const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);
@@ -853,6 +869,28 @@ function ComputerLandingComposer(
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  const sendHeld = useSendHeld(draftId);
+  // An idea fills the box only while it is empty and free to edit - no send
+  // in flight, held or stamped from elsewhere - as the person's own edit,
+  // and leaves the caret after it so they can finish the sentence. Checked
+  // again on the press, so a stale row never writes into a box that changed.
+  const pickIdea = useCallback(
+    (text: string): void => {
+      const editor = editorRef.current;
+      if (
+        editor === null ||
+        !editor.isReady() ||
+        boxHoldsAnything(editor.getJSON()) ||
+        mutationsDisabled ||
+        sendHeld
+      ) {
+        return;
+      }
+      editor.insertDictatedText(text);
+      editor.focusAtEnd("reveal-caret");
+    },
+    [mutationsDisabled, sendHeld],
+  );
   const prestart = useLandingNewChatPrestart({
     // The id the first edit creates the draft under (`ensureBoundDraftId`).
     draftKey: draftId ?? props.pendingCreateId,
@@ -1249,10 +1287,7 @@ function ComputerLandingComposer(
   // existing absent-row + Locate affordance, which names the dangle instead of
   // hiding it - and submit re-validation stands behind both.
   //
-  // Narrated as a toast, and ONLY when the move reset something: the switch
-  // itself is `toastSelectionSwitched`'s to tell, and a persistent banner
-  // here outlived the condition it described — a startup failover round trip
-  // left it announcing the user's own host as news over an empty composer.
+  // Only alert the user if the host change reset a staged choice.
   useEffect(() => {
     return subscribeFollowingSurfaceReset(
       ({ previousEffectiveHostId, nextEffectiveHostId }) => {
@@ -1270,10 +1305,23 @@ function ComputerLandingComposer(
       },
     );
   }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
-  const { dictationControl, dictationPreparing } = useComposerDictation({
+  const dictation = useComposerDictation({
     editorRef,
     isActive: activityEnabled,
   });
+  const { dictationControl, dictationPreparing } = dictation;
+  // Work that will land in this draft but is not in it yet - an image or
+  // file still being read, stored or uploaded, a dropped path resolving, a
+  // dictation whose session can still deliver a transcript - keeps the draft
+  // open on this device: a close here would unmount the editor and cut the
+  // work short. A dictation's idle look is not its end: a late final can
+  // land after the button settles, so the session itself decides.
+  const attachmentWork = isAttachmentIngestPending(paste);
+  const dictating = hasPendingDictation(dictation);
+  useLayoutEffect(() => {
+    if (runtime === null || !(attachmentWork || dictating)) return undefined;
+    return runtime.beginWork();
+  }, [attachmentWork, dictating, runtime]);
 
   /**
    * The id of this start page's draft, minting it when the page is still
@@ -1526,7 +1574,10 @@ function ComputerLandingComposer(
 
   /** Whether the submit went ahead. */
   const submitDraft = useCallback(
-    (capturedToolbar: LandingSubmitToolbar | null) => {
+    (
+      capturedToolbar: LandingSubmitToolbar | null,
+      settled: ((dispatched: boolean) => void) | null,
+    ) => {
       const staged = readStagedSandbox(composerSurfaceKey);
       if (
         capturedToolbar === null &&
@@ -1576,7 +1627,7 @@ function ComputerLandingComposer(
         slashCatalog: pickerStore.getState().knownSlashCommands,
         toolbar,
         owner: introDraftOwnerNow(draftId, placementOwner),
-        settled: null,
+        settled,
       });
       // Nothing was created when a refusal comes back - the draft, its content
       // and its staged workspace are exactly as the user left them, and the
@@ -1664,10 +1715,10 @@ function ComputerLandingComposer(
       // not sent.
       const hold = newTaskSendHold(sendingDraftId);
       if (hold !== null && sendingDraftId !== null) {
-        if (draftsWithHeldSend.has(sendingDraftId)) return false;
-        draftsWithHeldSend.add(sendingDraftId);
+        if (sendHeldNow(sendingDraftId)) return false;
+        setSendHeld(sendingDraftId, true);
         return hold.then(() => {
-          draftsWithHeldSend.delete(sendingDraftId);
+          setSendHeld(sendingDraftId, false);
           // A composer gone meanwhile has no editor to send from: nothing is
           // sent, and the draft keeps its text for the next send.
           return composerMountedRef.current &&
@@ -1683,7 +1734,7 @@ function ComputerLandingComposer(
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit) return false;
-    return admitThenSend(() => submitDraft(null));
+    return admitThenSend(() => submitDraft(null, null));
   }, [admitThenSend, canSubmit, submitDraft]);
 
   const introPlaceholder = useIntroChoiceSubmit({
@@ -1708,28 +1759,38 @@ function ComputerLandingComposer(
       ) {
         return false;
       }
-      if (stagedChatLaunch === null) return handleSubmit();
-      if (stagedModel === null) {
+      if (stagedChatLaunch !== null && stagedModel === null) {
         return canRetryStagedModel ? "not-sent" : false;
       }
-      const settings = { ...stagedChatLaunch.settings, model: stagedModel };
-      return admitThenSend(() =>
-        submitDraft({
-          selection: selectionFromChatRunSettings(settings),
-          reasoning: reasoningFromChatRunSettings(settings),
-          serviceTier: serviceTierFromChatRunSettings(settings),
-          permission: permissionFromChatRunSettings(settings),
-          ultracode: settings.ultracode,
-          accountChosen: stagedChatLaunch.accountChosen,
-          profileIdForHistory: stagedChatLaunch.profileIdForHistory,
-        }),
+      if (stagedChatLaunch === null && !canSubmit) return false;
+      const settings =
+        stagedChatLaunch === null || stagedModel === null
+          ? null
+          : { ...stagedChatLaunch.settings, model: stagedModel };
+      const toolbar =
+        settings === null || stagedChatLaunch === null
+          ? null
+          : {
+              selection: selectionFromChatRunSettings(settings),
+              reasoning: reasoningFromChatRunSettings(settings),
+              serviceTier: serviceTierFromChatRunSettings(settings),
+              permission: permissionFromChatRunSettings(settings),
+              ultracode: settings.ultracode,
+              accountChosen: stagedChatLaunch.accountChosen,
+              profileIdForHistory: stagedChatLaunch.profileIdForHistory,
+            };
+      return admitThenSend(
+        () =>
+          new Promise<boolean>((resolve) => {
+            if (!submitDraft(toolbar, resolve)) resolve(false);
+          }),
       );
     };
   }, [
     admitThenSend,
+    canSubmit,
     canRetryStagedModel,
     composerSurfaceKey,
-    handleSubmit,
     stagedChatLaunch,
     stagedModel,
     submitDraft,
@@ -1765,7 +1826,15 @@ function ComputerLandingComposer(
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         placeholder={landingComposerPlaceholder(greeting, introPlaceholder)}
-        header={null}
+        header={
+          <NewTaskIdeas
+            factory={greeting}
+            boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
+            editorBusy={mutationsDisabled}
+            sendHeld={sendHeld}
+            onPick={pickIdea}
+          />
+        }
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
         topBanner={
@@ -1825,8 +1894,7 @@ function ComputerLandingComposer(
           </>
         }
         draftsControl={
-          <LandingDraftsControl
-            greeting={greeting}
+          <ComposerDraftsControl
             scope={{ surface: "landing", activeDraftId: draftId }}
             hostId={resolvedHostId}
             pickerStore={pickerStore}
@@ -2010,6 +2078,7 @@ export function LandingComposerAttachmentStrip(props: {
   readonly onRemoveImage: (id: string) => void;
   readonly hostId: string | null;
 }): ReactNode {
+  const { visible } = useTabSurfaceActivity();
   // Draft-first, over the local-only landing fetcher rather than instead of it.
   // A restored draft's chip used to have exactly one source - this window's
   // partition - and the blob cache retries a failed fetch four times inside
@@ -2023,6 +2092,9 @@ export function LandingComposerAttachmentStrip(props: {
     useLandingImageFetcher(),
     props.hostId,
   );
+  // The tab host can retain this composer after hiding its surface. Drop the
+  // image leases so only visible consumers keep a shared fetch foreground.
+  if (!visible) return null;
   return (
     <AttachmentStrip
       content={props.content}
@@ -2031,17 +2103,6 @@ export function LandingComposerAttachmentStrip(props: {
       sessionObjectUrl={sessionObjectUrl}
     />
   );
-}
-
-/**
- * The drafts rail, except under a greeting: a new task or factory is nothing
- * until its first message, and closing it discards it, so it keeps no drafts.
- */
-function LandingDraftsControl(
-  props: ComposerDraftsControlProps & { readonly greeting: boolean },
-): ReactNode {
-  const { greeting, ...control } = props;
-  return greeting ? null : <ComposerDraftsControl {...control} />;
 }
 
 /** `intro`, as an optional field: absent for a draft with no marker. */
@@ -2053,9 +2114,43 @@ function markerField(intro: LandingDraftIntro | null): {
 
 /**
  * Drafts whose send is held for the environment directory: one held send per
- * draft, whichever of its composer mounts asked.
+ * draft, whichever of its composer mounts asked. Watched by the ideas row,
+ * which offers nothing while a held send will take the box's text.
  */
-const draftsWithHeldSend = new Set<string>();
+const useHeldSendStore = create<{ readonly ids: ReadonlySet<string> }>()(
+  () => ({ ids: new Set<string>() }),
+);
+
+function sendHeldNow(draftId: string): boolean {
+  return useHeldSendStore.getState().ids.has(draftId);
+}
+
+function setSendHeld(draftId: string, held: boolean): void {
+  useHeldSendStore.setState((state) => {
+    const ids = new Set(state.ids);
+    if (held) ids.add(draftId);
+    else ids.delete(draftId);
+    return { ids };
+  });
+}
+
+function useSendHeld(draftId: string | null): boolean {
+  return useHeldSendStore(
+    (state) => draftId !== null && state.ids.has(draftId),
+  );
+}
+
+/**
+ * Whether the box holds anything at all - spaces and line breaks included -
+ * as the editor's own emptiness reads it: blank is one empty paragraph.
+ */
+function boxHoldsAnything(content: JsonContent): boolean {
+  const blocks = content.content ?? [];
+  if (blocks.length === 0) return false;
+  if (blocks.length > 1) return true;
+  const [only] = blocks;
+  return only.type !== "paragraph" || (only.content ?? []).length > 0;
+}
 
 /** Whether draft `draftId` is still open: not sent, closed or put away. */
 function landingDraftOpenNow(draftId: string | null): boolean {

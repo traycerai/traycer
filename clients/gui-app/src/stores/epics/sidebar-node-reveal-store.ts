@@ -10,6 +10,12 @@ import { create } from "zustand";
 export interface SidebarNodeRevealRequest {
   readonly nodeId: string;
   readonly nonce: number;
+  /**
+   * Reveals the task's own chat with this id only, never a row of another
+   * owner's chat the cloud lists under the same id (a fork keeps its source's
+   * id). Only the chat tree draws both kinds of row.
+   */
+  readonly localChat: boolean;
 }
 
 interface SidebarNodeRevealState {
@@ -32,6 +38,22 @@ export function requestSidebarNodeReveal(
   viewTabId: string,
   nodeId: string,
 ): void {
+  writeRevealRequest(viewTabId, nodeId, false);
+}
+
+/** {@link requestSidebarNodeReveal} of the task's own chat row with this id. */
+export function requestLocalChatReveal(
+  viewTabId: string,
+  chatId: string,
+): void {
+  writeRevealRequest(viewTabId, chatId, true);
+}
+
+function writeRevealRequest(
+  viewTabId: string,
+  nodeId: string,
+  localChat: boolean,
+): void {
   useSidebarNodeRevealStore.setState((state) => {
     const previous =
       state.requestsByViewTabId[viewTabId] ??
@@ -40,7 +62,7 @@ export function requestSidebarNodeReveal(
     return {
       requestsByViewTabId: {
         ...state.requestsByViewTabId,
-        [viewTabId]: { nodeId, nonce },
+        [viewTabId]: { nodeId, nonce, localChat },
       },
     };
   });

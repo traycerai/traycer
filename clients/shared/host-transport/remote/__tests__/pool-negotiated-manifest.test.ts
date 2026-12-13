@@ -32,9 +32,14 @@ describe("the methods a pool session records from its handshake", () => {
       autoAcknowledge: false,
     });
     fixture = mounted;
-    // Non-floor unary methods in the optional channel: one addressed-peer
-    // and one target-host.
-    mounted.peer.setOptionalRpcMethods(["epic.setPinned", "autoJudge.get"]);
+    mounted.peer.setOptionalRpcMethods([
+      "agent.sendMessage",
+      "autoJudge.get",
+      "epic.listTasks",
+      "epic.renameChat",
+      "epic.setPinned",
+      "terminal.create",
+    ]);
     mounted.start();
     await vi.waitFor(() => {
       expect(mounted.peer.opens).toHaveLength(1);
@@ -54,7 +59,6 @@ describe("the methods a pool session records from its handshake", () => {
     // account-wide and addressed-peer methods stay recorded.
     expect(recorded.has("epic.listTasks")).toBe(true);
     expect(recorded.has("host.status")).toBe(true);
-    // The optional channel is merged in and filtered the same way.
     expect(recorded.has("autoJudge.get")).toBe(false);
     expect(recorded.has("epic.setPinned")).toBe(true);
   });

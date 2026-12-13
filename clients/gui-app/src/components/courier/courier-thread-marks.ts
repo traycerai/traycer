@@ -1,9 +1,14 @@
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
   courierClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
+import { hasRenderableMessageTime } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -13,19 +18,36 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
  * id, its segment ids), so a row reads its marks without the row model
  * carrying them.
  *
- * A run is consecutive messages of one side on one local day. Each of the
- * bot's bubbles has a time; a run shows one at its end, under its last bubble
- * when it ends on one, and under any bubble the next one in the run follows by
- * more than {@link RUN_BREAK_MS}. The rest show it while hovered. The person's
- * messages show no time.
+ * A run is consecutive messages of one side on one local day. Every bubble,
+ * the bot's and the person's, carries its own time; a run that ends on a card
+ * rather than a bubble shows its time under that card.
+ *
+ * In a chat where another person wrote too, each person's messages are their
+ * own run, and every run of the bot or of another person opens with that
+ * author's face.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
   readonly dayBefore: ReadonlyMap<string, string>;
   /** Each bot bubble's time, by {@link courierSegmentKey}. */
   readonly botBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
+  /** Each of the person's bubbles' time, by message id. */
+  readonly personBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
   /** List key of the item each run ends on. */
   readonly runEnd: ReadonlySet<string>;
+  /**
+   * Whether another person wrote in the chat: a member other than the viewer,
+   * or someone in Slack. Only then does a run show who wrote it.
+   */
+  readonly group: boolean;
+  /** List key of the item each run of the bot or of another person opens on. */
+  readonly authorStart: ReadonlySet<string>;
+  /**
+   * List key of each message another person wrote, in a group chat, with
+   * their member id: `null` for someone the chat cannot name, a Slack author
+   * with no linked member or a member who answered one of the bot's requests.
+   */
+  readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
    * Of those, a run that ends on a card rather than a bubble, with its time
    * under that card. A run that ends on the running turn has none until it
@@ -49,25 +71,29 @@ export interface CourierMarksContext {
   readonly endCards: ReadonlySet<string>;
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
+  /**
+   * Whether this chat already showed another person's message, which may no
+   * longer be among the rows the list holds.
+   */
+  readonly group: boolean;
+  /** The signed-in person, whose messages from Slack are their own. */
+  readonly viewerUserId: string | null;
+  /** Who owns the chat, which tells whose answer a request's settlement is. */
+  readonly ownerUserId: string | null;
 }
 
-/** A bubble's clock time, and whether it shows without a hover. */
+/** When a bubble was sent, and the clock label it shows. */
 export interface CourierBubbleTime {
-  readonly label: string;
-  readonly shown: boolean;
-}
-
-/** A gap in a run longer than this shows the time of the bubble before it. */
-const RUN_BREAK_MS = 5 * 60 * 1000;
-
-type Side = "you" | "bot";
-
-/** A bubble placed in a run, with the map its time is written to. */
-interface PlacedBubble {
-  readonly times: Map<string, CourierBubbleTime>;
-  readonly key: string;
   readonly at: number;
+  readonly label: string;
 }
+
+/**
+ * Whose run it is: the bot's, the viewer's (an agent's message too), or
+ * another person's, by their member or Slack id. A member the chat cannot
+ * name has an empty id.
+ */
+type Side = "you" | "bot" | `member:${string}` | `slack:${string}`;
 
 interface OpenRun {
   readonly side: Side;
@@ -77,8 +103,7 @@ interface OpenRun {
   running: boolean;
   /** The message whose later items move the anchor. */
   messageId: string;
-  lastBubble: PlacedBubble | null;
-  /** Whether nothing is drawn after its last bubble. */
+  /** Whether the bot's run ends on a bubble, which shows its own time. */
   endsOnBubble: boolean;
   /** Whether it ends on a request or its outcome, which shows its own time. */
   endsOnRequest: boolean;
@@ -87,8 +112,12 @@ interface OpenRun {
 interface MutableMarks {
   readonly dayBefore: Map<string, string>;
   readonly botBubbleTime: Map<string, CourierBubbleTime>;
+  readonly personBubbleTime: Map<string, CourierBubbleTime>;
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, string>;
+  readonly group: boolean;
+  readonly authorStart: Set<string>;
+  readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
 }
 
@@ -121,34 +150,36 @@ function isBubble(segment: MessageSegment): boolean {
   return segment.kind === "text" && segment.browserSession === undefined;
 }
 
-function showTime(bubble: PlacedBubble): void {
-  const time = bubble.times.get(bubble.key);
-  if (time !== undefined)
-    bubble.times.set(bubble.key, { ...time, shown: true });
+/**
+ * The person's messages drawn as bubbles: their own, and the one carrying
+ * their answer to a request, but not a Slack message, whose card shows its
+ * own time, nor one another agent sent.
+ */
+function isPersonBubble(message: ChatMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.slackMessage === undefined &&
+    personReactionOfRow(message) === null &&
+    (message.agentSenderInfo === null ||
+      requestIdOfAnswerMessage(message.id) !== null)
+  );
 }
 
-function placeBubble(run: OpenRun, bubble: PlacedBubble): void {
-  const previous = run.lastBubble;
-  if (previous !== null && bubble.at - previous.at > RUN_BREAK_MS) {
-    showTime(previous);
-  }
-  if (Number.isFinite(bubble.at)) {
-    bubble.times.set(bubble.key, {
-      label: courierClockLabel(bubble.at),
-      shown: false,
-    });
-  }
-  run.lastBubble = bubble;
+/** Writes a bubble's time, unless the instant names none. */
+function placeTime(
+  times: Map<string, CourierBubbleTime>,
+  key: string,
+  at: number,
+): void {
+  if (!hasRenderableMessageTime(at)) return;
+  times.set(key, { at, label: courierClockLabel(at) });
 }
 
 function closeRun(run: OpenRun | null, marks: MutableMarks): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
-  if (run.side === "you") return;
-  if (run.lastBubble !== null && run.endsOnBubble) {
-    showTime(run.lastBubble);
-    return;
-  }
+  // A person's runs end on their own bubbles or cards with their own times.
+  if (run.side !== "bot" || run.endsOnBubble) return;
   if (run.running || run.endsOnRequest || !Number.isFinite(run.time)) return;
   marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
 }
@@ -171,7 +202,6 @@ function openRun(
     time: at,
     running: false,
     messageId,
-    lastBubble: null,
     endsOnBubble: false,
     endsOnRequest: false,
   };
@@ -185,6 +215,95 @@ interface Walk {
   readonly unseen: CourierUnseen | null;
   /** The bot turns that end on pull request cards drawn after them. */
   readonly endCards: ReadonlySet<string>;
+}
+
+/** What tells who wrote a person's row, beside the row itself. */
+interface Authorship {
+  readonly viewerUserId: string | null;
+  readonly ownerUserId: string | null;
+  /** Each settled request the rows hold, by request id. */
+  readonly settlements: ReadonlyMap<string, ChatRequestSettlement>;
+}
+
+/**
+ * Who wrote a person's row: another person, by the member id the row names
+ * only for someone other than the viewer, or by the Slack author, a member
+ * when their Slack account is linked to one; else the viewer. An agent's
+ * message is no person's.
+ */
+function personSide(message: ChatMessage, authorship: Authorship): Side {
+  const requestId = requestIdOfAnswerMessage(message.id);
+  if (requestId !== null) return answerSide(requestId, authorship);
+  if (message.agentSenderInfo !== null) return "you";
+  const slack = message.slackMessage;
+  if (slack !== undefined) {
+    const member = slack.author.traycerUserId;
+    if (member === null) return `slack:${slack.author.slackUserId}`;
+    return member === authorship.viewerUserId ? "you" : `member:${member}`;
+  }
+  return message.senderUserId === undefined
+    ? "you"
+    : `member:${message.senderUserId}`;
+}
+
+/**
+ * Who gave the answer to request `requestId` the host delivered: the
+ * settlement names only the answerer's role, so it is another person's only
+ * where the viewer's own role rules the viewer out, the owner's when the
+ * viewer is not the owner, a member's, unnamed, when the viewer is. Any other
+ * answer is drawn as the viewer's, as before.
+ */
+function answerSide(requestId: string, authorship: Authorship): Side {
+  const { viewerUserId, ownerUserId } = authorship;
+  const by = authorship.settlements.get(requestId)?.by;
+  if (ownerUserId === null || viewerUserId === null) return "you";
+  if (by === "owner" && ownerUserId !== viewerUserId) {
+    return `member:${ownerUserId}`;
+  }
+  if (by === "member" && ownerUserId === viewerUserId) return "member:";
+  return "you";
+}
+
+/** The member id of another person's side, `null` for one with none. */
+function sideMember(side: Side): string | null {
+  if (!side.startsWith("member:")) return null;
+  const member = side.slice("member:".length);
+  return member.length === 0 ? null : member;
+}
+
+/**
+ * Each settled request the rows hold, by request id. A long turn drawn as
+ * several items shares one message, read once.
+ */
+function rowSettlements(
+  rows: ReadonlyArray<TranscriptListRow>,
+): ReadonlyMap<string, ChatRequestSettlement> {
+  const settlements = new Map<string, ChatRequestSettlement>();
+  const read = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || row.model.role !== "assistant") continue;
+    if (read.has(row.model.id)) continue;
+    read.add(row.model.id);
+    for (const segment of row.model.segments) {
+      const stamp = requestStampOf(segment);
+      if (stamp !== null && stamp.settlement !== null) {
+        settlements.set(stamp.requestId, stamp.settlement);
+      }
+    }
+  }
+  return settlements;
+}
+
+/** Whether a row the list holds is another person's message. */
+function isOtherPersonRow(
+  row: TranscriptListRow,
+  authorship: Authorship,
+): boolean {
+  return (
+    row.kind === "hydrated" &&
+    row.model.role === "user" &&
+    personSide(row.model, authorship) !== "you"
+  );
 }
 
 function rowTime(message: ChatMessage): number {
@@ -229,6 +348,7 @@ function walkTurn(
   if (walk.run === null || walk.run.side !== "bot") {
     closeRun(walk.run, marks);
     walk.run = openRun("bot", rowKey, walk.floor, message.id);
+    if (marks.group) marks.authorStart.add(rowKey);
   }
   const run = walk.run;
   for (const segment of message.segments) {
@@ -238,11 +358,11 @@ function walkTurn(
     run.endsOnBubble = isBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
     if (isBubble(segment)) {
-      placeBubble(run, {
-        times: marks.botBubbleTime,
-        key: courierSegmentKey(message.id, segment.id),
+      placeTime(
+        marks.botBubbleTime,
+        courierSegmentKey(message.id, segment.id),
         at,
-      });
+      );
       const unseen = walk.unseen;
       if (
         marks.unreadFrom === null &&
@@ -264,6 +384,31 @@ function walkTurn(
 }
 
 /**
+ * Places a person's message in its writer's run, opening one when the run
+ * before it is someone else's; another person's run opens with their face.
+ */
+function walkPersonRow(
+  walk: Walk,
+  row: {
+    readonly key: string;
+    readonly at: number;
+    readonly messageId: string;
+    readonly side: Side;
+  },
+  marks: MutableMarks,
+): void {
+  if (row.side !== "you")
+    marks.otherPersonRows.set(row.key, sideMember(row.side));
+  if (walk.run === null || walk.run.side !== row.side) {
+    closeRun(walk.run, marks);
+    walk.run = openRun(row.side, row.key, row.at, row.messageId);
+    if (row.side !== "you") marks.authorStart.add(row.key);
+  }
+  walk.run.anchor = row.key;
+  walk.run.messageId = row.messageId;
+}
+
+/**
  * Runs and day separators over the rows as the list draws them, in render
  * order. A system row or a placeholder closes a run. A day separator compares
  * a message's day with the previous hydrated message's, so a placeholder does
@@ -276,11 +421,21 @@ export function courierThreadMarks(
   rows: ReadonlyArray<TranscriptListRow>,
   context: CourierMarksContext,
 ): CourierThreadMarks {
+  const authorship: Authorship = {
+    viewerUserId: context.viewerUserId,
+    ownerUserId: context.ownerUserId,
+    settlements: rowSettlements(rows),
+  };
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
+    personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
+    group:
+      context.group || rows.some((row) => isOtherPersonRow(row, authorship)),
+    authorStart: new Set(),
+    otherPersonRows: new Map(),
     unreadFrom: null,
   };
   const walk: Walk = {
@@ -328,13 +483,15 @@ export function courierThreadMarks(
       walk.run = null;
       continue;
     }
-    if (walk.run === null || walk.run.side !== "you") {
-      closeRun(walk.run, marks);
-      walk.run = openRun("you", row.key, at, message.id);
+    const side = marks.group ? personSide(message, authorship) : "you";
+    walkPersonRow(
+      walk,
+      { key: row.key, at, messageId: message.id, side },
+      marks,
+    );
+    if (isPersonBubble(message)) {
+      placeTime(marks.personBubbleTime, message.id, at);
     }
-    const run = walk.run;
-    run.anchor = row.key;
-    run.messageId = message.id;
   }
   closeRun(walk.run, marks);
   return marks;

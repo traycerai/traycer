@@ -61,7 +61,7 @@ import {
   rootLengthOf,
   separatorOf,
   tildeCollapse,
-} from "@/lib/path-display";
+} from "@traycer/protocol/host/agent/gui/path-display";
 import { useWorkspaceBrowseFolders } from "@/hooks/workspace/use-workspace-browse-folders-query";
 import { useWorkspaceGetHomeDir } from "@/hooks/workspace/use-workspace-get-home-dir-query";
 import { useWorkspaceListRecentWorkspaces } from "@/hooks/workspace/use-workspace-list-recent-workspaces-query";

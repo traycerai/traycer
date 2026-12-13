@@ -1,3 +1,4 @@
+import { isMobileApp } from "@/lib/mobile-app";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -7,7 +8,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import {
+  SandboxResourcesSummary,
+  SandboxUsageSummary,
+} from "@/components/usage-analytics/sandbox-usage-summary";
 import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -467,6 +471,15 @@ function AccountSandboxUsage(props: {
         model={props.model}
         onSelect={null}
       />
+      {enabled && !isMobileApp() ? (
+        <SandboxResourcesSummary
+          key={ownerScope}
+          client={props.client}
+          owner={props.owner}
+          windowDays={props.windowDays}
+          timezone={query.timezone}
+        />
+      ) : null}
       {query.isEnabled && (retryable || retrying) ? (
         <Button
           type="button"

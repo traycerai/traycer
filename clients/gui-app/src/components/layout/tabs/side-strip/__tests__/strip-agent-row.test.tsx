@@ -58,3 +58,31 @@ describe("StripAgentRow's elapsed time", () => {
     expect(shownAfterGlyph(0)).toEqual(["Runs"]);
   });
 });
+
+describe("StripAgentRow's status glyph", () => {
+  it.each([
+    ["running", "running"],
+    ["background", "background"],
+    ["failure", "failure"],
+    ["terminal-failure", "failure"],
+    ["interview", "interview"],
+    ["approval", "approval"],
+    ["done", "done"],
+  ] as const)("draws a %s agent with the %s glyph", (kind, glyph) => {
+    render(
+      <StripAgentRow
+        agent={{ ...runningAgent(0), kind }}
+        onScreen={false}
+        onClick={undefined}
+        onHoverChange={undefined}
+      />,
+    );
+
+    expect(
+      screen
+        .getByTestId("strip-agent-a1")
+        .querySelector("[data-status-glyph]")
+        ?.getAttribute("data-status-glyph"),
+    ).toBe(glyph);
+  });
+});

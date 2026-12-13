@@ -1632,7 +1632,7 @@ describe("RoutingDestinationPicker", () => {
         detail,
         rung: "switch",
         hostLabel: "Session host",
-        chatKind: "agent",
+        chatKind: "chat",
       })?.text;
       expect(expected).toBe(
         "This agent's worktree no longer exists on Session host. Start a new agent from this task.",
@@ -1657,7 +1657,7 @@ describe("RoutingDestinationPicker", () => {
           detail,
           rung: "switch",
           hostLabel: "Session host",
-          chatKind: "agent",
+          chatKind: "chat",
         })?.text,
       ).toBeNull();
       expect(statusLines()).toEqual([]);
@@ -1674,7 +1674,7 @@ describe("RoutingDestinationPicker", () => {
       fireEvent.click(footerConfirm());
 
       expect(statusLines()).toContain(
-        describeFallbackOutcome("traversal_advanced", "agent"),
+        describeFallbackOutcome("traversal_advanced", "chat"),
       );
     });
 
@@ -1755,7 +1755,7 @@ describe("RoutingDestinationPicker", () => {
               detail: null,
               rung: "switch",
               hostLabel: null,
-              chatKind: "agent",
+              chatKind: "chat",
             })?.text,
           },
         ]);

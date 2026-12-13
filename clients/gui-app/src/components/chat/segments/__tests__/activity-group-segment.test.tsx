@@ -6,6 +6,10 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { CourierReactionsContext } from "@/components/courier/courier-reactions-context";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import {
@@ -1166,5 +1170,86 @@ describe("<ActivityGroupSegment /> default open follows the Chat display setting
     });
 
     expect(screen.getByText("echo hi")).toBeTruthy();
+  });
+});
+
+describe("<ActivityGroupSegment /> a bot's reaction to a message", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const REACT_SUMMARY = "react-card-summary";
+
+  function reactCall(
+    id: string,
+    messageId: string,
+    emoji: string | null,
+  ): ToolSegment {
+    return {
+      ...SHARED_TOOL,
+      id,
+      toolName: "mcp__traycer_a2a__traycer_react",
+      inputSummary: REACT_SUMMARY,
+      personReaction: { messageId, emoji },
+    };
+  }
+
+  const PERSON_ROW: ChatMessage = { ...makeMessage(1, "user"), id: "said" };
+
+  function renderReact(calls: ReadonlyArray<ToolSegment>): void {
+    const group: ActivityGroupModel = {
+      id: "group-react",
+      segments: calls,
+      isActive: false,
+      isStreaming: false,
+      label: "Reacted",
+      summary: "Reacted",
+      activeStartedAt: null,
+    };
+    const row: ChatMessage = {
+      ...makeMessage(2, "assistant"),
+      segments: calls,
+    };
+    render(
+      <CourierReactionsContext
+        value={{
+          reactions: pairCourierReactions([PERSON_ROW, row]),
+          viewerUserId: "viewer",
+        }}
+      >
+        <ChatExpansionTestProviders tileInstanceId="activity-group-test-tile">
+          <ActivityGroupSegment group={group} />
+        </ChatExpansionTestProviders>
+      </CourierReactionsContext>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Reacted/ }));
+  }
+
+  function lines(): ReadonlyArray<string> {
+    return screen
+      .queryAllByTestId("courier-reaction-line")
+      .map((line) => line.textContent);
+  }
+
+  it("draws the call as one plain line naming whose message, not a tool row", () => {
+    renderReact([reactCall("react-1", "said", "👍")]);
+
+    expect(lines()).toEqual(["Reacted to your message with👍"]);
+    expect(screen.queryByText(REACT_SUMMARY)).toBeNull();
+  });
+
+  it("draws a clear as the line saying the reaction was taken back", () => {
+    renderReact([reactCall("react-1", "said", null)]);
+
+    expect(lines()).toEqual(["Took back its reaction to your message"]);
+    expect(screen.queryByText(REACT_SUMMARY)).toBeNull();
+  });
+
+  it("draws nothing for an emoji outside the six, and no tool row either", () => {
+    renderReact([reactCall("react-1", "said", "🦄")]);
+
+    expect(lines()).toEqual([]);
+    expect(document.body.textContent).not.toContain("🦄");
+    expect(screen.queryByText(REACT_SUMMARY)).toBeNull();
   });
 });

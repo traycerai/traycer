@@ -11,6 +11,7 @@ import {
   CURRENT_TEAM_COMPUTER_METHODS,
 } from "../../test-fixtures/account-wide-manifest";
 import { POOL_HOST_ID } from "../host-directory";
+import type { HostDirectoryEntry } from "../host-directory";
 import {
   HOST_STREAM_RPC_ROUTES,
   HOST_UNARY_RPC_ROUTES,
@@ -1177,5 +1178,60 @@ describe("isMachineHostDirectoryEntry", () => {
     expect(isMachineHostDirectoryEntry(personalSandboxEntry)).toBe(false);
     expect(isMachineHostDirectoryEntry(teamSandboxEntry)).toBe(false);
     expect(isMachineHostDirectoryEntry(poolEntry)).toBe(false);
+  });
+});
+
+describe("epic.listCloudChats addressed to a peer", () => {
+  const method = "epic.listCloudChats";
+  const dispatch = (
+    route: HostRpcRoute,
+    target: HostDirectoryEntry,
+    targetMethods: ReadonlySet<string> | null,
+    plan: typeof POOL_PLAN,
+  ) =>
+    decideHostRpcDispatch(
+      method,
+      route,
+      target,
+      targetMethods,
+      plan,
+      null,
+      NO_SERVING_PEER_DECISION,
+      null,
+    );
+
+  it("goes to a computer target exactly as target-host did, stale manifest or none, with or without a pool", () => {
+    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+      for (const target of [localEntry, personalRemoteEntry]) {
+        for (const targetMethods of [
+          null,
+          new Set<string>(),
+          new Set([method]),
+        ]) {
+          expect(
+            dispatch(
+              HOST_UNARY_RPC_ROUTES[method],
+              target,
+              targetMethods,
+              plan,
+            ),
+          ).toEqual(dispatch("target-host", target, targetMethods, plan));
+        }
+      }
+    }
+  });
+
+  it("dispatches to an explicitly addressed pool only when its manifest allows the method", () => {
+    expect(
+      dispatch(
+        HOST_UNARY_RPC_ROUTES[method],
+        poolEntry,
+        new Set([method]),
+        POOL_PLAN,
+      ),
+    ).toEqual({ kind: "dispatch", entry: poolEntry });
+    expect(
+      dispatch(HOST_UNARY_RPC_ROUTES[method], poolEntry, new Set(), POOL_PLAN),
+    ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
   });
 });

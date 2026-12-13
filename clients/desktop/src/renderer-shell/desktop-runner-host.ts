@@ -33,7 +33,10 @@ import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sa
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
-import type { NotificationFeedOccurrence } from "@traycer-clients/shared/notifications/feed-delivery";
+import type {
+  NotificationFeedOccurrence,
+  NotificationSenderMark,
+} from "@traycer-clients/shared/notifications/feed-delivery";
 import type { DesktopMenuSnapshot } from "../ipc-contracts/window-types";
 import type { DesktopSystemWake } from "../ipc-contracts/host-types";
 import type {
@@ -459,6 +462,7 @@ export interface DesktopPreloadBridge {
       feedSource: NotificationFeedSource | null,
       foregroundAppLocal: NotificationForegroundAppLocal | null,
       feedOccurrences: ReadonlyArray<NotificationFeedOccurrence> | null,
+      senderMark: NotificationSenderMark | null,
     ): Promise<NotificationShowOutcome>;
     onClick(handler: (payload: unknown) => void): { dispose: () => void };
     onForegroundDisplay(
@@ -1163,6 +1167,7 @@ export class DesktopRunnerHost implements IRunnerHost {
         feedSource,
         foregroundAppLocal,
         feedOccurrences,
+        senderMark,
       ) =>
         this.bridge.notifications.show(
           title,
@@ -1173,6 +1178,7 @@ export class DesktopRunnerHost implements IRunnerHost {
           feedSource,
           foregroundAppLocal,
           feedOccurrences,
+          senderMark,
         ),
       onClick: (handler) =>
         toDisposable(this.bridge.notifications.onClick(handler)),

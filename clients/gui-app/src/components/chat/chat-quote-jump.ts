@@ -131,6 +131,22 @@ export function useReplyQuoteLanding(
   }, [kind, landingId]);
 }
 
+/**
+ * Who wrote the person's message `messageId`, while the rows hold it: another
+ * person's name, or `null` for the viewer's own. `undefined` outside a bot's
+ * chat, for no message, or while the message is not loaded.
+ */
+export function useReplyQuotePersonAuthor(
+  quoteJump: ChatQuoteJump | null,
+  messageId: string | null,
+): string | null | undefined {
+  return useSyncExternalStore(quoteJump?.subscribe ?? subscribeToNothing, () =>
+    quoteJump === null || messageId === null
+      ? undefined
+      : quoteJump.index().personAuthors.get(messageId),
+  );
+}
+
 function subscribeToNothing(): () => void {
   return () => {};
 }

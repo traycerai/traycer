@@ -954,6 +954,44 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
+  it("opens a known stream on an older host whose ack still lists a stream this client no longer has", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "token-abc",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+
+    const session = client.subscribe("epic.subscribe", { epicId: "epic-1" });
+    await flush();
+
+    const stub = sockets[0].socket;
+    stub.fireOpen();
+    stub.fireText({
+      kind: "openAck",
+      manifest: {
+        "epic.subscribe": buildStreamManifest(
+          hostStreamRpcRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        )["epic.subscribe"],
+        "bot.memory.subscribe": { major: 1, minor: 0 },
+      },
+    });
+
+    expect(parseText(stub.textSent[1])).toEqual({
+      kind: "subscribe",
+      method: "epic.subscribe",
+      schemaVersion: { major: 1, minor: 6 },
+      params: { epicId: "epic-1" },
+    });
+    expect(stub.closed).toBeNull();
+
+    session.close();
+  });
+
   // Regression test for the release-v1.1.0 RC incident: the compatibility
   // check correctly determined chat.subscribe@1.1 bridges to a host still on
   // @1.0, but the subscribe frame kept declaring this client's own canonical

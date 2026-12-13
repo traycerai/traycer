@@ -186,7 +186,7 @@ describe("chat-tile saving a queued message's folders while a chat shell runs wh
     expect(queueEditFrames()).toHaveLength(0);
     expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
     expect(toastTitles().slice(toastsBefore)).toContain(
-      "Agents take their work from their bot. Message the bot instead.",
+      "Workers take their work from their bot. Message the bot instead.",
     );
   });
 

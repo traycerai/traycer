@@ -1,10 +1,22 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  use,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { ChevronRightIcon, CornerDownRight, Lock } from "lucide-react";
+import { ChevronRightIcon, Lock } from "lucide-react";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { taskChatMarkKind } from "@/components/task-bots/task-chat-mark";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
   ChatSearchCenteredSnippet,
@@ -16,6 +28,7 @@ import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -26,12 +39,14 @@ import {
   CHAT_POWERS_ROW_LINE,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
+  chatSearchHitJumpTarget,
   chatSearchRoleLabels,
   formatMatchCount,
 } from "@/lib/chat-search/chat-search-results";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { displayTitle } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -49,7 +64,12 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
-import { TeammateLine } from "./task-panel-teammate-rows";
+import { ListNamedByPanelHeaderContext } from "./task-rail-context";
+import {
+  NotUpdatedLine,
+  TeammateLine,
+  useNotUpdatedWords,
+} from "./task-panel-teammate-rows";
 import {
   useOpenCloudTaskChat,
   useTeammateChatLine,
@@ -69,6 +89,10 @@ export function TaskBotsSearchField(props: {
   const inputRef = useRef<HTMLInputElement>(null);
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  // Under the column's panel header the box starts the list: nothing above
+  // it to tuck under, and a box pulled up would sit over the first row. The
+  // gap under it is outside its fill, so the first row's focus ring shows.
+  const headingless = use(ListNamedByPanelHeaderContext);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // An empty box leaves Escape to whatever holds the panel. The phone's
     // drawer hears Escape before the box does, and leaves a box with text
@@ -82,8 +106,10 @@ export function TaskBotsSearchField(props: {
     // Held at the top of the panel's scroller, over the rows scrolled under
     // it, in the surface it sits on.
     <div
+      data-testid="task-panel-bots-search-bar"
       className={cn(
-        "sticky top-0 z-10 -mt-1.5 pt-1.5 pb-1",
+        "sticky top-0 z-10 pt-1.5 pb-1",
+        headingless ? "mb-1" : "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
@@ -129,15 +155,18 @@ export function TaskBotsSearchResults(props: {
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const openCloud = useOpenCloudTaskChat(epicId);
   const closeDrawer = useTaskPanelDrawerClose();
-  const open = (subject: TaskSearchSubject, messageId: string | null) => {
-    openSubject(subject, messageId);
+  const open = (
+    subject: TaskSearchSubject,
+    hit: ChatSearchMessageHit | null,
+  ) => {
+    openSubject(subject, hit);
     // On a phone the result shows under the drawer, the bot already in front
     // included, so the drawer goes whatever the canvas does.
     if (closeDrawer !== null) closeDrawer();
   };
   const openSubject = (
     subject: TaskSearchSubject,
-    messageId: string | null,
+    hit: ChatSearchMessageHit | null,
   ) => {
     switch (subject.kind) {
       case "bot":
@@ -156,10 +185,26 @@ export function TaskBotsSearchResults(props: {
         openCloud(subject.chat, titleOf(subject), "side");
         return;
       case "other":
-        openHit({ epicId, chatId: subject.chatId, messageId });
+        openHit({
+          epicId,
+          chatId: subject.chatId,
+          messageId: hit === null ? null : hit.messageId,
+        });
+        // The route parks a plain `message` jump for the hit, on the session
+        // host and synchronously; a bot's reply replaces it with its own, so
+        // an archived bot or thread lands on the send as an open one does.
+        if (hit !== null && hit.tier === "reply") {
+          useChatTranscriptJumpStore
+            .getState()
+            .requestJump(
+              sessionHostId,
+              subject.chatId,
+              chatSearchHitJumpTarget(hit),
+            );
+        }
         return;
     }
-    if (messageId === null) return;
+    if (hit === null) return;
     // Parked under the host the chat's tile reads its jumps under: its owner's
     // for a live tile, the session host's for a published copy.
     const tileHostId = taskChatTileRef({
@@ -172,10 +217,7 @@ export function TaskBotsSearchResults(props: {
     }).hostId;
     useChatTranscriptJumpStore
       .getState()
-      .requestJump(tileHostId, subject.chat.id, {
-        kind: "message",
-        messageId,
-      });
+      .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
   };
   const total = inBots.length + other.length;
   const groups = [
@@ -336,7 +378,7 @@ interface RowProps {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onOpen: (
     subject: TaskSearchSubject,
-    messageId: string | null,
+    hit: ChatSearchMessageHit | null,
   ) => void;
 }
 
@@ -354,18 +396,50 @@ function SearchResultRow(props: RowProps): ReactNode {
     case "teammate-thread":
       return <TeammateResultRow {...props} subject={subject} />;
     case "other":
-      return (
-        <ResultRowView
-          {...props}
-          lead={null}
-          title={titleOf(subject)}
-          kindLabel={KIND_LABEL[subject.titleKind]}
-          line={null}
-          lineNamesKind={false}
-          openable
-        />
-      );
+      return <OtherResultRow {...props} subject={subject} />;
   }
+}
+
+/**
+ * A chat of the task the panel lists under no bot: the mark its tab wears, or
+ * the lock when it is read-only or set aside, as the panel's own rows show;
+ * no mark for a chat the task does not place.
+ */
+function OtherResultRow(
+  props: RowProps & {
+    readonly subject: Extract<TaskSearchSubject, { readonly kind: "other" }>;
+  },
+): ReactNode {
+  const { subject } = props;
+  const hostId = useMaybeEpicStore(
+    (state) => chatRow(state.chats.byId, subject.chatId)?.hostId ?? null,
+    null,
+  );
+  const chat = { chatId: subject.chatId, ownerUserId: null, hostId };
+  const placed = useMaybeEpicStore(
+    (state) => taskChatMarkKind(state, chat) !== null,
+    false,
+  );
+  const powers = useChatRowPowers(subject.chatId, hostId);
+  const mark =
+    powers === "full" ? (
+      <TaskChatMark chat={chat} className="size-3.5" fallback={null} />
+    ) : (
+      <Lock className="size-3.5" aria-hidden />
+    );
+  return (
+    <ResultRowView
+      {...props}
+      lead={placed ? mark : null}
+      title={titleOf(subject)}
+      kindLabel={KIND_LABEL[subject.titleKind]}
+      line={null}
+      lineNamesKind={false}
+      openable
+      notice={null}
+      lineWraps={false}
+    />
+  );
 }
 
 function ThreadResultRow(
@@ -396,7 +470,7 @@ function OwnResultRow(
   },
 ): ReactNode {
   const { subject } = props;
-  const powers = useChatPowers(subject.chat.id, subject.chat.hostId);
+  const powers = useChatRowPowers(subject.chat.id, subject.chat.hostId);
   const kindLine = ownKindLine(subject);
   return (
     <ResultRowView
@@ -407,6 +481,8 @@ function OwnResultRow(
       line={powers === "full" ? kindLine : CHAT_POWERS_ROW_LINE[powers]}
       lineNamesKind={powers === "full"}
       openable={powers !== "set-aside"}
+      notice={null}
+      lineWraps={false}
     />
   );
 }
@@ -428,16 +504,19 @@ function ownLead(
     );
   }
   if (powers !== "full") return <Lock className="size-3.5" aria-hidden />;
+  // The marks the tabs wear: the thread mark, and an agent's worker mark.
   return subject.kind === "thread" ? (
-    <CornerDownRight className="size-3.5" aria-hidden />
-  ) : null;
+    <ThreadMark className="size-3.5" />
+  ) : (
+    <WorkerMark className="size-3.5" />
+  );
 }
 
 /** What a result is called as a thing, for its accessible name. */
 const KIND_LABEL: Readonly<Record<ChatTitleKind, string>> = {
   bot: "Bot",
   thread: "Thread",
-  agent: "Agent",
+  agent: "Worker",
   chat: "Chat",
 };
 
@@ -454,7 +533,7 @@ function ownKindLine(
     case "thread":
       return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
-      return `Agent · ${displayTitle(subject.bot.title, "bot")}`;
+      return `Worker · ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
@@ -470,11 +549,15 @@ function ownKindLabel(
     case "thread":
       return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
-      return `Agent of ${displayTitle(subject.bot.title, "bot")}`;
+      return `Worker of ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
-/** A teammate's bot or thread, read-only and marked as theirs. */
+/**
+ * A teammate's bot or thread, read-only and marked as theirs; a bot their
+ * computer has not labelled yet carries the list's "Not updated yet" mark and
+ * notice, in full in the phone's drawer.
+ */
 function TeammateResultRow(
   props: RowProps & {
     readonly subject: Extract<
@@ -485,6 +568,12 @@ function TeammateResultRow(
 ): ReactNode {
   const { subject } = props;
   const line = useTeammateChatLine(props.epicId, subject.chat);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const words = useNotUpdatedWords(
+    props.epicId,
+    subject.chat,
+    isUnlabelledCloudChat(subject.chat),
+  );
   return (
     <ResultRowView
       {...props}
@@ -503,10 +592,36 @@ function TeammateResultRow(
       kindLabel={
         subject.kind === "teammate-bot" ? "Teammate's bot" : "Teammate's thread"
       }
-      line={<TeammateLine line={line} />}
+      line={
+        words === null ? (
+          <TeammateLine line={line} />
+        ) : (
+          <NotUpdatedLine words={words} inDrawer={inDrawer} />
+        )
+      }
       lineNamesKind={false}
       openable
+      notice={words === null || inDrawer ? null : words.notice}
+      lineWraps={words !== null && inDrawer}
     />
+  );
+}
+
+/** `children`, with `notice` on its hover and keyboard focus when there is one. */
+function ResultButtonNotice(props: {
+  readonly notice: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.notice === null) return props.children;
+  return (
+    <TooltipWrapper
+      label={props.notice}
+      side="right"
+      sideOffset={undefined}
+      align="start"
+    >
+      {props.children}
+    </TooltipWrapper>
   );
 }
 
@@ -520,6 +635,12 @@ function ResultRowView(
     /** The line only repeats `kindLabel`, so it is not read again. */
     readonly lineNamesKind: boolean;
     readonly openable: boolean;
+    /**
+     * A notice the result's hover and keyboard focus show (`PanelRow`'s);
+     * `null` for none. A line that says it in full wraps (`lineWraps`).
+     */
+    readonly notice: string | null;
+    readonly lineWraps: boolean;
   },
 ): ReactNode {
   const { result, onOpen, openable } = props;
@@ -531,34 +652,39 @@ function ResultRowView(
       data-testid="task-panel-bots-search-result"
       data-result-kind={subject.kind}
     >
-      <button
-        type="button"
-        disabled={!openable}
-        className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
-        onClick={() => {
-          onOpen(subject, match === null ? null : match.best.messageId);
-        }}
-      >
-        {props.lead === null ? null : (
-          <span className="mt-0.5 flex shrink-0 text-muted-foreground">
-            {props.lead}
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="min-w-0 truncate text-ui-sm text-foreground">
-            <span className="sr-only">{`${props.kindLabel}: `}</span>
-            {props.title}
-          </span>
-          {props.line === null ? null : (
-            <span
-              aria-hidden={props.lineNamesKind ? true : undefined}
-              className="min-w-0 truncate text-ui-xs text-muted-foreground"
-            >
-              {props.line}
+      <ResultButtonNotice notice={props.notice}>
+        <button
+          type="button"
+          disabled={!openable}
+          className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+          onClick={() => {
+            onOpen(subject, match === null ? null : match.best);
+          }}
+        >
+          {props.lead === null ? null : (
+            <span className="mt-0.5 flex shrink-0 text-muted-foreground">
+              {props.lead}
             </span>
           )}
-        </span>
-      </button>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="min-w-0 truncate text-ui-sm text-foreground">
+              <span className="sr-only">{`${props.kindLabel}: `}</span>
+              {props.title}
+            </span>
+            {props.line === null ? null : (
+              <span
+                aria-hidden={props.lineNamesKind ? true : undefined}
+                className={cn(
+                  "min-w-0 text-ui-xs text-muted-foreground",
+                  !props.lineWraps && "truncate",
+                )}
+              >
+                {props.line}
+              </span>
+            )}
+          </span>
+        </button>
+      </ResultButtonNotice>
       {match === null ? null : (
         <ResultMessages
           epicId={props.epicId}
@@ -568,8 +694,8 @@ function ResultRowView(
           client={props.client}
           onOpenMessage={
             openable
-              ? (messageId) => {
-                  onOpen(subject, messageId);
+              ? (hit) => {
+                  onOpen(subject, hit);
                 }
               : null
           }
@@ -590,7 +716,7 @@ function ResultMessages(props: {
   readonly expansionBase: ChatSearchBaseRequest | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   /** `null` while the chat does not open. */
-  readonly onOpenMessage: ((messageId: string) => void) | null;
+  readonly onOpenMessage: ((hit: ChatSearchMessageHit) => void) | null;
 }): ReactNode {
   const { match, expansionBase, onOpenMessage } = props;
   const [expanded, setExpanded] = useState(false);
@@ -609,6 +735,7 @@ function ResultMessages(props: {
           matchCount={match.matchCount}
           expanded
           variant="compact"
+          lead="role"
           onOpenMessage={onOpenMessage}
         />
       ) : (
@@ -618,7 +745,7 @@ function ResultMessages(props: {
             onOpenMessage === null
               ? null
               : () => {
-                  onOpenMessage(match.best.messageId);
+                  onOpenMessage(match.best);
                 }
           }
         />

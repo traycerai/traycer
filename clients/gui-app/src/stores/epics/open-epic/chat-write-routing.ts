@@ -22,10 +22,10 @@
  * and the fact that separates them is not on either row:
  *
  *  1. **Does this host serve a chat record plane at all?** `epic.renameChat`,
- *     `epic.reparentChat` and `epic.deleteChat` are on
- *     `RELEASED_FLOOR_METHOD_NAMES`, so they exist and work on a floor-era host
- *     that has no chat registry - and on that host every chat projects from the
- *     doc. Gating on the row's home alone would disable every chat affordance
+ *     `epic.reparentChat` and `epic.deleteChat` predate the chat registry, so
+ *     they exist and work on a host that has none - and on that host every
+ *     chat projects from the doc. Gating on the row's home alone would disable
+ *     every chat affordance
  *     there, on a host where the RPC handles doc chats itself.
  *  2. **Only then, what did the record plane say about THIS row?** On a host
  *     that has one, the plane is the authority on where the row lives, and a

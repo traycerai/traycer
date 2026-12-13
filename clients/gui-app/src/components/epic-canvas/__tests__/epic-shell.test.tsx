@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -430,6 +430,34 @@ describe("<EpicShell />", () => {
     expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
     const frame = canvasFrame();
     expect(frame.parentElement?.firstElementChild).toBe(frame);
+  });
+
+  it("starts the canvas at the top of its column, with no row above it, once the session is ready and its snapshot has loaded", async () => {
+    const controlled = installControlledFactory();
+    renderShell(new QueryClient());
+    await waitForSessionReady();
+    act(() => {
+      controlled
+        .streams()[0]
+        .callbacks.onConnectionStatus("open", null, true, null);
+      controlled
+        .streams()[0]
+        .callbacks.onSnapshot(
+          buildMeta("Live Epic", "editor"),
+          buildSnapshot("Live Epic"),
+        );
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
+      ).toBe("true");
+    });
+
+    expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
+    const frame = screen
+      .getByTestId("tile-canvas-stub")
+      .closest("[data-epic-canvas-frame]");
+    expect(frame?.parentElement?.firstElementChild).toBe(frame);
   });
 
   it("is canvas-only: the sidebar is hoisted out of the keep-alive pane", () => {

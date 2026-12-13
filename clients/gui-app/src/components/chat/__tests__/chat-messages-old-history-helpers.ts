@@ -1,4 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  installAnimationDouble,
+  type AnimationDoubles,
+} from "./animation-double";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement, type ReactElement } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -26,7 +30,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { forgetPendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
-import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  SubagentSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
 import {
   advanceLegendListFrames,
   installLegendListTestClock,
@@ -88,6 +96,41 @@ export function sendTool(id: string, message: string): ToolSegment {
     durationMs: null,
     parentId: null,
   };
+}
+
+/** A subagent's card holding `children`, as the full transcript draws one. */
+export function subagentHolding(
+  id: string,
+  children: SubagentSegment["children"],
+): SubagentSegment {
+  return {
+    id,
+    kind: "subagent",
+    name: "Deck worker",
+    agentType: "worker",
+    task: "Update slides",
+    progressUpdates: [],
+    result: null,
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    startedAt: 1,
+    durationMs: null,
+    spawnToolCallId: null,
+    parentId: null,
+    workflowMeta: null,
+    toolImageResults: [],
+    children,
+  };
+}
+
+/** A subagent's card holding one send to the person. */
+export function subagentWithSend(
+  id: string,
+  sendId: string,
+  message: string,
+): SubagentSegment {
+  return subagentHolding(id, [sendTool(sendId, message)]);
 }
 
 export function userRow(
@@ -183,6 +226,8 @@ export function mount(initial: SceneProps): Mounted {
   };
 }
 
+function noViewportReport(): void {}
+
 export function scene(
   oldHistory: ChatOldHistory | null,
   messages: readonly ChatMessage[],
@@ -196,6 +241,10 @@ export function scene(
     scrollRequest: null,
     transcriptWindow: null,
     heightCap: null,
+    courierSkin: true,
+    visible: true,
+    getMessageActions: null,
+    onVisibleOrdinalRangeChange: noViewportReport,
   };
 }
 
@@ -228,6 +277,19 @@ export async function scrollAwayFromEnd(): Promise<void> {
   });
 }
 
+/** The turn rail's list, opened: one label per entry, in order. */
+export function railEntries(): string[] {
+  fireEvent.mouseEnter(
+    screen.getByRole("group", { name: "Message minimap controls" }),
+  );
+  return Array.from(
+    screen
+      .getByTestId("chat-turn-minimap-card")
+      .querySelectorAll("[data-minimap-list-row]"),
+    (row) => row.textContent,
+  );
+}
+
 export function newReplyPillShown(): boolean {
   const pill = screen.queryByRole("button", { name: "Scroll to end" });
   return pill !== null && /new reply/i.test(pill.textContent);
@@ -235,6 +297,7 @@ export function newReplyPillShown(): boolean {
 
 /** Before each case: the list's test clock and viewport, the stores a list reads, and the host's thread creation. */
 export function installOldHistoryEnvironment(): void {
+  animations = installAnimationDouble();
   installLegendListTestClock();
   installLegendListViewportMetrics();
   useKeybindingStore.setState({ bindings: getDefaultBindings() });
@@ -245,8 +308,16 @@ export function installOldHistoryEnvironment(): void {
   });
 }
 
+/**
+ * jsdom has no Web Animations, which the divider's arrival calls: the case
+ * has a double for them, put back after.
+ */
+let animations: AnimationDoubles | null = null;
+
 /** After each case. */
 export function cleanUpOldHistoryEnvironment(): void {
+  animations?.restore();
+  animations = null;
   coolAllEpics();
   resetNegotiatedManifests();
   // A saved reading position outlives its mount: the next case starts clean.

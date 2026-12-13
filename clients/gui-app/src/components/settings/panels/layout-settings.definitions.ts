@@ -3,7 +3,6 @@ import {
   isDesktopLayoutRowAvailable,
   isLayoutEditorAvailable,
   isMobileFooterRowAvailable,
-  neverOffered,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
@@ -135,18 +134,17 @@ export const LAYOUT = defineSettingsSection("layout", {
     ],
   },
   /**
-   * How tabs fit a top strip, which no shell draws any more: offered nowhere,
-   * like its form row (`regions/area-rows.ts`), with its stored value kept.
-   * No element is ever drawn for a result to land on.
+   * How tabs fit a top strip: the arrangement's `taskTabLayout`, drawn by
+   * `TabOverflowRow` on both hosts.
    */
   taskTabLayout: {
     kind: "row",
     group: "topBar",
-    search: { anchor: null },
+    search: { anchor: "layout-task-tab-layout" },
     label: "Tab overflow",
     description:
       "Scroll keeps titles readable. Shrink to fit makes tabs narrower as you open more.",
-    availableWhen: neverOffered,
+    availableWhen: isDesktopLayoutRowAvailable,
     keywords: [
       "task tabs",
       "scroll",

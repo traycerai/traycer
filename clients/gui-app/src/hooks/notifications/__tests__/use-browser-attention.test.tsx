@@ -41,6 +41,7 @@ function row(overrides: Partial<MergedNotificationRow>): MergedNotificationRow {
       epicId: "epic-1",
       sessionId: "session-1",
       tabId: "tab-1",
+      requestingChatId: undefined,
     },
     ...overrides,
   });
@@ -245,6 +246,7 @@ describe("useConsumeBrowserAttention", () => {
           epicId: "epic-1",
           sessionId: "session-1",
           tabId: "tab-2",
+          requestingChatId: undefined,
         },
       }),
     ];

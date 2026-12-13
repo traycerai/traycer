@@ -6,7 +6,7 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type {
-  CreateChatRequestV15,
+  CreateChatRequestV16,
   CreateChatResponse,
   CreateChatResponseV12,
   DeleteChatRequest,
@@ -26,7 +26,10 @@ import {
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { CREATE_CHAT_ANNOTATION_REQUIREMENT } from "@/lib/host/read-negotiated-method-version";
+import {
+  CREATE_CHAT_ANNOTATION_REQUIREMENT,
+  CREATE_CHAT_THREAD_REQUIREMENT,
+} from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -42,6 +45,7 @@ import {
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
+import { reportThreadCreateRefusal } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -105,7 +109,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * is rejected through the mutation error channel instead of creating the chat
  * on the wrong machine.
  */
-export type CreateChatMutationInput = CreateChatRequestV15;
+export type CreateChatMutationInput = CreateChatRequestV16;
 interface CreateChatMutationContext {
   readonly hostId: string | null;
   /**
@@ -309,10 +313,15 @@ function useCreateChatForClient(
   >({
     client,
     method: "epic.createChat",
-    requiredHostMethodVersion: (params) =>
-      (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
+    // A thread needs 1.6 (which covers the annotations' 1.5): an older
+    // host's schema strips `thread` and would make a plain chat instead.
+    requiredHostMethodVersion: (params) => {
+      if ((params.thread ?? null) !== null)
+        return CREATE_CHAT_THREAD_REQUIREMENT;
+      return (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
         ? CREATE_CHAT_ANNOTATION_REQUIREMENT
-        : null,
+        : null;
+    },
     mapVariables: (params) => {
       if (ownerAway()) {
         throw new HostRpcError({
@@ -461,6 +470,12 @@ function useCreateChatForClient(
         )
           return;
         if (isInlineForkRefusal(error)) return;
+        const isThread = (variables.thread ?? null) !== null;
+        if (
+          isThread &&
+          reportThreadCreateRefusal(variables.epicId, variables.hostId, error)
+        )
+          return;
         // A step inside an operation that recovers from it, not the end of
         // one: the clone-on-host-switch flow narrates the history downgrade
         // itself and retries without `forkSource`, so a toast here describes
@@ -483,7 +498,10 @@ function useCreateChatForClient(
         // mapped copy claimed the error, so every branch above
         // (`E_HOST_UNSUPPORTED`, `WORKTREE_BUSY`, the transport arm) keeps its
         // written-for-a-person sentence and never gains a raw suffix.
-        toastFromHostErrorWithDetail(error, "Couldn't create agent.");
+        toastFromHostErrorWithDetail(
+          error,
+          isThread ? "Couldn't create the thread." : "Couldn't create agent.",
+        );
       },
     },
   });
@@ -537,6 +555,7 @@ function retainCreatedChatUntilProjected(
     parentChatId: request.parentId,
     title: request.title,
     ownerUserId,
+    thread: request.thread ?? undefined,
   });
 }
 

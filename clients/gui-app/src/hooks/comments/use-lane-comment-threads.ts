@@ -7,8 +7,8 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
  * Which of the two sources answered for an artifact.
  *
  * Both are real, permanent sources - not a new path and a legacy one.
- * `epic.listCommentThreads` is on the released floor, so EVERY host serves the
- * poll; only lane-serving hosts also push records. A poll answer is the normal
+ * Every full host serves `epic.listCommentThreads`, so the poll always
+ * answers there; only lane-serving hosts also push records. A poll answer is the normal
  * case, not the degraded one.
  */
 export type CommentThreadsSource = "state-lane" | "poll";

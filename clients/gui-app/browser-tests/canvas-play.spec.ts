@@ -15,6 +15,7 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 interface PlayProbe {
   readonly ready: boolean;
   readonly addPointThread: () => void;
+  readonly rewriteBoardA: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -326,6 +327,43 @@ test.describe("Escape and arrows around a board's own controls", () => {
     await clickControlInScaledBoard(page, "check");
     await expect(checkbox(page)).toBeFocused();
     await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+});
+
+// A board's frame replaced while it holds the keyboard (its file rewritten
+// while shown, as an agent's edit does) leaves nothing focused; full view
+// still hears the arrows and Escape.
+test.describe("the keyboard after a board's frame is replaced in full view", () => {
+  test("an arrow still steps to the next board once the shown board's file was rewritten", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+    // The frame being the active element is not yet its page holding the
+    // keyboard, and without that the press would reach the surface either
+    // way, so the click repeats until the page reports the focus.
+    const frame = page.locator('iframe[title="A"]');
+    await expect
+      .poll(async () => {
+        const box = await frame.boundingBox();
+        if (box === null) return false;
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        return board(page, "A")
+          .locator("body")
+          .evaluate(() => document.hasFocus());
+      })
+      .toBe(true);
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText(
+      "A2",
+    );
+    await page.keyboard.press("ArrowRight");
+
     await expect(fullscreenBoardChoice(page)).toHaveText("B");
   });
 });
@@ -1264,6 +1302,41 @@ test.describe("the comment draft composer", () => {
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
   });
 
+  test("one press of Comments asks once whether to discard typed text, and keeps the box when declined", async ({
+    page,
+  }) => {
+    const questions: string[] = [];
+    let accept = false;
+    page.on("dialog", (dialog) => {
+      questions.push(dialog.message());
+      return accept ? dialog.accept() : dialog.dismiss();
+    });
+    const question = "Discard this comment draft? Unsaved text will be lost.";
+    const newComment = page.getByRole("dialog", { name: "New comment" });
+    await open(page);
+    await openArtifactDraft(page);
+    const editor = page.locator('[contenteditable="true"]');
+    await editor.fill("a few typed words");
+
+    await commentsToggle(page).click();
+
+    expect(questions).toEqual([question]);
+    // A second question would come from the same press, after the first
+    // answer, so look again once the page has had its frames.
+    await nextFrames(page, 5);
+    expect(questions).toEqual([question]);
+    await expect(newComment).toBeVisible();
+    await expect(editor).toHaveText("a few typed words");
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+    accept = true;
+    await commentsToggle(page).click();
+
+    await expect(newComment).toHaveCount(0);
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    expect(questions).toEqual([question, question]);
+  });
+
   test("posting through the real create call leaves comment mode exactly as it was", async ({
     page,
   }) => {
@@ -1401,5 +1474,190 @@ test.describe("the sidebar's draft across a fullscreen exit and reenter", () => 
     await expect(editDraft).toHaveText(
       "about boards/a.html, edited in fullscreen",
     );
+  });
+});
+
+// A board being tried out hears Escape before the board does: a popup or
+// dialog in it closes on the press, and only an Escape the mock did nothing
+// with goes on to the board. The mock's controls are opened by a click in the
+// page, never open at load.
+test.describe("the mock hears Escape first while a board is tried out", () => {
+  const popup = (page: Page) => board(page, "A").locator('[data-tid="popup"]');
+  const dialog = (page: Page) =>
+    board(page, "A").locator('[data-tid="dialog"]');
+  const fullscreenAttribute = "data-canvas-fullscreen";
+
+  /**
+   * A click that gives the board's page the keyboard. The frame being the
+   * active element is not yet that: a key pressed before the page has focus
+   * goes to the app instead, so the click repeats until the page reports it.
+   */
+  async function focusBoard(page: Page): Promise<void> {
+    const iframe = page.locator('iframe[title="A"]');
+    await expect
+      .poll(async () => {
+        const box = await iframe.boundingBox();
+        if (box === null) return false;
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        return board(page, "A")
+          .locator("body")
+          .evaluate(() => document.hasFocus());
+      })
+      .toBe(true);
+  }
+
+  /** The page's own click handler, run in the page, so the keyboard stays where it was. */
+  async function startMock(page: Page, testId: string): Promise<void> {
+    await board(page, "A")
+      .locator(`[data-tid="${testId}"]`)
+      .dispatchEvent("click");
+  }
+
+  async function playFullscreen(page: Page): Promise<void> {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(canvasSurface(page)).toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+    await focusBoard(page);
+  }
+
+  async function expectFullscreen(page: Page, shown: boolean): Promise<void> {
+    if (shown)
+      await expect(canvasSurface(page)).toHaveAttribute(
+        fullscreenAttribute,
+        "true",
+      );
+    else
+      await expect(canvasSurface(page)).not.toHaveAttribute(
+        fullscreenAttribute,
+        "true",
+      );
+  }
+
+  test("in full view the first Escape closes a popup and the second leaves", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startMock(page, "open-popup");
+    await expect(popup(page)).toHaveClass(/open/);
+
+    await page.keyboard.press("Escape");
+    await expect(popup(page)).not.toHaveClass(/open/);
+    await expectFullscreen(page, true);
+
+    await page.keyboard.press("Escape");
+    await expectFullscreen(page, false);
+  });
+
+  test("in full view the first Escape closes a native dialog and the second leaves", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startMock(page, "open-dialog");
+    await expect(dialog(page)).toHaveJSProperty("open", true);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveJSProperty("open", false);
+    await expectFullscreen(page, true);
+
+    await page.keyboard.press("Escape");
+    await expectFullscreen(page, false);
+  });
+
+  test("in full view a mock that cancels Escape keeps the board on every press", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startMock(page, "trap-escape");
+
+    for (const heard of ["1", "2", "3"]) {
+      await page.keyboard.press("Escape");
+      // The mock hearing the press is the positive event; the frames after it
+      // are where a leave would show. The mock counts in the window's name, not
+      // in its markup, so cancelling the key is the only answer it gives.
+      await expect
+        .poll(() =>
+          board(page, "A")
+            .locator("body")
+            .evaluate(() => window.name),
+        )
+        .toBe(heard);
+      await nextFrames(page, 5);
+      await expectFullscreen(page, true);
+    }
+  });
+
+  test("in full view a mock whose Escape handler changes nothing leaves on one press", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await expect(popup(page)).not.toHaveClass(/open/);
+
+    await page.keyboard.press("Escape");
+
+    await expectFullscreen(page, false);
+  });
+
+  test("playing in place, the first Escape closes a popup and the board keeps playing, then the second stops it", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+    await focusBoard(page);
+    // Playing selects the board, and the app's own first Escape deselects it;
+    // that step is spent before the mock has anything to close.
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
+    await startMock(page, "open-popup");
+    await expect(popup(page)).toHaveClass(/open/);
+
+    await page.keyboard.press("Escape");
+    await expect(popup(page)).not.toHaveClass(/open/);
+    await nextFrames(page, 5);
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "Play A on canvas" }),
+    ).toBeVisible();
+  });
+
+  test("under the comment shield the mock does not hear Escape, and Escape leaves comment mode", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await focusBoard(page);
+    await startMock(page, "open-popup");
+    await expect(popup(page)).toHaveClass(/open/);
+    await commentsToggle(page).click();
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+    // The shield covers the board, so the keyboard goes back by focus alone.
+    await page.locator('iframe[title="A"]').focus();
+
+    await page.keyboard.press("Escape");
+
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(popup(page)).toHaveClass(/open/);
+  });
+
+  test("in edit mode the mock does not hear Escape", async ({ page }) => {
+    await open(page);
+    // A click never reaches a board being edited, so the page opens it.
+    await popup(page).evaluate((element) => element.classList.add("open"));
+    await expect(popup(page)).toHaveClass(/open/);
+    await page.locator('iframe[title="A"]').focus();
+
+    await page.keyboard.press("Escape");
+    await nextFrames(page, 5);
+
+    await expect(popup(page)).toHaveClass(/open/);
   });
 });

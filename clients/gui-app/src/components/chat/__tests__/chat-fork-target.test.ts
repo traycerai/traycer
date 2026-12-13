@@ -122,15 +122,15 @@ const BOUNDARY_UNCOVERED: ChatForkPublicationState = {
 // The literal sentences for an "agent", written out so a rewording is a
 // visible change here and not an echo of the function under test.
 const CHAT_NOT_BACKED_UP_NOTICE =
-  "This agent hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.";
+  "This worker hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.";
 const CHAT_DELETED_NOTICE =
-  "This agent was deleted on its host, so its history can't be forked to another computer.";
+  "This worker was deleted on its host, so its history can't be forked to another computer.";
 const CHAT_LINEAGE_SUPERSEDED_NOTICE =
-  "Another copy of this agent took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.";
+  "Another copy of this worker took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.";
 const CHAT_BACKUP_HALTED_NOTICE =
-  "This agent's cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.";
+  "This worker's cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.";
 const CHAT_BACKUP_UNAVAILABLE_NOTICE =
-  "This agent's cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.";
+  "This worker's cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.";
 
 const ALLOWED: ChatForkTargetVerdict = { kind: "allowed" };
 const UNPUBLISHED_VERDICT: ChatForkTargetVerdict = {
@@ -586,9 +586,9 @@ describe("the fork notices name the source chat by its kind", () => {
     );
   });
 
-  it("reads an unsettled chat as an agent", () => {
-    expect(chatNotBackedUpNotice("chat")).toBe(chatNotBackedUpNotice("agent"));
+  it("reads an unsettled chat as an agent, not a worker", () => {
     expect(chatNotBackedUpNotice("chat")).toContain("This agent hasn't");
+    expect(chatNotBackedUpNotice("agent")).toContain("This worker hasn't");
   });
 
   it.each([

@@ -135,6 +135,12 @@ export interface BrowserSessionNotificationPayload {
   readonly epicId: string;
   readonly sessionId: string;
   readonly tabId: string;
+  /**
+   * The chat whose agent asked for the person, when the row names it: who
+   * the notification is from, for its mark. Never the click's target, which
+   * is the tile above.
+   */
+  readonly requestingChatId: string | undefined;
 }
 
 /**
@@ -300,6 +306,7 @@ function parseBrowserSessionPayload(
     epicId: parsed.epicId,
     sessionId: parsed.sessionId,
     tabId: parsed.tabId,
+    requestingChatId: parsed.chatId,
   };
 }
 
@@ -318,7 +325,13 @@ function parseNormalizedBrowserSessionPayload(
   if (epicId === null || sessionId === null || tabId === null) {
     return null;
   }
-  return { kind: "browserSession", epicId, sessionId, tabId };
+  return {
+    kind: "browserSession",
+    epicId,
+    sessionId,
+    tabId,
+    requestingChatId: readString(value.requestingChatId) ?? undefined,
+  };
 }
 
 function parseApprovalPayload(

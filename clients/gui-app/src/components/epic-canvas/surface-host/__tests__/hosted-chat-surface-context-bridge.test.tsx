@@ -356,7 +356,7 @@ describe("HostedChatSurfaceContextBridge", () => {
     expect(capture.lastMobileOpenTarget).toBe(mobileOpenTarget);
   });
 
-  it("re-provides the chat the phone's header names, so the hosted chat's Detailed view eye knows the header carries the switch", () => {
+  it("re-provides the chat the phone's header names, so the hosted chat's Detailed view eye is not drawn, the task's panel drawer holding the switch", () => {
     const environment = buildEnvironment({
       canvasActivity: { tabSelected: true, canvasPaneActive: true },
       services: {

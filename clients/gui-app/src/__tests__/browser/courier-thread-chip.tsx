@@ -153,7 +153,7 @@ export function ChipFixture(): ReactNode {
             }}
             anchorId={ANCHOR_ID}
             anchorText="Check the rollout plan"
-            side="bot"
+            align="start"
           />
         </div>
       </EpicSessionContext>

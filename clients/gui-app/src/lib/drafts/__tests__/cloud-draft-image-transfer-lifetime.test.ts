@@ -15,8 +15,8 @@
  * stalled write-back held a caller open forever. The caller's bound now
  * covers the whole transfer.
  *
- * Every hash here is rooted by a live landing row (an extra root source), so
- * a verified reply is admitted to the partition and the write-back runs. An
+ * Write-back cases root their hashes with a live landing row (an extra root
+ * source), so a verified reply is admitted to the partition. An
  * unrooted reply stays ephemeral and never reaches that write; that contract
  * is covered in `cloud-draft-image-recovery.test.ts`.
  *
@@ -44,7 +44,15 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import { getImageBytes } from "@/lib/composer/landing-image-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { resetCloudDraftReadAdmissionForTests } from "@/lib/drafts/cloud-draft-read-admission";
+import {
+  claimCloudDraftTurn,
+  endCloudDraftReadScope,
+  resetCloudDraftReadAdmissionForTests,
+  setCloudDraftActiveDraftReader,
+  waitCloudDraftTurn,
+  type CloudDraftTurn,
+  type CloudDraftTurnInput,
+} from "@/lib/drafts/cloud-draft-read-admission";
 import {
   recordCloudDraftImageSources,
   readCloudDraftImageBytes,
@@ -58,6 +66,7 @@ type PutAtHash = (hash: string, bytes: ImageBytes) => Promise<boolean>;
 
 const putState = vi.hoisted(() => ({
   impl: null as PutAtHash | null,
+  ends: 0,
 }));
 
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
@@ -79,7 +88,9 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
         if (impl === null) throw new Error("putAtHash impl unset");
         return impl(hash, bytes);
       },
-      end: () => undefined,
+      end: () => {
+        putState.ends += 1;
+      },
     }),
   };
 });
@@ -193,6 +204,7 @@ async function flushRealTimers(times: number): Promise<void> {
 }
 
 beforeEach(() => {
+  putState.ends = 0;
   installFreshIndexedDb();
   liveLandingImageRoots.clear();
   useAuthStore.setState({
@@ -210,6 +222,7 @@ afterEach(() => {
   vi.useRealTimers();
   resetCloudDraftImageRecoveryForTests();
   resetCloudDraftReadAdmissionForTests();
+  setCloudDraftActiveDraftReader(() => null);
   // A stalled write-back never reaches its `finally`, so its reservation
   // would otherwise outlive the case.
   resetLandingImageBudgetReservationsForTesting();
@@ -217,7 +230,239 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
+function backgroundTurn(chatId: string): CloudDraftTurnInput {
+  return {
+    chatId,
+    identityKey: chatId,
+    headSha256: "head",
+    isFocused: undefined,
+    isCurrent: () => true,
+  };
+}
+
+function holdAdmissionSlots(): CloudDraftTurn[] {
+  return Array.from({ length: 4 }, (_, index) => {
+    const turn = claimCloudDraftTurn(backgroundTurn(`holder-${index}`));
+    if (turn === null || turn.status !== "go") {
+      throw new Error("slot unavailable");
+    }
+    return turn;
+  });
+}
+
 describe("cloud-draft-image-recovery - transfer lifetime (F2)", () => {
+  it("does not prioritize an abandoned image merely because its source draft is active", async () => {
+    const oldBytes = uniqueBytes(11);
+    const newBytes = uniqueBytes(12);
+    const oldHash = await sha256HexOf(oldBytes);
+    const newHash = await sha256HexOf(newBytes);
+    const oldGate = deferred<void>();
+    const newGate = deferred<void>();
+    const { client, calls } = recordingClient((_method, params) => {
+      const { ref } = params as { ref: { sha256: string } };
+      const bytes = ref.sha256 === oldHash ? oldBytes : newBytes;
+      const gate = ref.sha256 === oldHash ? oldGate : newGate;
+      return gate.promise.then(() => ({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      }));
+    });
+    recordCloudDraftImageSources({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [oldHash, newHash],
+    });
+    setCloudDraftActiveDraftReader(() => IDENTITY.chatId);
+    const held = holdAdmissionSlots();
+    const controller = new AbortController();
+    const abandoned = readCloudDraftImageBytes(oldHash, controller.signal);
+    controller.abort();
+    await expect(abandoned).resolves.toBeNull();
+    const visible = readCloudDraftImageBytes(newHash, undefined);
+    const firstTurn = held.at(0);
+    if (firstTurn === undefined) throw new Error("missing first slot");
+    firstTurn.release();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.params).toMatchObject({ ref: { sha256: newHash } });
+    newGate.resolve();
+    await expect(visible).resolves.toEqual(newBytes);
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]?.params).toMatchObject({ ref: { sha256: oldHash } });
+    const joined = readCloudDraftImageBytes(oldHash, undefined);
+    expect(calls).toHaveLength(2);
+    oldGate.resolve();
+    await expect(joined).resolves.toEqual(oldBytes);
+    expect(calls).toHaveLength(2);
+    for (const turn of held) turn.release();
+  });
+
+  it("keeps a new scope's same-hash flight when an old flight finishes late", async () => {
+    const bytes = uniqueBytes(10);
+    const hash = await sha256HexOf(bytes);
+    rootLandingImages(hash);
+    const oldGate = deferred<void>();
+    const newGate = deferred<void>();
+    const { client, calls } = recordingClient(() => {
+      const gate = calls.length === 1 ? oldGate : newGate;
+      return gate.promise.then(() => ({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      }));
+    });
+    recordCloudDraftImageSources({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [hash],
+    });
+
+    const oldRead = readCloudDraftImageBytes(hash, undefined);
+    expect(calls).toHaveLength(1);
+    endCloudDraftReadScope();
+    await expect(oldRead).resolves.toBeNull();
+    const newRead = readCloudDraftImageBytes(hash, undefined);
+    expect(calls).toHaveLength(2);
+
+    const endsBeforeOldReply = putState.ends;
+    oldGate.resolve();
+    await vi.waitFor(() => expect(putState.ends).toBe(endsBeforeOldReply + 1));
+    expect(await getImageBytes(hash)).toBeUndefined();
+    const joined = readCloudDraftImageBytes(hash, undefined);
+    expect(calls).toHaveLength(2);
+    newGate.resolve();
+    await expect(newRead).resolves.toEqual(bytes);
+    await expect(joined).resolves.toEqual(bytes);
+    expect(await getImageBytes(hash)).toEqual(bytes);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("keeps a queued image foreground while a second waiter survives an abort", async () => {
+    const bytes = uniqueBytes(7);
+    const hash = await sha256HexOf(bytes);
+    const gate = deferred<void>();
+    const { client, calls } = recordingClient(() =>
+      gate.promise.then(() => ({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      })),
+    );
+    recordCloudDraftImageSources({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [hash],
+    });
+    const held = holdAdmissionSlots();
+    const background = waitCloudDraftTurn(backgroundTurn("background"));
+    const controller = new AbortController();
+    const first = readCloudDraftImageBytes(hash, controller.signal);
+    const second = readCloudDraftImageBytes(hash, undefined);
+    controller.abort();
+    await expect(first).resolves.toBeNull();
+    const firstTurn = held.at(0);
+    if (firstTurn === undefined) throw new Error("missing first slot");
+    firstTurn.release();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    gate.resolve();
+    await expect(second).resolves.toEqual(bytes);
+    const next = await background;
+    expect(next.status).toBe("go");
+    if (next.status === "go") next.release();
+    for (const turn of held) turn.release();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps a joined transfer foreground until its last staggered waiter times out", async () => {
+    const bytes = uniqueBytes(8);
+    const hash = await sha256HexOf(bytes);
+    const gate = deferred<void>();
+    const { client, calls } = recordingClient(() =>
+      gate.promise.then(() => ({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      })),
+    );
+    recordCloudDraftImageSources({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [hash],
+    });
+    const held = holdAdmissionSlots();
+    const background = waitCloudDraftTurn(backgroundTurn("background"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const first = readCloudDraftImageBytes(hash, undefined);
+    await vi.advanceTimersByTimeAsync(CALLER_READ_TIMEOUT_MS / 2);
+    const second = readCloudDraftImageBytes(hash, undefined);
+    await vi.advanceTimersByTimeAsync(CALLER_READ_TIMEOUT_MS / 2);
+    await expect(first).resolves.toBeNull();
+    const firstTurn = held.at(0);
+    if (firstTurn === undefined) throw new Error("missing first slot");
+    firstTurn.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    gate.resolve();
+    await expect(second).resolves.toEqual(bytes);
+    const next = await background;
+    expect(next.status).toBe("go");
+    if (next.status === "go") next.release();
+    for (const turn of held) turn.release();
+  });
+
+  it("lets older background work proceed after all queued image waiters time out", async () => {
+    const bytes = uniqueBytes(9);
+    const hash = await sha256HexOf(bytes);
+    const { client, calls } = recordingClient(() =>
+      Promise.resolve({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      }),
+    );
+    recordCloudDraftImageSources({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [hash],
+    });
+    const held = holdAdmissionSlots();
+    const background = waitCloudDraftTurn(backgroundTurn("background"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const first = readCloudDraftImageBytes(hash, undefined);
+    await vi.advanceTimersByTimeAsync(CALLER_READ_TIMEOUT_MS / 2);
+    const second = readCloudDraftImageBytes(hash, undefined);
+    await vi.advanceTimersByTimeAsync(CALLER_READ_TIMEOUT_MS);
+    await expect(first).resolves.toBeNull();
+    await expect(second).resolves.toBeNull();
+    const firstTurn = held.at(0);
+    if (firstTurn === undefined) throw new Error("missing first slot");
+    firstTurn.release();
+    const next = await background;
+    expect(next.status).toBe("go");
+    expect(calls).toHaveLength(0);
+    if (next.status === "go") next.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    const joined = readCloudDraftImageBytes(hash, undefined);
+    await expect(joined).resolves.toEqual(bytes);
+    for (const turn of held) turn.release();
+  });
+
   it("bounds concurrent transfers to 4 and never frees a slot at the caller's 10s mark - all 8 land once released", async () => {
     const fixtures = await Promise.all(
       Array.from({ length: 8 }, async () => {
@@ -319,7 +564,7 @@ describe("cloud-draft-image-recovery - transfer lifetime (F2)", () => {
     });
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const callerPromise = readCloudDraftImageBytes(hash);
+    const callerPromise = readCloudDraftImageBytes(hash, undefined);
 
     // Let the request actually dispatch before the deadline can mean anything.
     await flushFakeTimers(5);
@@ -418,7 +663,7 @@ describe("cloud-draft-image-recovery - stalled write-back (F4)", () => {
     });
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const callerPromise = readCloudDraftImageBytes(hash);
+    const callerPromise = readCloudDraftImageBytes(hash, undefined);
 
     // Let the request settle and the (never-settling) write-back start.
     await flushFakeTimers(5);
@@ -450,7 +695,7 @@ describe("cloud-draft-image-recovery - stalled write-back (F4)", () => {
       hashes: [hash],
     });
 
-    const result = await readCloudDraftImageBytes(hash);
+    const result = await readCloudDraftImageBytes(hash, undefined);
     expect(result).toEqual(bytes);
   });
 });

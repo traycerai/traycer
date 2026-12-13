@@ -35,7 +35,6 @@ import {
 } from "@/lib/artifacts/node-display";
 import {
   ARTIFACT_SORT_FIELDS,
-  CHAT_SORT_FIELDS,
   DEFAULT_SORT_MODE,
   SORT_DIRECTION,
   SORT_FIELD_LABELS,
@@ -59,7 +58,6 @@ import {
   CHAT_ARCHIVE_VISIBILITY_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
   type ArtifactViewDetail,
-  type ChatViewDetail,
 } from "./epic-sidebar-view-menu-shared";
 
 /**
@@ -208,50 +206,7 @@ export function ChatOwnershipDetail(props: {
   );
 }
 
-/**
- * The Agents facets behind one `detail` key, for a menu that shows exactly one
- * at a time and would otherwise carry the switch itself. A caller that renders
- * several facets composes the leaves above instead, so it passes only the props
- * the facets it shows actually use.
- */
-export function ChatDetailContent(props: {
-  readonly detail: ChatViewDetail;
-  readonly filterOwnership: ChatOwnershipFilter;
-  readonly sort: SortMode;
-  readonly archiveVisibility: ChatArchiveVisibility;
-  readonly setChatOwnership: (ownership: ChatOwnershipFilter) => void;
-  readonly setArchiveVisibility: (visibility: ChatArchiveVisibility) => void;
-  readonly setSortField: (field: SortField) => void;
-  readonly toggleSortDirection: () => void;
-}) {
-  switch (props.detail) {
-    case "ordering":
-      return (
-        <OrderingDetail
-          fields={CHAT_SORT_FIELDS}
-          sort={props.sort}
-          onFieldChange={props.setSortField}
-          onToggleDirection={props.toggleSortDirection}
-        />
-      );
-    case "show":
-      return (
-        <ChatShowDetail
-          archiveVisibility={props.archiveVisibility}
-          setArchiveVisibility={props.setArchiveVisibility}
-        />
-      );
-    case "ownership":
-      return (
-        <ChatOwnershipDetail
-          filterOwnership={props.filterOwnership}
-          setChatOwnership={props.setChatOwnership}
-        />
-      );
-  }
-}
-
-/** One Artifacts facet, chosen by `detail`. Mirrors {@link ChatDetailContent}. */
+/** One Artifacts facet, chosen by `detail`. */
 export function ArtifactDetailContent(props: {
   readonly detail: ArtifactViewDetail;
   readonly filterStatuses: readonly ArtifactStatusFilter[];

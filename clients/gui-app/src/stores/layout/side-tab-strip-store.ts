@@ -19,8 +19,6 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
  * and persisted outside the layout arrangement: resizing the strip is not a
  * layout change, so it takes no part in presets or undo.
  */
-export type TaskListCategoryId = "factories" | "tasks";
-
 export interface SideTabStripState {
   readonly widthPx: number;
   readonly collapsed: boolean;
@@ -30,16 +28,16 @@ export interface SideTabStripState {
    * they untick it. Empty is every environment.
    */
   readonly excludedEnvironmentIds: readonly string[];
-  readonly factoriesFolded: boolean;
-  readonly tasksFolded: boolean;
+  /**
+   * The task list's folded sections, by section key (an environment's, or
+   * "Shared with me"'s). A section that is not here is open.
+   */
+  readonly foldedSectionKeys: readonly string[];
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setEnvironmentTicked: (id: string, ticked: boolean) => void;
-  readonly setCategoryFolded: (
-    category: TaskListCategoryId,
-    folded: boolean,
-  ) => void;
+  readonly setSectionFolded: (key: string, folded: boolean) => void;
   /** Back to the default width. */
   readonly resetWidth: () => void;
   /**
@@ -93,8 +91,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
       excludedEnvironmentIds: [],
-      factoriesFolded: false,
-      tasksFolded: false,
+      foldedSectionKeys: [],
       setWidthPx: (widthPx) => {
         set({ widthPx: clampSideStripWidth(widthPx) });
       },
@@ -113,9 +110,16 @@ export const useSideTabStripStore = create<SideTabStripState>()(
           return { excludedEnvironmentIds: [...current, id] };
         });
       },
-      setCategoryFolded: (category, folded) => {
-        if (category === "factories") set({ factoriesFolded: folded });
-        else set({ tasksFolded: folded });
+      setSectionFolded: (key, folded) => {
+        set((state) => {
+          const current = state.foldedSectionKeys;
+          if (current.includes(key) === folded) return state;
+          return {
+            foldedSectionKeys: folded
+              ? [...current, key]
+              : current.filter((entry) => entry !== key),
+          };
+        });
       },
       resetWidth: () => {
         set({ widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX });
@@ -132,21 +136,17 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         widthPx: state.widthPx,
         collapsed: state.collapsed,
         excludedEnvironmentIds: state.excludedEnvironmentIds,
-        factoriesFolded: state.factoriesFolded,
-        tasksFolded: state.tasksFolded,
+        foldedSectionKeys: state.foldedSectionKeys,
       }),
       // Field by field: a record from another build, or hand-edited storage,
       // cannot put an out-of-range width or a non-boolean flag in the store.
       // A payload from before the list existed has none of the list fields, so
-      // those stay at their defaults and the old width still loads.
+      // those stay at their defaults and the old width still loads. The folds
+      // an older build kept for its Factories and Tasks headings name no
+      // section now and are not read.
       merge: (persistedState, currentState) => {
         const widthPx = persistedField(persistedState, "widthPx");
         const collapsed = persistedField(persistedState, "collapsed");
-        const factoriesFolded = persistedField(
-          persistedState,
-          "factoriesFolded",
-        );
-        const tasksFolded = persistedField(persistedState, "tasksFolded");
         return {
           ...currentState,
           widthPx:
@@ -157,8 +157,9 @@ export const useSideTabStripStore = create<SideTabStripState>()(
           excludedEnvironmentIds: persistedIdList(
             persistedField(persistedState, "excludedEnvironmentIds"),
           ).filter((id) => id !== LEGACY_LOCAL_ENVIRONMENT_ID),
-          factoriesFolded: factoriesFolded === true,
-          tasksFolded: tasksFolded === true,
+          foldedSectionKeys: persistedIdList(
+            persistedField(persistedState, "foldedSectionKeys"),
+          ),
         };
       },
     },

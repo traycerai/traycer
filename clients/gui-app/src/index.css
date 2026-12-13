@@ -864,8 +864,10 @@
   height: 0.1875rem;
   border-radius: 9999px;
   background-color: currentColor;
-  /* The bounce's rest state; the clock writes `opacity` / `transform` inline. */
-  opacity: 0.3;
+  /* The bounce's rest state; the clock writes `opacity` / `transform` inline.
+     A line that needs fainter dots to stay readable sets its own floor
+     (`restOpacity` on the dots). */
+  opacity: var(--working-dots-rest, 0.3);
 }
 
 /* Under reduced motion the clock never writes, so these are the whole look. */
@@ -878,7 +880,7 @@
   }
 
   .working-dots > span {
-    opacity: 0.6;
+    opacity: max(0.6, var(--working-dots-rest, 0.3));
   }
 }
 
