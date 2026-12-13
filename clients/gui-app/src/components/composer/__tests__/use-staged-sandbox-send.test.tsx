@@ -897,6 +897,7 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     useStagedSandboxStore.getState().report(SURFACE, {
       createdSandboxId: null,
       createdHostId: null,
+      sendTaken: true,
     });
   }
 
@@ -1285,6 +1286,51 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
         "Last step: Opening your terminal, reported 2:36 ago · compute is charged while it is awake",
       );
       expect(shownDetail()).not.toContain("your message waits");
+    });
+
+    it("offers no Cancel the message on a failure, and keeps the other exits", () => {
+      stageCreated("creating", {
+        kind: "failed",
+        code: "PROVIDER_CREATE_FAILED",
+        step: "creating",
+      });
+      mount(vi.fn());
+
+      expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+      expect(screen.getByTestId("sandbox-setup-retry-creation")).toBeDefined();
+      expect(screen.getByTestId("sandbox-setup-open-terminal")).toBeDefined();
+      expect(
+        screen.getByTestId("sandbox-setup-choose-another-host"),
+      ).toBeDefined();
+    });
+
+    it("says only Cancel while it takes longer, and Cancel stops the start", () => {
+      stageCreated("booting", null);
+      useStagedSandboxStore.getState().report(SURFACE, {
+        startedAt: Date.now() - 200_000,
+        stepAt: Date.now() - 156_500,
+      });
+      mount(vi.fn());
+
+      const cancel = screen.getByTestId("sandbox-setup-cancel");
+      expect(cancel.textContent).toBe("Cancel");
+      fireEvent.click(cancel);
+
+      expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
+    });
+
+    it("keeps Cancel and keep the draft while a sent message waits", () => {
+      stageCreated("booting", null);
+      useStagedSandboxStore.getState().report(SURFACE, {
+        sendTaken: true,
+        startedAt: Date.now() - 200_000,
+        stepAt: Date.now() - 156_500,
+      });
+      mount(vi.fn());
+
+      expect(screen.getByTestId("sandbox-setup-cancel").textContent).toBe(
+        "Cancel and keep the draft",
+      );
     });
 
     it("does not say a message is still pending when the create failed before it woke", () => {

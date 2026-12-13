@@ -20,6 +20,7 @@ import { sandboxSupportReferenceLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   ADD_CREDITS_LINK,
   CANCEL_AND_KEEP_THE_DRAFT,
+  CANCEL_THE_START,
   CANCEL_THE_MESSAGE,
   CHANGE_SHAPE_OR_REGION,
   CHOOSE_A_SMALLER_SHAPE,
@@ -507,11 +508,13 @@ function SandboxFailureExitActions(props: {
         testId={`${props.prefix}-choose-another-host`}
         onClick={actions.onChooseAnotherHost}
       />
-      <LineButton
-        label={CANCEL_THE_MESSAGE}
-        testId={`${props.prefix}-cancel`}
-        onClick={actions.onCancel}
-      />
+      {props.stage.sendTaken ? (
+        <LineButton
+          label={CANCEL_THE_MESSAGE}
+          testId={`${props.prefix}-cancel`}
+          onClick={actions.onCancel}
+        />
+      ) : null}
       {sandboxId === null ? null : (
         <LineButton
           label={DETAILS}
@@ -871,7 +874,11 @@ function ProgressBranchButtons(props: {
         onClick={actions.onKeepWaiting}
       />
       <LineButton
-        label={CANCEL_AND_KEEP_THE_DRAFT}
+        label={
+          props.view.stage.sendTaken
+            ? CANCEL_AND_KEEP_THE_DRAFT
+            : CANCEL_THE_START
+        }
         testId="sandbox-setup-cancel"
         onClick={actions.onCancel}
       />
