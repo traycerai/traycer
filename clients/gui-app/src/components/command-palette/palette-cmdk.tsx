@@ -59,6 +59,7 @@ import {
 import { CommandEmpty, CommandGroup } from "@/components/ui/command";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { buildCmdkValue } from "@/components/command-palette/palette-cmdk-controller";
+import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { OPENER_ROOT_GROUPS } from "@/lib/commands/sources/open.source";
 import {
   useAgentsOpenerItems,
@@ -419,8 +420,13 @@ function OpenerChatSubpageView(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
 }) {
-  const search = useCommandState((state) => state.search);
-  const filtering = search.trim().length > 0;
+  // Switch into the flat filtered group on the React query render BEFORE
+  // CommandInput's passive effect updates cmdk's internal search state, so
+  // cmdk scores, sorts, and selects against mounted DOM items on the first
+  // filter rather than against newly mounted null placeholders.
+  const liveQuery = usePaletteLiveQuery();
+  const cmdkSearch = useCommandState((state) => state.search);
+  const filtering = liveQuery.trim().length > 0 || cmdkSearch.trim().length > 0;
   const statusItem = props.items.find(
     (item) => item.statusNotice !== undefined,
   );
@@ -598,10 +604,11 @@ function AgentSubpageView(props: {
   const [userCollapsedIds, setUserCollapsedIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
-  const search = useCommandState((state) => state.search);
+  const liveQuery = usePaletteLiveQuery();
+  const cmdkSearch = useCommandState((state) => state.search);
   const selectedValue = useCommandState((state) => state.value);
   const ownerMarkerRef = useRef<HTMLSpanElement>(null);
-  const filtering = search.trim().length > 0;
+  const filtering = liveQuery.trim().length > 0 || cmdkSearch.trim().length > 0;
   const statusItem = props.items.find(
     (item) => item.statusNotice !== undefined,
   );
