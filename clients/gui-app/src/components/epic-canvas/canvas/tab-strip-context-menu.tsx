@@ -42,9 +42,8 @@ export interface TabStripContextMenuProps {
   readonly onRevealInSidebar: (tabId: string) => void;
   /**
    * The task panel row a chat tab's reveal lands on; `null` for every other
-   * tab. A tab offers the reveal while the panel lists its chat as a bot, a
-   * thread or an agent; on desktop, also a tab of any other chat of this task
-   * (an archived one, an artifact's) while Agents is not switched off.
+   * tab. A tab offers the reveal only while the panel has a row for its chat:
+   * a bot, or a thread while Threads can be shown. No panel lists a worker.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
