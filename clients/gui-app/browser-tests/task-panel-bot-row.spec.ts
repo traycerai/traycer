@@ -104,7 +104,7 @@ test("a click at the idle bot's mascot opens the bot", async () => {
 test("a click at the idle bot's state line opens the bot", async () => {
   const page = getPage();
   const point = await centreOf(
-    rowOf(page, IDLE_BOT_ID).getByText(/^Idle/, { exact: false }),
+    rowOf(page, IDLE_BOT_ID).getByTestId("bot-activity-word"),
   );
   await page.mouse.click(point.x, point.y);
   await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
@@ -230,12 +230,12 @@ test("a failed bot's row carries the Failed chip beside its resting words, with 
   const page = getPage();
   const testInfo = test.info();
   const row = rowOf(page, FAILED_BOT_ID);
-  const chip = row.getByTestId("side-tab-failed-chip");
+  // The marks lay out hidden copies of themselves to measure; only the drawn one counts.
+  const chip = row.locator('[data-testid="side-tab-failed-chip"]:visible');
   await expect(chip).toBeVisible();
   await expect(chip).toHaveText("Failed");
-  await expect(row.getByTestId("bot-activity-word")).toHaveText(
-    /^Idle \u00b7 \S/,
-  );
+  await expect(row.getByTestId("bot-activity-word")).toHaveText("Idle");
+  await expect(row.getByTestId("bot-activity-time")).toHaveText(/^\u00b7 \S/);
   await expect(row).not.toContainText("Stopped");
   await expect(row).not.toContainText("Failed \u00b7");
   const look = await chip.evaluate((node) => {

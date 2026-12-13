@@ -20,7 +20,6 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   activityWords,
   drawn,
-  drawnByTestId,
   onlyDrawn,
 } from "@/components/task-bots/task-panel/__tests__/bot-marks-queries";
 import { TaskHoverCard } from "../task-hover-card";
