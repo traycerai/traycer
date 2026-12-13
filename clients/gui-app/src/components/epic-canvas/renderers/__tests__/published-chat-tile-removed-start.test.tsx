@@ -248,12 +248,10 @@ describe("a published copy of a thread whose start was deleted", () => {
       answerRefs(handle, REMOVED_AT);
       await renderTile(handle);
       expect(screen.getByText(LINE)).toBeTruthy();
-      // From here the host no longer lists the chat to this viewer.
-      cloudChatList.rows = [];
       return handle;
     }
 
-    it("clears when the viewer loses sight of the chat", async () => {
+    it("follows the cloud list after the references lose the chat: kept while it states it", async () => {
       const handle = await mountBoth();
 
       act(() => {
@@ -261,27 +259,26 @@ describe("a published copy of a thread whose start was deleted", () => {
         handle.store.getState().applyChatRecordRefs([], null, true, viewer);
       });
 
-      await waitFor(() => {
-        expect(screen.queryByText(LINE)).toBeNull();
-      });
+      expect(screen.getByText(LINE)).toBeTruthy();
     });
 
-    it("clears when the viewer loses sight of the chat, though the cloud list still states it", async () => {
-      const handle = await mountBoth();
+    it("says it for a chat the references hold without the stamp when the cloud list states it", async () => {
+      signInAs("viewer-user");
+      negotiateCloudList(4);
       cloudChatList.rows = [cloudRow(REMOVED_AT)];
+      const handle = warmTask([]);
+      answerRefs(handle, undefined);
 
-      act(() => {
-        const viewer = useAuthStore.getState().profile?.userId ?? "";
-        handle.store.getState().applyChatRecordRefs([], null, true, viewer);
-      });
+      await renderTile(handle);
 
       await waitFor(() => {
-        expect(screen.queryByText(LINE)).toBeNull();
+        expect(screen.getByText(LINE)).toBeTruthy();
       });
     });
 
-    it("clears when the account switches", async () => {
+    it("clears when the account switches and the new account's list no longer lists the chat", async () => {
       await mountBoth();
+      cloudChatList.rows = [];
 
       act(() => {
         signInAs("another-viewer");
