@@ -6,6 +6,10 @@ import {
   type HostSandboxState,
   type HostUpdatePolicy,
 } from "@traycer/protocol/host/host-status";
+import {
+  sandboxHandoffOfferSchema,
+  type SandboxHandoffOffer,
+} from "@traycer/protocol/host/sandbox-handoff";
 
 /**
  * Client-side mirror of traycer-server's sandbox control plane
@@ -345,6 +349,12 @@ export interface SandboxSummary {
   readonly withdrawalEndsAt: number | null;
   /** When the suspended session is lost; absent on older servers. */
   readonly suspendedSessionEndsAt?: number | null;
+  /**
+   * The row's Give and Return offer (see {@link SandboxHandoffOffer}); absent
+   * from a server before handoffs, and when the server sends none, the row
+   * offers neither.
+   */
+  readonly handoff?: SandboxHandoffOffer;
 }
 
 /**
@@ -569,6 +579,9 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     regionLabel: z.string().nullable().default(null),
     withdrawalEndsAt: z.number().nullable().default(null),
     suspendedSessionEndsAt: z.number().nullable().optional(),
+    // An unreadable offer (a verb newer than this build) must not fail the
+    // row; the row then offers neither verb.
+    handoff: sandboxHandoffOfferSchema.optional().catch(undefined),
   }),
 );
 

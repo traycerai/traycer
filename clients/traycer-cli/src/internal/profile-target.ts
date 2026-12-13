@@ -9,11 +9,16 @@ import {
   GUI_HARNESS_BY_PROVIDER_ID,
   providerIdFromHarnessOrProviderName,
 } from "../../../shared/providers/provider-harness-ids";
+import { isSyncedProviderProfile } from "@traycer-clients/shared/host-client/profile-record-actions";
+import { MISSING_PROFILE_MESSAGE } from "../../../shared/host-transport/profile-lifecycle-rejection";
 import type { HostAuth } from "./host-auth";
+import { olderHostCliError } from "./host-door-words";
+import { isManagedSignIn, managedSignInRefusal } from "./managed-host-auth";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   callHostRpcWithDispatch,
   callHostRpcWithDispatchAndAuth,
+  createManagedHostRequest,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "./host-rpc";
@@ -78,29 +83,143 @@ export function isProfileRemoved(
   );
 }
 
-/** Resolve a mutation target with the environment and sign-in of that list answer. */
+export interface LocalProfileBinding {
+  readonly expectedLocalBindingVersion: number;
+  readonly expectedLocalMaterialRevision: number;
+}
+
+/** A local folder can name itself as its environment profile, just like a synced row. */
+function listedLocalBinding(
+  response: ProvidersListResponse,
+  providerId: ProviderId,
+  row: ProviderProfile,
+): LocalProfileBinding {
+  const items = response.environmentItems;
+  const matches = (profile: {
+    readonly providerId: string;
+    readonly profileId: string;
+  }): boolean =>
+    profile.providerId === providerId && profile.profileId === row.profileId;
+  const home = row.credentialHome;
+  const local = response.onHostOnly?.filter(matches);
+  const materialRevision =
+    local?.length === 1 ? local[0]?.materialRevision : undefined;
+  if (
+    row.kind !== "managed" ||
+    response.scope !== "personal" ||
+    materialRevision === undefined ||
+    items?.placement.kind !== "environment" ||
+    (response.profileRecordsEnvironmentId !== undefined &&
+      response.profileRecordsEnvironmentId !== items.placement.environmentId) ||
+    items.profiles.some(matches) ||
+    // A folded record always carries this field, even after its name is settled.
+    // Its displayed id can also belong to a detached local folder.
+    row.otherNames !== undefined ||
+    row.presence?.kind !== "admitted" ||
+    row.presence.bindingVersion === "unknown" ||
+    // A replacement between the displayed row and the local listing can keep the binding.
+    home?.bindingVersion !== row.presence.bindingVersion ||
+    home.materialRevision !== materialRevision ||
+    home.custodyClass !== "self-sufficient" ||
+    home.environmentPresence !== null ||
+    home.handoffEnvironmentId !== null
+  )
+    throw managedSignInRefusal();
+  return {
+    expectedLocalBindingVersion: home.bindingVersion,
+    expectedLocalMaterialRevision: home.materialRevision,
+  };
+}
+
+// A confirmation can outlive the sign-in mode that authorized the list.
+// Never let a personal write select a managed endpoint on its second call.
+const personalProfileRequest: typeof callHostRpcWithDispatch = async (
+  method,
+  params,
+  dispatch,
+) => {
+  if (isManagedSignIn()) throw managedSignInRefusal();
+  const { response } = await callHostRpcWithDispatchAndAuth(method, params, {
+    ...dispatch,
+    requirePersonalSignIn: true,
+  });
+  return response;
+};
+
+/** Keep local mutations on the list's sign-in mode and record writes on its personal sign-in. */
 export async function readListedProfile(
   providerId: ProviderId,
   id: string,
 ): Promise<{
   readonly row: ProviderProfile | null;
-  readonly environmentId: string | undefined;
-  readonly auth: HostAuth;
+  readonly request: typeof callHostRpcWithDispatch;
+  readonly binding: LocalProfileBinding | null;
+  readonly record: {
+    readonly auth: HostAuth;
+    readonly environmentId: string;
+    readonly label: string;
+  } | null;
 }> {
-  const { response, auth } = await toAgentCliError(
-    callHostRpcWithDispatchAndAuth(
-      "providers.list",
-      { native: null },
-      PLAIN_DISPATCH,
-    ),
-  );
-  const profiles = response.providers.find(
-    (provider) => provider.providerId === providerId,
-  )?.profiles;
+  const managed = isManagedSignIn() ? createManagedHostRequest() : null;
+  const { response, auth } =
+    managed === null
+      ? await toAgentCliError(
+          callHostRpcWithDispatchAndAuth(
+            "providers.list",
+            { native: null },
+            PLAIN_DISPATCH,
+          ),
+        )
+      : {
+          response: await toAgentCliError(
+            managed(
+              "providers.list",
+              { native: null },
+              {
+                ...PLAIN_DISPATCH,
+                requiredHostMethodVersion: {
+                  method: "providers.list",
+                  version: { major: 10, minor: 19 },
+                },
+              },
+            ),
+          ),
+          auth: null,
+        };
+  if (isManagedSignIn() !== (managed !== null)) throw managedSignInRefusal();
+  const profiles =
+    response.providers.find((provider) => provider.providerId === providerId)
+      ?.profiles ?? [];
+  const row = findProfileByIdOrAlias(profiles, id);
+  const request = managed ?? personalProfileRequest;
+  if (auth === null) {
+    // A missing or ambiguous row cannot establish that this id is local.
+    if (
+      row === null ||
+      (id !== row.profileId &&
+        findProfileByIdOrAlias(profiles, row.profileId) !== row) ||
+      row.readability?.kind !== "readable" ||
+      isProfileRemoved(response, providerId, id) ||
+      isProfileRemoved(response, providerId, row.profileId)
+    )
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: `traycer: ${MISSING_PROFILE_MESSAGE}`,
+        details: null,
+        exitCode: 1,
+      });
+    const binding = listedLocalBinding(response, providerId, row);
+    return { row, request, binding, record: null };
+  }
+  if (!isSyncedProviderProfile(row))
+    return { row, request, binding: null, record: null };
+  const environmentId = response.profileRecordsEnvironmentId;
+  if (environmentId === undefined) throw olderHostCliError();
   return {
-    row: profiles === undefined ? null : findProfileByIdOrAlias(profiles, id),
-    environmentId: response.profileRecordsEnvironmentId,
-    auth,
+    row,
+    request,
+    binding: null,
+    record: { auth, environmentId, label: row.label },
   };
 }
 

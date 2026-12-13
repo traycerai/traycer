@@ -34,6 +34,7 @@ import {
   providersListDowngradeV7ToV2,
   providersListDowngradeV7ToV6,
   providersSetEnabledDowngradeV22ToV10,
+  providersSetEnabledDowngradeV23ToV10,
 } from "@traycer/protocol/host/registry";
 import {
   providerCliStateSchema,
@@ -336,7 +337,7 @@ describe("enablement carries no derived-mode field on any line", () => {
     expect(parsed.enabled).toBe(false);
   });
 
-  it("the registered 2.2 -> v1.0 downgrade drops profileAction - v1.0's strict request would otherwise reject the whole call", () => {
+  it("the 2.2 -> v1.0 downgrade drops profileAction - v1.0's strict request would otherwise reject the whole call", () => {
     const v22Request = providersSetEnabledRequestSchemaV22.parse({
       providerId: "claude-code",
       enabled: false,
@@ -455,13 +456,13 @@ describe("hostRpcRegistry loads with the catalog lines at their expected latestM
     ]);
   });
 
-  it("providers.setEnabled major 2 -> latestMinor 2 (environmentProfileId)", () => {
-    expect(hostRpcRegistry["providers.setEnabled"][2].latestMinor).toBe(2);
+  it("providers.setEnabled major 2 -> latestMinor 3 (local binding guard)", () => {
+    expect(hostRpcRegistry["providers.setEnabled"][2].latestMinor).toBe(3);
     expect(
       Object.keys(hostRpcRegistry["providers.setEnabled"][2].versions),
-    ).toEqual(["0", "1", "2"]);
+    ).toEqual(["0", "1", "2", "3"]);
     expect(
       hostRpcRegistry["providers.setEnabled"][2].downgradePathsFromLatest[1],
-    ).toBe(providersSetEnabledDowngradeV22ToV10);
+    ).toBe(providersSetEnabledDowngradeV23ToV10);
   });
 });

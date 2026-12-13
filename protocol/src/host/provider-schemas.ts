@@ -1832,6 +1832,38 @@ export type ProvidersSetProfileEnabledRequest = z.infer<
   typeof providersSetProfileEnabledRequestSchema
 >;
 
+/**
+ * Replacing credentials for the same account can keep its binding. A local
+ * write must compare both versions from the list, even after confirmation.
+ */
+const localVersionSchema = lazySchema(() =>
+  z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+);
+const localWriteGuardSchema = lazySchema(() =>
+  z.object({
+    expectedLocalBindingVersion: localVersionSchema.optional(),
+    expectedLocalMaterialRevision: localVersionSchema.optional(),
+  }),
+);
+
+function completeLocalGuard(
+  guard: z.infer<typeof localWriteGuardSchema>,
+): boolean {
+  return (
+    (guard.expectedLocalBindingVersion === undefined) ===
+    (guard.expectedLocalMaterialRevision === undefined)
+  );
+}
+
+export const providersSetProfileEnabledRequestSchemaV11 = lazySchema(() =>
+  providersSetProfileEnabledRequestSchema
+    .extend(localWriteGuardSchema.shape)
+    .refine(completeLocalGuard),
+);
+export type ProvidersSetProfileEnabledRequestV11 = z.infer<
+  typeof providersSetProfileEnabledRequestSchemaV11
+>;
+
 export const providersSetProfileEnabledResponseSchema = lazySchema(() =>
   z.object({
     profileId: z.string(),
@@ -3001,10 +3033,9 @@ export const providersListResponseSchemaV1017Preimage = lazySchema(() =>
   }),
 );
 /**
- * Carries Antigravity CLI availability on the row and each profile's stored
- * sign-in method.
+ * Frozen 10.18 response before local material revisions were reported.
  */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1018Preimage = lazySchema(() =>
   providersListResponseSchemaV1017Preimage.extend({
     providers: z.array(
       providerCliStateSchema.extend({
@@ -3012,6 +3043,20 @@ export const providersListResponseSchema = lazySchema(() =>
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
     ),
+  }),
+);
+/** Only a managed local listing can attest to the revision of the selected folder. */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1018Preimage.extend({
+    onHostOnly: z
+      .array(
+        providersListResponseSchemaV1018Preimage.shape.onHostOnly
+          .unwrap()
+          .element.extend({
+            materialRevision: localVersionSchema.optional(),
+          }),
+      )
+      .optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4002,6 +4047,16 @@ export const providersSetEnabledRequestSchemaV22 = lazySchema(() =>
 );
 export type ProvidersSetEnabledRequestV22 = z.infer<
   typeof providersSetEnabledRequestSchemaV22
+>;
+
+/** Only a local rename or remove can carry a binding guard. */
+export const providersSetEnabledRequestSchemaV23 = lazySchema(() =>
+  providersSetEnabledRequestSchemaV22
+    .extend(localWriteGuardSchema.shape)
+    .refine(completeLocalGuard),
+);
+export type ProvidersSetEnabledRequestV23 = z.infer<
+  typeof providersSetEnabledRequestSchemaV23
 >;
 
 // No released `providers.setEnabled@2.2` carries a `mode`. One was opened to

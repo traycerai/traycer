@@ -16,6 +16,7 @@ import {
   callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
   callHostRpcWithDispatchAndAuth,
+  createManagedHostRequest,
   resolveEndpoint,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
@@ -63,10 +64,23 @@ vi.mock("../../internal/host-rpc", async () => {
     resolveEndpoint: vi.fn(),
     callHostRpcWithDispatch: vi.fn(),
     callHostRpcWithDispatchAndAuth: vi.fn(),
+    createManagedHostRequest: vi.fn(),
   };
 });
 
 vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
+
+const authMode = vi.hoisted(() => ({ managed: false }));
+
+// These commands start in personal mode. Only the fake run slot can change.
+vi.mock("../../internal/managed-host-auth", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../internal/managed-host-auth")
+  >()),
+  currentCliAuthMode: () => (authMode.managed ? "managed" : "interactive"),
+  isManagedCliAuth: () => authMode.managed,
+  isManagedSignIn: () => authMode.managed,
+}));
 
 vi.mock("../../internal/sign-in-environments", async (importOriginal) => ({
   ...(await importOriginal<
@@ -81,7 +95,7 @@ const LISTED_AUTH = {
   userId: "fixture-person",
 };
 
-const dispatchMock = vi.mocked(callHostRpcWithDispatch);
+const dispatchMock = vi.fn<typeof callHostRpcWithDispatch>();
 
 const HOST_ENDPOINT = { hostId: "fixture-host", websocketUrl: null };
 
@@ -127,19 +141,6 @@ function mutationState(): ProviderMutationCliStateV21 {
   });
 }
 
-/** What every `providers.setEnabled` profile action must name as its floor. */
-const PROFILE_ACTION_DISPATCH: HostRpcDispatch = {
-  responseTimeoutMs: null,
-  requiredHostMethodVersion: {
-    method: "providers.setEnabled",
-    version: { major: 2, minor: 1 },
-  },
-  signal: null,
-  failFast: false,
-  reauthenticate: "always",
-  idempotencyKey: null,
-};
-
 const PLAIN_DISPATCH: HostRpcDispatch = {
   responseTimeoutMs: null,
   requiredHostMethodVersion: null,
@@ -147,6 +148,19 @@ const PLAIN_DISPATCH: HostRpcDispatch = {
   failFast: false,
   reauthenticate: "always",
   idempotencyKey: null,
+};
+
+const PERSONAL_DISPATCH: HostRpcDispatch = {
+  ...PLAIN_DISPATCH,
+  requirePersonalSignIn: true,
+};
+
+const PROFILE_ACTION_DISPATCH: HostRpcDispatch = {
+  ...PERSONAL_DISPATCH,
+  requiredHostMethodVersion: {
+    method: "providers.setEnabled",
+    version: { major: 2, minor: 1 },
+  },
 };
 
 async function failureOf(run: Promise<unknown>): Promise<CliError> {
@@ -195,6 +209,7 @@ function onlyCallTo(method: string): DispatchCall {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  authMode.managed = false;
   listed = EMPTY_LIST;
   mutationAnswer = { state: mutationState() };
   nameAnswer = null;
@@ -208,6 +223,11 @@ beforeEach(() => {
   vi.mocked(readSignInEnvironmentLabel).mockResolvedValue("Personal");
   vi.mocked(resolveEndpoint).mockResolvedValue(HOST_ENDPOINT);
   installHost();
+});
+
+afterEach(() => {
+  expect(callHostRpcWithDispatch).not.toHaveBeenCalled();
+  expect(createManagedHostRequest).not.toHaveBeenCalled();
 });
 
 describe("traycer profile rename", () => {
@@ -366,7 +386,7 @@ describe("traycer profile enable / disable", () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       "providers.setProfileEnabled",
       { providerId: "claude-code", profileId: "prof_work", enabled: true },
-      PLAIN_DISPATCH,
+      PERSONAL_DISPATCH,
     );
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
@@ -391,7 +411,7 @@ describe("traycer profile enable / disable", () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       "providers.setProfileEnabled",
       { providerId: "claude-code", profileId: "prof_work", enabled: false },
-      PLAIN_DISPATCH,
+      PERSONAL_DISPATCH,
     );
     expect(result.human).toBe(
       "Disabled claude (Claude Code) profile prof_work.",
@@ -542,6 +562,22 @@ describe("traycer profile remove", () => {
       } else {
         Object.defineProperty(process.stdin, "isTTY", stdinTtyBefore);
       }
+    });
+
+    it("sends no write through either route when the slot becomes managed at the prompt", async () => {
+      publishList([{ ...ALIAS_ROW, profileId: "prof_work" }], []);
+      promptMock.question.mockImplementationOnce(async () => {
+        authMode.managed = true;
+        return "y";
+      });
+
+      const error = await failureOf(removeAtPrompt());
+
+      expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+      expect(promptMock.question).toHaveBeenCalledTimes(1);
+      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+        "providers.list",
+      ]);
     });
 
     it("reports a failed list read before asking for confirmation", async () => {
@@ -1533,7 +1569,7 @@ function expectAnswerProfileName(profileId: string, label: string): void {
   const request = providersAnswerProfileNameRequestSchema.parse(call[1]);
   expect(call[1]).toEqual({ providerId: "claude-code", profileId, label });
   expect(request).toEqual(call[1]);
-  expect(call[2]).toEqual(PLAIN_DISPATCH);
+  expect(call[2]).toEqual(PERSONAL_DISPATCH);
   expect(dispatchMock.mock.calls.map((entry) => entry[0])).toEqual([
     "providers.list",
     "providers.answerProfileName",

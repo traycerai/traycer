@@ -4,9 +4,11 @@ import {
   MANAGED_CLI_REFUSAL,
   MANAGED_CLI_WAITING,
   MANAGED_CLI_RPC_PATH,
+  type ManagedCliIdentity,
 } from "@traycer/protocol/host/managed-cli-auth";
 import {
   isManagedCliAuth,
+  isManagedSignIn,
   managedSignInRefusal,
   managedHostStopped,
   managedWaiting,
@@ -179,6 +181,7 @@ export async function callHostRpc<
 }
 
 const releasedUpdateManifest = Symbol("released update manifest");
+const checkManagedIdentity = Symbol("check managed identity");
 
 /**
  * What a call needs beyond a method and its params. Every field is stated by
@@ -201,7 +204,10 @@ export interface HostRpcDispatch {
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   readonly requiredLocalHostCapability?: string;
+  /** A write authorized by a personal read must stay personal through the handshake. */
+  readonly requirePersonalSignIn?: true;
   readonly [releasedUpdateManifest]?: true;
+  readonly [checkManagedIdentity]?: (identity: ManagedCliIdentity) => void;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
   readonly signal: AbortSignal | null;
   /**
@@ -265,6 +271,35 @@ export async function callHostRpcWithDispatch<
     dispatch,
   );
   return response;
+}
+
+/**
+ * Keep a read and its later write on one managed host, even across a prompt.
+ * Each open still proves the current credential and the host rechecks the seat.
+ */
+export function createManagedHostRequest(): typeof callHostRpcWithDispatch {
+  let target: HostTransportEndpoint | null = null;
+  let owner: ManagedCliIdentity | null = null;
+  const verify = (identity: ManagedCliIdentity): void => {
+    if (!isManagedCliAuth()) throw managedUnavailable(false);
+    owner ??= identity;
+    if (owner.kind !== identity.kind || owner.id !== identity.id)
+      throw managedUnavailable(false);
+  };
+  return async (method, params, dispatch) => {
+    const endpoint = await resolveManagedEndpoint();
+    target ??= endpoint;
+    if (
+      endpoint.hostId !== target.hostId ||
+      endpoint.websocketUrl !== target.websocketUrl ||
+      !isManagedCliAuth()
+    )
+      throw managedUnavailable(false);
+    return requestWithManagedHostAuth(method, params, endpoint, {
+      ...dispatch,
+      [checkManagedIdentity]: verify,
+    });
+  };
 }
 
 /** Returns the sign-in used for a read that authorizes a subsequent cloud action. */
@@ -850,6 +885,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
             session.tokens.admitted(
               processReleasedHosts.currentInstance(endpoint.hostId),
             ),
+          requirePersonalSignIn: dispatch.requirePersonalSignIn === true,
           noteFrameSent,
         },
         retryPolicy,
@@ -921,6 +957,7 @@ interface LocalHostDoor {
   readonly runningMint: () => Promise<OpenFrameBearerSource | null> | null;
   /** The host admitted a call; the release is called when that connection leaves. */
   readonly admitted: () => DoorAdmissionRelease;
+  readonly requirePersonalSignIn: boolean;
   /** Called with every frame this call's sockets send, before it goes out. */
   readonly noteFrameSent: (data: unknown) => void;
 }
@@ -936,6 +973,9 @@ function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
       const socket = inner.create(url, priority);
       const send = socket.send.bind(socket);
       socket.send = (data: string): void => {
+        // The run slot can change while the host answers the open.
+        if (localDoor.requirePersonalSignIn && isManagedSignIn())
+          throw managedSignInRefusal();
         try {
           localDoor.noteFrameSent(data);
         } catch {
@@ -975,7 +1015,9 @@ async function requestWithManagedHostAuth<
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
   )
     throw managedHostStopped();
+  if (dispatch.requirePersonalSignIn === true) throw managedSignInRefusal();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
+  dispatch[checkManagedIdentity]?.(stored.identity);
   const url = new URL(endpoint.websocketUrl);
   const credential =
     method === "worktree.listBindingsForEpic" && stored.identity.kind === "team"

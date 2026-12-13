@@ -104,6 +104,7 @@ vi.mock("@/lib/host-error-toast", async (importOriginal) => ({
   toastFromHostError,
 }));
 
+const BOTH_METHODS = ["permissionAllows.list", "permissionAllows.remove"];
 const REMOVED_LINE = "Removed. The agent asks you next time.";
 const ROOT_TASK = "task-1";
 const BOT_TASK = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -164,7 +165,7 @@ interface Page {
 }
 
 interface PageOptions {
-  readonly negotiated: boolean;
+  readonly negotiated: ReadonlyArray<string>;
   readonly list: () => Promise<PermissionAllowsListResponse>;
   readonly remove: () => Promise<PermissionAllowsRemoveResponse>;
 }
@@ -211,12 +212,7 @@ function renderPage(options: PageOptions): Page {
   );
   hostMock.client = spine.createRequester(mockLocalHostEntry);
   hostMock.binding = { auth: null };
-  recordNegotiatedHostMethods(
-    mockLocalHostEntry.hostId,
-    options.negotiated
-      ? ["permissionAllows.list", "permissionAllows.remove"]
-      : [],
-  );
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, options.negotiated);
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
@@ -239,7 +235,7 @@ function renderWith(
   remove: () => Promise<PermissionAllowsRemoveResponse>,
 ): Page {
   return renderPage({
-    negotiated: true,
+    negotiated: BOTH_METHODS,
     list: () => Promise.resolve(answer(allows, complete)),
     remove,
   });
@@ -282,7 +278,7 @@ afterEach(() => {
 describe("<AllowedTab />", () => {
   it("says the host is too old, and reads nothing, when it lacks permissionAllows.list", async () => {
     const page = renderPage({
-      negotiated: false,
+      negotiated: [],
       list: () => Promise.resolve(answer([], true)),
       remove: neverRemoved,
     });
@@ -296,7 +292,7 @@ describe("<AllowedTab />", () => {
 
   it("shows the failure notice and no table when the read fails", async () => {
     renderPage({
-      negotiated: true,
+      negotiated: BOTH_METHODS,
       list: () => Promise.reject(failure("permissionAllows.list")),
       remove: neverRemoved,
     });
@@ -333,7 +329,7 @@ describe("<AllowedTab />", () => {
     ];
     let next = 0;
     const page = renderPage({
-      negotiated: true,
+      negotiated: BOTH_METHODS,
       list: () => Promise.resolve(reads[next++]),
       remove: neverRemoved,
     });
@@ -363,7 +359,7 @@ describe("<AllowedTab />", () => {
     const second = deferred<PermissionAllowsListResponse>();
     let reads = 0;
     const page = renderPage({
-      negotiated: true,
+      negotiated: BOTH_METHODS,
       list: () =>
         ++reads === 1
           ? Promise.resolve(answer([allow({})], true))
@@ -392,7 +388,7 @@ describe("<AllowedTab />", () => {
     notifyManager.setScheduler(queueMicrotask);
     let next = 0;
     const page = renderPage({
-      negotiated: true,
+      negotiated: BOTH_METHODS,
       list: () =>
         next++ === 0
           ? Promise.resolve(answer([], false))
@@ -413,7 +409,7 @@ describe("<AllowedTab />", () => {
     notifyManager.setScheduler(queueMicrotask);
     let next = 0;
     renderPage({
-      negotiated: true,
+      negotiated: BOTH_METHODS,
       list: () =>
         next++ === 0
           ? Promise.resolve(answer([allow({ requestId: "req-a" })], false))
@@ -585,7 +581,7 @@ describe("<AllowedTab />", () => {
       const removeCall = deferred<PermissionAllowsRemoveResponse>();
       let remaining = twoRows();
       const page = renderPage({
-        negotiated: true,
+        negotiated: BOTH_METHODS,
         list: () => Promise.resolve(answer(remaining, true)),
         remove: () => removeCall.promise,
       });
@@ -630,7 +626,7 @@ describe("<AllowedTab />", () => {
 
     it("shows no removed note, and re-reads the list, when the host says nothing was removed", async () => {
       const page = renderPage({
-        negotiated: true,
+        negotiated: BOTH_METHODS,
         list: () => Promise.resolve(answer(twoRows(), true)),
         remove: () => Promise.resolve({ removed: false }),
       });
@@ -669,9 +665,29 @@ describe("<AllowedTab />", () => {
       ).toBeTruthy();
     });
 
+    it("offers no Remove, and says why, on a host that lists allows but cannot remove them", async () => {
+      const page = renderPage({
+        negotiated: ["permissionAllows.list"],
+        list: () => Promise.resolve(answer(twoRows(), true)),
+        remove: neverRemoved,
+      });
+
+      const button = await screen.findByRole("button", {
+        name: "Remove: rm -rf build",
+      });
+      expect(button.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.getByText(
+          "This host can't remove allowed actions. Update it to remove them.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(button);
+      expect(page.removes).toEqual([]);
+    });
+
     it("keeps the row, reports the failure and shows no removed note when the host refuses", async () => {
       const page = renderPage({
-        negotiated: true,
+        negotiated: BOTH_METHODS,
         list: () => Promise.resolve(answer(twoRows(), true)),
         remove: () => Promise.reject(failure("permissionAllows.remove")),
       });

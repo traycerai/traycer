@@ -51,7 +51,7 @@ export function AllowedTab(): ReactNode {
         </AutoModeUnsupportedLine>
       }
     >
-      {() => <AllowedList />}
+      {(hostId) => <AllowedList hostId={hostId} />}
     </AutoModeHostGate>
   );
 }
@@ -67,8 +67,16 @@ export function AllowedTab(): ReactNode {
 const ROW_GRID =
   "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(max-content,0.5fr)_auto]";
 
-function AllowedList(): ReactNode {
+function AllowedList(props: { readonly hostId: string | null }): ReactNode {
   const query = usePermissionAllowsQuery();
+  // The body is mounted on `permissionAllows.list`, and `permissionAllows.remove`
+  // is its own optional method. The BOOLEAN form is safe here: the tab only
+  // exists because the list answered `true`, so a manifest for this host is
+  // recorded.
+  const canRemove = useHostSupportsMethod(
+    props.hostId,
+    "permissionAllows.remove",
+  );
   useRefetchOnWindowFocus(query.refetch);
   const [note, setNote] = useState<string | null>(null);
   const noteRef = useRef<HTMLParagraphElement>(null);
@@ -78,9 +86,6 @@ function AllowedList(): ReactNode {
   }, [note]);
   const taskTitles = useChatSearchTaskTitles();
   const hostId = useRequesterHostId(useHostClient());
-  // A host that lists its allows without the method to take one back offers
-  // no Remove.
-  const removable = useHostSupportsMethod(hostId, "permissionAllows.remove");
   const effectiveHostId = useEffectiveHostId();
   const navigate = useNavigate();
   const { close } = useSystemTabModalActions();
@@ -138,6 +143,11 @@ function AllowedList(): ReactNode {
           <span>Still checking this host&apos;s conversations…</span>
         </p>
       )}
+      {canRemove || data.allows.length === 0 ? null : (
+        <p className="px-1 text-ui-sm text-muted-foreground">
+          This host can&apos;t remove allowed actions. Update it to remove them.
+        </p>
+      )}
       {/* Mounted empty so the note is announced when it appears. */}
       <p
         ref={noteRef}
@@ -185,7 +195,7 @@ function AllowedList(): ReactNode {
               taskTitle={taskTitles.get(allow.taskId) ?? null}
               onOpen={openChat}
               onNote={setNote}
-              removable={removable}
+              canRemove={canRemove}
             />
           ))}
         </div>
@@ -237,8 +247,7 @@ function AllowedRow(props: {
   /** `null` while the host's id is not known: the title is not a link then. */
   readonly onOpen: ((allow: PermissionAllow) => void) | null;
   readonly onNote: (note: string | null) => void;
-  /** Whether the host can take an allow back. */
-  readonly removable: boolean;
+  readonly canRemove: boolean;
 }): ReactNode {
   const { allow, onOpen, onNote } = props;
   const remove = usePermissionAllowRemoveMutation();
@@ -318,7 +327,7 @@ function AllowedRow(props: {
           type="button"
           variant="muted-outline"
           size="xs"
-          disabled={remove.isPending || !props.removable}
+          disabled={!props.canRemove || remove.isPending}
           aria-label={`Remove: ${text.length > 0 ? text : label}`}
           onClick={() => {
             onNote(null);
