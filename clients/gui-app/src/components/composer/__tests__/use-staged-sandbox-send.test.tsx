@@ -2461,7 +2461,8 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
       try {
         abort();
         await observedRejection;
-        if (cleanupError !== null) throw cleanupError;
+        if (cleanupError !== null)
+          throw new Error("staged handoff cleanup failed", { cause: cleanupError });
       }
       finally { client.clear(); }
     });
@@ -2797,7 +2798,7 @@ describe("auth-owned staged handoff outcomes", () => {
       expect(screen.queryByTestId("sandbox-refusal-send-again")).toBeNull();
       expect(submit).toHaveBeenCalledTimes(1);
       act(() => allowFirst.resolve());
-      const first = operations[0];
+      const first = operations.at(0);
       if (first === undefined) throw new Error("the first sign-out was not started");
       if (scenario === "removed") {
         expect(await wait(first)).toBe(true);
@@ -2809,7 +2810,7 @@ describe("auth-owned staged handoff outcomes", () => {
         expectOriginalReady();
         expect(screen.queryByTestId("sandbox-refusal-send-again")).toBeNull();
         act(() => allowSecond.resolve());
-        const second = operations[1];
+        const second = operations.at(1);
         if (second === undefined) throw new Error("the second sign-out was not started");
         expect(await wait(second)).toBe(false);
         expect(fact.outcome).toBe("removed");
@@ -2829,11 +2830,11 @@ describe("auth-owned staged handoff outcomes", () => {
         expect(fact.outcome).toBe("retained");
         expect(fact.pending).toBeNull();
         const failureShown = Promise.withResolvers<void>();
-        const unsubscribe = useStagedSandboxStore.subscribe((state) => {
-          if (state.bySurface[SURFACE]?.failure?.kind === "not-sent") failureShown.resolve();
-        });
-        onTestFinished(unsubscribe);
-        if (readStagedSandbox(SURFACE)?.failure?.kind === "not-sent") failureShown.resolve();
+        const observeFailure = (): void => {
+          if (readStagedSandbox(SURFACE)?.failure?.kind === "not-sent") failureShown.resolve();
+        };
+        onTestFinished(useStagedSandboxStore.subscribe(observeFailure));
+        observeFailure();
         await wait(failureShown.promise);
         expect(submit).toHaveBeenCalledTimes(1);
         const retryButton = Promise.withResolvers<HTMLElement>();
