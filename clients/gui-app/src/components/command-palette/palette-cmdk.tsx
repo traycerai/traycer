@@ -14,7 +14,23 @@ import {
   type ReactNode,
 } from "react";
 import { useCommandState } from "cmdk";
-import { Folder, FolderOpen, MessageSquare } from "lucide-react";
+import {
+  BotMessageSquare,
+  Building2,
+  ChevronRight,
+  Files,
+  Folder,
+  FolderOpen,
+  FolderTree,
+  GitBranch,
+  Globe2,
+  MessageSquare,
+  Search,
+  Smartphone,
+  Terminal,
+  Trash2,
+  type LucideIcon,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -37,11 +53,25 @@ import {
 import { CommandEmpty, CommandGroup } from "@/components/ui/command";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { buildCmdkValue } from "@/components/command-palette/palette-cmdk-controller";
+import { OPENER_ROOT_GROUPS } from "@/lib/commands/sources/open.source";
 import type {
   CommandContext,
   CommandItem as CommandItemShape,
   CommandSubpage,
 } from "@/lib/commands/types";
+
+const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
+  "open:category:agents": BotMessageSquare,
+  "open:comm-graph": Building2,
+  "open:category:files": FolderTree,
+  "open:category:diff": GitBranch,
+  "open:category:artifacts": Files,
+  "open:deleted-artifacts": Trash2,
+  "open:category:terminals": Terminal,
+  "open:category:browser": Globe2,
+  "open:category:search": Search,
+  "open:category:simulators": Smartphone,
+};
 
 /**
  * Renders a sub-page row label. File/diff openers use the workspace-relative
@@ -693,6 +723,7 @@ interface SubpageViewProps {
 
 export function SubpageView(props: SubpageViewProps) {
   const { subpage, ctx, onSelect } = props;
+  const search = useCommandState((state) => state.search);
   const items = subpage.useItems(ctx);
   if (subpage.id === "open:browser") {
     return <BrowserSubpageView items={items} onSelect={onSelect} />;
@@ -711,6 +742,8 @@ export function SubpageView(props: SubpageViewProps) {
     <>
       {items.length === 0 ? (
         <CommandEmpty>Nothing available.</CommandEmpty>
+      ) : search.trim().length > 0 ? (
+        <CommandEmpty>No matches</CommandEmpty>
       ) : null}
       <CommandGroup heading={subpage.title}>{rows}</CommandGroup>
     </>
@@ -832,14 +865,14 @@ interface OpenerDeepViewProps {
  * only while a query is typed (the empty-query root shows categories alone);
  * cmdk's filter owns which rows actually show.
  */
-export function OpenerDeepView(props: OpenerDeepViewProps) {
+function OpenerDeepView(props: OpenerDeepViewProps) {
   const { items, ctx, onSelect } = props;
   const categories = items.filter(
     (item): item is CommandItemShape & { readonly subpage: CommandSubpage } =>
       item.subpage !== null,
   );
   return (
-    <CommandGroup>
+    <>
       {categories.map((item) => (
         <OpenerDeepRows
           key={item.id}
@@ -849,32 +882,164 @@ export function OpenerDeepView(props: OpenerDeepViewProps) {
           onSelect={onSelect}
         />
       ))}
-    </CommandGroup>
+    </>
+  );
+}
+
+function OpenerRootOption(props: {
+  readonly item: CommandItemShape;
+  readonly col: number | null;
+  readonly gridCell: boolean;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { item, col, gridCell, onSelect } = props;
+  const Icon = Object.hasOwn(OPENER_ROOT_ICONS, item.id)
+    ? OPENER_ROOT_ICONS[item.id]
+    : null;
+  return (
+    <PaletteItemRow
+      value={buildCmdkValue(item)}
+      keywords={[...item.keywords]}
+      disabled={item.disabled === true}
+      data-opener-grid-cell={gridCell ? "true" : undefined}
+      data-opener-col={col === null ? undefined : String(col)}
+      onSelect={() => onSelect(item)}
+    >
+      {Icon !== null ? (
+        <Icon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground group-data-[selected=true]/command-item:text-foreground"
+        />
+      ) : null}
+      <span className={gridCell ? "min-w-0 wrap-anywhere" : "truncate"}>
+        {item.label}
+      </span>
+      {item.subpage !== null ? (
+        <ChevronRight
+          aria-hidden
+          data-opener-chevron=""
+          className="ml-auto shrink-0 text-muted-foreground opacity-80 group-data-[selected=true]/command-item:text-foreground group-data-[selected=true]/command-item:opacity-100"
+        />
+      ) : null}
+    </PaletteItemRow>
   );
 }
 
 /**
- * Opener root: the category entries (each pushes a sub-page). Used by the
- * in-pane opener; the modal palette's global root lives in the shell.
+ * Opener root: categorized two-column destination grid (`Conversations`,
+ * `Workspace`, `Tools`) when standard opener items are present, falling back
+ * to a single group for synthetic items.
  */
 export function OpenerRootView(props: OpenerRootViewProps) {
   const { items, onSelect } = props;
+  if (items.length === 0) {
+    return <CommandEmpty>Nothing to open.</CommandEmpty>;
+  }
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const placedIds = new Set<string>();
+  const sections: {
+    readonly id: string;
+    readonly heading: string;
+    readonly entries: ReadonlyArray<{
+      readonly item: CommandItemShape;
+      readonly col: number;
+    }>;
+  }[] = [];
+
+  for (const group of OPENER_ROOT_GROUPS) {
+    const entries: { readonly item: CommandItemShape; readonly col: number }[] =
+      [];
+    group.itemIds.forEach((id) => {
+      const item = byId.get(id);
+      if (item === undefined) return;
+      placedIds.add(id);
+      entries.push({ item, col: entries.length % 2 });
+    });
+    if (entries.length > 0) {
+      sections.push({ id: group.id, heading: group.heading, entries });
+    }
+  }
+
+  const ungrouped = items.filter((item) => !placedIds.has(item.id));
+  if (sections.length === 0) {
+    return (
+      <CommandGroup heading="Open into pane">
+        {ungrouped.map((item) => (
+          <OpenerRootOption
+            key={item.id}
+            item={item}
+            col={null}
+            gridCell={false}
+            onSelect={onSelect}
+          />
+        ))}
+      </CommandGroup>
+    );
+  }
+
   return (
     <>
-      {items.length === 0 ? (
-        <CommandEmpty>Nothing to open.</CommandEmpty>
+      {sections.map((section) => (
+        <CommandGroup
+          key={section.id}
+          heading={section.heading}
+          data-opener-grid-group="true"
+        >
+          {section.entries.map(({ item, col }) => (
+            <OpenerRootOption
+              key={item.id}
+              item={item}
+              col={col}
+              gridCell
+              onSelect={onSelect}
+            />
+          ))}
+        </CommandGroup>
+      ))}
+      {ungrouped.length > 0 ? (
+        <CommandGroup heading="More">
+          {ungrouped.map((item) => (
+            <OpenerRootOption
+              key={item.id}
+              item={item}
+              col={null}
+              gridCell={false}
+              onSelect={onSelect}
+            />
+          ))}
+        </CommandGroup>
       ) : null}
-      <CommandGroup heading="Open into pane">
+    </>
+  );
+}
+
+interface OpenerRootSearchViewProps {
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly ctx: CommandContext;
+  readonly onSelect: (item: CommandItemShape) => void;
+}
+
+/**
+ * Single ranked flat list rendered while typing at the opener root: combines
+ * matching root destinations and deep sub-page results in one group so cmdk
+ * ranks them together.
+ */
+export function OpenerRootSearchView(props: OpenerRootSearchViewProps) {
+  const { items, ctx, onSelect } = props;
+  return (
+    <>
+      <CommandEmpty>No matches</CommandEmpty>
+      <CommandGroup>
         {items.map((item) => (
-          <PaletteItemRow
+          <OpenerRootOption
             key={item.id}
-            value={buildCmdkValue(item)}
-            keywords={[...item.keywords]}
-            onSelect={() => onSelect(item)}
-          >
-            <span className="truncate">{item.label}</span>
-          </PaletteItemRow>
+            item={item}
+            col={null}
+            gridCell={false}
+            onSelect={onSelect}
+          />
         ))}
+        <OpenerDeepView items={items} ctx={ctx} onSelect={onSelect} />
       </CommandGroup>
     </>
   );

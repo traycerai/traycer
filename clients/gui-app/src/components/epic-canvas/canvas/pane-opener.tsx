@@ -1,17 +1,16 @@
 import { registerPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 /**
  * Inline opener rendered directly inside an empty tile pane (no modal). The
- * empty pane IS the opener: it shows the search input + opener categories and
- * drills into sub-pages in place. Each pane mounts its own instance with
- * independent query + sub-page stack, so multiple empty panes are live at once.
+ * empty pane IS the opener: it shows the search input + categorized two-column
+ * root grid (switching to one column below 20⅓rem inner width and to a single
+ * ranked list while filtering) and drills into sub-pages in place. Each pane
+ * mounts its own instance with independent query + sub-page stack, so multiple
+ * empty panes are live at once.
  *
  * Builds a pane-scoped `CommandContext` (`targetGroupId = this pane's group`,
  * `activeTabId`/`activeEpicId` = this pane's tab/epic), so leaves open into
  * THIS pane via `openTileInPane`. Host-dependent hooks work directly -
  * the pane renders within the app provider stack (unlike the app-root modal).
- *
- * Precedent for inline cmdk (Command outside a Dialog): worktree-picker.tsx,
- * shell-program-combobox.tsx.
  */
 import {
   useEffect,
@@ -19,24 +18,28 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
+import { useCommandState } from "cmdk";
 import { ArrowLeftIcon } from "lucide-react";
 import { Command, CommandInput, CommandList } from "@/components/ui/command";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useCommandPaletteRouter } from "@/components/command-palette/command-palette-context";
 import {
-  OpenerDeepView,
+  OpenerRootSearchView,
   OpenerRootView,
   SubpageView,
 } from "@/components/command-palette/palette-cmdk";
 import {
-  paletteFilter,
+  buildCmdkValue,
   handlePalettePageNavigation,
+  paletteFilter,
   usePaletteController,
   usePaletteScrollReset,
 } from "@/components/command-palette/palette-cmdk-controller";
 import { getOpenerItems } from "@/lib/commands/registry";
+import { orderOpenerRootItems } from "@/lib/commands/sources/open.source";
 import { deletedArtifactsOpenerItem } from "@/lib/commands/sources/open/deleted-artifacts-leaf";
 import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
 import { SearchRunView } from "@/components/epic-canvas/canvas/search-run-view";
@@ -47,7 +50,10 @@ import {
   parseSearchRunSubpageId,
 } from "@/lib/commands/sources/open/search-target";
 import { isFilesResultSubpageId } from "@/lib/commands/sources/open/files-result-subpage";
-import type { CommandContext } from "@/lib/commands/types";
+import type {
+  CommandContext,
+  CommandItem as CommandItemShape,
+} from "@/lib/commands/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -55,6 +61,9 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import "./pane-opener.css";
+
+const TWO_COLUMN_MIN_INNER_REM = 20.3333;
 
 export interface PaneOpenerProps {
   readonly epicId: string;
@@ -66,6 +75,301 @@ export interface PaneOpenerProps {
    * is focused so the user can type into the opener without a mouse click.
    */
   readonly active: boolean;
+}
+
+function pointerMoveEvent(): Event {
+  if (typeof PointerEvent === "function") {
+    return new PointerEvent("pointermove", { bubbles: true });
+  }
+  return new MouseEvent("pointermove", { bubbles: true });
+}
+
+/**
+ * Selects an arbitrary cmdk option while keeping `value`, `data-selected`,
+ * `aria-selected`, and `aria-activedescendant` in sync through cmdk's own
+ * store, then scrolls the option (and its heading when first in group) into
+ * view.
+ */
+function selectCmdkOption(target: HTMLElement): void {
+  target.dispatchEvent(pointerMoveEvent());
+  const group = target.closest('[cmdk-group=""]');
+  if (target.parentElement?.firstElementChild === target) {
+    const heading = group?.querySelector<HTMLElement>(
+      '[cmdk-group-heading=""]',
+    );
+    heading?.scrollIntoView({ block: "nearest" });
+  }
+  target.scrollIntoView({ block: "nearest" });
+}
+
+function visibleEnabledOptions(list: HTMLElement): ReadonlyArray<HTMLElement> {
+  return Array.from(
+    list.querySelectorAll<HTMLElement>(
+      '[data-slot="command-item"]:not([aria-disabled="true"])',
+    ),
+  ).filter((el) => el.closest("[hidden]") === null);
+}
+
+/**
+ * Detects whether the unfiltered root grid is currently laid out in two
+ * columns. Prefers real rendered cell geometry (exact in Chromium/Electron at
+ * any zoom or font scale), falling back to the inner column width against the
+ * 20⅓rem container threshold for layout-less test environments.
+ */
+function isTwoColumnRootGrid(
+  options: ReadonlyArray<HTMLElement>,
+  columnEl: HTMLElement | null,
+): boolean {
+  const gridCells = options.filter(
+    (el) => el.dataset.openerGridCell === "true",
+  );
+  if (gridCells.length < 2) return false;
+
+  for (let index = 0; index < gridCells.length - 1; index += 1) {
+    const first = gridCells[index];
+    const second = gridCells[index + 1];
+    if (first.parentElement !== second.parentElement) continue;
+    const firstRect = first.getBoundingClientRect();
+    const secondRect = second.getBoundingClientRect();
+    if (firstRect.width > 0 && secondRect.width > 0) {
+      if (
+        Math.abs(firstRect.top - secondRect.top) < 2 &&
+        Math.abs(firstRect.left - secondRect.left) > 2
+      ) {
+        return true;
+      }
+      if (Math.abs(firstRect.top - secondRect.top) >= 2) {
+        return false;
+      }
+    }
+  }
+
+  if (columnEl !== null && columnEl.clientWidth > 0) {
+    const style = getComputedStyle(columnEl);
+    const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+    const padRight = Number.parseFloat(style.paddingRight) || 0;
+    const innerWidth = columnEl.clientWidth - padLeft - padRight;
+    const rootFontSize =
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+      15;
+    return innerWidth >= TWO_COLUMN_MIN_INNER_REM * rootFontSize;
+  }
+
+  return true;
+}
+
+function navigateRootGrid(
+  key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
+  list: HTMLElement,
+  columnEl: HTMLElement | null,
+): boolean {
+  const options = visibleEnabledOptions(list);
+  if (options.length === 0) return false;
+  if (!isTwoColumnRootGrid(options, columnEl)) return false;
+
+  const selectedIndex = options.findIndex(
+    (el) => el.getAttribute("data-selected") === "true",
+  );
+  const currentIndex = selectedIndex === -1 ? 0 : selectedIndex;
+  const current = options[currentIndex];
+  let target: HTMLElement | undefined;
+
+  if (key === "ArrowRight") {
+    target = options[(currentIndex + 1) % options.length];
+  } else if (key === "ArrowLeft") {
+    target = options[(currentIndex - 1 + options.length) % options.length];
+  } else {
+    const colKey = current.dataset.openerCol;
+    const column =
+      colKey === undefined
+        ? options
+        : options.filter((el) => el.dataset.openerCol === colKey);
+    const colIndex = column.indexOf(current);
+    const resolvedIndex = colIndex === -1 ? 0 : colIndex;
+    target =
+      key === "ArrowDown"
+        ? column[(resolvedIndex + 1) % column.length]
+        : column[(resolvedIndex - 1 + column.length) % column.length];
+  }
+
+  if (target === undefined) return false;
+  selectCmdkOption(target);
+  return true;
+}
+
+function findNextSurvivingValue(
+  prevSelected: string,
+  prevOrder: ReadonlyArray<string>,
+  enabledRootValues: ReadonlyArray<string>,
+): string {
+  const currentSet = new Set(enabledRootValues);
+  const previousIndex = prevOrder.indexOf(prevSelected);
+  if (previousIndex === -1) return enabledRootValues[0];
+  for (let offset = 1; offset < prevOrder.length; offset += 1) {
+    const candidate = prevOrder[(previousIndex + offset) % prevOrder.length];
+    if (currentSet.has(candidate)) return candidate;
+  }
+  return enabledRootValues[0];
+}
+
+function selectOptionByValue(list: HTMLElement, value: string): boolean {
+  const match = visibleEnabledOptions(list).find(
+    (el) => el.getAttribute("data-value") === value,
+  );
+  if (match === undefined) return false;
+  selectCmdkOption(match);
+  return true;
+}
+
+function clearPendingFallbackRefs(
+  pendingFallbackRef: RefObject<string | null>,
+  fallbackFrameRef: RefObject<number | null>,
+): void {
+  pendingFallbackRef.current = null;
+  if (fallbackFrameRef.current !== null) {
+    cancelAnimationFrame(fallbackFrameRef.current);
+    fallbackFrameRef.current = null;
+  }
+}
+
+/**
+ * Keeps root selection aligned with spec §4:
+ * - If the selected root option disappears or becomes disabled, advance to the
+ *   next surviving option in reading order (wrapping as needed) rather than
+ *   always snapping back to index 0 (re-applying after cmdk's scheduled
+ *   unmount select-first pass settles).
+ * - When clearing a root search or returning to a page, ensure the first
+ *   enabled option (Bots on root) is selected once cmdk clears its filter.
+ */
+function OpenerSelectionGuard(props: {
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly rootGridActive: boolean;
+  readonly activeSubpageId: string | null;
+  readonly rootItems: ReadonlyArray<CommandItemShape>;
+}) {
+  const { listRef, rootGridActive, activeSubpageId, rootItems } = props;
+  // cmdk's store sets `value` to `undefined` when zero items match a query,
+  // even though its public type declares `string`.
+  const selectedValue =
+    useCommandState((state): string | undefined => state.value) ?? "";
+  const cmdkSearch =
+    useCommandState((state): string | undefined => state.search) ?? "";
+  const prevRootOrderRef = useRef<ReadonlyArray<string>>([]);
+  const prevSelectedValueRef = useRef<string>("");
+  const prevRootGridActiveRef = useRef<boolean>(rootGridActive);
+  const prevSubpageIdRef = useRef<string | null>(activeSubpageId);
+  const pendingSelectFirstRef = useRef<boolean>(false);
+  const pendingFallbackRef = useRef<string | null>(null);
+  const fallbackFrameRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const root = listRef.current?.closest('[cmdk-root=""]');
+    if (root === null || root === undefined) return;
+    const onKeyDown = () => {
+      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
+    };
+    root.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      root.removeEventListener("keydown", onKeyDown, true);
+      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
+    };
+  }, [listRef]);
+
+  const enabledRootValues = useMemo(
+    () =>
+      rootItems
+        .filter((item) => item.disabled !== true)
+        .map((item) => buildCmdkValue(item)),
+    [rootItems],
+  );
+
+  useEffect(() => {
+    const list = listRef.current;
+    const subpageChanged = prevSubpageIdRef.current !== activeSubpageId;
+    const returnedToGrid =
+      !prevRootGridActiveRef.current && rootGridActive && !subpageChanged;
+    if (subpageChanged || returnedToGrid) {
+      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
+      pendingSelectFirstRef.current = true;
+    }
+
+    let nextRecordedSelected = selectedValue;
+    if (pendingSelectFirstRef.current) {
+      if (list !== null && cmdkSearch.trim() === "") {
+        const first = visibleEnabledOptions(list)[0];
+        if (first !== undefined) {
+          selectCmdkOption(first);
+          nextRecordedSelected =
+            first.getAttribute("data-value") ?? selectedValue;
+          pendingSelectFirstRef.current = false;
+        }
+      }
+    } else if (list !== null && rootGridActive) {
+      const pendingFallback = pendingFallbackRef.current;
+      if (pendingFallback !== null) {
+        const currentSelected =
+          visibleEnabledOptions(list)
+            .find((el) => el.getAttribute("data-selected") === "true")
+            ?.getAttribute("data-value") ?? "";
+        if (
+          selectedValue !== pendingFallback ||
+          currentSelected !== pendingFallback
+        ) {
+          if (selectOptionByValue(list, pendingFallback)) {
+            nextRecordedSelected = pendingFallback;
+          }
+          clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
+        }
+      } else {
+        const prevSelected = prevSelectedValueRef.current;
+        const prevOrder = prevRootOrderRef.current;
+        if (
+          prevSelected.length > 0 &&
+          !enabledRootValues.includes(prevSelected) &&
+          prevOrder.length > 0 &&
+          enabledRootValues.length > 0
+        ) {
+          const fallbackValue = findNextSurvivingValue(
+            prevSelected,
+            prevOrder,
+            enabledRootValues,
+          );
+          if (selectOptionByValue(list, fallbackValue)) {
+            clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
+            pendingFallbackRef.current = fallbackValue;
+            fallbackFrameRef.current = requestAnimationFrame(() => {
+              pendingFallbackRef.current = null;
+              fallbackFrameRef.current = null;
+            });
+            nextRecordedSelected = fallbackValue;
+          }
+        }
+      }
+    } else {
+      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
+    }
+
+    prevSubpageIdRef.current = activeSubpageId;
+    prevRootGridActiveRef.current = rootGridActive;
+    if (rootGridActive) {
+      prevRootOrderRef.current = enabledRootValues;
+      if (nextRecordedSelected.length > 0) {
+        prevSelectedValueRef.current = nextRecordedSelected;
+      }
+    } else {
+      prevRootOrderRef.current = [];
+      prevSelectedValueRef.current = "";
+    }
+  }, [
+    activeSubpageId,
+    cmdkSearch,
+    enabledRootValues,
+    listRef,
+    rootGridActive,
+    selectedValue,
+  ]);
+
+  return null;
 }
 
 export function PaneOpener(props: PaneOpenerProps) {
@@ -112,6 +416,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   const router = useCommandPaletteRouter();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const focusedActivation = useRef<string | null>(null);
   const coarsePointer = useCoarsePointer();
 
@@ -158,11 +463,20 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   const deletedArtifactsAvailable = useDeletedArtifactsAvailable(epicHostId);
   const openerItems = useMemo(() => {
     const items = getOpenerItems(ctx);
-    return deletedArtifactsAvailable && epicHostId !== null
-      ? [...items, deletedArtifactsOpenerItem(ctx, epicHostId)]
-      : items;
+    const withRecovery =
+      deletedArtifactsAvailable && epicHostId !== null
+        ? [...items, deletedArtifactsOpenerItem(ctx, epicHostId)]
+        : items;
+    return orderOpenerRootItems(withRecovery);
   }, [ctx, deletedArtifactsAvailable, epicHostId]);
   const { activeSubpage, runItem, popSubpage } = controller;
+
+  const handleBack = () => {
+    popSubpage();
+    if (!coarsePointer) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  };
 
   // The text-search step-2 sub-page is rendered by a bespoke view (query +
   // options + results) rather than the generic fuzzy list, and cmdk's own
@@ -180,6 +494,8 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   // for the Files step-1 source picker and every other opener page.
   const hostRankedResultSubpage =
     activeSubpage !== null && isFilesResultSubpageId(activeSubpage.id);
+
+  const rootGridActive = activeSubpage === null && query.trim() === "";
 
   const inputPlaceholder = (): string => {
     if (searchRunTarget !== null) return "Text search…";
@@ -206,16 +522,16 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
         />
       );
     }
-    return (
-      <>
-        <OpenerRootView items={openerItems} onSelect={runItem} />
-        {/* Deep search: while typing at the root, every sub-page leaf (n levels
-            down) is also searchable, labelled with its full path. */}
-        {query.trim() !== "" ? (
-          <OpenerDeepView items={openerItems} ctx={ctx} onSelect={runItem} />
-        ) : null}
-      </>
-    );
+    if (query.trim() !== "") {
+      return (
+        <OpenerRootSearchView
+          items={openerItems}
+          ctx={ctx}
+          onSelect={runItem}
+        />
+      );
+    }
+    return <OpenerRootView items={openerItems} onSelect={runItem} />;
   };
 
   // Typing re-filters the list; `handleQueryChange` keeps the auto-selected
@@ -231,6 +547,36 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
       popSubpage();
       return;
     }
+
+    if (
+      rootGridActive &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229 &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.key === "ArrowLeft" ||
+        event.key === "ArrowRight" ||
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown")
+    ) {
+      if (
+        event.target instanceof Element &&
+        event.target.closest("button") !== null
+      ) {
+        return;
+      }
+      const list = listRef.current;
+      if (
+        list !== null &&
+        navigateRootGrid(event.key, list, columnRef.current)
+      ) {
+        event.preventDefault();
+        return;
+      }
+    }
+
     handlePalettePageNavigation(event, listRef);
   };
 
@@ -249,34 +595,53 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
         loop
         shouldFilter={searchRunTarget === null && !hostRankedResultSubpage}
         onKeyDown={handleKeyDown}
-        variant="embedded"
+        variant="opener"
         className="h-full min-h-0"
       >
-        <PaletteQueryProvider value={query}>
-          <CommandInput
-            ref={inputRef}
-            value={query}
-            onValueChange={handleQueryChange}
-            leading={
-              activeSubpage !== null ? (
-                <InputGroupButton
-                  size="icon-xs"
-                  aria-label="Back"
-                  onClick={popSubpage}
-                >
-                  <ArrowLeftIcon />
-                </InputGroupButton>
-              ) : undefined
-            }
-            placeholder={inputPlaceholder()}
-            aria-label="Open into pane"
-          />
-          {/* `max-h-none` overrides the primitive's `max-h-72` cap so the list
-              fills the full pane height instead of clipping mid-way. */}
-          <CommandList ref={listRef} className="max-h-none min-h-0 flex-1 p-1">
-            {renderListBody()}
-          </CommandList>
-        </PaletteQueryProvider>
+        <div
+          ref={columnRef}
+          data-pane-opener-column=""
+          className="flex h-full min-h-0 flex-col"
+        >
+          <PaletteQueryProvider value={query}>
+            <CommandInput
+              ref={inputRef}
+              value={query}
+              onValueChange={handleQueryChange}
+              leading={
+                activeSubpage !== null ? (
+                  <InputGroupButton
+                    size="icon-xs"
+                    aria-label="Back"
+                    data-opener-back-button="true"
+                    data-own-hit-area=""
+                    onClick={handleBack}
+                  >
+                    <ArrowLeftIcon />
+                  </InputGroupButton>
+                ) : undefined
+              }
+              placeholder={inputPlaceholder()}
+              aria-label="Open into pane"
+            />
+            {/* `max-h-none` overrides the primitive's `max-h-72` cap so the list
+                fills the full pane height instead of clipping mid-way. */}
+            <CommandList
+              ref={listRef}
+              data-pane-opener-list=""
+              data-opener-layout={rootGridActive ? "grid" : "list"}
+              className="max-h-none min-h-0 flex-1"
+            >
+              {renderListBody()}
+            </CommandList>
+            <OpenerSelectionGuard
+              listRef={listRef}
+              rootGridActive={rootGridActive}
+              activeSubpageId={activeSubpage?.id ?? null}
+              rootItems={openerItems}
+            />
+          </PaletteQueryProvider>
+        </div>
       </Command>
     </div>
   );

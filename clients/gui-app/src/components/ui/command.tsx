@@ -16,11 +16,11 @@ function Command({
   /**
    * `standalone` is the palette drawn as its own plate. `embedded` is the same
    * list inside a surface that already drew one - a popover, a pane - so it
-   * contributes no plate of its own. Five surfaces hand-wrote that as some
-   * subset of `rounded-none bg-transparent p-0`, and disagreed about which
-   * parts to include.
+   * contributes no plate of its own. `opener` is the inline empty-pane opener,
+   * which shares the embedded chrome without a plate while tailoring the search
+   * box, group rhythm, and empty copy to the pane layout.
    */
-  readonly variant?: "standalone" | "embedded";
+  readonly variant?: "standalone" | "embedded" | "opener";
   /**
    * How the keyboard cursor is drawn. `lifted` is the default palette row: a
    * primary tint, a border and a shadow, for a list of ACTIONS where the
@@ -40,7 +40,7 @@ function Command({
       data-selection={selection}
       className={cn(
         "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
-        variant === "embedded"
+        variant === "embedded" || variant === "opener"
           ? "bg-transparent p-0"
           : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
         className,
@@ -62,21 +62,26 @@ function CommandInput({
   leading?: React.ReactNode;
 }) {
   return (
-    <div data-slot="command-input-wrapper" className="p-1 pb-0">
+    <div
+      data-slot="command-input-wrapper"
+      className="p-1 pb-0 group-data-[variant=opener]/command:p-0"
+    >
       <InputGroup
         variant="search"
-        className="h-8! border-[color-mix(in_srgb,var(--input)_30%,var(--popover))] bg-[color-mix(in_srgb,var(--input)_30%,var(--popover))]!"
+        className="group-data-[variant=standalone]/command:h-8! group-data-[variant=embedded]/command:h-8! group-data-[variant=opener]/command:h-8 border-[color-mix(in_srgb,var(--input)_30%,var(--popover))] bg-[color-mix(in_srgb,var(--input)_30%,var(--popover))]! group-data-[variant=opener]/command:border-border group-data-[variant=opener]/command:focus-within:border-[color-mix(in_srgb,var(--primary)_65%,var(--border))]"
       >
         <CommandPrimitive.Input
           data-slot="command-input"
           className={cn(
-            "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
+            "w-full text-ui-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 group-data-[variant=opener]/command:placeholder:opacity-100",
             className,
           )}
           {...props}
         />
         <InputGroupAddon>
-          {leading ?? <SearchIcon className="size-4 shrink-0 opacity-50" />}
+          {leading ?? (
+            <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
+          )}
         </InputGroupAddon>
       </InputGroup>
     </div>
@@ -112,7 +117,10 @@ function CommandEmpty({
   return (
     <CommandPrimitive.Empty
       data-slot="command-empty"
-      className={cn("py-6 text-center text-ui-sm", className)}
+      className={cn(
+        "py-6 text-center text-ui-sm group-data-[variant=opener]/command:px-2 group-data-[variant=opener]/command:text-muted-foreground",
+        className,
+      )}
       {...props}
     />
   );
@@ -126,7 +134,7 @@ function CommandGroup({
     <CommandPrimitive.Group
       data-slot="command-group"
       className={cn(
-        "overflow-hidden p-1 text-foreground **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-ui-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground",
+        "overflow-hidden p-1 text-foreground group-data-[variant=opener]/command:p-0 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-ui-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground",
         className,
       )}
       {...props}

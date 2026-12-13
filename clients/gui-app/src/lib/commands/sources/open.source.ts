@@ -32,6 +32,71 @@ interface OpenerCategory {
   readonly useItems: (ctx: CommandContext) => ReadonlyArray<CommandItem>;
 }
 
+export interface OpenerRootGroupSpec {
+  readonly id: "conversations" | "workspace" | "tools";
+  readonly heading: string;
+  readonly itemIds: ReadonlyArray<string>;
+}
+
+/**
+ * Visual ordering of the empty-pane opener's categorized two-column root grid,
+ * declared once by stable command IDs (including both direct leaves).
+ */
+export const OPENER_ROOT_GROUPS: ReadonlyArray<OpenerRootGroupSpec> = [
+  {
+    id: "conversations",
+    heading: "Conversations",
+    itemIds: ["open:category:agents", "open:comm-graph"],
+  },
+  {
+    id: "workspace",
+    heading: "Workspace",
+    itemIds: [
+      "open:category:files",
+      "open:category:diff",
+      "open:category:artifacts",
+      "open:deleted-artifacts",
+    ],
+  },
+  {
+    id: "tools",
+    heading: "Tools",
+    itemIds: [
+      "open:category:terminals",
+      "open:category:browser",
+      "open:category:search",
+      "open:category:simulators",
+    ],
+  },
+];
+
+const OPENER_ROOT_RANK_BY_ID: ReadonlyMap<string, number> = new Map(
+  OPENER_ROOT_GROUPS.flatMap((group) => group.itemIds).map((id, index) => [
+    id,
+    index,
+  ]),
+);
+
+/**
+ * Orders a list of opener root items into the canonical categorized grid
+ * sequence (`Conversations`, `Workspace`, `Tools`), preserving the relative
+ * order of any synthetic or unrecognized items after them.
+ */
+export function orderOpenerRootItems(
+  items: ReadonlyArray<CommandItem>,
+): ReadonlyArray<CommandItem> {
+  return [...items].sort((left, right) => {
+    const leftRank = OPENER_ROOT_RANK_BY_ID.get(left.id);
+    const rightRank = OPENER_ROOT_RANK_BY_ID.get(right.id);
+    if (leftRank !== undefined && rightRank !== undefined) {
+      return leftRank - rightRank;
+    }
+    if (leftRank !== undefined) return -1;
+    if (rightRank !== undefined) return 1;
+    return 0;
+  });
+}
+
 const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
   {
     // ONE Workers category. `agent`/`agents`/`chat`/`chats` stay as keywords
@@ -127,5 +192,5 @@ export const openSource: CommandSource = {
       : // The communication graph is a LEAF, not a category: there is exactly
         // one graph per epic, so a sub-page listing one row would be a wasted
         // step. It also needs no host pick - the tile fans in across hosts.
-        [...CATEGORY_ENTRIES, commGraphOpenerItem(ctx)],
+        orderOpenerRootItems([...CATEGORY_ENTRIES, commGraphOpenerItem(ctx)]),
 };
