@@ -20,6 +20,7 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   activityWords,
   drawn,
+  drawnByTestId,
   onlyDrawn,
 } from "@/components/task-bots/task-panel/__tests__/bot-marks-queries";
 import { TaskHoverCard } from "../task-hover-card";
@@ -253,6 +254,59 @@ describe("a bot's marks on the hover card of an open task", () => {
     const words = cardRows().map((row) => activityWords(row));
     expect(words[0]).toBe("Idle");
     expect(words[1]).toMatch(/^Replied · \S+/);
+  });
+});
+
+describe("a worker's failure on the hover card", () => {
+  function warmWithWorkers(): void {
+    const chat = (
+      id: string,
+      overrides: Parameters<typeof chatProjection>[1],
+    ) =>
+      chatProjection(id, {
+        title: id,
+        userId: OWNER,
+        hostId: SESSION_HOST,
+        updatedAt: 1,
+        ...overrides,
+      });
+    warmEpic(OPEN_TASK, [
+      chat("bot-1", { chatKind: "bot", title: "Bot 1" }),
+      chat("thread-1", { chatKind: "thread", threadOf: "bot-1" }),
+      chat("w-direct", { chatKind: "agent", parentId: "bot-1" }),
+      chat("w-thread", { chatKind: "agent", parentId: "thread-1" }),
+      chat("w-nested", { chatKind: "agent", parentId: "w-direct" }),
+      chat("w-gone", { chatKind: "agent", parentId: "bot-1", archivedAt: 5 }),
+    ]);
+  }
+
+  it.each(["w-direct", "w-thread", "w-nested"])(
+    "says Failed on the bot for a failed worker %s, and not once it is read",
+    (workerId) => {
+      warmWithWorkers();
+      failChats([workerId]);
+      renderCard(OPEN_TASK);
+
+      const [row] = cardRows();
+      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
+
+      act(() => {
+        useAppLocalNotificationsStore
+          .getState()
+          .markAsRead(`failed-${workerId}`, 20);
+      });
+      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
+    },
+  );
+
+  it("says no Failed for an archived worker's failure", () => {
+    warmWithWorkers();
+    failChats(["w-gone"]);
+    renderCard(OPEN_TASK);
+
+    expect(drawnByTestId(cardRows()[0], "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
   });
 });
 

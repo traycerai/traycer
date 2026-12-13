@@ -66,7 +66,22 @@ let current: TaskBotState = restState();
 let tooltipsSuppressed = true;
 
 function restState(): TaskBotState {
-  return { activity: "idle", needsYou: null, failed: false, activeWorkers: 0 };
+  return {
+    activity: "idle",
+    needsYou: null,
+    failed: false,
+    ownFailed: false,
+    activeWorkers: 0,
+  };
+}
+
+/** A state as given, its own failure following Failed unless it says otherwise. */
+function stateFrom(state: Partial<TaskBotState>): TaskBotState {
+  return {
+    ...restState(),
+    ...state,
+    ownFailed: state.ownFailed ?? state.failed ?? false,
+  };
 }
 
 function warmTask(): void {
@@ -122,7 +137,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
 let redraw: () => void = () => undefined;
 
 function renderRow(state: Partial<TaskBotState>): HTMLElement {
-  current = { ...restState(), ...state };
+  current = stateFrom(state);
   const view = render(<Panel />, { wrapper: Providers });
   redraw = () => {
     view.rerender(<Panel />);
@@ -132,7 +147,7 @@ function renderRow(state: Partial<TaskBotState>): HTMLElement {
 
 /** The bot's state changes under the row that is drawn. */
 function changeState(state: Partial<TaskBotState>): void {
-  current = { ...restState(), ...state };
+  current = stateFrom(state);
   act(() => {
     redraw();
   });

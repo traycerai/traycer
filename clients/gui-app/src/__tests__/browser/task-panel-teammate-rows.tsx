@@ -83,6 +83,7 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
       activity: "idle",
       needsYou: null,
       failed: false,
+      ownFailed: false,
       activeWorkers: 0,
     },
     threads: [],

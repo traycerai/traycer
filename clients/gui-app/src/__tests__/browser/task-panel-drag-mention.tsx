@@ -134,6 +134,7 @@ const REST: TaskBotState = {
   activity: "idle",
   needsYou: null,
   failed: false,
+  ownFailed: false,
   activeWorkers: 0,
 };
 

@@ -139,6 +139,7 @@ const REST: TaskBotState = {
   activity: "idle",
   needsYou: null,
   failed: false,
+  ownFailed: false,
   activeWorkers: 0,
 };
 
@@ -159,7 +160,7 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   },
   {
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
-    state: { ...REST, failed: true },
+    state: { ...REST, failed: true, ownFailed: true },
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -261,11 +262,13 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
     ...REST,
     activity: "waiting",
     failed: true,
+    ownFailed: true,
   }),
   stateBot(STATE_REPLIED_ID, "Changelog writer", {
     ...REST,
     needsYou: "reply",
     failed: true,
+    ownFailed: true,
   }),
   stateBot(STATE_IDLE_ID, "Release helper", REST),
   // The longest case: a bot that works or waits and carries both labels.
@@ -274,12 +277,14 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
     activity: "working",
     needsYou: "approval",
     failed: true,
+    ownFailed: true,
   }),
   stateBot(STATE_WAITING_BOTH_ID, "Changelog writer", {
     ...REST,
     activity: "waiting",
     needsYou: "approval",
     failed: true,
+    ownFailed: true,
   }),
 ];
 

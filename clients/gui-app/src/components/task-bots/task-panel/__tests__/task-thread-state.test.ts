@@ -86,6 +86,7 @@ function state(overrides: Partial<TaskBotState>): TaskBotState {
     failed: false,
     activeWorkers: 0,
     ...overrides,
+    ownFailed: overrides.ownFailed ?? overrides.failed ?? false,
   };
 }
 

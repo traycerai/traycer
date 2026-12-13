@@ -456,15 +456,21 @@ function headings(): string[] {
 }
 
 function failedTagIds(): string[] {
-  return screen
-    .queryAllByTestId("side-tab-failed-chip")
-    .filter((chip) => chip.closest("[inert]") === null)
-    .map(
-      (chip) =>
-        chip
-          .closest("[data-sidebar-node-id]")
-          ?.getAttribute("data-sidebar-node-id") ?? "",
-    );
+  return (
+    screen
+      .queryAllByTestId("side-tab-failed-chip")
+      .filter((chip) => chip.closest("[inert]") === null)
+      // A worker's tag; a bot's row carries its own chip, read apart.
+      .filter(
+        (chip) => chip.closest('[data-testid="task-panel-bot-row"]') === null,
+      )
+      .map(
+        (chip) =>
+          chip
+            .closest("[data-sidebar-node-id]")
+            ?.getAttribute("data-sidebar-node-id") ?? "",
+      )
+  );
 }
 
 function setView(showWorkers: boolean, workingOnly: boolean): void {
@@ -634,13 +640,17 @@ describe("the Bots panel with Show workers on", () => {
     expect(listedIds().slice(0, 5)).toEqual(["botA", "w1", "w3", "w2", "botB"]);
   });
 
-  it("tags a failed worker where it stands, and no bot's Failed line is added by it", () => {
+  it("tags a failed worker where it stands, and its bot's row says Failed too", () => {
     unreadFailures = new Set(["w3"]);
     mount(SEED);
 
     expect(failedTagIds()).toEqual(["w3"]);
-    const botRows = screen.getAllByTestId("task-panel-bot-row");
-    expect(botRows[0].textContent).not.toContain("Failed");
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      1,
+    );
+    expect(drawnByTestId(botRow("botB"), "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
   });
 
   it("lists a worker whose bot is gone under Without a bot, lifted out of its thread", () => {
@@ -1503,10 +1513,45 @@ describe("a bot's row reads what happens under it, in every list mode", () => {
     });
   });
 
-  it("does not say Failed for a bot whose worker failed", () => {
+  it.each([
+    ["directly under the bot", "w1"],
+    ["under a thread of the bot", "w3"],
+    ["under another worker", "w2x"],
+  ])(
+    "says Failed on a bot's row for a failed worker %s, whatever the workers' view",
+    (_where, workerId) => {
+      unreadFailures = new Set([workerId]);
+      mount(SEED);
+
+      expect(
+        drawnByTestId(botRow("botA"), "side-tab-failed-chip"),
+      ).toHaveLength(1);
+      expect(
+        drawnByTestId(botRow("botB"), "side-tab-failed-chip"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("says no Failed on a bot's row once the worker's failure is read", () => {
     unreadFailures = new Set(["w1"]);
     mount(SEED);
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      1,
+    );
+    cleanup();
 
+    unreadFailures = new Set();
+    mount(SEED);
+    expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
+  });
+
+  it("says no Failed on a bot's row for an archived worker's failure, which its own row still lists", () => {
+    unreadFailures = new Set(["aw"]);
+    mount([...SEED, archived(worker("aw", "botA", 100))]);
+
+    expect(failedTagIds()).toEqual(["aw"]);
     expect(drawnByTestId(botRow("botA"), "side-tab-failed-chip")).toHaveLength(
       0,
     );

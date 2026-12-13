@@ -166,9 +166,107 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     ).toMatchObject({ activity: "waiting", failed: true });
   });
 
-  it("does not read Failed for a failed worker", () => {
+  it("reads Failed for a failed worker, and keeps it apart from the bot's own failure", () => {
     const chats = [BOT, worker("w1", {})];
-    expect(stateOf(chats, { failed: ["w1"] }).failed).toBe(false);
+    expect(stateOf(chats, { failed: ["w1"] })).toMatchObject({
+      failed: true,
+      ownFailed: false,
+    });
+    expect(stateOf(chats, { failed: ["bot"] })).toMatchObject({
+      failed: true,
+      ownFailed: true,
+    });
+  });
+
+  it.each([
+    ["directly under the bot", [BOT, worker("w1", {})], "w1"],
+    [
+      "under a thread",
+      [
+        BOT,
+        thread("t1", {}),
+        chat("tw", { chatKind: "agent", parentId: "t1" }),
+      ],
+      "tw",
+    ],
+    [
+      "under another worker",
+      [
+        BOT,
+        worker("w1", {}),
+        chat("w1x", { chatKind: "agent", parentId: "w1" }),
+        chat("w1xx", { chatKind: "agent", parentId: "w1x" }),
+      ],
+      "w1xx",
+    ],
+  ] as const)(
+    "reads Failed for a failed worker %s, with the failure its own host's",
+    (_where, chats, failedId) => {
+      expect(stateOf(chats, { failed: [failedId] })).toMatchObject({
+        failed: true,
+        ownFailed: false,
+      });
+    },
+  );
+
+  it("does not read Failed for a worker's failure filed under another host", () => {
+    const chats = [BOT, worker("w1", {})];
+    const input = inputOf(chats, {});
+    const found = summarizeTaskBots({
+      ...input,
+      failures: new Map([[chatFailureKey("host-b", "w1"), true]]),
+    })[0];
+    expect(found.state.failed).toBe(false);
+    expect(found.failedHostIds).toEqual([]);
+  });
+
+  it("names the hosts of a failed worker, thread and own chat, once each", () => {
+    const chats = [
+      BOT,
+      worker("w1", { hostId: "host-b" }),
+      worker("w2", { hostId: "host-b" }),
+      thread("t1", {}),
+    ];
+    const input = inputOf(chats, {});
+    const found = summarizeTaskBots({
+      ...input,
+      failures: new Map([
+        [chatFailureKey("host-b", "w1"), true],
+        [chatFailureKey("host-b", "w2"), true],
+        [chatFailureKey(HOST, "t1"), true],
+      ]),
+    })[0];
+    expect([...found.failedHostIds].sort()).toEqual(["host-a", "host-b"]);
+  });
+
+  it("does not read Failed for an archived worker's failure, nor for what is under it", () => {
+    const chats = [
+      BOT,
+      worker("gone", { archivedAt: 9 }),
+      chat("under", { chatKind: "agent", parentId: "gone" }),
+    ];
+    expect(stateOf(chats, { failed: ["gone"] }).failed).toBe(false);
+    expect(stateOf(chats, { failed: ["under"] }).failed).toBe(false);
+  });
+
+  it("does not read Failed for a failed worker of an archived thread", () => {
+    const chats = [
+      BOT,
+      thread("gone", { archivedAt: 5 }),
+      chat("gone-worker", { chatKind: "agent", parentId: "gone" }),
+    ];
+    expect(stateOf(chats, { failed: ["gone-worker"] }).failed).toBe(false);
+  });
+
+  it("reads each failure under the worker's own host", () => {
+    const chats = [BOT, worker("w1", { hostId: "host-b" })];
+    const input = inputOf(chats, {});
+    const here = summarizeTaskBots({
+      ...input,
+      failures: new Map([[chatFailureKey("host-b", "w1"), true]]),
+    })[0];
+    expect(here.state.failed).toBe(true);
+    expect(here.failedHostIds).toEqual(["host-b"]);
   });
 
   it("reads Failed only under the chat's own host", () => {
@@ -265,6 +363,7 @@ describe("a bot's state and the archive", () => {
       activity: "idle",
       needsYou: null,
       failed: false,
+      ownFailed: false,
       activeWorkers: 0,
     });
   });
@@ -326,6 +425,7 @@ describe("botSlotState, the winner the selected Tasks-list row reads", () => {
     activity: "idle",
     needsYou: null,
     failed: false,
+    ownFailed: false,
     activeWorkers: 0,
   };
 
@@ -336,6 +436,7 @@ describe("botSlotState, the winner the selected Tasks-list row reads", () => {
         activity: "working",
         needsYou: "approval",
         failed: true,
+        ownFailed: true,
         activeWorkers: 2,
       }),
     ).toEqual({ kind: "needs-you", reason: "approval" });
@@ -361,7 +462,13 @@ describe("botSlotState, the winner the selected Tasks-list row reads", () => {
   });
 
   it("is failed, else idle", () => {
-    expect(botSlotState({ ...rest, failed: true })).toEqual({ kind: "failed" });
+    expect(botSlotState({ ...rest, failed: true, ownFailed: true })).toEqual({
+      kind: "failed",
+    });
+    // A worker's failure alone is not the Tasks-list row's.
+    expect(botSlotState({ ...rest, failed: true, ownFailed: false })).toEqual({
+      kind: "idle",
+    });
     expect(botSlotState(rest)).toEqual({ kind: "idle" });
   });
 });

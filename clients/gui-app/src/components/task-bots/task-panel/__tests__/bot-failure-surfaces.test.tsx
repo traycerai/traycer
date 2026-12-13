@@ -654,3 +654,75 @@ describe("the phone's open-tabs menu reads a failure as the panel's summary does
     ).toHaveLength(1);
   });
 });
+
+describe("the phone's open-tabs menu reads a worker's failure under its own host", () => {
+  function warmHostlessBotWithWorker(workerHostId: string): void {
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Deploy checker",
+        parentId: null,
+        chatKind: "bot",
+        hostId: null,
+        updatedAt: 1,
+      }),
+      chatProjection("c-worker", {
+        title: "Runner",
+        chatKind: "agent",
+        parentId: BOT_ID,
+        hostId: workerHostId,
+        updatedAt: 2,
+      }),
+    ]);
+  }
+
+  it("shows Failed on a tile of the host the failed worker is on, and not on a tile of a host with no failure", async () => {
+    warmHostlessBotWithWorker(HOST_A);
+    hostReportsFailure(HOST_A, "c-worker");
+
+    renderMenu(openTaskWithChatTile(HOST_B));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
+    cleanup();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    renderMenu(openTaskWithChatTile(HOST_A));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ["Working", [BOT_ID], []],
+    ["Waiting", [], [BOT_ID]],
+  ] as const)(
+    "shows it beside %s too, for a bot on host A whose worker on host A failed",
+    async (word, turn, background) => {
+      warmEpic(EPIC_ID, [
+        chatProjection(BOT_ID, {
+          title: "Deploy checker",
+          parentId: null,
+          chatKind: "bot",
+          hostId: HOST_A,
+          updatedAt: 1,
+        }),
+        chatProjection("c-worker", {
+          title: "Runner",
+          chatKind: "agent",
+          parentId: BOT_ID,
+          hostId: HOST_A,
+          updatedAt: 2,
+        }),
+      ]);
+      hostReportsFailure(HOST_A, "c-worker");
+      hostReportsActivity(HOST_A, turn, background);
+
+      renderMenu(openTaskWithChatTile(HOST_A));
+      const menu = await openMenu();
+      expect(wordsIn(menu)).toEqual([word]);
+      expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
+    },
+  );
+});

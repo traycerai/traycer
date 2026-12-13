@@ -222,6 +222,25 @@ describe("the selected row's line for the bot that moved last", () => {
     expect(line()).toBe("Failed");
   });
 
+  it("is not Failed for a bot at rest whose worker alone failed, as before", () => {
+    warm(["w1"]);
+    fail("w1");
+
+    expect(line()).toMatch(/^Idle \u00b7 \S+/);
+    cleanup();
+
+    fail("bot");
+    expect(line()).toBe("Failed");
+  });
+
+  it("is Working with its workers, not Failed, for a worker that failed while others run", () => {
+    warm(["w1", "w2"]);
+    report(["w2"], []);
+    fail("w1");
+
+    expect(line()).toBe("Working \u00b7 1 worker");
+  });
+
   it("is Idle with its time at rest, and Replied once it moved after being seen", () => {
     warm([]);
     expect(line()).toMatch(/^Idle · \S+/);

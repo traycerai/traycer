@@ -995,6 +995,7 @@ describe("TaskPanelBotsTab a working bot's state line", () => {
       activity: "working",
       needsYou: null,
       failed: false,
+      ownFailed: false,
       activeWorkers: props.activeWorkers,
     };
     return (

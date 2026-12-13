@@ -35,6 +35,7 @@ function summary(
       failed: false,
       activeWorkers: 0,
       ...state,
+      ownFailed: state.ownFailed ?? state.failed ?? false,
     },
     threads: [],
     archivedThreadIds: [],
