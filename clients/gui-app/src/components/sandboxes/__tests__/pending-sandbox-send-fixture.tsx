@@ -1524,7 +1524,10 @@ export async function resolvePendingCreate(
   });
 }
 
-/** Grants a real per-send exclusive reservation for withdrawal-specific cases. */
+/**
+ * Grants a real per-send exclusive reservation for withdrawal-specific cases.
+ * Like the Web Locks API, the grant runs after the requesting call returns.
+ */
 export function installImmediateExclusiveLocks(): () => void {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
   Object.defineProperty(navigator, "locks", {
@@ -1534,7 +1537,7 @@ export function installImmediateExclusiveLocks(): () => void {
         _name: string,
         _options: LockOptions,
         callback: () => Promise<void>,
-      ) => callback(),
+      ) => Promise.resolve().then(callback),
     },
   });
   return () => {
