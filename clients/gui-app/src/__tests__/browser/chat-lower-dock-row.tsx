@@ -88,6 +88,8 @@ import "@/index.css";
  * - `list`: `none`, `working` or `failed`, the worker list that is open;
  * - `doing`: the bot's step, a `CourierBotDoing`, for `plain` and `agents`.
  *   The line holds each wording 600 ms, so a change shows after that;
+ * - `titles`: `mixed` (only as a query parameter) gives the workers titles of
+ *   20, 60 and 120 characters and three kinds of harness mark;
  * - `theme`: `light` or `dark` (only as a query parameter);
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
@@ -227,9 +229,40 @@ function failedIds(count: number): string[] {
   );
 }
 
+const MIXED_FILLER =
+  "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega ";
+/** `null`: a chat that records no settings, so its worker gets the generic mark. */
+const MIXED_HARNESSES = ["claude", "codex", null] as const;
+
+/**
+ * `?titles=mixed` only: titles of 20, 60 and 120 characters in turn, and
+ * Claude, Codex and a chat without settings (the generic worker mark). Without it every title
+ * is "Filler agent N" and the harnesses alternate Claude and Codex.
+ */
+function agentTitle(index: number, mixed: boolean): string {
+  if (!mixed) return `Filler agent ${String(index + 1)}`;
+  const text = `${String(index + 1)} ${MIXED_FILLER}`.slice(
+    0,
+    [20, 60, 120][index % 3],
+  );
+  return text.endsWith(" ") ? `${text.slice(0, -1)}x` : text;
+}
+
+function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
+  if (!mixed) {
+    return { ...SETTINGS, harnessId: index % 2 === 0 ? "claude" : "codex" };
+  }
+  const harnessId = MIXED_HARNESSES[index % 3];
+  return harnessId === null || harnessId === undefined
+    ? null
+    : { ...SETTINGS, harnessId };
+}
+
 /** The bot's chat and the agents it started, as the task's session holds them. */
 function seedTask(count: number, failed: number): void {
   const ids = [...agentIds(count), ...failedIds(failed)];
+  const mixed =
+    new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
     chatProjection(CHAT_ID, {
       title: "Filler bot",
@@ -240,12 +273,9 @@ function seedTask(count: number, failed: number): void {
     }),
     ...ids.map((id, index) =>
       chatProjection(id, {
-        title: `Filler agent ${String(index + 1)}`,
+        title: agentTitle(index, mixed),
         // A mix of harnesses, so a row's icon is seen.
-        settings: {
-          ...SETTINGS,
-          harnessId: index % 2 === 0 ? "claude" : "codex",
-        },
+        settings: agentSettings(index, mixed),
         parentId: CHAT_ID,
         chatKind: "agent",
         hostId: HOST_ID,
