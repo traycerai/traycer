@@ -175,17 +175,6 @@ export function useDraftOpenInNewWindowFlow(
       let moveConfirmed = false;
       let uncertain = false;
       let sandboxMove: LandingDraftSandboxMove | null = null;
-      // An unmarked move releases its stage on every exit. A marked one does
-      // so only on a normal exit before the transfer, never from a throw.
-      const settle = (threw: boolean): void => {
-        try {
-          if (!moveConfirmed && !uncertain &&
-              (marked === null || (!threw && marked.sourceCurrent())))
-            sandboxMove?.finish(false);
-        } finally {
-          marked?.end();
-        }
-      };
       void (async () => {
         // Step 1: drain the live editor's debounced writer so the content the
         // projection carries includes the last keystrokes.
@@ -325,13 +314,14 @@ export function useDraftOpenInNewWindowFlow(
           void navigate(LANDING_ROUTE);
         }
       })()
-        .then(
-          () => settle(false),
-          (error: unknown) => {
-            settle(true);
-            throw error;
-          },
-        )
+        .finally(() => {
+          try {
+            if (!moveConfirmed && !uncertain && (marked === null || marked.sourceCurrent()))
+              sandboxMove?.finish(false);
+          } finally {
+            marked?.end();
+          }
+        })
         .catch((error: unknown) => {
           appLogger.warn("[windows] open draft in new window failed", {
             draftId,

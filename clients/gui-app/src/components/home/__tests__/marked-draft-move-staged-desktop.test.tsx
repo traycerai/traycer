@@ -34,8 +34,23 @@ vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
+// The next staging runs `fail` instead, once; otherwise the real staging runs.
+const staging = vi.hoisted((): { fail: (() => Promise<void>) | null } => ({ fail: null }));
+vi.mock("@/lib/composer/landing-image-move", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/composer/landing-image-move")>();
+  return {
+    ...actual,
+    stageDraftImageHandoff: (draftId: string, hashes: ReadonlyArray<string>): Promise<void> => {
+      const fail = staging.fail;
+      staging.fail = null;
+      return fail === null ? actual.stageDraftImageHandoff(draftId, hashes) : fail();
+    },
+  };
+});
+
 const SECOND_DESTINATION = "w3";
 const RETURNED_TOAST = "Couldn't open a new window. The draft was returned.";
+const HELD_TOAST = "Couldn't verify the draft move or save all edits.";
 
 function rowsOf(id: string) {
   return useLandingDraftStore.getState().drafts.filter((draft) => draft.id === id);
@@ -141,6 +156,88 @@ describe("a marked draft move through the hook", () => {
       expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
       await owned(desktop.disk.flush());
       expect(desktop.disk.durableWindowSnapshots()?.[SECOND_DESTINATION]?.landingDrafts
+        .find((draft) => draft.id === id)).toMatchObject({ returnedSandbox: returnedSandboxToJson(destination) });
+      at("done");
+    } finally {
+      await bound.close(true);
+    }
+  });
+
+  it("releases the stage when staging throws before the request, and Send and the next move proceed", async ({ signal }) => {
+    const at = guardPhases(signal);
+    landingMocks.imagePartition = SOURCE;
+    const bound = await openBoundLandingWindow(signal, ACCOUNT, SOURCE, null, true);
+    const { desktop } = bound;
+    const owned = ownedBy(bound, signal);
+    onTestFinished(() => { staging.fail = null; });
+    try {
+      at("stage");
+      const { id } = await seedMarkedDraft(bound, owned);
+      const surfaceKey = landingDraftOwnSurfaceKey(id);
+      onTestFinished(() => useStagedSandboxStore.getState().clear(surfaceKey));
+      useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
+      // Stays "creating": the release's owner-gone listener clears a "staged"
+      // own stage whose draft has no open tab (`ownStageReleasable`).
+      const clientRequestId = useStagedSandboxStore.getState().begin(surfaceKey, true, 1, false);
+      if (clientRequestId === null) throw new Error("the stage has no create key");
+      const staged = readStagedSandbox(surfaceKey);
+      expect(staged).toMatchObject({ target: STAGED_NEW_TARGET, clientRequestId });
+      const choiceBefore = rowsOf(id)[0]?.returnedSandbox;
+      const destination = storeReturnedSandbox({ target: STAGED_NEW_TARGET, clientRequestId });
+
+      const transport = attachMoves(bound, [{ window: DESTINATION, fails: false, holdAnswer: false }]);
+      const attempt = transport.attempts.at(0);
+      if (attempt === undefined) throw new Error("missing planned move");
+      const bridge = windowsBridge(SOURCE, transport);
+      const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
+      bound.beforeClose(() => hook.unmount());
+      const [failedEnd, movedEnd] = watchMoveEnds();
+
+      at("staging throws");
+      let heldWhileStaging: boolean | null = null;
+      staging.fail = () => {
+        heldWhileStaging = stagedSandboxMoveInFlight(surfaceKey);
+        return Promise.reject(new Error("the image handoff could not be staged"));
+      };
+      // The hook reports a throw after its settle has ended the move.
+      const reported = Promise.withResolvers<void>();
+      vi.mocked(toast.error).mockImplementationOnce(() => {
+        reported.resolve();
+        return "";
+      });
+      hook.result.current.requestOpenInNewWindow({ draftId: id });
+      await owned(failedEnd);
+      await owned(reported.promise);
+      expect(heldWhileStaging).toBe(true);
+      expect(transport.requests).toHaveLength(0);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(HELD_TOAST);
+      expect(readStagedSandbox(surfaceKey)).toBe(staged);
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+      expect(rowsOf(id)[0]?.returnedSandbox).toEqual(choiceBefore);
+
+      at("send begins");
+      expect(useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false)).toBe(clientRequestId);
+
+      at("next move");
+      desktop.hold(SOURCE);
+      hook.result.current.requestOpenInNewWindow({ draftId: id });
+      await owned(Promise.race([
+        attempt.accepted,
+        movedEnd.then(() => { throw new Error("move ended before destination load"); }),
+      ]));
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
+      act(() => desktop.deliver(SOURCE));
+      attempt.release();
+      await owned(movedEnd);
+
+      at("moved");
+      expect(transport.requests).toHaveLength(1);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+      await owned(desktop.disk.flush());
+      expect(desktop.disk.durableWindowSnapshots()?.[DESTINATION]?.landingDrafts
         .find((draft) => draft.id === id)).toMatchObject({ returnedSandbox: returnedSandboxToJson(destination) });
       at("done");
     } finally {

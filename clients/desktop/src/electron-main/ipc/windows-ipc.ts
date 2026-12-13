@@ -511,7 +511,7 @@ async function openDraftInNewWindow(
           attempt?.current()
         ) {
           const ownershipEpoch = witnessed.currentEpoch(marked.clearRevision);
-          if (ownershipEpoch !== null && attempt.current())
+          if (ownershipEpoch !== null)
             return {
               result: "rolled-back",
               windowId: sourceWindowId,
