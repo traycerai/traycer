@@ -856,10 +856,12 @@ function tabHostId(tab: EpicCanvasTileRef): string | null {
 // would then show a capability notice. Extracted out of `TabItem` to keep
 // that component's branching under the complexity budget.
 function useChatUsageMenuHandler(
+  epicId: string,
   tab: EpicCanvasTileRef,
   chatTitle: string,
 ): (() => void) | null {
   const usageChatHostId = tab.type === "chat" ? tabHostId(tab) : null;
+  const ownerUserId = tab.type === "chat" ? (tab.ownerUserId ?? null) : null;
   const usageSupported = useUsageSummarySupported(usageChatHostId);
   const openChatUsageDialog = useChatUsageDialogStore((s) => s.open);
   return useMemo(() => {
@@ -869,9 +871,19 @@ function useChatUsageMenuHandler(
         hostId: usageChatHostId,
         chatId: tab.id,
         chatTitle,
+        epicId,
+        ownerUserId,
       });
     };
-  }, [chatTitle, openChatUsageDialog, tab.id, usageChatHostId, usageSupported]);
+  }, [
+    chatTitle,
+    epicId,
+    openChatUsageDialog,
+    ownerUserId,
+    tab.id,
+    usageChatHostId,
+    usageSupported,
+  ]);
 }
 
 function TabItem(props: TabItemProps) {
@@ -1212,7 +1224,7 @@ function TabItemBody(
     if (absoluteFilePath !== null) copy(absoluteFilePath);
   }, [absoluteFilePath, copy]);
 
-  const onOpenUsage = useChatUsageMenuHandler(tab, displayTitle);
+  const onOpenUsage = useChatUsageMenuHandler(epicId, tab, displayTitle);
   const consumeNotificationEntity = useContext(NotificationConsumptionContext);
 
   const selectTab = useCallback(() => {

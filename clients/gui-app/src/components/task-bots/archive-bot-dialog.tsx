@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   botHasBotBelow,
@@ -245,6 +246,15 @@ export function ArchiveBotDialog(props: {
                     className={undefined}
                     testId={undefined}
                     variant="typing"
+                  />
+                  <TaskChatMark
+                    chat={{
+                      chatId: entry.id,
+                      ownerUserId: null,
+                      hostId: entry.hostId,
+                    }}
+                    className="size-3.5"
+                    fallback={null}
                   />
                   <span className="min-w-0 truncate text-foreground">
                     {entry.name}

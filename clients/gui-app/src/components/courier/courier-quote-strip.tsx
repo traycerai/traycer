@@ -10,7 +10,9 @@ import {
 } from "@/components/chat/chat-quote-jump";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { cn } from "@/lib/utils";
 
@@ -53,6 +55,11 @@ export function CourierQuoteStrip(props: {
   const { side, author, target } = props;
   const text = useMentionNamesInText(props.text, "kept");
   const quoteColor = useCourierBubbleQuoteColor();
+  const botChatId = useCourierChatScope()?.botChatId ?? null;
+  const quotingBot =
+    side === "person" &&
+    target !== null &&
+    (target.kind === "block" || target.kind === "sent-text");
   const quoteJump = useChatQuoteJump();
   const landing = useReplyQuoteLanding(quoteJump, target);
   const highlights = use(NavigationHighlightStoreContext);
@@ -61,7 +68,18 @@ export function CourierQuoteStrip(props: {
   const content = (
     <>
       {author === null ? null : (
-        <b className="truncate font-semibold text-foreground">{author}</b>
+        <span className="flex min-w-0 items-center gap-1.5">
+          {quotingBot && botChatId !== null ? (
+            <TaskChatMark
+              chat={{ chatId: botChatId, ownerUserId: null, hostId: null }}
+              className="size-3.5"
+              fallback={null}
+            />
+          ) : null}
+          <b className="min-w-0 truncate font-semibold text-foreground">
+            {author}
+          </b>
+        </span>
       )}
       {author === null || text.length === 0 ? null : (
         <span className="sr-only">: </span>

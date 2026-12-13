@@ -1,5 +1,5 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
-import { useMemo, useState, type ReactNode } from "react";
+import { use, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -35,6 +35,11 @@ import {
 } from "@/stores/chats/chat-usage-dialog-store";
 import { cn } from "@/lib/utils";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import {
+  TaskChatMark,
+  useOpenTaskHandle,
+} from "@/components/task-bots/task-chat-mark-icon";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
@@ -110,11 +115,32 @@ export function ChatUsageDialog(): ReactNode {
         data-testid="chat-usage-dialog"
       >
         {target === null ? null : (
-          <ChatUsageDialogBody target={target} query={query} />
+          <ChatUsageDialogScope target={target} query={query} />
         )}
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * Provides the target task's open session to the dialog body when the dialog
+ * sits outside `EpicSessionContext` (its normal mount at the app root), so
+ * both the chat's mark and its noun resolve reactively.
+ */
+function ChatUsageDialogScope(props: {
+  readonly target: ChatUsageDialogTarget;
+  readonly query: UsageSummaryQueryResult;
+}): ReactNode {
+  const current = use(EpicSessionContext);
+  const epicId = props.target.epicId ?? null;
+  const sameCurrent =
+    epicId !== null && current !== null && current.epicId === epicId;
+  const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
+  const body = (
+    <ChatUsageDialogBody target={props.target} query={props.query} />
+  );
+  if (sameCurrent || registered === null) return body;
+  return <EpicSessionContext value={registered}>{body}</EpicSessionContext>;
 }
 
 function ChatUsageDialogBody(props: {
@@ -127,7 +153,20 @@ function ChatUsageDialogBody(props: {
 
   return (
     <UsageDialogFrame
-      title={`Usage — ${target.chatTitle}`}
+      title={
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 align-middle">
+          <TaskChatMark
+            chat={{
+              chatId: target.chatId,
+              ownerUserId: target.ownerUserId ?? null,
+              hostId: target.hostId,
+            }}
+            className="size-4"
+            fallback={null}
+          />
+          <span className="min-w-0 truncate">Usage — {target.chatTitle}</span>
+        </span>
+      }
       description={`Cost and token usage for this ${noun}'s full history.`}
       headerControls={null}
       footer={null}

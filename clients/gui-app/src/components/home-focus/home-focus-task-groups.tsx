@@ -45,6 +45,7 @@ import {
   RowStatus,
   RowStatusElapsed,
 } from "@/components/home-focus/home-focus-row-parts";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import {
   focusAgentState,
   focusBrowserState,
@@ -412,7 +413,22 @@ function TaskGroupChatRow(props: {
           className={ROW_BODY_CLASS}
           data-testid="home-focus-task-group-agent-body"
         >
-          <AgentGlyph surface={agent.surface} className="size-4" />
+          {agent.surface === "gui" ? (
+            <OpenTaskChatMark
+              epicId={epicId}
+              chat={{
+                chatId: agent.agentId,
+                ownerUserId: null,
+                hostId: agent.hostId,
+              }}
+              className="size-4"
+              fallback={
+                <AgentGlyph surface={agent.surface} className="size-4" />
+              }
+            />
+          ) : (
+            <AgentGlyph surface={agent.surface} className="size-4" />
+          )}
           {/* No `in <task>`: the row above names the task, and repeating it on
               every child is the concatenation this design removes. `via` is a
               different fact - which agent started this one - and stays. */}

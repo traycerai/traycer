@@ -1,12 +1,10 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { sumTokenTotals } from "@/lib/usage-analytics/usage-chart-data";
 import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { useMaybeEpicTreeNodeTitle } from "@/lib/epic-selectors";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { chatRow } from "@/components/task-bots/chat-rows";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 type UsageChatBucket = UsageSummaryResponse["summary"]["chatBuckets"][number];
 
@@ -17,6 +15,11 @@ export interface UsageChatBreakdownProps {
    * and threads, whose tab has no epic session. `null` for none.
    */
   readonly chatTitles: ReadonlyMap<string, string> | null;
+  /**
+   * The task whose chats are listed, so rows still wear their marks when the
+   * dialog opens from outside the task's own session (e.g. the side strip).
+   */
+  readonly epicId?: string | null;
 }
 
 /**
@@ -29,10 +32,10 @@ export interface UsageChatBreakdownProps {
  * with no separate wire shape) - else from `chatTitles`. The tree is read
  * tolerantly: a bot tab opens this panel with no epic session around it.
  *
- * A bot's row wears its mascot beside its name, in its own look, as its row
- * in Bots does. A thread's or an agent's row leaves that slot empty, and so
- * does a row the open task holds no record for (one not loaded, or one this
- * viewer is not served): there is no look to draw it in.
+ * Each row whose task is open in this window wears its chat mark beside its
+ * name (a bot's mascot in its saved look, a thread's mark or a worker's
+ * mark). A row for a closed task or one the task holds no record for leaves
+ * that slot empty so all titles start on one line.
  */
 export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
   if (props.rows.length === 0) {
@@ -71,6 +74,7 @@ export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
           <UsageChatBreakdownRow
             key={row.chatId}
             row={row}
+            epicId={props.epicId ?? null}
             fallbackTitle={props.chatTitles?.get(row.chatId) ?? null}
           />
         ))}
@@ -81,14 +85,16 @@ export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
 
 function UsageChatBreakdownRow(props: {
   readonly row: UsageChatBucket;
+  readonly epicId: string | null;
   readonly fallbackTitle: string | null;
 }): ReactNode {
   const { row } = props;
+  const ambientEpicId = use(EpicSessionContext)?.epicId ?? null;
+  const effectiveEpicId = props.epicId ?? ambientEpicId;
   const treeTitle = useMaybeEpicTreeNodeTitle(row.chatId);
   const title =
     (treeTitle ?? props.fallbackTitle ?? "").trim() || "Untitled agent";
   const tokens = sumTokenTotals(row.tokens);
-  const isBot = useChatTitleKind(row.chatId) === "bot";
   return (
     <tr
       className="border-b border-border/40 last:border-b-0"
@@ -98,11 +104,20 @@ function UsageChatBreakdownRow(props: {
         <span className="flex min-w-0 items-center gap-2">
           {/* Every row keeps the lead slot, so all titles start on one line. */}
           <span
-            className="flex size-4 shrink-0"
+            className="flex size-4 shrink-0 items-center justify-center"
             aria-hidden
             data-testid={`usage-chat-breakdown-lead-${row.chatId}`}
           >
-            {isBot ? <UsageBotMascot chatId={row.chatId} /> : null}
+            <OpenTaskChatMark
+              epicId={effectiveEpicId}
+              chat={{
+                chatId: row.chatId,
+                ownerUserId: null,
+                hostId: null,
+              }}
+              className="size-3.5"
+              fallback={null}
+            />
           </span>
           <span className="min-w-0">{title}</span>
         </span>
@@ -115,15 +130,4 @@ function UsageChatBreakdownRow(props: {
       </td>
     </tr>
   );
-}
-
-/**
- * A bot's mascot in its saved look. Drawn only for a chat the open task holds
- * as a bot, so the task's store is there to read.
- */
-function UsageBotMascot(props: { readonly chatId: string }): ReactNode {
-  const appearance = useEpicStore(
-    (state) => chatRow(state.chats.byId, props.chatId)?.appearance ?? null,
-  );
-  return <BotMascot chatId={props.chatId} appearance={appearance} />;
 }

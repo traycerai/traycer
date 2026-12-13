@@ -173,7 +173,9 @@ function readNullHandle(): OpenEpicStoreHandle | null {
  * listener when `epicId` is `null`; multiple readers for the same foreign
  * task share one registry subscription and one peek per emission.
  */
-function useOpenTaskHandle(epicId: string | null): OpenEpicStoreHandle | null {
+export function useOpenTaskHandle(
+  epicId: string | null,
+): OpenEpicStoreHandle | null {
   const subscribe = useCallback(
     (onChange: () => void) =>
       epicId === null
