@@ -2,6 +2,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentPropsWithRef,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -777,24 +778,30 @@ export function FailedIcon(): ReactNode {
  * for a screen reader alone. A surface that names what is asked gives the
  * label its tooltip.
  */
-export function NeedsYouLabel(props: {
+export function NeedsYouLabel({
+  words,
+  ask,
+  glyph,
+  testId,
+  ...trigger
+}: {
   /** "Needs you", or a count's words ("2 need you"). */
   readonly words: string;
   readonly ask: string | null;
   readonly glyph: boolean;
   readonly testId: string;
-}): ReactNode {
+} & Omit<ComponentPropsWithRef<"span">, "children" | "className">): ReactNode {
   return (
     <span
-      data-testid={props.testId}
-      data-glyph={props.glyph ? true : undefined}
+      // A tooltip around the label makes it its trigger: its handlers and ref land here.
+      {...trigger}
+      data-testid={testId}
+      data-glyph={glyph ? true : undefined}
       className="flex shrink-0 items-center gap-1 whitespace-nowrap text-warning-foreground"
     >
       <NeedsYouDot />
-      <span className={props.glyph ? "sr-only" : undefined}>{props.words}</span>
-      {props.ask === null ? null : (
-        <span className="sr-only">{`: ${props.ask}`}</span>
-      )}
+      <span className={glyph ? "sr-only" : undefined}>{words}</span>
+      {ask === null ? null : <span className="sr-only">{`: ${ask}`}</span>}
     </span>
   );
 }
