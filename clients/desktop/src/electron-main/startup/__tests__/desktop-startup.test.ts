@@ -984,14 +984,15 @@ describe("released host memory across a desktop sign-out", () => {
 describe("the sign-in main's host token source mints with", () => {
   const SIGN_IN = "desktop-main-verified-sign-in";
   const HOST_ID = "desktop-main-sign-in-host";
+  const signedInProfile = {
+    userId: RELEASED_USER_ID,
+    userName: "person",
+    email: "person@example.com",
+  };
   const signedIn: StartupAuthSnapshot = {
     status: "signed-in",
     token: SIGN_IN,
-    profile: {
-      userId: RELEASED_USER_ID,
-      userName: "person",
-      email: "person@example.com",
-    },
+    profile: signedInProfile,
   };
 
   afterEach(() => {
@@ -1025,15 +1026,15 @@ describe("the sign-in main's host token source mints with", () => {
   const ask = { signal: null, owner: null } as const;
 
   it("wires startup's real per-window state to verified account admissions", async () => {
-    const followAccounts = vi.spyOn(
-      PerWindowState.prototype,
-      "followAccounts",
-    );
+    const followAccounts = vi.spyOn(PerWindowState.prototype, "followAccounts");
     try {
       const { session } = await startMain();
       const followCall = followAccounts.mock.calls[0];
       const perWindowState = followAccounts.mock.contexts[0];
-      if (followCall === undefined || !(perWindowState instanceof PerWindowState)) {
+      if (
+        followCall === undefined ||
+        !(perWindowState instanceof PerWindowState)
+      ) {
         throw new Error("startup did not bind its per-window state");
       }
       const admissions = followCall[0];
@@ -1046,7 +1047,7 @@ describe("the sign-in main's host token source mints with", () => {
       session.setVerified(
         {
           ...signedIn,
-          profile: { ...signedIn.profile, userId: "synthetic-account-b" },
+          profile: { ...signedInProfile, userId: "synthetic-account-b" },
         },
         session.beginSet(),
       );
@@ -1098,10 +1099,7 @@ describe("the sign-in main's host token source mints with", () => {
     const { session } = await startMain();
     const followCall = followAccounts.mock.calls[0];
     const perWindowState = followAccounts.mock.contexts[0];
-    if (
-      followCall === undefined ||
-      !(perWindowState instanceof PerWindowState)
-    )
+    if (followCall === undefined || !(perWindowState instanceof PerWindowState))
       throw new Error("startup did not bind its per-window state");
     const admissions = followCall[0];
     const stopFollowing = followAccounts.mock.results[0]?.value;
@@ -1112,7 +1110,8 @@ describe("the sign-in main's host token source mints with", () => {
     try {
       const rootSource = persistedImageRootSource(hash);
       expect(rootSource).toBeDefined();
-      if (rootSource === undefined) throw new Error("startup image roots missing");
+      if (rootSource === undefined)
+        throw new Error("startup image roots missing");
 
       const ledger: DraftImageLedger = {
         clearFence: () => ({
@@ -1166,7 +1165,7 @@ describe("the sign-in main's host token source mints with", () => {
       session.setVerified(
         {
           ...signedIn,
-          profile: { ...signedIn.profile, userId: "synthetic-account-b" },
+          profile: { ...signedInProfile, userId: "synthetic-account-b" },
         },
         session.beginSet(),
       );
@@ -1250,7 +1249,8 @@ describe("the sign-in main's host token source mints with", () => {
     await startMain();
     const rootSource = persistedImageRootSource(hash);
     expect(rootSource).toBeDefined();
-    if (rootSource === undefined) throw new Error("startup image roots missing");
+    if (rootSource === undefined)
+      throw new Error("startup image roots missing");
 
     const actual = await vi.importActual<
       typeof import("../../draft-images/draft-image-store")
