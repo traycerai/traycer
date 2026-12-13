@@ -739,7 +739,11 @@ import {
 import { hostGetRuntimeCapabilitiesV10 } from "@traycer/protocol/host/runtime-capabilities/contracts";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
-import { chatSearchV10 } from "@traycer/protocol/host/chat-search/contracts";
+import {
+  chatSearchUpgradeV10ToV11,
+  chatSearchV10,
+  chatSearchV11,
+} from "@traycer/protocol/host/chat-search/contracts";
 import {
   chatContinueHereV11,
   chatGiveV10,
@@ -8909,9 +8913,17 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
+        // The `reply` tier and the `person` role filter. Response growth is
+        // emission-gated: a 1.0 request cannot name `reply` and the default
+        // corpus does not hold it, so no 1.0 caller is sent a `reply` hit.
+        1: {
+          contract: chatSearchV11,
+          upgradeFromPreviousVersion: chatSearchUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {},
     },
