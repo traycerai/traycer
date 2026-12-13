@@ -434,24 +434,37 @@ export function handPendingSandboxSend(
   // On the desktop a send main did not save stays the surface's: its stage
   // goes back, nothing is created, and the caller keeps the draft.
   const abandon = (notify: boolean): null => {
-    // A publication may have progressed or persisted even when its write
-    // threw. Do not restore the source over a send whose custody is uncertain.
-    if (publication.record !== null) return null;
-    try {
-      if (guardedDesktopLanding && transferClaim !== null) {
-        if (landingSource === undefined || input.unwindCurrent?.() !== true ||
-            !sourceStillCurrent() || !ownership.isCurrent() ||
-            currentDesktopClearRevision() !== landingSource.clearRevision ||
-            input.unwindCurrent?.() !== true || !sourceStillCurrent() ||
-            !ownership.isCurrent() || !transferClaim.canRestore() || !transferClaim.restore()) return null;
-        if (currentDesktopClearRevision() !== landingSource.clearRevision ||
-            input.unwindCurrent?.() !== true || !sourceStillCurrent() || !ownership.isCurrent()) return null;
-      } else {
-        restoreStage?.();
+    if (guardedDesktopLanding) {
+      // A publication may have progressed or persisted even when its write
+      // threw. Do not restore the source over a send whose custody is uncertain.
+      if (publication.record !== null) return null;
+      try {
+        if (transferClaim !== null) {
+          if (landingSource === undefined || input.unwindCurrent?.() !== true ||
+              !sourceStillCurrent() || !ownership.isCurrent() ||
+              currentDesktopClearRevision() !== landingSource.clearRevision ||
+              input.unwindCurrent?.() !== true || !sourceStillCurrent() ||
+              !ownership.isCurrent() || !transferClaim.canRestore() || !transferClaim.restore()) return null;
+          if (currentDesktopClearRevision() !== landingSource.clearRevision ||
+              input.unwindCurrent?.() !== true || !sourceStillCurrent() || !ownership.isCurrent()) return null;
+        }
+      } catch {
+        return null;
       }
-    } catch {
-      if (guardedDesktopLanding) return null;
-      // Memory reloads from main after a failed write.
+    } else {
+      // The caller keeps the draft, so the published record must go with the
+      // stage's return: a record left behind would still be driven and sent.
+      try {
+        usePendingSandboxSendStore.setState((state) => {
+          if (!Object.hasOwn(state.sends, id)) return state;
+          const sends = { ...state.sends };
+          delete sends[id];
+          return { sends };
+        });
+        restoreStage?.();
+      } catch {
+        // Memory reloads from main after a failed write.
+      }
     }
     forgetPendingSandboxSendHanded(id);
     ownership.release();
