@@ -1306,6 +1306,13 @@ record of it. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
 every needs-choice row has Keep on this computer or Remove from this computer.
 
+A sandbox's Local report is informational. The Environment menu and Overview
+require a registered personal owner matching the viewer, an awake sandbox,
+a matching Personal host list report with `hasLocalRow` true and a connected
+Personal status with a local or stopped plane. A missing report, an unbound
+host and the pre-1.1 moved default produce no Local row. The report cannot
+select a Local page or start a move. Sandbox sources in Overview are read-only.
+
 **Personal ▸ Notices** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
 page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
@@ -6891,7 +6898,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
        changes under the open dialog are unchanged.
        `HostEnvironmentSection` mounts the standard Settings row described above.
        The settings source (`panels/host-overview-settings-card.tsx`) uses the
-       existing personal/local choices, move sheet and stop-sharing confirmation.
+       personal/local choices, move sheet and stop-sharing confirmation on computers.
        Progress replaces the description while a move runs or has stopped, with
        the select disabled. A give to a team does the same in every window
        that shows the computer: "Giving this computer to <team>", from

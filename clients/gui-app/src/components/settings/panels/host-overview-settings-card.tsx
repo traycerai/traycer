@@ -76,9 +76,19 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
+import { SandboxLocalSettingsSource } from "@/components/settings/environment/sandbox-local-settings";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  useEnvironmentHostReadQuery,
+  type EnvironmentHostRead,
+} from "@/hooks/environment/use-environment-host-read-query";
 import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
-import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  useEnvironmentStatusRead,
+  type EnvironmentRead,
+} from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
   type NegotiatedMethodVersion,
@@ -929,6 +939,7 @@ function settingsRailPick(input: {
 
 /** A failed read shows nothing. Pending reads reserve the control. */
 export function HostOverviewSettingsCardSlot(props: {
+  readonly sandboxHost?: HostScopeOption | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly hostName: string;
@@ -989,6 +1000,19 @@ export function HostOverviewSettingsCardSlot(props: {
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
   }, [hostId, shownFromRow, isLocalMachine, railFollowRef]);
   if (hidden) return null;
+  if (props.sandboxHost) {
+    return (
+      <SandboxSettingsSource
+        host={props.sandboxHost}
+        client={props.client}
+        hostId={props.hostId}
+        statusRead={status}
+        shownFromRow={shownFromRow}
+        placement={binding}
+        railFollowRef={railFollowRef}
+      />
+    );
+  }
   return (
     <HostOverviewSettingsCard
       key={JSON.stringify([props.hostId, userId])}
@@ -1003,6 +1027,115 @@ export function HostOverviewSettingsCardSlot(props: {
       railFollowRef={railFollowRef}
     />
   );
+}
+
+/** A sandbox can report where settings live without supporting Move or Stop. */
+function SandboxSettingsSource(props: {
+  readonly host: HostScopeOption;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly hostId: string;
+  readonly statusRead: EnvironmentRead<EnvironmentStatusResponseV11>;
+  readonly shownFromRow: boolean;
+  readonly placement: EnvironmentHostRead;
+  readonly railFollowRef: RefObject<RailFollowOwner | null>;
+}): ReactNode {
+  const { host, hostId, statusRead, placement } = props;
+  const viewer = useCloudChatViewerId();
+  const status =
+    statusRead.supported === true && !props.shownFromRow
+      ? statusRead.data
+      : null;
+  const requester = useRequesterHostId(props.client);
+  const current = hostId === host.hostId && hostId === requester;
+  const binding = current ? sandboxBinding(host, placement) : null;
+  const pick = sandboxSourcePick(host, status, binding, viewer);
+  useMatchEnvironmentRail(hostId, false, pick, props.railFollowRef);
+  if (!current || status === null) return null;
+  if (placement.kind === "own_settings") {
+    return (
+      <SandboxLocalSettingsSource host={host} status={status}>
+        {(description) => (
+          <SettingsRow
+            row={HOST_OVERVIEW.definitions.settingsRow}
+            status={description}
+            control={<FixedSettingsSource value="Local" />}
+          />
+        )}
+      </SandboxLocalSettingsSource>
+    );
+  }
+  if (pick === null || binding === null) return null;
+  const label = pick.kind === "team" ? binding.environment.label : "Personal";
+  return (
+    <SettingsRow
+      row={HOST_OVERVIEW.definitions.settingsRow}
+      status={`Runs ${label}`}
+      control={<FixedSettingsSource value={label} />}
+    />
+  );
+}
+
+function sandboxBinding(
+  host: HostScopeOption,
+  placement: EnvironmentHostRead,
+): EnvironmentHostBinding | null {
+  if (
+    placement.kind !== "binding" ||
+    !placement.query.isEnabled ||
+    !placement.query.isSuccess
+  )
+    return null;
+  const binding = placement.query.data;
+  const { environment } = binding;
+  if (binding.hostId !== host.hostId) return null;
+  const summary = host.sandbox?.summary;
+  if (
+    summary &&
+    (summary.hostId !== host.hostId ||
+      summary.environmentId !== environment.environmentId)
+  )
+    return null;
+  for (const owner of [host.item?.owner, host.entry?.owner]) {
+    if (
+      owner &&
+      (owner.id !== environment.ownerId ||
+        (owner.kind === "team") !== (environment.ownerKind === "organization"))
+    )
+      return null;
+  }
+  return binding;
+}
+
+function sandboxSourcePick(
+  host: HostScopeOption,
+  status: EnvironmentStatusResponseV11 | null,
+  binding: EnvironmentHostBinding | null,
+  viewer: string,
+): EnvironmentPick | null {
+  if (
+    !binding ||
+    status?.reachability !== "connected" ||
+    !status.principal ||
+    localRowCohort(status).kind === "local"
+  )
+    return null;
+  const { environment, explicit } = binding;
+  if (
+    explicit &&
+    environment.ownerKind === "organization" &&
+    status.principal.kind === "team"
+  )
+    return { kind: "team", environmentId: environment.environmentId };
+  if (
+    !explicit &&
+    environment.ownerId === viewer &&
+    environment.ownerKind === "user" &&
+    status.principal.kind === "personal" &&
+    host.sandbox?.ownerKind === "user" &&
+    !host.sandbox.teamOwned
+  )
+    return PERSONAL_PICK;
+  return null;
 }
 
 function GiveNotFinished(props: { readonly line: string | null }): ReactNode {

@@ -67,6 +67,8 @@ export function useRegisteredHostEnvironmentStatuses(
   hosts: ReadonlyArray<{
     readonly hostId: string;
     readonly connectable: boolean;
+    /** A read-only report cannot use a held answer after a failed or disabled read. */
+    readonly requireCurrent?: boolean;
   }>,
 ): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> {
   useEnvironmentStatusLifecycle(hosts.map((host) => host.hostId));
@@ -82,7 +84,13 @@ export function useRegisteredHostEnvironmentStatuses(
       new Map(
         results.map((result, index) => [
           hosts[index]?.hostId ?? "",
-          result.data ?? null,
+          hosts[index]?.requireCurrent &&
+          (!result.isEnabled ||
+            !result.isSuccess ||
+            result.isFetching ||
+            !result.isFetchedAfterMount)
+            ? null
+            : (result.data ?? null),
         ]),
       ),
     [hosts],
@@ -94,6 +102,8 @@ export function useRegisteredHostEnvironmentStatuses(
         host.hostId,
         host.connectable && binding !== null,
       );
+      if (host.requireCurrent)
+        return { ...options, refetchOnMount: "always" as const };
       const key: QueryKey = options.queryKey;
       const cached = queryClient.getQueryData<StatusAnswer>(key);
       const polling = movePollWanted(cached)

@@ -44,7 +44,7 @@ export function useEnvironmentStatusModel(scope: HostScope): {
   );
   const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
   const windowHost = scope.hosts.find((host) => host.hostId === pageHostId);
-  // A listed sandbox has no own-settings row; an unlisted host is still unknown.
+  // A sandbox's Local report is never a default pick. An unlisted host is still unknown.
   const windowHostId =
     windowHost !== undefined && windowHost.sandbox !== null ? null : pageHostId;
   // Re-derived every render; the model and the default it publishes change

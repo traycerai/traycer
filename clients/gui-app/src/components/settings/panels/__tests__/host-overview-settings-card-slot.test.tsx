@@ -1,6 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
@@ -27,6 +34,11 @@ const reads = vi.hoisted(() => ({
   },
   bindingOwnSettings: false,
   bindingSupport: true as boolean | null,
+  sandboxList: null as {
+    data: unknown;
+    isEnabled: boolean;
+    isSuccess: boolean;
+  } | null,
 }));
 
 vi.mock("@/hooks/environment/use-environment-reads", () => ({
@@ -39,6 +51,45 @@ vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
 vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   readsHostBindingsFromPool: () => false,
 }));
+// A sandbox's Local report is proven by the viewer's own Personal host list.
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-queries")
+    >();
+  return { ...actual, useCloudChatViewerId: () => "owner-a" };
+});
+vi.mock(
+  "@/hooks/environment/use-addressed-environment",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-addressed-environment")
+      >();
+    return {
+      ...actual,
+      usePersonalEnvironment: () => ({
+        environmentId: "env-personal",
+        resolved: true,
+        absent: false,
+        retry: () => undefined,
+      }),
+    };
+  },
+);
+vi.mock("@/hooks/environment/use-configuration-host-list-query", () => ({
+  useConfigurationHostListQuery: () => reads.sandboxList,
+}));
+vi.mock(
+  "@/hooks/host/use-host-negotiated-method-version",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-host-negotiated-method-version")
+    >()),
+    useHostNegotiatedMethodVersions: (ids: readonly string[]) =>
+      new Map(ids.map((id) => [id, { major: 1, minor: 1 }])),
+  }),
+);
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => reads.bindingSupport,
   useHostMethodSchemaVersion: () => null,
@@ -95,9 +146,15 @@ beforeEach(() => {
   reads.binding = { kind: "binding", query: { data: null, isError: false } };
   reads.bindingOwnSettings = false;
   reads.bindingSupport = true;
+  reads.sandboxList = null;
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useSettingsEnvironmentPickStore.setState(
+    useSettingsEnvironmentPickStore.getInitialState(),
+  );
+});
 
 describe("<HostOverviewSettingsCardSlot />", () => {
   it.each([
@@ -264,5 +321,100 @@ describe("<HostOverviewSettingsCardSlot />", () => {
     expect(useSettingsEnvironmentPickStore.getState().acts).toBe(
       actsBeforeMount,
     );
+  });
+
+  describe("for a sandbox host", () => {
+    const sandboxHost = (
+      hostId: string,
+      owner: "user" | "team",
+    ): HostScopeOption =>
+      hostScopeOptionFixture({
+        hostId,
+        kind: "sandbox",
+        isLocalMachine: false,
+        item: {
+          ...sandboxHostListItemFixture(hostId, "awake", false),
+          owner:
+            owner === "user"
+              ? { kind: "user", id: "owner-a" }
+              : { kind: "team", id: "team-a", name: "Acme" },
+        },
+        sandbox: {
+          state: "awake",
+          frozen: false,
+          summary: sandboxSummaryFixture({
+            hostId,
+            environmentId: "env-personal",
+          }),
+          ownerKind: owner,
+          teamOwned: owner === "team",
+        },
+      });
+    const slot = (host: HostScopeOption): ReactNode => (
+      <QueryClientProvider client={new QueryClient()}>
+        <HostOverviewSettingsCardSlot
+          sandboxHost={host}
+          client={client}
+          hostId="host-a"
+          hostName="A sandbox"
+          usable
+          owner={null}
+          isLocalMachine={false}
+          receipt={NO_RECEIPT}
+          onReturn={() => undefined}
+          shownFromRow={false}
+        />
+      </QueryClientProvider>
+    );
+
+    beforeEach(() => {
+      useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+      reads.bindingOwnSettings = true;
+      reads.status.data = environmentStatusFixture({
+        principal: { kind: "personal" },
+        planes: { records: "local", broker: "local", room: "local" },
+      });
+      reads.sandboxList = {
+        data: {
+          hosts: [
+            {
+              ...reachableHost,
+              hostId: "host-a",
+              kind: "sandbox",
+              hasLocalRow: true,
+              lastReportedAt: 1,
+            },
+          ],
+        },
+        isEnabled: true,
+        isSuccess: true,
+      };
+    });
+
+    it("names an authorized Personal sandbox's local plane as a fixed Local source, with no way to act on it", () => {
+      render(slot(sandboxHost("host-a", "user")));
+
+      const source = screen.getByRole("combobox", { name: "Environment" });
+      expect(source.hasAttribute("disabled")).toBe(true);
+      expect(source.textContent).toContain("Local");
+      expect(screen.getByText("Uses its own settings")).toBeTruthy();
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "personal",
+      });
+    });
+
+    it("hides Local when the retained status meets another host or a team-owned sandbox", () => {
+      const view = render(slot(sandboxHost("host-a", "user")));
+      expect(screen.getByText("Uses its own settings")).toBeTruthy();
+
+      view.rerender(slot(sandboxHost("host-b", "user")));
+      expect(screen.queryByText("Uses its own settings")).toBeNull();
+      view.rerender(slot(sandboxHost("host-a", "team")));
+      expect(screen.queryByText("Uses its own settings")).toBeNull();
+      expect(
+        screen.queryByRole("combobox", { name: "Environment" }),
+      ).toBeNull();
+    });
   });
 });

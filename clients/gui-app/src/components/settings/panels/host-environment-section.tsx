@@ -61,11 +61,12 @@ export function HostEnvironmentSection(props: {
         </p>
       ) : null}
       <HostOverviewSettingsCardSlot
+        sandboxHost={scope.host?.sandbox ? scope.host : null}
         client={scope.client}
         hostId={scope.hostId}
         hostName={props.hostName}
         owner={owner}
-        isLocalMachine={scope.host?.isLocalMachine ?? false}
+        isLocalMachine={local}
         usable={isHostScopeUsable(scope.status) && scope.client !== null}
         receipt={receipt}
         onReturn={onReturn}

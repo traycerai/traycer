@@ -26,6 +26,7 @@ import {
   useHostsRunningConfigurationRead,
   useHostsRunningPersonal,
 } from "@/components/settings/environment/use-hosts-running-configuration";
+import { SandboxLocalSettingsRows } from "@/components/settings/environment/sandbox-local-settings";
 import { EnvironmentPickerRow } from "@/components/settings/environment/environment-picker-row";
 import {
   useInvitedTeamName,
@@ -519,6 +520,9 @@ export function EnvironmentPicker(props: {
               <ComputerListFailedLine onRetry={running.retry} />
             ) : null}
           </DropdownMenuRadioGroup>
+          {props.scope.hosts.some((host) => host.sandbox !== null) ? (
+            <SandboxLocalSettingsRows hosts={props.scope.hosts} />
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       <InviteAcceptDialog
