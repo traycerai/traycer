@@ -5,6 +5,7 @@ import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import {
   censusOf,
   classifiableChat,
+  isSettledBot,
   settledTaskChatRole,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
@@ -84,9 +85,14 @@ export function taskPanelChatList(
       return "bots";
     case "thread": {
       // Threads groups threads under the task's listed bots alone: live and
-      // settled, not one the host is still moving.
+      // settled, not one the host is still moving. The parent is read
+      // directly, never through this function, so a record whose thread
+      // parent points back at itself, or round a loop, ends here.
       const botId = threadParentId(chat);
-      return botId !== null && taskPanelChatList(state, botId) === "bots"
+      const bot = botId === null ? null : chatRow(state.chats.byId, botId);
+      return bot !== null &&
+        bot.archivedAt === null &&
+        isSettledBot(classifiableChat(bot), census)
         ? "threads"
         : null;
     }
