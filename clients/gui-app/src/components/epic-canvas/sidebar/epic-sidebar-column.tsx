@@ -138,14 +138,29 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   const minWidthPx = useMinSidebarWidthPx();
   const effectiveWidthPx = Math.max(sidebarWidthPx, minWidthPx);
 
+  // The collapsed strip heads its icons with the task's menu, which the header
+  // holds while the column is open: its dot and live status keep warning
+  // about the task's sync, and its actions stay one press away.
   const collapsedRail = mainCollapsed ? (
-    <div className="shrink-0 overflow-clip bg-background">
-      <ColumnRail
-        epicId={epicId}
-        tabId={tabId}
-        orientation="vertical"
-        sessionReady={sessionReady}
-      />
+    <div className="flex shrink-0 flex-col overflow-clip bg-background">
+      {sessionReady ? (
+        <div
+          data-testid="epic-sidebar-collapsed-menu"
+          className="flex w-12 shrink-0 justify-center pt-2"
+        >
+          <SidebarSnapshotScope>
+            <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+          </SidebarSnapshotScope>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <ColumnRail
+          epicId={epicId}
+          tabId={tabId}
+          orientation="vertical"
+          sessionReady={sessionReady}
+        />
+      </div>
     </div>
   ) : null;
 
