@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import { v4 as uuidv4 } from "uuid";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   PENDING_SEND_SURFACE_PREFIX,
   pendingSandboxRecoveryDraftId,
@@ -58,7 +59,9 @@ const runs = vi.hoisted(() => ({
 // Account admission and credential custody belong to the desktop's account
 // layer. Only these reads are replaced; every other export is the real one.
 vi.mock("@/lib/persist/preference-storage", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/persist/preference-storage")>()),
+  ...(await importOriginal<
+    typeof import("@/lib/persist/preference-storage")
+  >()),
   desktopWriteAdmission: (): PreferenceAdmission | null =>
     seam.admitted
       ? {
@@ -123,6 +126,14 @@ type OutcomeKind =
   | "retry-driver"
   | "return-driver"
   | "wake-failed-driver";
+type DriverRequest = Extract<PendingLandingReturnSync, { kind: OutcomeKind }>;
+
+/** The record a token-scoped driver write targets. */
+interface DriverTarget {
+  readonly kind: OutcomeKind;
+  readonly pendingId: string;
+  readonly token: string;
+}
 
 interface ScriptedOutcome {
   readonly answer: DriverOutcome;
@@ -169,10 +180,6 @@ function recordOf(text: string): Record<string, unknown> {
   return Object.fromEntries(Object.entries(parsed));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 const PENDING_STORE = persistKey(STORE_KEYS.pendingSandboxSend);
 const STAGE_STORE = persistKey(STORE_KEYS.stagedSandboxSend);
 const RETRY_PREFIX = "retry-request:";
@@ -197,7 +204,10 @@ export function stageRetryKeyOf(id: string): string {
 
 /** The key of the stage a pending send's create runs under. */
 export function stageKeyOf(id: string): string {
-  return recordMapStorageKey(STAGE_STORE, `${PENDING_SEND_SURFACE_PREFIX}${id}`);
+  return recordMapStorageKey(
+    STAGE_STORE,
+    `${PENDING_SEND_SURFACE_PREFIX}${id}`,
+  );
 }
 
 /**
@@ -356,12 +366,7 @@ class FakeMain {
 
   /** The reply of `finishLandingReturn`, by kind. */
   finish(request: PendingLandingReturnSync): unknown {
-    this.calls.push({
-      channel: "sync",
-      kind: request.kind,
-      key: "pendingId" in request ? request.pendingId : null,
-      writeKind: null,
-    });
+    this.recordSync(request);
     switch (request.kind) {
       case "source-removal-capability":
         return "source-removal-v1";
@@ -374,14 +379,8 @@ class FakeMain {
         return this.live(request.pendingId, request.token) === null
           ? "held"
           : "driver-current";
-      case "claim-driver": {
-        const slot = this.live(request.pendingId, request.token);
-        if (slot === null || slot.state !== "unclaimed" || slot.unissued)
-          return "held";
-        this.slots.delete(request.pendingId);
-        this.entries.set(pendingKeyOf(request.pendingId), request.claimedRaw);
-        return "claimed";
-      }
+      case "claim-driver":
+        return this.claim(request);
       case "observe-driver":
         return this.observe(
           request.pendingId,
@@ -389,119 +388,113 @@ class FakeMain {
           request.strict === true,
         );
       case "record-driver-receipt":
-        return this.writeClaimed(
-          request.kind,
-          request.pendingId,
-          request.token,
-          (raw) =>
-            isRecord(raw.dispatch)
-              ? {
-                  stageRaw: null,
-                  pendingRaw: JSON.stringify({
-                    ...raw,
-                    dispatch: null,
-                    delivery: raw.dispatch.delivery,
-                  }),
-                }
-              : null,
-        );
       case "refuse-driver":
-        return this.writeClaimed(
-          request.kind,
-          request.pendingId,
-          request.token,
-          (raw, stage) =>
-            isRecord(raw.dispatch) &&
-            raw.dispatch.status === "sending" &&
-            stage.failure === null
-              ? {
-                  stageRaw: JSON.stringify({
-                    ...stage,
-                    failure: { kind: "not-sent" },
-                  }),
-                  pendingRaw: JSON.stringify({ ...raw, dispatch: null }),
-                }
-              : null,
-        );
       case "uncertain-driver":
-        return this.writeClaimed(
-          request.kind,
-          request.pendingId,
-          request.token,
-          (raw) =>
-            isRecord(raw.dispatch) && raw.dispatch.status === "sending"
-              ? {
-                  stageRaw: null,
-                  pendingRaw: JSON.stringify({
-                    ...raw,
-                    dispatch: { ...raw.dispatch, status: "uncertain" },
-                  }),
-                }
-              : null,
-        );
       case "retry-driver":
-        return this.writeClaimed(
-          request.kind,
-          request.pendingId,
-          request.token,
-          (raw) => this.retried(raw, request.pendingId, request.requestId),
-        );
       case "wake-failed-driver":
-        return this.writeClaimed(
-          request.kind,
-          request.pendingId,
-          request.token,
-          (raw) => {
-            const dispatch = raw.dispatch;
-            if (
-              !isRecord(dispatch) ||
-              dispatch.status !== "sending" ||
-              Object.keys(dispatch).length !== 3
-            )
-              return null;
-            return {
-              stageRaw: null,
-              pendingRaw: JSON.stringify({
-                ...raw,
-                dispatch: {
-                  ...dispatch,
-                  blocker: "wake",
-                  ...(request.failureCode === null
-                    ? {}
-                    : { wakeFailureCode: request.failureCode }),
-                },
-              }),
-            };
-          },
-        );
-      case "return-driver": {
-        this.returnReasons.push(request.reason);
-        return this.writeProof(
-          request.kind,
-          request.pendingId,
-          request.token,
-          request.reason === "cancel"
-            ? (slot) => slot.state === "unclaimed" && slot.unissued
-            : (slot) => slot.state === "claimed" && !slot.unissued,
-          (raw) => this.returned(raw, request.returnedRaw),
-        );
-      }
+      case "return-driver":
+        return this.driverWrite(request);
       case "finish":
         return this.commit(request.pendingId, request.token);
-      case "cancel": {
-        const slot = this.slots.get(request.pendingId);
-        if (slot?.token === request.token) this.slots.delete(request.pendingId);
-        if (this.returns.get(request.pendingId)?.token === request.token)
-          this.returns.delete(request.pendingId);
-        return "cancelled";
-      }
+      case "cancel":
+        return this.cancel(request.pendingId, request.token);
       default:
         return "held";
     }
   }
 
+  private recordSync(request: PendingLandingReturnSync): void {
+    this.calls.push({
+      channel: "sync",
+      kind: request.kind,
+      key: "pendingId" in request ? request.pendingId : null,
+      writeKind: null,
+    });
+  }
+
+  private claim(
+    request: Extract<PendingLandingReturnSync, { kind: "claim-driver" }>,
+  ): "held" | "claimed" {
+    const slot = this.live(request.pendingId, request.token);
+    if (slot === null || slot.state !== "unclaimed" || slot.unissued)
+      return "held";
+    this.slots.delete(request.pendingId);
+    this.entries.set(pendingKeyOf(request.pendingId), request.claimedRaw);
+    return "claimed";
+  }
+
+  private cancel(pendingId: string, token: string): "cancelled" {
+    const slot = this.slots.get(pendingId);
+    if (slot?.token === token) this.slots.delete(pendingId);
+    if (this.returns.get(pendingId)?.token === token)
+      this.returns.delete(pendingId);
+    return "cancelled";
+  }
+
+  /** The token-scoped driver writes, by kind. */
+  private driverWrite(request: DriverRequest): DriverOutcome {
+    switch (request.kind) {
+      case "record-driver-receipt":
+        return this.writeClaimed(request, (raw) =>
+          isRecord(raw.dispatch)
+            ? {
+                stageRaw: null,
+                pendingRaw: JSON.stringify({
+                  ...raw,
+                  dispatch: null,
+                  delivery: raw.dispatch.delivery,
+                }),
+              }
+            : null,
+        );
+      case "refuse-driver":
+        return this.writeClaimed(request, (raw, stage) =>
+          isRecord(raw.dispatch) &&
+          raw.dispatch.status === "sending" &&
+          stage.failure === null
+            ? {
+                stageRaw: JSON.stringify({
+                  ...stage,
+                  failure: { kind: "not-sent" },
+                }),
+                pendingRaw: JSON.stringify({ ...raw, dispatch: null }),
+              }
+            : null,
+        );
+      case "uncertain-driver":
+        return this.writeClaimed(request, (raw) =>
+          isRecord(raw.dispatch) && raw.dispatch.status === "sending"
+            ? {
+                stageRaw: null,
+                pendingRaw: JSON.stringify({
+                  ...raw,
+                  dispatch: { ...raw.dispatch, status: "uncertain" },
+                }),
+              }
+            : null,
+        );
+      case "retry-driver":
+        return this.writeClaimed(request, (raw) =>
+          this.retried(raw, request.pendingId, request.requestId),
+        );
+      case "wake-failed-driver":
+        return this.writeClaimed(request, (raw) => wakeFailed(raw, request));
+      case "return-driver":
+        this.returnReasons.push(request.reason);
+        return this.writeProof(
+          request,
+          request.reason === "cancel"
+            ? (slot) => slot.state === "unclaimed" && slot.unissued
+            : (slot) => slot.state === "claimed" && !slot.unissued,
+          (raw) => this.returned(raw, request.returnedRaw),
+        );
+    }
+  }
+
   /** The async landing return: main inserts the give-back draft, then a token. */
-  async prepareLanding(request: PendingLandingPrepareCommand): Promise<unknown> {
+  async prepareLanding(
+    request: PendingLandingPrepareCommand,
+  ): Promise<unknown> {
     const id = "pendingId" in request ? request.pendingId : null;
     this.calls.push({
       channel: "prepare",
@@ -517,7 +510,8 @@ class FakeMain {
       return { kind: "held" };
     }
     const raw = this.entries.get(pendingKeyOf(request.pendingId));
-    if (raw === undefined || raw !== request.expectedRaw) return { kind: "held" };
+    if (raw === undefined || raw !== request.expectedRaw)
+      return { kind: "held" };
     const record = recordOf(raw);
     if (
       record.dispatch !== null ||
@@ -603,10 +597,7 @@ class FakeMain {
     const slot = this.live(pendingId, token);
     // A claim's boundary, or an unclaimed record's stage-run boundary on an
     // unissued proof.
-    if (
-      slot === null ||
-      (slot.state === "claimed") === slot.unissued
-    )
+    if (slot === null || (slot.state === "claimed") === slot.unissued)
       return "held";
     this.slots.delete(pendingId);
     const original = recordOf(slot.pendingRaw);
@@ -644,9 +635,7 @@ class FakeMain {
       raw.retryHandledId === requestId
     )
       return null;
-    const mailbox = this.entries.get(
-      retryKeyOf(pendingId),
-    );
+    const mailbox = this.entries.get(retryKeyOf(pendingId));
     if (mailbox === undefined) return null;
     const request = recordOf(mailbox);
     if (request.id !== requestId || !dispatchRetryHolds(raw, request))
@@ -671,18 +660,14 @@ class FakeMain {
 
   /** One token-scoped write to a claimed record, stage first. */
   private writeClaimed(
-    kind: OutcomeKind,
-    pendingId: string,
-    token: string,
+    target: DriverTarget,
     next: (
       raw: Record<string, unknown>,
       stage: Record<string, unknown>,
     ) => DriverWrite | null,
   ): DriverOutcome {
     return this.writeProof(
-      kind,
-      pendingId,
-      token,
+      target,
       (slot) => slot.state === "claimed" && !slot.unissued,
       next,
     );
@@ -710,9 +695,7 @@ class FakeMain {
   }
 
   private writeProof(
-    kind: OutcomeKind,
-    pendingId: string,
-    token: string,
+    { kind, pendingId, token }: DriverTarget,
     accept: (slot: Slot) => boolean,
     next: (
       raw: Record<string, unknown>,
@@ -737,6 +720,33 @@ class FakeMain {
   }
 }
 
+/** main's wake failure: a plain sending dispatch now blocked on the wake. */
+function wakeFailed(
+  raw: Record<string, unknown>,
+  request: Extract<DriverRequest, { kind: "wake-failed-driver" }>,
+): DriverWrite | null {
+  const dispatch = raw.dispatch;
+  if (
+    !isRecord(dispatch) ||
+    dispatch.status !== "sending" ||
+    Object.keys(dispatch).length !== 3
+  )
+    return null;
+  return {
+    stageRaw: null,
+    pendingRaw: JSON.stringify({
+      ...raw,
+      dispatch: {
+        ...dispatch,
+        blocker: "wake",
+        ...(request.failureCode === null
+          ? {}
+          : { wakeFailureCode: request.failureCode }),
+      },
+    }),
+  };
+}
+
 /**
  * The runtime keeps its published binding in a global state under test.
  * Publishing one is visible to every reader of the snapshot, a legacy staged
@@ -744,9 +754,13 @@ class FakeMain {
  * publishes it, and the harness takes it down after the test.
  */
 function setPublishedBinding(binding: unknown): void {
-  const state: unknown = Reflect.get(globalThis, "__TRAYCER_HOST_RUNTIME_STATE__");
+  const state: unknown = Reflect.get(
+    globalThis,
+    "__TRAYCER_HOST_RUNTIME_STATE__",
+  );
   const snapshot = isRecord(state) ? state.bindingSnapshot : null;
-  if (!isRecord(snapshot)) throw new Error("the host runtime state is not reachable");
+  if (!isRecord(snapshot))
+    throw new Error("the host runtime state is not reachable");
   Reflect.set(snapshot, "value", binding);
 }
 
@@ -779,17 +793,15 @@ const preferenceModule = await import("@/lib/persist/preference-storage");
 const dispatchModule = await import("@/lib/sandboxes/pending-sandbox-dispatch");
 const sendStore = await import("@/stores/sandboxes/pending-sandbox-send-store");
 const stageStore = await import("@/stores/composer/staged-sandbox-store");
-const ownershipModule = await import(
-  "@/lib/sandboxes/pending-sandbox-send-ownership"
-);
-const sendFixtures = await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
-const chatSurfaces = await import(
-  "@/components/epic-canvas/renderers/chat-tile-lower-surfaces"
-);
+const ownershipModule =
+  await import("@/lib/sandboxes/pending-sandbox-send-ownership");
+const sendFixtures =
+  await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
+const chatSurfaces =
+  await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
 const sonner = await import("sonner");
-const receiptStore = await import(
-  "@/stores/sandboxes/stopped-sandbox-send-receipt-store"
-);
+const receiptStore =
+  await import("@/stores/sandboxes/stopped-sandbox-send-receipt-store");
 
 export const {
   CODEX_READY,
