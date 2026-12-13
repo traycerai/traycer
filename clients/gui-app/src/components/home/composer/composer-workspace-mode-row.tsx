@@ -25,9 +25,11 @@ export function ComposerWorkspaceRow(props: ComposerWorkspaceRowProps) {
   const { ref: narrowRef, isNarrow } = useComposerNarrowObserver();
   return (
     <ComposerNarrowProvider isNarrow={isNarrow}>
+      {/* Clipped across only: a control's touch hit area (the view eye's)
+          reaches above and below the row. */}
       <div
         ref={narrowRef}
-        className="@container grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-hidden"
+        className="@container grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-x-clip"
       >
         {props.workspaceControls}
       </div>
