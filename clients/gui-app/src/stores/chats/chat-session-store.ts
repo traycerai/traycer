@@ -777,6 +777,62 @@ function stampChatRestore(
   return restore.lifetime === undefined ? { ...restore, lifetime } : restore;
 }
 
+/** {@link stampChatRestore} for a send that may carry no restore copy. */
+function stampedChatRestore(
+  restore: ChatSendRestore | null,
+  lifetime: AccountWriteLifetime,
+): ChatSendRestore | null {
+  return restore === null ? null : stampChatRestore(restore, lifetime);
+}
+
+/**
+ * The composer's staged worktree pick, as a send uses it: whether the slot is
+ * suspended, the pick it carries, and the consume at dispatch, which answers
+ * how to put the slot back if the send never reaches the wire. A send that is
+ * not the composer's (`restore: null`, a person's reaction) leaves the slot
+ * alone: the pick belongs to the composer's next message.
+ */
+interface SendWorktreeStaging {
+  readonly suspended: boolean;
+  readonly intent: WorktreeIntent | null;
+  readonly consume: (clientActionId: string) => () => void;
+}
+
+const NO_SEND_WORKTREE_STAGING: SendWorktreeStaging = {
+  suspended: false,
+  intent: null,
+  consume: () => () => undefined,
+};
+
+function sendWorktreeStaging(
+  restore: ChatSendRestore | null,
+  key: WorktreeStagingKey,
+): SendWorktreeStaging {
+  if (restore === null) return NO_SEND_WORKTREE_STAGING;
+  const suspended = stagedWorktreeIntentIsSuspended(key);
+  const intent = suspended ? null : readStagedWorktreeIntent(key);
+  return {
+    suspended,
+    intent,
+    consume: (clientActionId) => {
+      const stagingStore = useWorktreeIntentStagingStore.getState();
+      // Unconditional: a dispatch is this slot's current state whether or
+      // not it took a pick. Skipping the intent-free case left an earlier
+      // action's mark standing, so that action could hand back a choice this
+      // send had already superseded. Captured first so a send REFUSED later
+      // can put back what this consume displaces - see `rollBackDispatch`.
+      const displaced = stagedDispatchDisplacement(key);
+      stagingStore.consumeForDispatch(key, clientActionId);
+      // The slot goes back exactly as it was found - the pick AND everything
+      // the consume displaced. An unconditional consume needs an
+      // unconditional rollback.
+      return () => {
+        stagingStore.rollBackDispatch(key, { intent, displaced });
+      };
+    },
+  };
+}
+
 function withDisplacedCustody(
   restore: ChatSendRestore,
   mainDisplaced: boolean,
@@ -3394,6 +3450,76 @@ function deliveryMessageIdOf(
 }
 
 /**
+ * What a rejected action leaves behind for the user: a person's reaction's
+ * ({@link refusedReactionSurfaces}), or any other action's
+ * ({@link actionRejectionSurfaces}).
+ */
+function rejectionSurfaces(input: {
+  readonly lineBreakNotices: WeakSet<ChatErrorNotice>;
+  readonly state: ChatSessionState;
+  readonly pending: PendingChatAction | null;
+  readonly frame: {
+    readonly reason: string | null;
+    readonly code: string | null;
+    readonly clientActionId: string;
+  };
+  readonly account: DeadSendAccount | null;
+}): Pick<
+  ChatSessionState,
+  "failedSendRestoration" | "errorNotices" | "lastCopyPrompts"
+> {
+  return refusedReactionSurfaces(input) ?? actionRejectionSurfaces(input);
+}
+
+/**
+ * A person's reaction the host refused is said, and nothing comes back: it
+ * never was text in the message box, and its mark goes with its row. Read from
+ * what went on the wire: a reaction carries no restore copy. `null` for every
+ * other action.
+ */
+function refusedReactionSurfaces(input: {
+  readonly lineBreakNotices: WeakSet<ChatErrorNotice>;
+  readonly state: ChatSessionState;
+  readonly pending: PendingChatAction | null;
+  readonly frame: {
+    readonly reason: string | null;
+    readonly code: string | null;
+    readonly clientActionId: string;
+  };
+  readonly account: DeadSendAccount | null;
+}): Pick<
+  ChatSessionState,
+  "failedSendRestoration" | "errorNotices" | "lastCopyPrompts"
+> | null {
+  const { state, pending, frame } = input;
+  if (
+    pending?.action !== "send" ||
+    pending.wireContent === null ||
+    personReactionOfContent(pending.wireContent) === null
+  ) {
+    return null;
+  }
+  return {
+    failedSendRestoration: state.failedSendRestoration,
+    errorNotices: appendErrorNotice(
+      state.errorNotices,
+      {
+        code: frame.code ?? "ACTION_REJECTED",
+        message: rejectionReasonText(
+          frame.code,
+          frame.reason,
+          "Couldn't send the reaction.",
+        ),
+        severity: "warning",
+        clientActionId: frame.clientActionId,
+      },
+      state.deliveredNoticeActionIds,
+    ),
+    lastCopyPrompts: state.lastCopyPrompts,
+  };
+}
+
+/**
  * What a rejected action leaves behind for the user: the restoration slot it
  * claims, the notice that says why, and the last copy of a prompt that lost the
  * slot.
@@ -3404,7 +3530,7 @@ function deliveryMessageIdOf(
  * and a notice would tell the user twice. The host refuses such a resend only
  * once the opening is withdrawn, with the reason the view already carries.
  */
-function rejectionSurfaces(input: {
+function actionRejectionSurfaces(input: {
   readonly lineBreakNotices: WeakSet<ChatErrorNotice>;
   readonly state: ChatSessionState;
   readonly pending: PendingChatAction | null;
@@ -3445,33 +3571,6 @@ function rejectionSurfaces(input: {
     return {
       failedSendRestoration: state.failedSendRestoration,
       errorNotices: state.errorNotices,
-      lastCopyPrompts: state.lastCopyPrompts,
-    };
-  }
-  // A person's reaction the host refused is said, and nothing comes back: it
-  // never was text in the message box, and its mark goes with its row. Read
-  // from what went on the wire: a reaction carries no restore copy.
-  if (
-    pending?.action === "send" &&
-    pending.wireContent !== null &&
-    personReactionOfContent(pending.wireContent) !== null
-  ) {
-    return {
-      failedSendRestoration: state.failedSendRestoration,
-      errorNotices: appendErrorNotice(
-        state.errorNotices,
-        {
-          code: frame.code ?? "ACTION_REJECTED",
-          message: rejectionReasonText(
-            frame.code,
-            frame.reason,
-            "Couldn't send the reaction.",
-          ),
-          severity: "warning",
-          clientActionId: frame.clientActionId,
-        },
-        state.deliveredNoticeActionIds,
-      ),
       lastCopyPrompts: state.lastCopyPrompts,
     };
   }
@@ -3823,6 +3922,13 @@ const liveChatSessionStores = new Set<{
   getState: () => ChatSessionState;
 }>();
 
+/** A send's annotation records to keep, none for a send with no restore copy. */
+function restoreAnnotationsOf(
+  restore: ChatSendRestore | null,
+): ReadonlyArray<BrowserAnnotationRecord> {
+  return restore === null ? [] : restore.browserAnnotations;
+}
+
 function collectPendingAnnotationImageHashes(): ReadonlyArray<string> {
   const records: BrowserAnnotationRecord[] = [];
   for (const sessionStore of liveChatSessionStores) {
@@ -3833,9 +3939,7 @@ function collectPendingAnnotationImageHashes(): ReadonlyArray<string> {
       }
     }
     for (const message of state.pendingUserMessages) {
-      if (message.restore !== null) {
-        records.push(...message.restore.browserAnnotations);
-      }
+      records.push(...restoreAnnotationsOf(message.restore));
     }
     if (state.failedSendRestoration !== null) {
       records.push(...state.failedSendRestoration.browserAnnotations);
@@ -4564,13 +4668,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         ? null
         : {
             ...input.pendingUserMessage,
-            restore:
-              input.pendingUserMessage.restore === null
-                ? null
-                : stampChatRestore(
-                    input.pendingUserMessage.restore,
-                    worktreeWriteLifetime,
-                  ),
+            restore: stampedChatRestore(
+              input.pendingUserMessage.restore,
+              worktreeWriteLifetime,
+            ),
             worktreeWriteLifetime,
           };
     const pending: PendingChatAction = {
@@ -12556,23 +12657,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A worktree staged mid-chat ("Create new worktree") rides on this send;
         // the host creates it at turn-start before gating on setup. Mirrors
         // the landing page bundling its intent with `epic.create`. A send that
-        // is not the composer's (`restore: null`) leaves the slot alone: the
-        // pick belongs to the composer's next message.
-        const stagedKey: WorktreeStagingKey | null =
-          input.restore === null
-            ? null
-            : {
-                surface: "owner",
-                hostId: options.hostId,
-                epicId: options.epicId,
-                ownerKind: "chat",
-                ownerId: options.chatId,
-              };
-        if (stagedKey !== null && stagedWorktreeIntentIsSuspended(stagedKey)) {
-          return null;
-        }
-        const worktreeIntent =
-          stagedKey === null ? null : readStagedWorktreeIntent(stagedKey);
+        // is not the composer's (`restore: null`) leaves the slot alone
+        // (`sendWorktreeStaging`).
+        const staging = sendWorktreeStaging(input.restore, {
+          surface: "owner",
+          hostId: options.hostId,
+          epicId: options.epicId,
+          ownerKind: "chat",
+          ownerId: options.chatId,
+        });
+        if (staging.suspended) return null;
+        const worktreeIntent = staging.intent;
         const browserAnnotations = input.attachments.filter(
           (attachment): attachment is BrowserAnnotationRecord =>
             attachment.kind === "browser-annotation",
@@ -12596,17 +12691,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Consume before dispatch so the pending action captures precisely the
         // revision it may later restore. A synchronous action rejection cannot
         // race ahead of this transition.
-        const stagingStore = useWorktreeIntentStagingStore.getState();
-        // Unconditional: a dispatch is this slot's current state whether or
-        // not it took a pick. Skipping the intent-free case left an earlier
-        // action's mark standing, so that action could hand back a choice this
-        // send had already superseded. Captured first so a send REFUSED below
-        // can put back what this consume displaces - see `rollBackDispatch`.
-        const displaced =
-          stagedKey === null ? null : stagedDispatchDisplacement(stagedKey);
-        if (stagedKey !== null) {
-          stagingStore.consumeForDispatch(stagedKey, clientActionId);
-        }
+        const putBackStaging = staging.consume(clientActionId);
         const placementState = get();
         const snapshotCurrent =
           placementState.transcriptBaselineEpoch ===
@@ -12684,15 +12769,8 @@ export function createChatSessionStoreWithNotificationDependencies(
             : null,
         });
         if (sentClientActionId === null) {
-          // This send never reached the wire, so the slot goes back exactly as
-          // it was found - the pick AND everything the consume displaced. An
-          // unconditional consume needs an unconditional rollback.
-          if (stagedKey !== null && displaced !== null) {
-            stagingStore.rollBackDispatch(stagedKey, {
-              intent: worktreeIntent,
-              displaced,
-            });
-          }
+          // This send never reached the wire, so the slot goes back.
+          putBackStaging();
           return null;
         }
         const optimisticQueuedItem = optimisticQueuedItemForSend({

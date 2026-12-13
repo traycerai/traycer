@@ -1,4 +1,10 @@
-import { memo, type ComponentProps, type ReactNode } from "react";
+import {
+  memo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { SmilePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -214,6 +220,24 @@ function nearestReactTrigger(
 }
 
 /**
+ * React buttons being handed the focus back after a reaction changed: after a
+ * pick in the menu, or the person's own pill taken away. Their label stays
+ * shut for that focus: it was the app's doing, not the person pointing at or
+ * tabbing to the button, and the label would sit over the bubble saying what
+ * they just used. A hover or a key's focus afterwards still opens it.
+ */
+const focusReturning = new WeakSet<HTMLElement>();
+
+function returnFocusTo(trigger: HTMLElement): void {
+  focusReturning.add(trigger);
+  try {
+    trigger.focus();
+  } finally {
+    focusReturning.delete(trigger);
+  }
+}
+
+/**
  * React, in a bot's bubble's actions after Reply: the set as a menu, one named
  * row each, the reaction already left marked as the current choice. Picking
  * another replaces it; picking the current one again, or Remove reaction,
@@ -227,6 +251,13 @@ export function CourierReactionPicker(props: {
 }): ReactNode {
   const { size, tooltipBoundary } = useCourierActionLine();
   const { blockId, current, onPick } = props;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const picked = useRef(false);
+  const [labelOpen, setLabelOpen] = useState(false);
+  const choose = (emoji: CourierReactionEmoji | null): void => {
+    picked.current = true;
+    onPick(emoji);
+  };
   return (
     <DropdownMenu>
       <TooltipWrapper
@@ -235,9 +266,16 @@ export function CourierReactionPicker(props: {
         sideOffset={undefined}
         align={undefined}
         collisionBoundary={tooltipBoundary}
+        open={labelOpen}
+        onOpenChange={(next) => {
+          const trigger = buttonRef.current;
+          if (next && trigger !== null && focusReturning.has(trigger)) return;
+          setLabelOpen(next);
+        }}
       >
         <DropdownMenuTrigger asChild>
           <Button
+            ref={buttonRef}
             type="button"
             variant="ghost"
             size={size}
@@ -248,7 +286,17 @@ export function CourierReactionPicker(props: {
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
-      <DropdownMenuContent align="start" aria-label="Reactions">
+      <DropdownMenuContent
+        align="start"
+        aria-label="Reactions"
+        onCloseAutoFocus={(event) => {
+          const trigger = buttonRef.current;
+          if (!picked.current || trigger === null) return;
+          picked.current = false;
+          event.preventDefault();
+          returnFocusTo(trigger);
+        }}
+      >
         <DropdownMenuRadioGroup value={current ?? ""}>
           {COURIER_REACTION_EMOJI.map((emoji) => (
             <DropdownMenuRadioItem
@@ -256,7 +304,7 @@ export function CourierReactionPicker(props: {
               value={emoji}
               data-testid="courier-reaction-choice"
               onSelect={() => {
-                onPick(emoji === current ? null : emoji);
+                choose(emoji === current ? null : emoji);
               }}
             >
               <span aria-hidden>{emoji}</span>
@@ -272,7 +320,7 @@ export function CourierReactionPicker(props: {
             <DropdownMenuItem
               data-testid="courier-reaction-remove"
               onSelect={() => {
-                onPick(null);
+                choose(null);
               }}
             >
               Remove reaction
@@ -401,7 +449,8 @@ export const CourierSendReactions = memo(function CourierSendReactions(props: {
           : (pressed) => {
               // The pill goes with the reaction: focus moves to the bubble's
               // React button first, so it never falls to the page.
-              nearestReactTrigger(pressed, blockId)?.focus();
+              const trigger = nearestReactTrigger(pressed, blockId);
+              if (trigger !== null) returnFocusTo(trigger);
               pick(null);
             }
       }
