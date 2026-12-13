@@ -173,22 +173,30 @@ function openBotChatSession(input: {
   });
 }
 
-/** The thread's first row, over a task holding the bot and the thread. */
-function renderThreadStart(anchor: {
+/** What the thread's chat record says of its start, and the title it carries. */
+interface ThreadStartCase {
   readonly anchorMessageId: string | null;
-}): void {
-  renderStartOf(anchor, true);
+  readonly anchorRemovedAt: number | undefined;
+  readonly title: string;
+}
+
+const FRESH: ThreadStartCase = {
+  anchorMessageId: null,
+  anchorRemovedAt: undefined,
+  title: "Thread",
+};
+
+/** The thread's first row, over a task holding the bot and the thread. */
+function renderThreadStart(start: ThreadStartCase): void {
+  renderStartOf(start, true);
 }
 
 /** The thread's start before it holds a message, over the same task. */
 function renderEmptyThreadStart(): void {
-  renderStartOf({ anchorMessageId: null }, false);
+  renderStartOf(FRESH, false);
 }
 
-function renderStartOf(
-  anchor: { readonly anchorMessageId: string | null },
-  hasMessages: boolean,
-): void {
+function renderStartOf(start: ThreadStartCase, hasMessages: boolean): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_CHAT_ID, {
       title: "Deploy bot",
@@ -197,15 +205,16 @@ function renderStartOf(
       chatKind: "bot",
     }),
     chatProjection(THREAD_ID, {
-      title: "Thread",
+      title: start.title,
       userId: "owner-1",
       hostId: HOST_ID,
       chatKind: "thread",
       threadOf: BOT_CHAT_ID,
       createdAt: ANCHOR_AT,
-      ...(anchor.anchorMessageId === null
+      anchorRemovedAt: start.anchorRemovedAt,
+      ...(start.anchorMessageId === null
         ? {}
-        : { anchorMessageId: anchor.anchorMessageId, anchorAt: ANCHOR_AT }),
+        : { anchorMessageId: start.anchorMessageId, anchorAt: ANCHOR_AT }),
     }),
   ]);
   const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -229,45 +238,97 @@ afterEach(() => {
   coolAllEpics();
 });
 
+const KEPT: ThreadStartCase = {
+  anchorMessageId: ANCHOR_BLOCK_ID,
+  anchorRemovedAt: undefined,
+  title: "Thread",
+};
+
+const REMOVED: ThreadStartCase = {
+  ...KEPT,
+  anchorRemovedAt: 1_700_000_100_000,
+};
+
+const STARTED_AT_MESSAGE = `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`;
+
 describe("how a thread's first row says it started", () => {
-  it("says the message was since removed when the bot's chat is open, whole, and no longer holds it", () => {
-    openBotChatSession({
-      rowCount: 1,
-      messages: [botReply("other", "other-block")],
-    });
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+  it("says the message was deleted from the thread's record, with the bot's chat not open", () => {
+    renderThreadStart(REMOVED);
     expect(screen.getByText(/Started by/).textContent).toBe(
-      "Started by you from a message that was since removed",
+      "Started by you from a deleted message",
     );
   });
 
-  it("keeps saying from a message, with its time, while the bot's chat still holds it", () => {
+  it("says it from the record alone when the bot's chat is open and now holds a message under the same id", () => {
     openBotChatSession({
       rowCount: 1,
       messages: [botReply("reply", ANCHOR_BLOCK_ID)],
     });
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+    renderThreadStart(REMOVED);
     expect(screen.getByText(/Started by/).textContent).toBe(
-      `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
+      "Started by you from a deleted message",
     );
   });
 
-  it("keeps saying from a message while the bot's chat has rows not loaded here", () => {
+  it("titles a removed untitled thread as new, never from the replacement message", () => {
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    renderThreadStart({ ...REMOVED, title: "" });
+    expect(screen.getByRole("heading").textContent).toBe("New thread");
+  });
+
+  it("titles a live untitled thread from the message it started from", () => {
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    renderThreadStart({ ...KEPT, title: "" });
+    expect(screen.getByRole("heading").textContent).toBe("The deploy is green");
+  });
+
+  it("says it from the record alone when the bot's chat is only partly loaded", () => {
     openBotChatSession({
       rowCount: 9,
       messages: [botReply("other", "other-block")],
     });
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+    renderThreadStart(REMOVED);
     expect(screen.getByText(/Started by/).textContent).toBe(
-      `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
+      "Started by you from a deleted message",
     );
   });
 
-  it("keeps saying from a message when the bot's chat is not open in this window", () => {
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(screen.getByText(/Started by/).textContent).toBe(
-      `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
-    );
+  it("does not infer a removal from the bot's chat being partly loaded and missing the message", () => {
+    openBotChatSession({
+      rowCount: 9,
+      messages: [botReply("other", "other-block")],
+    });
+    renderThreadStart(KEPT);
+    expect(screen.getByText(/Started by/).textContent).toBe(STARTED_AT_MESSAGE);
+  });
+
+  it("does not infer a removal from the bot's chat being open, whole, and missing the message", () => {
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("other", "other-block")],
+    });
+    renderThreadStart(KEPT);
+    expect(screen.getByText(/Started by/).textContent).toBe(STARTED_AT_MESSAGE);
+  });
+
+  it("says from a message, with its time, while the bot's chat still holds it", () => {
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    renderThreadStart(KEPT);
+    expect(screen.getByText(/Started by/).textContent).toBe(STARTED_AT_MESSAGE);
+  });
+
+  it("says from a message when the bot's chat is not open in this window", () => {
+    renderThreadStart(KEPT);
+    expect(screen.getByText(/Started by/).textContent).toBe(STARTED_AT_MESSAGE);
   });
 
   it("says when a fresh thread started, even with the bot's chat open and whole", () => {
@@ -275,7 +336,7 @@ describe("how a thread's first row says it started", () => {
       rowCount: 1,
       messages: [botReply("other", "other-block")],
     });
-    renderThreadStart({ anchorMessageId: null });
+    renderThreadStart(FRESH);
     expect(screen.getByText(/Started by/).textContent).toBe(
       `Started by you at ${courierClockLabel(ANCHOR_AT)}`,
     );
