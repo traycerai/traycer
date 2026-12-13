@@ -15897,6 +15897,134 @@ describe("<ChatTile />", () => {
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
       expect(waitingLines()).toHaveLength(2);
     });
+
+    function shellOutput(
+      id: string,
+      changes: Partial<Extract<ChatQueuedItem, { kind: "managed-command" }>>,
+    ): ChatQueuedItem {
+      return {
+        kind: "managed-command" as const,
+        queueItemId: `queue-${id}`,
+        commandId: `command-${id}`,
+        hostId: null,
+        description: "bun test",
+        monitoring: true,
+        delivery: "same_turn",
+        targetTurnId: "turn-1",
+        status: "pending",
+        createdAt: 6,
+        updatedAt: 6,
+        ...changes,
+      };
+    }
+
+    const TWO_SHELL_OUTPUTS: ChatQueuedItem[] = [
+      shellOutput("shell-a", {}),
+      shellOutput("shell-b", { createdAt: 7, updatedAt: 7 }),
+    ];
+
+    /** The host's snapshot with an open question card over the given queue. */
+    async function openWithQuestion(items: ChatQueuedItem[]): Promise<void> {
+      chatHarness.teardown();
+      chatHarness.installWithSettings("owner", items, SESSION_SETTINGS);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: items,
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+          activeTurn: null,
+          pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+        });
+      });
+    }
+
+    it("draws the question card and no queue block for shell output waiting on it", async () => {
+      await openWithQuestion(TWO_SHELL_OUTPUTS);
+
+      expect(screen.getByText("Which path should we take?")).not.toBeNull();
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.queryByText("Message queue")).toBeNull();
+    });
+
+    it("lists the same shell output as two queue rows with Steer and a cancel button in the Detailed view", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWithQuestion(TWO_SHELL_OUTPUTS);
+
+      expect(screen.getByText("Which path should we take?")).not.toBeNull();
+      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
+      const rows = screen.getAllByTestId("queued-message-row");
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(within(row).getByText("Shell output")).toBeTruthy();
+        expect(within(row).getByText("Steer")).toBeTruthy();
+        expect(
+          within(row).getByRole("button", {
+            name: "Cancel queued command output",
+          }),
+        ).toBeTruthy();
+      }
+    });
+
+    it("keeps shell output in a paused queue as a row with Resume", async () => {
+      await openWith([shellOutput("shell-a", {})]);
+      act(() => {
+        chatHarness.callbacks().onQueueChanged({
+          kind: "queueChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          queue: {
+            status: "paused",
+            pausedReason: "stopped",
+            items: [shellOutput("shell-a", {})],
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
+      });
+      const rows = screen.getAllByTestId("queued-message-row");
+      expect(rows).toHaveLength(1);
+      expect(within(rows[0]).getByText("Shell output")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+    });
+
+    it("still draws the person's waiting message in the conversation while shell output waiting beside it draws no queue block", async () => {
+      await openWith([NEXT_TURN_WAITING, shellOutput("shell-a", {})]);
+
+      await waitFor(() => {
+        expect(waitingLines()).toHaveLength(1);
+      });
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.queryByText("Message queue")).toBeNull();
+    });
+
+    it("draws the bot's reply and no queue block once the host takes the waiting shell output", async () => {
+      await openWith([shellOutput("shell-a", {})]);
+
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: QUEUED_SETTINGS,
+          messages: [hostUserMessage(), proseAssistantMessage()],
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+      expect(screen.queryByText("Message queue")).toBeNull();
+      expect(screen.queryByText(AGENT_PROSE)).not.toBeNull();
+    });
   });
 
   it("caps queued message list height and scrolls internally", async () => {

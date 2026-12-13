@@ -73,6 +73,13 @@ function commandItem(): ChatQueuedItem {
   };
 }
 
+function commandWith(
+  delivery: "same_turn" | "next_turn",
+  status: "pending" | "steering" | "paused",
+): ChatQueuedItem {
+  return { ...commandItem(), delivery, status };
+}
+
 function queue(items: ReadonlyArray<ChatQueuedItem>): ChatQueueState {
   return { status: "running", items: [...items] };
 }
@@ -420,11 +427,7 @@ describe("splitWaitingPersonSends", () => {
     const split = splitWaitingPersonSends(input, true);
 
     expect(split.waiting).toEqual([waiting, fallback]);
-    expect(split.panel.items).toEqual([
-      PAUSED_ITEM,
-      commandItem(),
-      INJECTED_ITEM,
-    ]);
+    expect(split.panel.items).toEqual([PAUSED_ITEM, INJECTED_ITEM]);
     expect(split.panel.status).toBe(input.status);
   });
 
@@ -437,8 +440,8 @@ describe("splitWaitingPersonSends", () => {
     expect(split.waiting).toEqual([]);
   });
 
-  it("returns the same queue object when it removes nothing: a command and a person's paused message", () => {
-    const input = queue([PAUSED_ITEM, commandItem(), INJECTED_ITEM]);
+  it("returns the same queue object when it removes nothing: a person's paused message", () => {
+    const input = queue([PAUSED_ITEM, INJECTED_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
@@ -461,11 +464,11 @@ describe("splitWaitingPersonSends", () => {
   );
 
   it("takes an agent's message out of a queue of other rows and keeps their order and the queue's status", () => {
-    const input = queue([PAUSED_ITEM, AGENT_ITEM, commandItem(), NOTICE_ITEM]);
+    const input = queue([PAUSED_ITEM, AGENT_ITEM, INJECTED_ITEM, NOTICE_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel.items).toEqual([PAUSED_ITEM, commandItem()]);
+    expect(split.panel.items).toEqual([PAUSED_ITEM, INJECTED_ITEM]);
     expect(split.panel.status).toBe("running");
     expect(split.waiting).toEqual([]);
   });
@@ -486,6 +489,105 @@ describe("splitWaitingPersonSends", () => {
       expect(split.waiting).toEqual([]);
     },
   );
+
+  const SYSTEM_DELIVERIES: ReadonlyArray<readonly [string, ChatQueuedItem]> = [
+    ["a same-turn pending shell output", commandWith("same_turn", "pending")],
+    ["a same-turn steering shell output", commandWith("same_turn", "steering")],
+    ["a next-turn pending shell output", commandWith("next_turn", "pending")],
+    ["a next-turn steering shell output", commandWith("next_turn", "steering")],
+    [
+      "a port-forward notice",
+      {
+        kind: "port-forward",
+        queueItemId: "queue-port-forward",
+        forwardId: "forward-1",
+        description: "8080 to laptop:8080",
+        delivery: "next_turn",
+        targetTurnId: null,
+        status: "pending",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+    [
+      "a retired notification digest",
+      {
+        kind: "notification-digest",
+        queueItemId: "queue-digest",
+        description: "Notification digest",
+        delivery: "next_turn",
+        targetTurnId: null,
+        status: "pending",
+        createdAt: 1,
+        updatedAt: 1,
+        window: { fromVersion: 0, throughVersion: 1, from: null, through: 1 },
+        attention: [],
+        recent: null,
+        truncated: false,
+      },
+    ],
+  ];
+
+  it.each(SYSTEM_DELIVERIES)(
+    "leaves %s, waiting to run, in neither the transcript's list nor the panel",
+    (_name, item) => {
+      const split = splitWaitingPersonSends(queue([item]), true);
+
+      expect(split.waiting).toEqual([]);
+      expect(split.panel.items).toEqual([]);
+    },
+  );
+
+  it.each(SYSTEM_DELIVERIES)(
+    "keeps %s in the panel, as the same queue object, in the Detailed view",
+    (_name, item) => {
+      const input = queue([item]);
+
+      const split = splitWaitingPersonSends(input, false);
+
+      expect(split.panel).toBe(input);
+      expect(split.waiting).toEqual([]);
+    },
+  );
+
+  it("keeps a paused shell output in the panel of a running queue, where its Resume is", () => {
+    const pausedCommand = commandWith("next_turn", "paused");
+
+    const split = splitWaitingPersonSends(
+      queue([pausedCommand, commandItem()]),
+      true,
+    );
+
+    expect(split.panel.items).toEqual([pausedCommand]);
+  });
+
+  it("keeps a pending shell output in the panel while the queue is paused", () => {
+    const input: ChatQueueState = {
+      status: "paused",
+      pausedReason: "stopped",
+      items: [commandItem()],
+    };
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel).toBe(input);
+    expect(split.waiting).toEqual([]);
+  });
+
+  it("routes a mixed queue: the person's waiting send to the transcript, waiting deliveries to neither, the paused item to the panel", () => {
+    const waiting = waitingItem("message-waiting", "pending");
+    const input = queue([
+      waiting,
+      commandItem(),
+      AGENT_ITEM,
+      commandWith("same_turn", "paused"),
+    ]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.waiting).toEqual([waiting]);
+    expect(split.panel.items).toEqual([commandWith("same_turn", "paused")]);
+  });
 
   it("keeps an agent's paused message in the panel, where its Resume is", () => {
     const input = queue([PAUSED_AGENT_ITEM, AGENT_ITEM]);
