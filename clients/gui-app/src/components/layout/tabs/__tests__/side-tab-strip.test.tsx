@@ -83,6 +83,8 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
@@ -182,6 +184,37 @@ vi.mock(
       refetch: () => Promise.resolve(),
     }),
   }),
+);
+
+// The hosts' answers about the chats the strip asks of them: none, so no host
+// counts as fresh, unless a case says the hosts have answered.
+const hostsAnswered = vi.hoisted(() => ({ on: false }));
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/notifications/use-fleet-notification-indicators")
+      >();
+    return {
+      ...actual,
+      useFleetNotificationIndicators: (
+        input: Parameters<typeof actual.useFleetNotificationIndicators>[0],
+      ) =>
+        hostsAnswered.on
+          ? input.scopes.map((scope) => ({
+              hostId: scope.hostId,
+              chatIds: scope.chatIds,
+              dead: false,
+              reachable: true,
+              data: { epics: {}, chats: {}, complete: true },
+              hasAnswer: true,
+              isPending: false,
+              error: null,
+            }))
+          : actual.useFleetNotificationIndicators(input),
+    };
+  },
 );
 
 // The strip's indicator batch, per epic: what a collapsed group's badge reads.
@@ -4238,7 +4271,22 @@ describe("<SideTabStrip />", () => {
       __resetAgentActivityStoreForTests();
       __resetHostNotificationsStoreForTests();
       indicatorState.value = { epics: {}, chats: {} };
+      hostsAnswered.on = false;
     });
+
+    /**
+     * Settles a warm task's per-chat reading: its chat list is complete and
+     * every host has answered, so the task's own chats decide its Failed.
+     */
+    function settleChats(epicId: string): void {
+      const handle = __getOpenEpicRegistryForTests().peek(epicId);
+      if (handle === null) throw new Error(`${epicId} has no session`);
+      act(() => {
+        handle.store.setState({ chatRecordListAuthoritative: true });
+        useCloudNotificationsStore.setState({ connectionState: "connected" });
+      });
+      hostsAnswered.on = true;
+    }
 
     const BOT = chatProjection("c-bot", {
       title: "Builder",
@@ -4344,6 +4392,7 @@ describe("<SideTabStrip />", () => {
     it("reads a task with a session by its chats: the tab's own failure shows no chip while no bot, thread or worker failed", async () => {
       openEpicTabs(["Alpha"]);
       warmEpic("e-alpha", [BOT]);
+      settleChats("e-alpha");
       taskFailure(true);
 
       const row = await selectedRow();
@@ -4360,6 +4409,7 @@ describe("<SideTabStrip />", () => {
         "connected",
       );
       seedNotifications([approvalEntry("approval-1", "c-bot")]);
+      settleChats("e-alpha");
       taskFailure(true);
 
       const row = await selectedRow();
