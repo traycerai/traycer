@@ -462,6 +462,24 @@ function makeCompletedTranscript(count: number): ChatMessageModel[] {
   });
 }
 
+function completeWindow(rows: readonly ChatMessageModel[]): TranscriptWindow {
+  return {
+    ...emptyTranscriptWindow(),
+    epoch: 1,
+    rowCount: rows.length,
+    skeleton: rows.map((message) => ({
+      rowId: message.id,
+      createdAt: message.createdAt,
+      role: message.role,
+      byteLength: 80,
+      bodyDigest: message.id,
+    })),
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: rows.length,
+    indexRevisionRebuilding: false,
+  };
+}
+
 function assistantTextSegment(
   id: string,
   markdown: string,
@@ -5230,52 +5248,65 @@ describe("ChatMessages scroll policy", () => {
         return vi.spyOn(list, "cancelPendingScroll");
       }
 
-      it("retires a phone restore already waiting on placement when a cold jump starts", async () => {
-        const phone = vi
-          .spyOn(mobileViewport, "useIsMobileViewport")
-          .mockReturnValue(true);
-        const held = holdListCommands();
-        try {
-          const messages = makeCompletedTranscript(40);
-          const instanceId = "phone-jump-during-restore";
-          const identity = makeDefaultTestIdentity(instanceId);
-          saveChatTabState({
-            identity,
-            mode: "free-scrolling",
-            anchorMessageId: messages[8].id,
-            anchorIndex: 8,
-            offset: -12,
-          });
-          tileLiveness.live = true;
-          const view = renderChatMessages({
-            instanceId,
-            messages: messages.slice(24),
-            holdTranscriptOrdinal: () => () => undefined,
-          });
-          await settleLegendList();
-          expect(pendingHydrationRestore(identity)).not.toBeNull();
-          const list = requireList();
-          const scroll = vi
-            .spyOn(list, "scrollToIndex")
-            .mockImplementation(held.hold);
-          view.rerenderWith({ messages });
-          expect(scroll).toHaveBeenCalledWith(
-            expect.objectContaining({ index: 8, viewOffset: -12 }),
-          );
-          const issued = scroll.mock.calls.length;
-          const cancel = spyCancelPendingScroll();
-          view.rerenderWith({ transcriptJumpPending: true });
-          expect(pendingHydrationRestore(identity)).toBeNull();
-          expect(cancel).toHaveBeenCalledTimes(1);
-          held.settleAll();
-          await settleLegendList();
-          expect(scroll).toHaveBeenCalledTimes(issued);
-          view.unmount();
-        } finally {
-          held.settleAll();
-          phone.mockRestore();
-        }
-      });
+      it.each(["hydrated", "placeholder"] as const)(
+        "retires a phone restore waiting on a %s placement when a cold jump starts",
+        async (kind) => {
+          const phone = vi
+            .spyOn(mobileViewport, "useIsMobileViewport")
+            .mockReturnValue(true);
+          const held = holdListCommands();
+          try {
+            const messages = makeCompletedTranscript(40);
+            const instanceId = `phone-jump-during-restore-${kind}`;
+            const identity = makeDefaultTestIdentity(instanceId);
+            saveChatTabState({
+              identity,
+              mode: "free-scrolling",
+              anchorMessageId: messages[8].id,
+              anchorIndex: 8,
+              offset: -12,
+            });
+            tileLiveness.live = true;
+            const view = renderChatMessages({
+              instanceId,
+              messages: messages.slice(24),
+              holdTranscriptOrdinal: () => () => undefined,
+            });
+            await settleLegendList();
+            expect(pendingHydrationRestore(identity)).not.toBeNull();
+            const list = requireList();
+            const scroll = vi
+              .spyOn(list, "scrollToIndex")
+              .mockImplementation(held.hold);
+            view.rerenderWith(
+              kind === "hydrated"
+                ? { messages }
+                : {
+                    messages: [],
+                    transcriptWindow: completeWindow(messages),
+                  },
+            );
+            expect(scroll).toHaveBeenCalledWith(
+              expect.objectContaining({
+                index: 8,
+                viewOffset: kind === "hydrated" ? -12 : 0,
+              }),
+            );
+            const issued = scroll.mock.calls.length;
+            const cancel = spyCancelPendingScroll();
+            view.rerenderWith({ transcriptJumpPending: true });
+            expect(pendingHydrationRestore(identity)).toBeNull();
+            expect(cancel).toHaveBeenCalledTimes(1);
+            held.settleAll();
+            await settleLegendList();
+            expect(scroll).toHaveBeenCalledTimes(issued);
+            view.unmount();
+          } finally {
+            held.settleAll();
+            phone.mockRestore();
+          }
+        },
+      );
 
       it("cancels the command a restore still holds when the reader wheels", () => {
         const view = mountWithSavedFreePosition();
@@ -12530,23 +12561,6 @@ describe("ChatMessages scroll policy", () => {
           anchorIndex: 15,
           offset: 12,
           readerAnchorFallbacks: [{ key: messages[neighborIndex].id, offset }],
-        });
-        const completeWindow = (
-          rows: readonly ChatMessageModel[],
-        ): TranscriptWindow => ({
-          ...emptyTranscriptWindow(),
-          epoch: 1,
-          rowCount: rows.length,
-          skeleton: rows.map((message) => ({
-            rowId: message.id,
-            createdAt: message.createdAt,
-            role: message.role,
-            byteLength: 80,
-            bodyDigest: message.id,
-          })),
-          skeletonComplete: true,
-          skeletonStreamCoveredThrough: rows.length,
-          indexRevisionRebuilding: false,
         });
         let adapter: TileFindAdapter | null = null;
         const tileFindContext: TileFindContextValue = {

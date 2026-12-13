@@ -414,58 +414,63 @@ describe("the bots view during a void", () => {
     expect(holdsEveryRecordFrom(shorter, "accepted")).toBe(false);
   });
 
-  it("keeps a displaced send above the cold replacement of its old seat as it hydrates", () => {
-    const replacing = applyWindowedSnapshot(
-      reindexedAt(chatWithLiveTail(), 2, 4),
-      {
+  it.each([
+    { time: 1500, before: false },
+    { time: 3000, before: true },
+  ])(
+    "keeps a displaced send in order as its old seat loads at $time",
+    ({ time, before }) => {
+      const replacing = applyWindowedSnapshot(
+        reindexedAt(chatWithLiveTail(), 2, 4),
+        {
+          epoch: 2,
+          rowCount: 4,
+          indexRevision: null,
+          tail: { fromOrdinal: 4, rowIds: [], messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const cold = applySkeletonChunk(replacing, {
         epoch: 2,
-        rowCount: 4,
-        indexRevision: null,
-        tail: { fromOrdinal: 4, rowIds: [], messages: [], events: [] },
-      },
-      null,
-      null,
-    );
-    const cold = applySkeletonChunk(replacing, {
-      epoch: 2,
-      fromOrdinal: 0,
-      entries: [
-        skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
-        skelAgent("a-old", 1100, 400),
-        skelUser("later", 3000, "Later message", 128),
-      ],
-      isFinal: false,
-    });
-    const positions = (win: TranscriptWindow) =>
-      botsRows(win, true)
-        .filter((row) => row.key === "u-new" || row.key === "later")
-        .map((row) => [row.key, row.kind, row.ordinal]);
-    expect(positions(cold)).toEqual([
-      ["u-new", "hydrated", null],
-      ["later", "placeholder", 2],
-    ]);
-    const warm = applyRangeResponse(
-      cold,
-      {
-        requestId: "later",
-        incompleteRowIds: [],
-        epoch: 2,
-        fromOrdinal: 2,
-        rowIds: ["later"],
-        messages: [personMsg("later", "Later message", 3000)],
-        events: [],
-        rowContext: {},
-        reachedStart: false,
-        reachedEnd: false,
-      },
-      null,
-      null,
-    );
-    expect(positions(warm)).toEqual([
-      ["u-new", "hydrated", null],
-      ["later", "hydrated", 2],
-    ]);
-  });
+        fromOrdinal: 0,
+        entries: [
+          skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
+          skelAgent("a-old", 1100, 400),
+          skelUser("replacement", time, "Another message", 128),
+        ],
+        isFinal: false,
+      });
+      const positions = (win: TranscriptWindow) =>
+        botsRows(win, true)
+          .filter((row) => row.key === "u-new" || row.key === "replacement")
+          .map((row) => [row.key, row.kind, row.ordinal]);
+      const expected = (kind: "placeholder" | "hydrated") => {
+        const send = ["u-new", "hydrated", null];
+        const replacement = ["replacement", kind, 2];
+        return before ? [send, replacement] : [replacement, send];
+      };
+      expect(positions(cold)).toEqual(expected("placeholder"));
+      const warm = applyRangeResponse(
+        cold,
+        {
+          requestId: "replacement",
+          incompleteRowIds: [],
+          epoch: 2,
+          fromOrdinal: 2,
+          rowIds: ["replacement"],
+          messages: [personMsg("replacement", "Another message", time)],
+          events: [],
+          rowContext: {},
+          reachedStart: false,
+          reachedEnd: false,
+        },
+        null,
+        null,
+      );
+      expect(positions(warm)).toEqual(expected("hydrated"));
+    },
+  );
 
   it("keeps a displaced send outside the hydration range until a shorter index places it", () => {
     const voided = reindexedAt(chatWithLiveTail(), 2, 2);

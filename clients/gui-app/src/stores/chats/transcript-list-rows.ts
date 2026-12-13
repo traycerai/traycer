@@ -1963,10 +1963,14 @@ function appendRowsWithoutOrdinals(
       send: ChatMessageModel,
       row: TranscriptListRow,
     ): boolean => {
-      // A cold replacement has no model to compare yet. Use the former
-      // seat as an insertion point only, never as hydration coverage.
-      if (row.kind === "placeholder")
+      // A named placeholder already gives the replacement's time. Use
+      // the old seat only to break ties and bridge holes in the index.
+      if (row.kind === "placeholder") {
+        const time = row.entry?.createdAt;
+        if (time !== undefined && time !== send.createdAt)
+          return send.createdAt < time;
         return carriedSendOrdinal(window, send) === row.ordinal;
+      }
       if (row.kind !== "hydrated") return false;
       const seated = row.model;
       return send.createdAt === seated.createdAt

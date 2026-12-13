@@ -1544,8 +1544,7 @@ function settleChatTimelineNavigation(input: {
  *  `landScrollRequestRow` returns before it registers anything - so a restore
  *  stays the owner, and a hide that read pending-ness would leave it running.
  *
- *  Only `"request"` is tested; `"restore"` and `"navigation"` are kept apart so
- *  each registration states what it is, not what it is not. */
+ *  A phone jump waiting for its own row cancels only a saved restore. */
 interface ActiveNavigationSettleCleanup {
   readonly owner: "restore" | "request" | "navigation";
   readonly cancel: () => void;
@@ -6613,6 +6612,40 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     settleScrollRequest,
   ]);
 
+  // The placeholder placement has no retry loop. It can still be queued by
+  // the list when a phone jump arrives, just like a measured restore.
+  const placeColdRestore = useCallback(
+    (index: number): void => {
+      const list = chatTimelineRef.current;
+      if (list === null) return;
+      const track = phoneRestore && initialParkAtEnd;
+      if (track) {
+        const active = activeNavigationSettleCleanupRef.current;
+        if (active !== null && active.owner !== "restore") return;
+        active?.cancel();
+      }
+      noteRestoreIssued();
+      const command = list.scrollToIndex({
+        index,
+        animated: false,
+        viewPosition: 0,
+        viewOffset: 0,
+      });
+      if (!track) return;
+      const placement: ActiveNavigationSettleCleanup = {
+        owner: "restore",
+        cancel: () => followLatchRef.current?.noteRestoreEnded(),
+      };
+      activeNavigationSettleCleanupRef.current = placement;
+      const release = (): void => {
+        if (activeNavigationSettleCleanupRef.current === placement)
+          activeNavigationSettleCleanupRef.current = null;
+      };
+      void command.then(release, release);
+    },
+    [phoneRestore, initialParkAtEnd, noteRestoreIssued],
+  );
+
   // A jump can be waiting for a cold row of its own before there is a
   // scroll command. Do not leave that request behind a saved-row retry.
   useLayoutEffect(() => {
@@ -6855,13 +6888,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         fromOrdinal: row.ordinal,
         toOrdinal: row.ordinal + 1,
       });
-      noteRestoreIssued();
-      void chatTimelineRef.current?.scrollToIndex({
-        index: rowIndex,
-        animated: false,
-        viewPosition: 0,
-        viewOffset: 0,
-      });
+      placeColdRestore(rowIndex);
     };
     const index = rowIndexByKeyRef.current.get(anchorId);
     if (index === undefined) {
@@ -6935,7 +6962,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     hydrationSequence,
     landOnFold,
     listRows,
-    noteRestoreIssued,
+    placeColdRestore,
     onVisibleOrdinalRangeChange,
     rawSavedTabState,
     restoreSavedPosition,
