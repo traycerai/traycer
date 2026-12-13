@@ -9,11 +9,16 @@ import {
   GUI_HARNESS_BY_PROVIDER_ID,
   providerIdFromHarnessOrProviderName,
 } from "../../../shared/providers/provider-harness-ids";
+import { isSyncedProviderProfile } from "@traycer-clients/shared/host-client/profile-record-actions";
+import { MISSING_PROFILE_MESSAGE } from "../../../shared/host-transport/profile-lifecycle-rejection";
 import type { HostAuth } from "./host-auth";
+import { olderHostCliError } from "./host-door-words";
+import { isManagedSignIn, managedSignInRefusal } from "./managed-host-auth";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   callHostRpcWithDispatch,
   callHostRpcWithDispatchAndAuth,
+  createManagedHostRequest,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "./host-rpc";
@@ -78,30 +83,68 @@ export function isProfileRemoved(
   );
 }
 
-/** Resolve a mutation target with the environment and sign-in of that list answer. */
+/** Keep local mutations on the host that listed the target and record writes on its sign-in. */
 export async function readListedProfile(
   providerId: ProviderId,
   id: string,
 ): Promise<{
   readonly row: ProviderProfile | null;
-  readonly environmentId: string | undefined;
-  readonly auth: HostAuth;
+  readonly request: typeof callHostRpcWithDispatch;
+  readonly record: {
+    readonly auth: HostAuth;
+    readonly environmentId: string;
+    readonly label: string;
+  } | null;
 }> {
-  const { response, auth } = await toAgentCliError(
-    callHostRpcWithDispatchAndAuth(
-      "providers.list",
-      { native: null },
-      PLAIN_DISPATCH,
-    ),
-  );
-  const profiles = response.providers.find(
-    (provider) => provider.providerId === providerId,
-  )?.profiles;
-  return {
-    row: profiles === undefined ? null : findProfileByIdOrAlias(profiles, id),
-    environmentId: response.profileRecordsEnvironmentId,
-    auth,
-  };
+  const managed = isManagedSignIn() ? createManagedHostRequest() : null;
+  const { response, auth } =
+    managed === null
+      ? await toAgentCliError(
+          callHostRpcWithDispatchAndAuth(
+            "providers.list",
+            { native: null },
+            PLAIN_DISPATCH,
+          ),
+        )
+      : {
+          response: await toAgentCliError(
+            managed("providers.list", { native: null }, PLAIN_DISPATCH),
+          ),
+          auth: null,
+        };
+  const profiles =
+    response.providers.find((provider) => provider.providerId === providerId)
+      ?.profiles ?? [];
+  const row = findProfileByIdOrAlias(profiles, id);
+  const request = managed ?? callHostRpcWithDispatch;
+  if (auth === null) {
+    // A missing or ambiguous row cannot establish that this id is local.
+    if (
+      row === null ||
+      (id !== row.profileId &&
+        findProfileByIdOrAlias(profiles, row.profileId) !== row) ||
+      row.readability?.kind === "unreadable" ||
+      isProfileRemoved(response, providerId, id) ||
+      isProfileRemoved(response, providerId, row.profileId)
+    )
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: `traycer: ${MISSING_PROFILE_MESSAGE}`,
+        details: null,
+        exitCode: 1,
+      });
+    if (
+      typeof row.environmentProfileId === "string" ||
+      (row.presence !== undefined && row.presence.kind !== "admitted") ||
+      (row.otherNames?.length ?? 0) > 0
+    )
+      throw managedSignInRefusal();
+    return { row, request, record: null };
+  }
+  if (!isSyncedProviderProfile(row)) return { row, request, record: null };
+  const environmentId = response.profileRecordsEnvironmentId;
+  if (environmentId === undefined) throw olderHostCliError();
+  return { row, request, record: { auth, environmentId, label: row.label } };
 }
 
 /**

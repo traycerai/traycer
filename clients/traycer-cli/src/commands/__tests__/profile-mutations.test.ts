@@ -68,6 +68,16 @@ vi.mock("../../internal/host-rpc", async () => {
 
 vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
 
+// These cases are the personal sign-in path: never consult the real run slot.
+vi.mock("../../internal/managed-host-auth", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../internal/managed-host-auth")
+  >()),
+  currentCliAuthMode: () => "interactive",
+  isManagedCliAuth: () => false,
+  isManagedSignIn: () => false,
+}));
+
 vi.mock("../../internal/sign-in-environments", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../internal/sign-in-environments")

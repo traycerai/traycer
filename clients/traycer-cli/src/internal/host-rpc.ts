@@ -4,6 +4,7 @@ import {
   MANAGED_CLI_REFUSAL,
   MANAGED_CLI_WAITING,
   MANAGED_CLI_RPC_PATH,
+  type ManagedCliIdentity,
 } from "@traycer/protocol/host/managed-cli-auth";
 import {
   isManagedCliAuth,
@@ -179,6 +180,7 @@ export async function callHostRpc<
 }
 
 const releasedUpdateManifest = Symbol("released update manifest");
+const checkManagedIdentity = Symbol("check managed identity");
 
 /**
  * What a call needs beyond a method and its params. Every field is stated by
@@ -202,6 +204,7 @@ export interface HostRpcDispatch {
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   readonly requiredLocalHostCapability?: string;
   readonly [releasedUpdateManifest]?: true;
+  readonly [checkManagedIdentity]?: (identity: ManagedCliIdentity) => void;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
   readonly signal: AbortSignal | null;
   /**
@@ -265,6 +268,35 @@ export async function callHostRpcWithDispatch<
     dispatch,
   );
   return response;
+}
+
+/**
+ * Keep a read and its later write on one managed host, even across a prompt.
+ * Each open still proves the current credential and the host rechecks the seat.
+ */
+export function createManagedHostRequest(): typeof callHostRpcWithDispatch {
+  let target: HostTransportEndpoint | null = null;
+  let owner: ManagedCliIdentity | null = null;
+  const verify = (identity: ManagedCliIdentity): void => {
+    if (!isManagedCliAuth()) throw managedUnavailable(false);
+    owner ??= identity;
+    if (owner.kind !== identity.kind || owner.id !== identity.id)
+      throw managedUnavailable(false);
+  };
+  return async (method, params, dispatch) => {
+    const endpoint = await resolveManagedEndpoint();
+    target ??= endpoint;
+    if (
+      endpoint.hostId !== target.hostId ||
+      endpoint.websocketUrl !== target.websocketUrl ||
+      !isManagedCliAuth()
+    )
+      throw managedUnavailable(false);
+    return requestWithManagedHostAuth(method, params, endpoint, {
+      ...dispatch,
+      [checkManagedIdentity]: verify,
+    });
+  };
 }
 
 /** Returns the sign-in used for a read that authorizes a subsequent cloud action. */
@@ -946,6 +978,7 @@ async function requestWithManagedHostAuth<
   )
     throw managedHostStopped();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
+  dispatch[checkManagedIdentity]?.(stored.identity);
   const url = new URL(endpoint.websocketUrl);
   url.pathname = MANAGED_CLI_RPC_PATH;
   const credential =
