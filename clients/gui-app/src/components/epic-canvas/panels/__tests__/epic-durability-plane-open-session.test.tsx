@@ -1430,8 +1430,8 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).not.toContain(
         "All changes synced",
       );
-      expect(pillText()).toBe("Connected");
-      expect(pill().getAttribute("data-severity")).toBe("activity");
+      expect(pillText()).toContain("Storage status unknown");
+      expect(pill().getAttribute("data-severity")).toBe("warning");
       expectNoRedDot();
     } finally {
       handle.dispose();

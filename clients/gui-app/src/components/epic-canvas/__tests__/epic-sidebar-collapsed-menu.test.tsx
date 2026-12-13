@@ -6,7 +6,7 @@
  * on warning/danger, and live-region announcement while collapsed and after
  * an expanded → collapsed → expanded round trip.
  */
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,17 +28,38 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type {
-  EpicConnectionSeverity,
-  EpicConnectionStatus,
-} from "@/components/epic-canvas/panels/epic-connection-pill";
+import type { EpicConnectionStatus } from "@/components/epic-canvas/panels/epic-connection-pill";
 
-const statusMock = vi.hoisted(() => ({
-  severity: "steady" as EpicConnectionSeverity,
-  text: "All changes synced",
-  sentences: ["All changes synced"] as ReadonlyArray<string>,
-  announcement: null as string | null,
-}));
+const statusMock = vi.hoisted(() => {
+  let current: EpicConnectionStatus = {
+    severity: "steady",
+    text: "All changes synced",
+    sentences: ["All changes synced"],
+    announcement: null,
+  };
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => current,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: (next: EpicConnectionStatus) => {
+      current = next;
+      for (const listener of listeners) listener();
+    },
+    reset: () => {
+      current = {
+        severity: "steady",
+        text: "All changes synced",
+        sentences: ["All changes synced"],
+        announcement: null,
+      };
+    },
+  };
+});
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar", () => ({
   EpicLeftPanelHost: () => <div data-testid="epic-sidebar-host-stub" />,
@@ -74,13 +95,13 @@ vi.mock("@/components/epic-canvas/panels/epic-connection-pill", async () => {
     ...actual,
     EpicConnectionStatusReader: (props: {
       readonly children: (status: EpicConnectionStatus) => ReactNode;
-    }) =>
-      props.children({
-        text: statusMock.text,
-        sentences: statusMock.sentences,
-        severity: statusMock.severity,
-        announcement: statusMock.announcement,
-      }),
+    }) => {
+      const status = useSyncExternalStore(
+        statusMock.subscribe,
+        statusMock.getSnapshot,
+      );
+      return props.children(status);
+    },
   };
 });
 
@@ -181,10 +202,7 @@ function follows(later: HTMLElement, earlier: HTMLElement): boolean {
 describe("EpicSidebarColumn collapsed strip task menu", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    statusMock.severity = "steady";
-    statusMock.text = "All changes synced";
-    statusMock.sentences = ["All changes synced"];
-    statusMock.announcement = null;
+    statusMock.reset();
     useLeftPanelStore.setState({
       mainCollapsedByTabId: {},
       sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
@@ -255,61 +273,49 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
     });
-    const view = renderColumn(handle);
+    renderColumn(handle);
 
     expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
 
-    statusMock.severity = "warning";
-    statusMock.text = "Reconnecting…";
-    statusMock.sentences = ["Reconnecting to server"];
-    view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext.Provider value={handle}>
-          <div className="flex">
-            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
-          </div>
-        </EpicSessionContext.Provider>
-      </TooltipProvider>,
-    );
+    act(() => {
+      statusMock.set({
+        severity: "warning",
+        text: "Reconnecting…",
+        sentences: ["Reconnecting to server"],
+        announcement: null,
+      });
+    });
     expect(screen.getByTestId("task-panel-more-status").className).toContain(
       "bg-warning",
     );
 
-    statusMock.severity = "danger";
-    statusMock.text = "Offline";
-    statusMock.sentences = ["Disconnected."];
-    view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext.Provider value={handle}>
-          <div className="flex">
-            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
-          </div>
-        </EpicSessionContext.Provider>
-      </TooltipProvider>,
-    );
+    act(() => {
+      statusMock.set({
+        severity: "danger",
+        text: "Offline",
+        sentences: ["Disconnected."],
+        announcement: "Disconnected.",
+      });
+    });
     expect(screen.getByTestId("task-panel-more-status").className).toContain(
       "bg-destructive",
     );
 
-    statusMock.severity = "steady";
-    statusMock.text = "All changes synced";
-    statusMock.sentences = ["All changes synced"];
-    view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext.Provider value={handle}>
-          <div className="flex">
-            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
-          </div>
-        </EpicSessionContext.Provider>
-      </TooltipProvider>,
-    );
+    act(() => {
+      statusMock.set({
+        severity: "steady",
+        text: "All changes synced",
+        sentences: ["All changes synced"],
+        announcement: null,
+      });
+    });
     expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
     handle.dispose();
   });
 
   it("announces a warning in the live region while collapsed and still announces after an expanded → collapsed → expanded round trip", () => {
     const handle = buildSessionHandle();
-    const view = renderColumn(handle);
+    renderColumn(handle);
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
@@ -317,19 +323,14 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
 
     const warningMessage =
       "Offline. Some recent changes are still being saved. Keep this window open.";
-    statusMock.severity = "warning";
-    statusMock.text = "Offline — saving changes…";
-    statusMock.sentences = [warningMessage];
-    statusMock.announcement = warningMessage;
-    view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext.Provider value={handle}>
-          <div className="flex">
-            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
-          </div>
-        </EpicSessionContext.Provider>
-      </TooltipProvider>,
-    );
+    act(() => {
+      statusMock.set({
+        severity: "warning",
+        text: "Offline — saving changes…",
+        sentences: [warningMessage],
+        announcement: warningMessage,
+      });
+    });
 
     const collapsedStatuses = screen.getAllByRole("status");
     expect(
@@ -344,19 +345,14 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
 
     const recoveryWarning =
       "A recent change was refused and has not been applied. Make it again to retry.";
-    statusMock.severity = "danger";
-    statusMock.text = "Change not saved";
-    statusMock.sentences = [recoveryWarning];
-    statusMock.announcement = recoveryWarning;
-    view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext.Provider value={handle}>
-          <div className="flex">
-            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
-          </div>
-        </EpicSessionContext.Provider>
-      </TooltipProvider>,
-    );
+    act(() => {
+      statusMock.set({
+        severity: "danger",
+        text: "Change not saved",
+        sentences: [recoveryWarning],
+        announcement: recoveryWarning,
+      });
+    });
 
     const expandedStatuses = screen.getAllByRole("status");
     expect(

@@ -13,6 +13,7 @@ declare global {
     __taskColumnProbe?: {
       readonly setCollapsed: (collapsed: boolean) => void;
       readonly showSimulators: () => void;
+      readonly setWarningStatus: (warning: boolean) => void;
     };
   }
 }
@@ -188,6 +189,36 @@ test.describe("collapsed", () => {
     await expect(
       strip.getByRole("button", { name: /^Mobile simulators/ }),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("collapsed warning status (dark)", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+
+  test("shows the amber warning dot on the collapsed strip menu button", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(page.getByTestId("task-panel-more-status")).toBeVisible();
+    await nextFrames(page, 2);
+  });
+
+  test("opens the collapsed strip warning menu showing the status line", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(page.getByTestId("task-panel-more-status")).toBeVisible();
+    await page.getByTestId("task-panel-more").click();
+    await expect(page.getByTestId("epic-connection-status")).toBeVisible();
+    await nextFrames(page, 2);
   });
 });
 

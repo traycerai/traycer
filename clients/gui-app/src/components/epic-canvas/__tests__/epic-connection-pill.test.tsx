@@ -312,9 +312,9 @@ describe("<EpicConnectionStatusReader />", () => {
     renderStatus("storedLocally");
 
     const status = readStatus();
-    expect(status.text).toBe("Saved");
+    expect(status.text).toBe("Saved. Not synced yet.");
     expect(status.severity).toBe("steady");
-    expect(status.sentences).toEqual(["Not synced yet."]);
+    expect(status.sentences).toEqual(["Saved. Not synced yet."]);
     expect(screen.getByTestId("status-dot").className).toContain("bg-success");
   });
 

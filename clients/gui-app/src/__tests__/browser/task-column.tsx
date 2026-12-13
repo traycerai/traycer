@@ -53,6 +53,7 @@ interface TaskColumnProbe {
   readonly ready: true;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly showSimulators: () => void;
+  readonly setWarningStatus: (warning: boolean) => void;
 }
 
 declare global {
@@ -306,6 +307,12 @@ export function Column(): ReactNode {
         useLayoutStore
           .getState()
           .setRegionValues("railSimulators", { shown: "shown" });
+      },
+      setWarningStatus: (warning) => {
+        SESSION.store.setState({
+          hostTransportStatus: warning ? "reconnecting" : "open",
+          hasConnectedOnce: true,
+        });
       },
     };
     return () => {
