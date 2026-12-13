@@ -72,9 +72,9 @@ async function openList(page: Page, form: Form, query: string): Promise<void> {
       `${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`,
     );
     await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
-    await page.evaluate((width) => {
-      window.__sideTabStripProbe?.setWidth(width);
-    }, form.list);
+    await page.evaluate(
+      `window.__sideTabStripProbe.setWidth(${String(form.list)})`,
+    );
   }
   await expect(page.getByTestId("tab-epic-fixture-quiet")).toBeVisible();
   await page.mouse.move(1, form.height - 10);
