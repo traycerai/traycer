@@ -1,4 +1,6 @@
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import {
   censusOf,
   classifiableChat,
@@ -95,8 +97,8 @@ export function taskPanelChatList(
 
 /**
  * Whether the task panel lists a chat as a bot or a thread: the chats that
- * wear a bot's face, unlike an agent, which the Agents tab lists but which
- * keeps its own status.
+ * wear a bot's face, unlike a worker, which keeps its own status and shows
+ * only in the chips above a composer.
  */
 export function isTaskBotOrThread(
   state: Pick<
@@ -121,10 +123,44 @@ export interface PanelRowRef {
 }
 
 /**
- * Whether the open task's panel has a row for a chat: a bot or a thread. No
- * panel lists a worker. Outside a task's session there is no panel, so no
- * row.
+ * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
+ * lists; a thread someone has written in or that branched from a message,
+ * which Threads lists, while Threads can be shown (`threadsShown`). Bots
+ * lists only the person's own threads under a bot, with no row a reveal
+ * finds, so it never stands in. No panel lists a worker.
+ */
+export function revealableTaskChat(
+  state: Pick<
+    OpenEpicState,
+    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  >,
+  chatId: string,
+  threadsShown: boolean,
+): boolean {
+  const list = taskPanelChatList(state, chatId);
+  if (list === "bots") return true;
+  if (list !== "threads" || !threadsShown) return false;
+  const chat = chatRow(state.chats.byId, chatId);
+  return (
+    chat !== null &&
+    (chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0)
+  );
+}
+
+/**
+ * Whether the open task's panel has a row a reveal can land on for a tile's
+ * chat ({@link revealableTaskChat}). A published copy may be another
+ * person's chat under the same id, so no local row proves it. Outside a
+ * task's session there is no panel, so no row.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  return useMaybeEpicStore((state) => isTaskBotOrThread(state, row.id), false);
+  const phone = useIsMobileViewport();
+  const overrides = usePanelVisibilityOverrides();
+  // The phone's drawer lists every panel, those switched off under its More.
+  const threadsShown = phone || overrides.threads !== false;
+  return useMaybeEpicStore(
+    (state) =>
+      !row.published && revealableTaskChat(state, row.id, threadsShown),
+    false,
+  );
 }

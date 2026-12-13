@@ -1,4 +1,5 @@
 import {
+  revealableTaskChat,
   taskPanelChatList,
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
@@ -59,11 +60,10 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 /**
  * Shows the list that has a row for a chat and asks it to reveal the row: a
  * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person did not start this one. No list has a row for any other chat,
- * a worker above all, so there is nothing to reveal.
- *
- * Bots is always on the rail, so it also takes a thread while the person has
- * Threads switched off.
+ * the person did not start this one. Only a chat with such a row is
+ * revealed ({@link revealableTaskChat}): no list has one for a worker, for a
+ * thread nobody has written in, or for any thread while Threads is switched
+ * off on the desktop.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,
@@ -71,6 +71,18 @@ export function revealChatInTaskPanel(
   chatId: string,
 ): void {
   const state = handle.store.getState();
+  const phone = isMobileViewport();
+  // The menu offers a reveal only where a row is (`useTaskPanelHasRow`);
+  // this holds the same line for any other caller.
+  if (
+    !revealableTaskChat(
+      state,
+      chatId,
+      phone || !isLeftPanelSwitchedOff("threads"),
+    )
+  ) {
+    return;
+  }
   const list = taskPanelChatList(state, chatId);
   if (list !== "bots" && list !== "threads") return;
   if (list === "threads") {
@@ -89,7 +101,7 @@ export function revealChatInTaskPanel(
       useTaskPanelStore.getState().setThreadFilter(tabId, "all");
     }
   }
-  if (isMobileViewport()) {
+  if (phone) {
     revealInDrawer(tabId, list, chatId, true);
     return;
   }
