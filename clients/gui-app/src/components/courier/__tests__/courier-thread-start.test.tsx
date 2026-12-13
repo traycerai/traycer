@@ -230,15 +230,16 @@ afterEach(() => {
 });
 
 describe("how a thread's first row says it started", () => {
-  it("says the message was since removed when the bot's chat is open, whole, and no longer holds it", () => {
+  it("says from a deleted message when the bot's chat is open, whole, and no longer holds it", () => {
     openBotChatSession({
       rowCount: 1,
       messages: [botReply("other", "other-block")],
     });
     renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
     expect(screen.getByText(/Started by/).textContent).toBe(
-      "Started by you from a message that was since removed",
+      "Started by you from a deleted message",
     );
+    expect(screen.queryByText(/since removed/)).toBeNull();
   });
 
   it("keeps saying from a message, with its time, while the bot's chat still holds it", () => {
