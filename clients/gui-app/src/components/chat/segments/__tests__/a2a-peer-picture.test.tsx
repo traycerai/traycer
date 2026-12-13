@@ -17,6 +17,8 @@ const SAVED_LOOK: ChatAppearance = {
   color: "#e5484d",
 };
 
+const MASCOT_SVG = 'svg[data-slot="bot-mascot"]';
+
 afterEach(() => {
   cleanup();
   coolAllEpics();
@@ -71,11 +73,11 @@ describe("an agent message card's peer in another open task", () => {
     openOtherTask();
     renderPicture(OTHER_EPIC, "bot", null);
     const mascot = screen.getByTestId("bot-mascot-bot");
-    const drawn = mascot.querySelector("svg")?.outerHTML;
+    const drawn = mascot.querySelector(MASCOT_SVG)?.outerHTML;
     cleanup();
     render(<BotMascot chatId="bot" appearance={SAVED_LOOK} />);
     expect(drawn).toBe(
-      screen.getByTestId("bot-mascot-bot").querySelector("svg")?.outerHTML,
+      screen.getByTestId("bot-mascot-bot").querySelector(MASCOT_SVG)?.outerHTML,
     );
   });
 

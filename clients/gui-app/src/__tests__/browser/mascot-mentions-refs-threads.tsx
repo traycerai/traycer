@@ -359,10 +359,15 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
       activeWorkers: 0,
     },
     threads: [
-      taskRow(N11_THREAD_ID, "Quarter plan", {
-        chatKind: "thread",
-        threadOf: N11_BOT_ID,
-      }),
+      {
+        chat: taskRow(N11_THREAD_ID, "Quarter plan", {
+          chatKind: "thread",
+          threadOf: N11_BOT_ID,
+        }),
+        botId: N11_BOT_ID,
+        working: false,
+        needsYou: false,
+      },
     ],
     archivedThreadIds: [],
     failedHostIds: [],

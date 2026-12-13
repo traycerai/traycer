@@ -113,6 +113,8 @@ const TEAMMATE_CHATS = [
   cloudRow("their-thread", { chatKind: "thread", threadOf: THEIR_BOT_ID }),
 ];
 
+const MASCOT_SVG = 'svg[data-slot="bot-mascot"]';
+
 function Tab(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return <TaskPanelThreadsTab epicId={EPIC_ID} tabId={TAB} bots={bots} />;
@@ -166,7 +168,7 @@ function drawnMascot(
   render(<BotMascot chatId={chatId} appearance={appearance} />, {
     container: host,
   });
-  const drawn = host.querySelector("svg");
+  const drawn = host.querySelector(MASCOT_SVG);
   if (drawn === null) throw new Error("the mascot drew no svg");
   const markup = drawn.outerHTML;
   host.remove();
@@ -210,7 +212,7 @@ describe("the Threads panel's bot group headings", () => {
 
     const mascot = mascotBefore("Release helper", OWN_BOT_ID);
     expect(mascot).not.toBeNull();
-    const drawn = mascot?.querySelector("svg")?.outerHTML;
+    const drawn = mascot?.querySelector(MASCOT_SVG)?.outerHTML;
     cleanup();
     expect(drawn).toBe(drawnMascot(OWN_BOT_ID, SAVED_LOOK));
     expect(drawn).not.toBe(drawnMascot(OWN_BOT_ID, null));
@@ -221,7 +223,7 @@ describe("the Threads panel's bot group headings", () => {
 
     const mascot = mascotBefore("Title of their-bot", THEIR_BOT_ID);
     expect(mascot).not.toBeNull();
-    const drawn = mascot?.querySelector("svg")?.outerHTML;
+    const drawn = mascot?.querySelector(MASCOT_SVG)?.outerHTML;
     cleanup();
     expect(drawn).toBe(drawnMascot(THEIR_BOT_ID, null));
   });

@@ -13,6 +13,7 @@ import {
   listedRefRow,
   openEpicListing,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const BOT_ID = "b1c2d3e4-1111-4222-8333-444455556666";
@@ -21,8 +22,6 @@ const THREAD_ID = "c7d8e9f0-aaaa-4bbb-8ccc-ddddeeeeffff";
 const THREAD_PUBLIC_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const WORKER_ID = "d3e4f5a6-1111-4222-8333-444455556666";
 const WORKER_PUBLIC_ID = "2a3b4c5d-6e7f-4a8b-8c9d-1e2f3a4b5c6d";
-
-const HARNESS_SETTINGS = { harnessId: "claude", model: "sonnet" } as const;
 
 function taskChats(overrides: Partial<ChatProjection>): ChatProjection[] {
   return [
@@ -72,7 +71,7 @@ function renderReference(chats: ChatProjection[], publicId: string): void {
 
 describe("a listed agent reference of the open task", () => {
   it("draws a bot's mascot in place of its harness icon", async () => {
-    renderReference(taskChats({ settings: HARNESS_SETTINGS }), BOT_PUBLIC_ID);
+    renderReference(taskChats({ settings: PRESTART_SETTINGS }), BOT_PUBLIC_ID);
     const chip = await chipNamed("Fix the build");
     expect(chip.querySelector(`[data-testid="bot-mascot-${BOT_ID}"]`)).not.toBe(
       null,
@@ -90,7 +89,7 @@ describe("a listed agent reference of the open task", () => {
 
   it("draws a thread's mark", async () => {
     renderReference(
-      taskChats({ settings: HARNESS_SETTINGS }),
+      taskChats({ settings: PRESTART_SETTINGS }),
       THREAD_PUBLIC_ID,
     );
     const chip = await chipNamed("Fix the build thread");
@@ -99,7 +98,7 @@ describe("a listed agent reference of the open task", () => {
 
   it("draws a worker's mark", async () => {
     renderReference(
-      taskChats({ settings: HARNESS_SETTINGS }),
+      taskChats({ settings: PRESTART_SETTINGS }),
       WORKER_PUBLIC_ID,
     );
     const chip = await chipNamed("Fix the build worker");
@@ -108,7 +107,7 @@ describe("a listed agent reference of the open task", () => {
 
   it("keeps the harness icon when the list's owner is not the projection's owner", async () => {
     const handle = openEpicListing({
-      chats: taskChats({ settings: HARNESS_SETTINGS, userId: "owner-key-2" }),
+      chats: taskChats({ settings: PRESTART_SETTINGS, userId: "owner-key-2" }),
     });
     answerListWith(handle, [
       listedRefRow({

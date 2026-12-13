@@ -109,15 +109,14 @@ async function box(locator: Locator) {
 function expectInside(
   inner: { x: number; y: number; width: number; height: number },
   outer: { x: number; y: number; width: number; height: number },
+  where: string,
 ): void {
-  expect(inner.x).toBeGreaterThanOrEqual(outer.x - 0.5);
-  expect(inner.y).toBeGreaterThanOrEqual(outer.y - 0.5);
-  expect(inner.x + inner.width).toBeLessThanOrEqual(
-    outer.x + outer.width + 0.5,
-  );
-  expect(inner.y + inner.height).toBeLessThanOrEqual(
-    outer.y + outer.height + 0.5,
-  );
+  const inside =
+    inner.x >= outer.x - 0.5 &&
+    inner.y >= outer.y - 0.5 &&
+    inner.x + inner.width <= outer.x + outer.width + 0.5 &&
+    inner.y + inner.height <= outer.y + outer.height + 0.5;
+  expect.soft(inside, `${where} stays inside its chip or row`).toBe(true);
 }
 
 async function expectNoPageOverflow(page: Page): Promise<void> {
@@ -129,75 +128,91 @@ async function expectNoPageOverflow(page: Page): Promise<void> {
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
+const HEADINGS = [
+  { name: "own", label: "Planning helper", id: "n11-own-bot" },
+  { name: "teammate", label: "Roadmap helper", id: "n11-their-bot" },
+] as const;
+
+/** One mark of a surface: sized, centred on its label and inside its chip. */
+async function expectMark(page: Page, spec: MarkCase): Promise<void> {
+  const where = `${spec.surface} ${spec.item}`;
+  const item = itemOf(page, spec.surface, spec.item);
+  const mark = item.locator(spec.mark);
+  await expect(mark, where).toHaveCount(1);
+
+  const markBox = await box(mark);
+  expect.soft(markBox.width, `${where} width`).toBeCloseTo(spec.size, 0);
+  expect.soft(markBox.height, `${where} height`).toBeCloseTo(spec.size, 0);
+
+  const labelBox = await box(spec.label(item));
+  const markCentre = markBox.y + markBox.height / 2;
+  const labelCentre = labelBox.y + labelBox.height / 2;
+  expect
+    .soft(Math.abs(markCentre - labelCentre), `${where} centred on its label`)
+    .toBeLessThanOrEqual(1.5);
+
+  expectInside(markBox, await box(spec.container(item).first()), where);
+}
+
+/** A Threads panel group heading: the bot's mascot before its name, inside the heading. */
+async function expectHeading(
+  page: Page,
+  heading: (typeof HEADINGS)[number],
+): Promise<void> {
+  const where = `n11-heading ${heading.name}`;
+  const surface = page.locator('[data-surface="n11-heading"]');
+  const mascot = surface.locator(`[data-testid="bot-mascot-${heading.id}"]`);
+  await expect(mascot, where).toHaveCount(1);
+  const label = surface.getByText(heading.label, { exact: true });
+  const row = mascot.locator(
+    'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " min-h-7 ")][1]',
+  );
+
+  const mascotBox = await box(mascot);
+  const labelBox = await box(label);
+  expect.soft(mascotBox.width, `${where} width`).toBeCloseTo(16, 0);
+  expect.soft(mascotBox.height, `${where} height`).toBeCloseTo(16, 0);
+  expect
+    .soft(mascotBox.x + mascotBox.width, `${where} before its name`)
+    .toBeLessThanOrEqual(labelBox.x + 0.5);
+  const mascotCentre = mascotBox.y + mascotBox.height / 2;
+  const labelCentre = labelBox.y + labelBox.height / 2;
+  expect
+    .soft(Math.abs(mascotCentre - labelCentre), `${where} centred on its name`)
+    .toBeLessThanOrEqual(1.5);
+  expectInside(mascotBox, await box(row), where);
+}
+
 for (const viewport of VIEWPORTS) {
-  test.describe(`marks at ${viewport.name}`, () => {
-    test.use({ viewport: { width: viewport.width, height: viewport.height } });
-
-    for (const spec of CASES) {
-      test(`${spec.surface} ${spec.item}: sized, centred on its label and inside its chip`, async ({
-        page,
-      }) => {
-        await openFixture(page);
-        const item = itemOf(page, spec.surface, spec.item);
-        const mark = item.locator(spec.mark);
-        await expect(mark).toHaveCount(1);
-
-        const markBox = await box(mark);
-        expect(markBox.width).toBeCloseTo(spec.size, 0);
-        expect(markBox.height).toBeCloseTo(spec.size, 0);
-
-        const labelBox = await box(spec.label(item));
-        const markCentre = markBox.y + markBox.height / 2;
-        const labelCentre = labelBox.y + labelBox.height / 2;
-        expect(Math.abs(markCentre - labelCentre)).toBeLessThanOrEqual(1.5);
-
-        expectInside(markBox, await box(spec.container(item).first()));
-        await expectNoPageOverflow(page);
-      });
-    }
-
-    test("d5-traycer-chat closed: keeps the default icon and no mark", async ({
-      page,
-    }) => {
-      await openFixture(page);
-      const item = itemOf(page, "d5-traycer-chat", "closed");
-      await expect(item.locator("button svg").first()).toBeVisible();
-      await expect(item.locator(BOT)).toHaveCount(0);
-      await expect(item.locator(THREAD)).toHaveCount(0);
-      await expect(item.locator(WORKER)).toHaveCount(0);
+  test(`every mark is sized, centred on its label and inside its chip at ${viewport.name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
     });
+    await openFixture(page);
 
-    for (const heading of [
-      { name: "own", label: "Planning helper", id: "n11-own-bot" },
-      { name: "teammate", label: "Roadmap helper", id: "n11-their-bot" },
-    ]) {
-      test(`n11-heading ${heading.name}: the bot's mascot is 16px, before its name, inside the heading`, async ({
-        page,
-      }) => {
-        await openFixture(page);
-        const surface = page.locator('[data-surface="n11-heading"]');
-        const mascot = surface.locator(
-          `[data-testid="bot-mascot-${heading.id}"]`,
-        );
-        await expect(mascot).toHaveCount(1);
-        const label = surface.getByText(heading.label, { exact: true });
-        const row = mascot.locator(
-          'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " min-h-7 ")][1]',
-        );
+    for (const spec of CASES) await expectMark(page, spec);
 
-        const mascotBox = await box(mascot);
-        const labelBox = await box(label);
-        expect(mascotBox.width).toBeCloseTo(16, 0);
-        expect(mascotBox.height).toBeCloseTo(16, 0);
-        expect(mascotBox.x + mascotBox.width).toBeLessThanOrEqual(
-          labelBox.x + 0.5,
-        );
-        const mascotCentre = mascotBox.y + mascotBox.height / 2;
-        const labelCentre = labelBox.y + labelBox.height / 2;
-        expect(Math.abs(mascotCentre - labelCentre)).toBeLessThanOrEqual(1.5);
-        expectInside(mascotBox, await box(row));
-        await expectNoPageOverflow(page);
-      });
+    const closed = itemOf(page, "d5-traycer-chat", "closed");
+    await expect(closed.locator("button svg").first()).toBeVisible();
+    for (const mark of [BOT, THREAD, WORKER]) {
+      await expect(closed.locator(mark)).toHaveCount(0);
     }
+
+    for (const heading of HEADINGS) await expectHeading(page, heading);
+    await expectNoPageOverflow(page);
+
+    // The whole gallery in view, so the screenshot taken at the end of the
+    // test shows every surface.
+    const fullHeight = await page.evaluate(
+      () => document.documentElement.scrollHeight,
+    );
+    await page.setViewportSize({
+      width: viewport.width,
+      height: Math.max(viewport.height, fullHeight),
+    });
+    await nextFrames(page, 2);
   });
 }
