@@ -73,7 +73,7 @@ function shellWaiting(
     shell.addVersion(
       change.version,
       { "SKILL.md": "new line\n", "same.txt": "unchanged\n" },
-      { name: change.name },
+      { name: change.name, gone: change.gone },
     );
   }
   return shell;
@@ -85,6 +85,21 @@ async function openReview(user: UserEvent): Promise<HTMLElement> {
     (await screen.findAllByRole("button", { name: "Review" }))[0],
   );
   return screen.findByRole("dialog");
+}
+
+function expectDecidable(review: HTMLElement): Promise<void> {
+  return waitFor(() => {
+    expect(
+      within(review)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      within(review)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
 }
 
 describe("the review of a change", () => {
@@ -104,6 +119,11 @@ describe("the review of a change", () => {
 
     const review = await openReview(user);
 
+    expect(
+      review.classList.contains(
+        "sm:max-w-[min(92vw,52rem,var(--safe-area-width))]",
+      ),
+    ).toBe(true);
     expect(within(review).getByText("notes")).toBeTruthy();
     expect(within(review).getByText(/^Change from Scribe/)).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
@@ -254,6 +274,7 @@ describe("the notes before a decision", () => {
 
     const review = await openReview(user);
 
+    await expectDecidable(review);
     expect(within(review).queryByText(/Already in use/)).toBeNull();
   });
 
@@ -289,7 +310,7 @@ describe("the notes before a decision", () => {
 
       const review = await openReview(user);
 
-      expect(within(review).getByText(line)).toBeTruthy();
+      expect(await within(review).findByText(line)).toBeTruthy();
       expect(within(review).queryByText(/Already in use/)).toBeNull();
     },
   );
@@ -304,6 +325,7 @@ describe("the notes before a decision", () => {
 
     const review = await openReview(user);
 
+    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
     expect(within(review).queryByText(/Removed on/)).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
   });
@@ -422,6 +444,7 @@ describe("deciding", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
 
+    await expectDecidable(review);
     await user.click(within(review).getByRole("button", { name: "Decline" }));
 
     await findNotice("Declined");
@@ -466,6 +489,7 @@ describe("deciding", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
 
+    await expectDecidable(review);
     await user.click(within(review).getByRole("button", { name: "Decline" }));
 
     await findNotice("Declined");
@@ -615,21 +639,6 @@ describe("deciding", () => {
   });
 
   describe("when what there is to see is not a drawn diff", () => {
-    function expectDecidable(review: HTMLElement): Promise<void> {
-      return waitFor(() => {
-        expect(
-          within(review)
-            .getByRole("button", { name: "Accept" })
-            .hasAttribute("disabled"),
-        ).toBe(false);
-        expect(
-          within(review)
-            .getByRole("button", { name: "Decline" })
-            .hasAttribute("disabled"),
-        ).toBe(false);
-      });
-    }
-
     it("can be decided for a change that only renames the skill", async () => {
       const shell = new SkillStoreShell();
       shell.skills = [

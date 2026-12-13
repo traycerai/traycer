@@ -95,7 +95,7 @@ export function SkillDialog(props: {
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex h-[min(86dvh,calc(100dvh-2rem))] w-[min(92vw,52rem)] flex-col overflow-hidden sm:max-w-[min(92vw,52rem)]"
+        className="flex h-[min(86dvh,calc(100dvh-2rem))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
         onOpenAutoFocus={focusPanelRatherThanPlaceChip}
       >
         <SkillHeader

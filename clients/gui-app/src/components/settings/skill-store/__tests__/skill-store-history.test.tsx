@@ -52,6 +52,7 @@ async function openHistory(user: UserEvent): Promise<HTMLElement> {
   await user.click(await findListRow("notes"));
   const dialog = await screen.findByRole("dialog");
   await user.click(within(dialog).getByRole("tab", { name: "History" }));
+  await within(dialog).findAllByRole("listitem");
   return dialog;
 }
 

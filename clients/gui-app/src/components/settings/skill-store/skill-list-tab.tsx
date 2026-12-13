@@ -102,16 +102,20 @@ function shownOverList(
   skills: readonly ListedSkill[],
 ): ShownOverList | null {
   if (open === null || open.kind === "gone") return null;
-  const skill =
-    skills.find((entry) => entry.skillId === open.skillId) ??
-    (open.kind === "review" && open.standIn?.over === skills
-      ? open.standIn.skill
-      : undefined);
-  if (skill === undefined) return null;
+  const listed = skills.find((entry) => entry.skillId === open.skillId);
   if (open.kind === "skill")
-    return skill.inUse === null ? null : { kind: "skill", skill };
-  const change = skill.waiting.find((entry) => entry.version === open.version);
-  return change === undefined ? null : { kind: "review", skill, change };
+    return listed?.inUse ? { kind: "skill", skill: listed } : null;
+  const hasVersion = (entry: WaitingChange): boolean =>
+    entry.version === open.version;
+  const change = listed?.waiting.find(hasVersion);
+  if (listed !== undefined && change !== undefined)
+    return { kind: "review", skill: listed, change };
+  const standIn = open.standIn;
+  if (standIn?.over !== skills) return null;
+  const confirmedChange = standIn.skill.waiting.find(hasVersion);
+  return confirmedChange === undefined
+    ? null
+    : { kind: "review", skill: standIn.skill, change: confirmedChange };
 }
 
 /**

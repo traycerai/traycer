@@ -11,6 +11,7 @@ import {
   mountSkillsPage,
   noticeIsShown,
   unmountSkillsPage,
+  waitingChange,
 } from "./skill-store-test-support";
 
 afterEach(unmountSkillsPage);
@@ -179,6 +180,37 @@ describe("the place chip and a version's choices", () => {
     });
     expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(noticeIsShown("Widened")).toBe(false);
+  });
+
+  it("keeps the question open but disables Widen when a change starts waiting", async () => {
+    const shell = page(WIDER);
+    const user = userEvent.setup();
+    const dialog = await openNotes();
+    await user.click(within(dialog).getByRole("button", { name: "Team" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Everywhere" }),
+    );
+    const question = await screen.findByRole("dialog", {
+      name: "Widen notes to Everywhere?",
+    });
+    const widen = within(question).getByRole("button", { name: "Widen" });
+    expect(widen.hasAttribute("disabled")).toBe(false);
+
+    shell.skills = [
+      listedSkill({
+        skillId: "notes",
+        shared: "v1",
+        inUse: IN_USE,
+        waiting: [waitingChange({ name: "notes", version: "w1" })],
+      }),
+    ];
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(widen.hasAttribute("disabled")).toBe(true));
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Widen notes to Everywhere?" }),
+    ).toBeNull();
+    expect(shell.writes()).toEqual([]);
   });
 
   describe("after the store refuses a task served elsewhere now", () => {

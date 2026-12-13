@@ -439,10 +439,19 @@ describe("a review opened from the bell onto the Skills page", () => {
     const mounted = mountSkillsPage(shell, "team", "admin");
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
-    const before = shell.callsTo("list").length;
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
 
+    act(() => armNotes());
+    await waitFor(() => expect(pendingLists).toHaveLength(1));
+
+    listGeneration = 1;
+    shell.skills = [skillWith([])];
+    holdLists = false;
     act(() => {
-      armNotes();
       useAuthStore.setState({
         status: "signed-in",
         profile: {
@@ -453,9 +462,8 @@ describe("a review opened from the bell onto the Skills page", () => {
         contextMetadata: { userId: "user-b", username: "b" },
       });
     });
-    await waitFor(() =>
-      expect(shell.callsTo("list").length).toBeGreaterThan(before),
-    );
+    await waitFor(() => expect(listCalls).toBeGreaterThan(1));
+    await releaseGeneration(0);
     await waitFor(() =>
       expect(mounted.harness.queryClient.isFetching()).toBe(0),
     );

@@ -86,7 +86,7 @@ export function SkillChangeReviewDialog(props: {
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex max-h-[min(86dvh,calc(100dvh-2rem))] min-h-[40dvh] w-[min(92vw,52rem)] flex-col overflow-hidden sm:max-w-[min(92vw,52rem)]"
+        className="flex max-h-[min(86dvh,calc(100dvh-2rem))] min-h-[40dvh] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
       >
         <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">

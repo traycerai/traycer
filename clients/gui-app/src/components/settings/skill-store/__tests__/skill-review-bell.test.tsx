@@ -5,7 +5,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import {
@@ -261,6 +260,7 @@ function installSkills(harness: TeamPageHarness): void {
 interface BellExtras {
   readonly page: boolean;
   readonly accept: ListedSkill | null;
+  readonly readDirectory?: () => Promise<EnvironmentDirectoryResult>;
 }
 
 const LIST_ONLY: BellExtras = { page: false, accept: null };
@@ -270,8 +270,13 @@ function mountBell(
   extras: BellExtras,
 ): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {});
-  harness.auth.listEnvironments = (): Promise<EnvironmentDirectoryResult> =>
-    Promise.resolve({ kind: "ok", list: { environments: [...environments] } });
+  harness.auth.listEnvironments =
+    extras.readDirectory ??
+    (() =>
+      Promise.resolve({
+        kind: "ok",
+        list: { environments: [...environments] },
+      }));
   installSkills(harness);
   render(
     <harness.Wrapper>
@@ -290,13 +295,24 @@ function needsYouItems(): HTMLElement[] {
 }
 
 /** Hide, age the last read, and come back: the eligible read after a refusal or outage. */
-async function returnAfterThreeMinutes(): Promise<void> {
+async function returnAfterThreeMinutes(
+  harness: TeamPageHarness,
+): Promise<void> {
   const before = listCalls.length;
   setAttended(false);
   await vi.advanceTimersByTimeAsync(THREE_MINUTES + 1000);
   expect(listCalls).toHaveLength(before);
   setAttended(true);
   await waitFor(() => expect(listCalls.length).toBeGreaterThan(before));
+  await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+}
+
+/** Advance the fake clock only while waiting for the stated result. */
+function waitFor<T>(assertion: () => T): Promise<T> {
+  return vi.waitFor(async () => {
+    await act(async () => {});
+    return assertion();
+  });
 }
 
 function ReviewBell(props: {
@@ -367,6 +383,7 @@ function AcceptChange(props: {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   __setBrowserDocumentHiddenForTests(false);
   lists.clear();
@@ -394,7 +411,6 @@ afterEach(() => {
 
 describe("the bell's skill requests", () => {
   it("reads when the window is attended and the last read is three minutes old", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
@@ -411,7 +427,9 @@ describe("the bell's skill requests", () => {
 
     setAttended(true);
     expect(
-      await screen.findByRole("listitem", { name: "Notes w1 env-team" }),
+      await waitFor(() =>
+        screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+      ),
     ).toBeTruthy();
     expect(listCalls).toHaveLength(2);
 
@@ -435,38 +453,76 @@ describe("the bell's skill requests", () => {
   });
 
   it("reads again when the same person signs back in, and not while they are signed out", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, {
       kind: "skills",
       skills: [proposal("Notes", "w1", 1_000, true)],
     });
     signIn(USER_A);
-    mountBell(personalAndTeam(), LIST_ONLY);
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    const harness = mountBell(personalAndTeam(), LIST_ONLY);
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
     const read = listCalls.length;
 
     act(() => signOut());
     expect(screen.queryByRole("listitem")).toBeNull();
-    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
-    expect(listCalls).toHaveLength(read);
-
     act(() => signIn(USER_A));
     await waitFor(() => expect(listCalls.length).toBeGreaterThan(read));
     expect(
-      await screen.findByRole("listitem", { name: "Notes w1 env-team" }),
+      await waitFor(() =>
+        screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+      ),
     ).toBeTruthy();
     expect(listCalls.every((call) => call.userId === USER_A)).toBe(true);
+
+    await waitFor(() => expect(listCalls).toHaveLength(read + 2));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    act(() => signOut());
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
+    expect(listCalls).toHaveLength(read + 2);
+  });
+
+  it("retries a failed directory on the bell interval while the window stays attended", async () => {
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [proposal("Notes", "w1", 1_000, true)],
+    });
+    const environments = personalAndTeam();
+    const readDirectory = vi
+      .fn<() => Promise<EnvironmentDirectoryResult>>()
+      .mockResolvedValueOnce({ kind: "no_response" })
+      .mockResolvedValue({ kind: "ok", list: { environments } });
+    signIn(USER_A);
+    const harness = mountBell(environments, { ...LIST_ONLY, readDirectory });
+    await waitFor(() => {
+      expect(readDirectory).toHaveBeenCalledTimes(1);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    expect(listCalls).toHaveLength(0);
+
+    await act(() => vi.advanceTimersByTimeAsync(THREE_MINUTES));
+    expect(
+      await waitFor(() =>
+        screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+      ),
+    ).toBeTruthy();
+    expect(readDirectory).toHaveBeenCalledTimes(2);
+
+    await act(() => vi.advanceTimersByTimeAsync(THREE_MINUTES));
+    expect(readDirectory).toHaveBeenCalledTimes(2);
   });
 
   it("hides the previous person's requests before the next person's lists return", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     lists.set(PERSONAL, { kind: "skills", skills: [notes] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
     signIn(USER_A);
     mountBell(personalAndTeam(), LIST_ONLY);
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     holdLists = true;
     await vi.advanceTimersByTimeAsync(THREE_MINUTES);
     await waitFor(() =>
@@ -501,7 +557,6 @@ describe("the bell's skill requests", () => {
   });
 
   it("shows a shared proposal once, on the team, and two versions as two items", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     const draft = listedSkill({
       skillId: "draft",
@@ -555,7 +610,6 @@ describe("the bell's skill requests", () => {
   });
 
   it("shows the bell's list on the Skills page while that page's own read is still out", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, {
       kind: "skills",
@@ -563,29 +617,32 @@ describe("the bell's skill requests", () => {
     });
     signIn(USER_A);
     mountBell(personalAndTeam(), { page: true, accept: null });
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     holdLists = true;
 
     fireEvent.click(screen.getByRole("button", { name: "Open skills" }));
 
-    expect((await screen.findByLabelText("Opened skills")).textContent).toBe(
-      "Notes fetching",
-    );
+    expect(
+      (await waitFor(() => screen.getByLabelText("Opened skills"))).textContent,
+    ).toBe("Notes fetching");
   });
 
   it("keeps the last list when a background read cannot reach Traycer", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, {
       kind: "skills",
       skills: [proposal("Notes", "w1", 1_000, true)],
     });
     signIn(USER_A);
-    mountBell(personalAndTeam(), LIST_ONLY);
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    const harness = mountBell(personalAndTeam(), LIST_ONLY);
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     lists.set(TEAM, { kind: "silent" });
 
-    await returnAfterThreeMinutes();
+    await returnAfterThreeMinutes(harness);
 
     expect(
       screen.getByRole("listitem", { name: "Notes w1 env-team" }),
@@ -594,36 +651,38 @@ describe("the bell's skill requests", () => {
   });
 
   it("drops a refused configuration, and a later outage does not bring it back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, {
       kind: "skills",
       skills: [proposal("Notes", "w1", 1_000, true)],
     });
     signIn(USER_A);
-    mountBell(personalAndTeam(), LIST_ONLY);
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    const harness = mountBell(personalAndTeam(), LIST_ONLY);
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     lists.set(TEAM, { kind: "forbidden" });
 
-    await returnAfterThreeMinutes();
+    await returnAfterThreeMinutes(harness);
     await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
 
     lists.set(TEAM, { kind: "silent" });
-    await returnAfterThreeMinutes();
+    await returnAfterThreeMinutes(harness);
     expect(screen.queryByRole("listitem")).toBeNull();
 
     lists.set(TEAM, {
       kind: "skills",
       skills: [proposal("Fresh", "w2", 4_000, true)],
     });
-    await returnAfterThreeMinutes();
+    await returnAfterThreeMinutes(harness);
     expect(
-      await screen.findByRole("listitem", { name: "Fresh w2 env-team" }),
+      await waitFor(() =>
+        screen.getByRole("listitem", { name: "Fresh w2 env-team" }),
+      ),
     ).toBeTruthy();
   });
 
   it("drops the request after a decision even when an earlier read returns the old lists", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     lists.set(PERSONAL, { kind: "skills", skills: [notes] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
@@ -632,7 +691,9 @@ describe("the bell's skill requests", () => {
       page: false,
       accept: notes,
     });
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     holdLists = true;
     await vi.advanceTimersByTimeAsync(THREE_MINUTES);
     await waitFor(() => expect(heldCalls).toHaveLength(2));
@@ -642,7 +703,7 @@ describe("the bell's skill requests", () => {
     readGeneration += 1;
 
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(await screen.findByText("Accepted")).toBeTruthy();
+    expect(await waitFor(() => screen.getByText("Accepted"))).toBeTruthy();
     // The reads sent after the write answer first; the two from before it
     // answer last.
     await waitFor(() => expect(heldCalls).toHaveLength(2));
@@ -656,13 +717,17 @@ describe("the bell's skill requests", () => {
   });
 
   it("drops a decided request when Review closes before the write answers, and a later Personal outage keeps it gone", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     lists.set(PERSONAL, { kind: "skills", skills: [notes] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
     signIn(USER_A);
-    mountBell(personalAndTeam(), { page: false, accept: notes });
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    const harness = mountBell(personalAndTeam(), {
+      page: false,
+      accept: notes,
+    });
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     holdWrites = true;
 
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
@@ -677,20 +742,21 @@ describe("the bell's skill requests", () => {
     });
 
     await waitFor(() => expect(needsYouItems()).toEqual([]));
-    await returnAfterThreeMinutes();
+    await returnAfterThreeMinutes(harness);
     expect(needsYouItems()).toEqual([]);
     expect(writes).toHaveLength(1);
     expect(writes[0]?.replaced).toEqual(["w1"]);
   });
 
   it("does not take a list answer held from before the same person signed out and back in", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
     signIn(USER_A);
     mountBell(personalAndTeam(), LIST_ONLY);
-    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    await waitFor(() =>
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    );
     holdLists = true;
     await vi.advanceTimersByTimeAsync(THREE_MINUTES);
     await waitFor(() => expect(heldCalls).toHaveLength(2));
@@ -712,7 +778,6 @@ describe("the bell's skill requests", () => {
   });
 
   it("reads a list again after a write drops its read in the bell's first round", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     lists.set(PERSONAL, { kind: "skills", skills: [notes] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
@@ -738,12 +803,13 @@ describe("the bell's skill requests", () => {
     for (const call of heldCalls.splice(0)) call.release();
     for (const call of beforeWrite) call.release();
     expect(
-      await screen.findByRole("listitem", { name: "Fresh w2 personal" }),
+      await waitFor(() =>
+        screen.getByRole("listitem", { name: "Fresh w2 personal" }),
+      ),
     ).toBeTruthy();
   });
 
   it("reads a list again after a write drops its read in a later sign-in's first round, over a list it already holds", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     signIn(USER_A);
     const harness = mountBell(manyTeams(5), { page: false, accept: notes });
@@ -775,7 +841,9 @@ describe("the bell's skill requests", () => {
     for (const call of heldCalls.splice(0)) call.release();
     for (const call of beforeWrite) call.release();
     expect(
-      await screen.findByRole("listitem", { name: "Fresh w2 env-0" }),
+      await waitFor(() =>
+        screen.getByRole("listitem", { name: "Fresh w2 env-0" }),
+      ),
     ).toBeTruthy();
   });
 
@@ -788,7 +856,6 @@ describe("the bell's skill requests", () => {
   });
 
   it("does not try a failed list again while the window is open but not focused", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists.set(TEAM, { kind: "silent" });
     signIn(USER_A);
     const harness = mountBell(personalAndTeam(), LIST_ONLY);
@@ -825,7 +892,6 @@ describe("the bell's skill requests", () => {
 async function expectQueuedConfigurationsStayPut(
   leave: () => void,
 ): Promise<void> {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
   holdLists = true;
   signIn(USER_A);
   mountBell(manyTeams(6), LIST_ONLY);
@@ -851,7 +917,6 @@ async function expectQueuedConfigurationsStayPut(
 async function expectSkippedListReadOnReturn(
   answeredWhileAway: number,
 ): Promise<void> {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
   holdLists = true;
   signIn(USER_A);
   mountBell(manyTeams(5), LIST_ONLY);

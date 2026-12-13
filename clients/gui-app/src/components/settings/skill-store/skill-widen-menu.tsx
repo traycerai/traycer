@@ -55,7 +55,7 @@ import { SkillPlaceChip } from "./skill-place-chip";
  * whatever the chip becomes, and its Widen meets the store's stale answer if
  * the skill moved on. Its Widen is off once a reread of the version that
  * offered the choice no longer offers it, as after a refusal for a task served
- * elsewhere now.
+ * elsewhere now, or when a visible change starts waiting.
  */
 export function SkillHeaderPlaceChip(props: {
   readonly environmentId: string;
@@ -92,7 +92,7 @@ export function SkillHeaderPlaceChip(props: {
           environmentId={props.environmentId}
           skillId={props.skill.skillId}
           chosen={chosen}
-          offered={stillOffered(props.version.data, chosen)}
+          offered={target !== null && stillOffered(props.version.data, chosen)}
           chip={chipRef}
           onRefused={() => void props.version.refetch()}
           onClose={() => setChosen(null)}
@@ -221,7 +221,7 @@ function WidenQuestion(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly chosen: ChosenWidening;
-  /** The version read still offers the choice; Widen sends it, with the base taken when it was chosen. */
+  /** The skill can still be changed and the version read still offers the choice. */
   readonly offered: boolean;
   readonly chip: RefObject<HTMLButtonElement | null>;
   /** The write failed, as one to a task served elsewhere now does: the menu reads its choices again. */

@@ -173,7 +173,7 @@ interface ReviewConfiguration {
  * Personal and each team the signed-in person is in, from the account's raw
  * directory: the bell needs which configurations there are and whose, not
  * the computers and roles Settings reads beside them. Read once per sign-in
- * and set of teams, and only while the person is at the window.
+ * and set of teams, and retry failures while the person is at the window.
  */
 function useReviewConfigurations(
   auth: AuthService | null,
@@ -196,9 +196,9 @@ function useReviewConfigurations(
       },
       enabled: attended && auth !== null && userId !== null,
       staleTime: Number.POSITIVE_INFINITY,
-      // Read again at the next sign-in or change of teams, never later on
-      // its own, when the person may have left the window.
       retry: false,
+      refetchInterval: (query) =>
+        query.state.status === "error" ? REVIEW_ROUND_MS : false,
     }),
   );
   return useMemo(

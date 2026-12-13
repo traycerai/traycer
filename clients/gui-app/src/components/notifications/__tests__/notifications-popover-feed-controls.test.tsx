@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
 import * as Y from "yjs";
@@ -1507,6 +1508,8 @@ describe("NotificationsPopover feed controls (T05)", () => {
       });
       renderPopover();
       await screen.findByTestId("notification-entry");
+      const notes = await screen.findByTestId("skill-review-item");
+      expect(within(notes).getByText("Notes")).toBeTruthy();
       setScrollTop(screen.getByTestId("notifications-feed-scrollport"), 80);
 
       act(() => {
@@ -1521,6 +1524,9 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(
         (await screen.findByTestId("notifications-new-arrivals")).textContent,
       ).toBe("1 new notification");
+      expect(
+        within(screen.getByTestId("skill-review-item")).getByText("Notes"),
+      ).toBeTruthy();
     });
 
     it("does not count a same-timestamp retitle via applyUpsertFrame as new", async () => {

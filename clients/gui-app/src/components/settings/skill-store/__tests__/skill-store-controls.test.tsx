@@ -150,9 +150,15 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
     const user = userEvent.setup();
 
     const dialog = await openSkill(user);
+    expect(
+      dialog.classList.contains(
+        "sm:max-w-[min(92vw,52rem,var(--safe-area-width))]",
+      ),
+    ).toBe(true);
     await user.click(within(dialog).getByRole("tab", { name: "History" }));
 
     expect(await within(dialog).findByText("Current")).toBeTruthy();
+    expect(await within(dialog).findByText("This version")).toBeTruthy();
     expect(
       within(dialog).queryByRole("button", { name: "Restore this version" }),
     ).toBeNull();
