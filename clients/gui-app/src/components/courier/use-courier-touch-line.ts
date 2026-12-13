@@ -4,9 +4,9 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /**
- * Whether a bubble's actions are the touch line rather than the strip beside
- * the bubble: on a phone, and wherever a finger drives the window, where
- * there is no hover to show them.
+ * Whether a bubble's actions show on a tap rather than on a hover: on a
+ * phone, and wherever a finger drives the window, where there is no hover to
+ * show them.
  */
 export function useCourierTouchLine(): boolean {
   const phone = useIsMobileViewport();
@@ -29,9 +29,17 @@ export function useCourierBesideActions(): boolean {
 /**
  * A bubble action's button size, as its line places it: `icon-sm` in the
  * strip beside the bubble, `icon-2xs` in the float on the bubble's bottom
- * edge, `icon` on the touch line.
+ * edge, `icon-sm-touch` (a 44px target) on a touch screen.
  */
-export type CourierActionSize = "icon-sm" | "icon-2xs" | "icon";
+export type CourierActionSize = "icon-sm" | "icon-2xs" | "icon-sm-touch";
+
+/**
+ * A touch screen's 44px target is its own hit area: the touch scopes' slop
+ * would only reach into its neighbour's.
+ */
+export function ownHitArea(size: CourierActionSize): "" | undefined {
+  return size === "icon-sm-touch" ? "" : undefined;
+}
 
 /** What the line a bubble's actions are drawn in tells each of them. */
 export interface CourierActionLine {

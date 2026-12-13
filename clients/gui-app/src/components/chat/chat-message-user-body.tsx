@@ -1109,7 +1109,7 @@ function UserMessageStamp(props: {
 
 /** What the line under the person's bubble in a bot's conversation reads. */
 interface UserMessageCourierInput {
-  /** On the bubble's edge, inside its frame, or below it and its thread. */
+  /** Its actions, inside the bubble's frame, or its thread, below it. */
   readonly place: "edge" | "below";
   readonly messageId: string;
   readonly at: number;
@@ -1139,9 +1139,9 @@ function courierBubbleAuthor(message: ChatMessageModel): string {
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
- * from it, then the line with the same actions a bot's bubble has (on the
- * bubble's edge off a phone, `place`), the last of
- * which copies the message's text, and Edit where the message offers it.
+ * from it below the bubble, and the same actions a bot's bubble has, drawn
+ * from inside the bubble's frame (`place`), the last of which copies the
+ * message's text, and Edit where the message offers it.
  * Deleting a message stays in the Detailed view, so a delete waiting there for
  * its confirm shows no Edit here, and one the host has stored no message for
  * yet offers only to copy its text.
@@ -1155,10 +1155,6 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
 function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   const scope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
-  const touch = useCourierTouchLine();
-  // Each place draws the line only in its own case, so only that one builds
-  // its actions.
-  const drawsLine = touch === (props.place === "below");
   return (
     <>
       {scope === null || props.place === "edge" ? null : (
@@ -1176,7 +1172,7 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
           />
         </div>
       )}
-      {drawsLine ? (
+      {props.place === "edge" ? (
         <CourierUserMessageActionsLine
           scope={scope}
           input={props}
@@ -1205,7 +1201,6 @@ function CourierUserMessageActionsLine(props: {
       : [];
   return (
     <CourierBubbleLine
-      place={input.place}
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
       bubble={input.bubble}

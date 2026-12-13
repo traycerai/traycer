@@ -67,12 +67,13 @@ export const COURIER_BOT_BUBBLE = "rounded-4xl border border-input px-4 py-3";
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
- * A tapped bubble's ring, on a touch screen, where it is what holds the
- * bubble's actions open. Drawn inside the edge, because a list row paints
- * only inside its own box and a bubble can start at its row's top.
+ * A tapped bubble's ring, on a touch screen, while its actions show: the
+ * message a tap selected (`data-courier-selected` on its group). Drawn inside
+ * the edge, because a list row paints only inside its own box and a bubble
+ * can start at its row's top.
  */
 export const COURIER_TAP_RING =
-  "pointer-coarse:group-focus-within/courier-bubble:ring-2 pointer-coarse:group-focus-within/courier-bubble:ring-inset pointer-coarse:group-focus-within/courier-bubble:ring-info-foreground/80";
+  "group-data-[courier-selected]/courier-bubble:ring-2 group-data-[courier-selected]/courier-bubble:ring-inset group-data-[courier-selected]/courier-bubble:ring-info-foreground/80";
 
 /**
  * A bubble's widest, off a touch screen, where its actions stand beside it:
@@ -90,9 +91,9 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
- * click or tap, not from Tab: on a touch screen holding focus is what shows
- * the actions in the line under it. With a mouse only a key's focus shows
- * them, so a click leaves nothing showing once the pointer goes.
+ * click or tap, not from Tab, so a key can move on from it. Only a key's
+ * focus shows its actions, so a click leaves nothing showing once the pointer
+ * goes.
  *
  * Its text is set closer than the transcript's prose, and its inline code is
  * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The

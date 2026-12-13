@@ -1,4 +1,5 @@
 import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
+import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -7387,7 +7388,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       hostId={hostId}
                       chatId={taskId}
                     >
-                      {timeline}
+                      <CourierTouchLayer>{timeline}</CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
                     timeline

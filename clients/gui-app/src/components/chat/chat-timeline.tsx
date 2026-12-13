@@ -1229,7 +1229,7 @@ function courierRowEnding(input: {
  * turn has between items when it is drawn whole. A run never ends mid-turn.
  * Off a phone, a row ending on a closed line keeps the line's height instead,
  * for the line to open in: a list item paints nothing outside its own box. A
- * phone's line opens in place, and its rows stand closer.
+ * phone's rows stand closer.
  */
 function courierRowBottomPaddingClassName(
   endsRun: boolean,
@@ -1345,7 +1345,7 @@ function CourierTimelineRow({
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
-  // A phone's line opens in place, growing its row while it is open.
+  // A phone's rows stand closer.
   const phone = useIsMobileViewport();
   const day = marks.dayBefore.get(rowKey);
   // Follows the Timestamps setting, as every bubble's own time does.
