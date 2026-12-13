@@ -222,6 +222,7 @@ import {
   pinnedTodoSnapshotsEqual,
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
   ChatQuoteJumpContext,
@@ -4733,8 +4734,9 @@ function useChatTileSessionViewModel(
     return [...renderedMessages, activeInlineEdit.originalMessage];
   }, [activeInlineEdit, renderedMessages]);
   // Renderer policy, like the pinned-todo pass below: a row that paints
-  // nothing (`rowPaintsNothing`, today the legacy auto-mode judge notice)
-  // leaves the list here, so `transcriptListRows` omits its ordinal instead of
+  // nothing (`rowPaintsNothing`: the legacy auto-mode judge notice; a person's
+  // reaction leaves later, after the bots view's projection reads it as a
+  // turn boundary) leaves the list here, so `transcriptListRows` omits its ordinal instead of
   // the timeline framing an empty row. `useRenderedMessages` still enumerates
   // it, because that list is held to the host's projection row for row.
   const unfoldedPaintedMessages = useMemo(
@@ -4913,7 +4915,10 @@ function useChatTileSessionViewModel(
       revertOnEditOpen: uiState.revertOnEditOpen,
       revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
       messageInput: !inputClosed,
-      queuedCount: state.queue.items.length,
+      // A queued reaction is no message: the edit dialog counts messages.
+      queuedCount: state.queue.items.filter(
+        (item) => !isQueuedPersonReaction(item),
+      ).length,
       // The same getter the composer's submit and the handoff driver take, and
       // for the same reason: an edit's image preparation is asynchronous, so the
       // capability has to be read where it is used rather than captured here.

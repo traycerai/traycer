@@ -1,5 +1,7 @@
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import {
   savedReaderAnchorFields,
   readingViewOffset,
@@ -238,7 +240,6 @@ import {
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
-  courierGreetingEndRowId,
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
@@ -2740,16 +2741,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [oldHistoryCutNow, oldHistoryOpen],
   );
   // The rows this view draws, before the answers that draw nothing are taken
-  // out: a bot view draws its projection, the detailed view every row.
+  // out: a bot view draws its projection, the detailed view every row. A
+  // person's reaction leaves only here, after the projection has read it as
+  // the end of a turn: it is never drawn, but it is still a boundary.
   const viewMessages = useMemo(
     () =>
-      courierSkin
-        ? courierRenderedMessages({
-            messages,
-            judgingApprovalIds,
-            cut: oldHistoryCutNow,
-          })
-        : messages,
+      withholdPersonReactionRows(
+        courierSkin
+          ? courierRenderedMessages({
+              messages,
+              judgingApprovalIds,
+              cut: oldHistoryCutNow,
+            })
+          : messages,
+      ),
     [courierSkin, judgingApprovalIds, messages, oldHistoryCutNow],
   );
   // Where each person's answer to a request sits against the request in what

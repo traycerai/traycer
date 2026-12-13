@@ -445,6 +445,24 @@ describe("the fold's message count", () => {
     ).toBe(1);
   });
 
+  it("counts a row another agent sent whose content looks like a reaction", () => {
+    expect(
+      count([
+        said("assistant:turn-1", REPLY, 110),
+        {
+          ...said("agent-sent-1", USER, 120),
+          structuredContent: reaction,
+          agentSenderInfo: {
+            agentId: "agent-1",
+            senderTitle: "Another agent",
+            expectReply: false,
+            responseId: null,
+          },
+        },
+      ]),
+    ).toBe(2);
+  });
+
   it("is the same over placeholders as over the rows that hydrate them", () => {
     const skeleton = [
       described("user-1", 100, { role: USER }),

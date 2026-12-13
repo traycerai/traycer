@@ -1,3 +1,4 @@
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -158,6 +159,7 @@ function isPersonBubble(message: ChatMessage): boolean {
   return (
     message.role === "user" &&
     message.slackMessage === undefined &&
+    personReactionOfRow(message) === null &&
     (message.agentSenderInfo === null ||
       requestIdOfAnswerMessage(message.id) !== null)
   );

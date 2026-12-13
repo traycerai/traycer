@@ -2,6 +2,7 @@ import {
   COURIER_PERSON_RECIPIENT,
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -134,27 +135,6 @@ export function courierHidesUnloadedRow(
   );
 }
 
-/**
- * The row that ends a new bot's greeting turn in an index that opens with the
- * greeting instruction: the first user row after it, whoever sent it, or
- * `null`. {@link projectCourierTranscript} ends the greeting treatment at the
- * first user row it reads, so this row must load before the rows after it are
- * drawn right, even when the bot view never draws it.
- */
-export function courierGreetingEndRowId(
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
-): string | null {
-  const opening = skeleton[0];
-  if (opening === undefined || !isBotGreetingMessageId(opening.rowId)) {
-    return null;
-  }
-  for (let ordinal = 1; ordinal < skeleton.length; ordinal += 1) {
-    const entry = skeleton[ordinal];
-    if (entry?.role === "user") return entry.rowId;
-  }
-  return null;
-}
-
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
   readonly judging: ReadonlySet<string>;
@@ -197,6 +177,9 @@ function projectRow(
   decision: RowDecision,
 ): ChatMessage | null {
   if (row.role === "user") {
+    // A person's reaction is a mark under the bot's bubble it names, never a
+    // message: no bubble, no reply count, no thread preview.
+    if (personReactionOfRow(row) !== null) return null;
     return row.agentSenderInfo === null ||
       requestIdOfAnswerMessage(row.id) !== null
       ? row

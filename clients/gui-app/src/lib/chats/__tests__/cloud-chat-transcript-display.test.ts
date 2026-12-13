@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { chatSyncMessageSchema } from "@traycer/protocol/persistence/chat-sync/entries";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { readCloudChat } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import { InMemoryChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cache";
@@ -509,4 +512,115 @@ describe("compaction outcome labels", () => {
       "Conversation compacted",
     ]);
   });
+});
+
+describe("a person's reaction to a bot's message", () => {
+  /** The chat with one more user record, whose content is `content`. */
+  async function withUserRecord(
+    content: JsonContent,
+  ): Promise<{ readonly chat: PresentedChat; readonly before: number }> {
+    const presented = await present({ resolvable: null });
+    const user = presented.messages.find(
+      (message) => message.known?.role === "user",
+    );
+    if (user?.known?.role !== "user")
+      throw new Error("Fixture has no user row");
+    const added = {
+      ...user,
+      known: {
+        ...user.known,
+        messageId: "reaction-record",
+        message: { ...user.known.message, content },
+      },
+    };
+    return {
+      chat: { ...presented, messages: [...presented.messages, added] },
+      before: buildCloudChatTranscript(presented).messages.length,
+    };
+  }
+
+  it("yields no message: the archive shows the conversation's messages only", async () => {
+    const { chat, before } = await withUserRecord(
+      personReactionContent({
+        onMessageId: "record-2",
+        onBlockId: "block-1",
+        emoji: "❤️",
+      }),
+    );
+
+    expect(buildCloudChatTranscript(chat).messages).toHaveLength(before);
+  });
+
+  it("yields no message for a cleared reaction either", async () => {
+    const { chat, before } = await withUserRecord(
+      personReactionContent({
+        onMessageId: "record-2",
+        onBlockId: "block-1",
+        emoji: null,
+      }),
+    );
+
+    expect(buildCloudChatTranscript(chat).messages).toHaveLength(before);
+  });
+
+  it("still shows a typed user record", async () => {
+    const { chat, before } = await withUserRecord({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Thanks" }] },
+      ],
+    });
+
+    expect(buildCloudChatTranscript(chat).messages).toHaveLength(before + 1);
+  });
+
+  it.each([
+    ["an emoji", "👍"],
+    ["a clear", null],
+  ] as const)(
+    "still shows an agent's record that holds %s, under the agent's title",
+    async (_name, emoji) => {
+      const presented = await present({ resolvable: null });
+      const user = presented.messages.find(
+        (message) => message.known?.role === "user",
+      );
+      if (user?.known?.role !== "user")
+        throw new Error("Fixture has no user row");
+      const fromAgent = chatSyncMessageSchema.parse({
+        role: "user",
+        messageId: "agent-record",
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "agent-1",
+          displayName: "Reviewer",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        message: {
+          kind: "agent",
+          content: personReactionContent({
+            onMessageId: "record-2",
+            onBlockId: "block-1",
+            emoji,
+          }),
+          fromAgentId: "agent-1",
+          senderTitle: "Reviewer",
+          senderHarnessId: null,
+          reply: { expectsReply: false },
+        },
+        timestamp: 5,
+      });
+      const chat: PresentedChat = {
+        ...presented,
+        messages: [...presented.messages, { ...user, known: fromAgent }],
+      };
+      const before = buildCloudChatTranscript(presented).messages.length;
+
+      const shown = buildCloudChatTranscript(chat).messages;
+
+      expect(shown).toHaveLength(before + 1);
+      expect(shown.at(-1)?.author).toBe("Reviewer");
+    },
+  );
 });

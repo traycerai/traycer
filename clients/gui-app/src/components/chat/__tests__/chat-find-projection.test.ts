@@ -30,6 +30,7 @@ import { deriveInterviewReviewModel } from "@/components/chat/segments/interview
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ApprovalSegment,
   ChatMessage as ChatMessageModel,
@@ -2561,5 +2562,76 @@ describe("chat find projection of a request answer", () => {
         ),
       ),
     ).not.toContain("staging");
+  });
+});
+
+describe("chat find projection: a person's reaction row", () => {
+  const RENDERING = {
+    hideReasoning: false,
+    queuePauseReasonProtocolSupported: null,
+    splitLongTurns: true,
+  } as const;
+
+  function typed(index: number, text: string): ChatMessageModel {
+    return {
+      ...makeMessage(index, "user"),
+      content: text,
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      segments: [
+        {
+          id: `typed-${String(index)}`,
+          kind: "text",
+          markdown: text,
+          isStreaming: false,
+        },
+      ],
+    };
+  }
+
+  function reaction(index: number): ChatMessageModel {
+    return {
+      ...makeMessage(index, "user"),
+      content: "👍",
+      structuredContent: personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      }),
+      segments: [
+        {
+          id: `reaction-${String(index)}`,
+          kind: "text",
+          markdown: "👍",
+          isStreaming: false,
+        },
+      ],
+    };
+  }
+
+  it("has no units, and leaves the rows around it as they were", () => {
+    const before = typed(1, "Please review the release notes");
+    const after = typed(3, "Thanks for checking");
+
+    const withReaction = buildChatFindRows(
+      [before, reaction(2), after],
+      TILE_INSTANCE_ID,
+      new Set(),
+      RENDERING,
+    );
+    const without = buildChatFindRows(
+      [before, after],
+      TILE_INSTANCE_ID,
+      new Set(),
+      RENDERING,
+    );
+
+    expect(withReaction).toHaveLength(3);
+    expect(withReaction[1]?.units).toEqual([]);
+    expect(withReaction[0]).toEqual(without[0]);
+    expect(withReaction[2]).toEqual(without[1]);
+    expect(withReaction[0]?.units.length).toBeGreaterThan(0);
   });
 });

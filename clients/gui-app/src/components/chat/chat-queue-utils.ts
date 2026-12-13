@@ -5,6 +5,7 @@ import type {
   OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
+import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -82,7 +83,10 @@ export function isWaitingPersonSend(
  * non-paused typed messages stay in `waiting` (even while `queue.status` is
  * `"paused"`, such as an optimistic send before the host parks it) so the
  * transcript keeps drawing them as sent bubbles. Any other chat, and the
- * Detailed view, keeps its whole queue in the panel.
+ * Detailed view, keeps the rest of its queue in the panel.
+ *
+ * A person's reaction is never a queue row, in any view: it waits with the
+ * transcript's rows, where it is a mark under the message it names.
  */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -91,13 +95,20 @@ export function splitWaitingPersonSends(
   readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly panel: OpenChatQueueState;
 } {
-  if (!steerByDefault) return { waiting: NO_WAITING_SENDS, panel: queue };
   const queueIsPaused = queue.status === "paused";
-  const waiting = queue.items.filter(isWaitingPersonSend);
-  const panelItems = queue.items.filter((item) =>
-    queueIsPaused
-      ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
-      : isPausedQueueItem(item),
+  const drawnInTranscript = (
+    item: OpenChatQueuedItem,
+  ): item is OpenChatQueuedPromptItem =>
+    isQueuedPersonReaction(item) ||
+    (steerByDefault && isWaitingPersonSend(item));
+  const waiting = queue.items.filter(drawnInTranscript);
+  const panelItems = queue.items.filter(
+    (item) =>
+      !isQueuedPersonReaction(item) &&
+      (!steerByDefault ||
+        (queueIsPaused
+          ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
+          : isPausedQueueItem(item))),
   );
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
