@@ -40,9 +40,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * A THREAD WHOSE START WAS DELETED, in real Chrome, in the dark theme.
  *
  * The real `ChatMessages` list under the bubble view's skin, in a thread of a
- * holds the message the thread branched from, over one of the person's
- * messages. The line at the top of the thread says it started from a deleted
- * messages. The line at the top of the thread says it started from a deleted
+ * bot whose own chat is held in this window with every row and no longer
+ * holds the message the thread branched from, over one message of the
+ * person's. The line at the top of the thread says it started from a deleted
  * message.
  */
 const EPIC_ID = "deleted-start-epic";
