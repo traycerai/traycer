@@ -26,7 +26,6 @@ import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
 import {
   TooltipWrapper,
@@ -134,11 +133,7 @@ async function mountTree(online: boolean): Promise<OpenedStoreForTest> {
       <EpicSessionContext.Provider value={session}>
         <TooltipProvider delayDuration={TOOLTIP_DELAY_MS}>
           <DndContext>
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
           </DndContext>
         </TooltipProvider>
       </EpicSessionContext.Provider>

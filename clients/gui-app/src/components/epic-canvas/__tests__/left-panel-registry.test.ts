@@ -1,4 +1,4 @@
-import { BotMessageSquare, MessagesSquare } from "lucide-react";
+import { Bot, MessagesSquare } from "lucide-react";
 import { describe, expect, it } from "vitest";
 import {
   isLeftPanelVisible,
@@ -9,12 +9,12 @@ import {
   type LeftPanelMetadataDefinition,
 } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { DEFAULT_LEFT_PANEL_ID } from "@/stores/epics/left-panel-store";
-import { type LeftPanelId } from "@/lib/left-panel-ids";
+import { type RailPanelId } from "@/lib/left-panel-ids";
 import { RAIL_REGION_BY_PANEL, type RailEntry } from "@/lib/layout/rail";
 
 /** A rail holding exactly these panels, in this order. */
 function railOf(
-  panelIds: ReadonlyArray<LeftPanelId>,
+  panelIds: ReadonlyArray<RailPanelId>,
 ): ReadonlyArray<RailEntry> {
   return panelIds.map((panelId): RailEntry => ({
     kind: "panel",
@@ -37,7 +37,7 @@ function context(
   return { ...BASE_CONTEXT, ...overrides };
 }
 
-function definition(panelId: LeftPanelId): LeftPanelMetadataDefinition {
+function definition(panelId: RailPanelId): LeftPanelMetadataDefinition {
   const found = LEFT_PANEL_DEFINITIONS.find(
     (candidate) => candidate.id === panelId,
   );
@@ -46,21 +46,20 @@ function definition(panelId: LeftPanelId): LeftPanelMetadataDefinition {
 }
 
 function isVisible(
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
   overrides: Partial<LeftPanelAvailabilityContext>,
 ): boolean {
   return isLeftPanelVisible(definition(panelId), context(overrides));
 }
 
 describe("epic left panel registry", () => {
-  it("gives Agents the bot-chat icon and Threads the messages icon", () => {
-    expect(definition("chats").icon).toBe(BotMessageSquare);
+  it("gives Bots the bot icon and Threads the messages icon", () => {
+    expect(definition("bots").icon).toBe(Bot);
     expect(definition("threads").icon).toBe(MessagesSquare);
   });
 
-  it("keeps chats as the default first panel", () => {
+  it("keeps Bots as the default first panel, with no panel for the Workers tree", () => {
     expect(LEFT_PANEL_DEFINITIONS.map((entry) => entry.id)).toEqual([
-      "chats",
       "bots",
       "threads",
       "skills",
@@ -82,9 +81,8 @@ describe("epic left panel registry", () => {
     // layouts keep resolving to a valid definition, but they are gated
     // until a real backend RPC lands. They are intentionally excluded
     // from the always-visible set.
-    const alwaysVisiblePanelIds: ReadonlyArray<LeftPanelId> = [
+    const alwaysVisiblePanelIds: ReadonlyArray<RailPanelId> = [
       "bots",
-      "chats",
       "threads",
       "skills",
       "terminals",
@@ -143,7 +141,9 @@ describe("epic left panel registry", () => {
 
     it("hides a panel the user unchecked, whatever its own rule says", () => {
       expect(
-        isVisible("chats", { visibilityOverrideById: { chats: false } }),
+        isVisible("terminals", {
+          visibilityOverrideById: { terminals: false },
+        }),
       ).toBe(false);
       expect(
         isVisible("pull-requests", {
@@ -155,9 +155,9 @@ describe("epic left panel registry", () => {
 
     it("leaves unlisted panels on their own rule", () => {
       const overrides: Partial<LeftPanelAvailabilityContext> = {
-        visibilityOverrideById: { chats: false },
+        visibilityOverrideById: { terminals: false },
       };
-      expect(isVisible("terminals", overrides)).toBe(true);
+      expect(isVisible("browsers", overrides)).toBe(true);
       expect(isVisible("pull-requests", overrides)).toBe(false);
     });
 
@@ -187,35 +187,35 @@ describe("epic left panel registry", () => {
     it("draws the active panel when it is visible", () => {
       expect(
         resolveDisplayedPanelId(
-          ["chats", "terminals", "artifacts", "sharing"],
+          ["bots", "terminals", "artifacts", "sharing"],
           "artifacts",
         ),
       ).toBe("artifacts");
     });
 
     it("falls back to the default panel when the active one is hidden", () => {
-      expect(resolveDisplayedPanelId(["terminals", "chats"], "sharing")).toBe(
+      expect(resolveDisplayedPanelId(["terminals", "bots"], "sharing")).toBe(
         DEFAULT_LEFT_PANEL_ID,
       );
     });
 
     it("falls back to the first visible panel when the default is hidden too", () => {
-      // Hiding Agents must not resurrect it: the body renders whatever is
+      // Hiding Bots must not resurrect it: the body renders whatever is
       // still in the rail, and the rail highlights that same icon.
-      expect(resolveDisplayedPanelId(["terminals", "sharing"], "chats")).toBe(
+      expect(resolveDisplayedPanelId(["terminals", "sharing"], "bots")).toBe(
         "terminals",
       );
     });
 
     it("reports nothing visible", () => {
-      expect(resolveDisplayedPanelId([], "chats")).toBeNull();
+      expect(resolveDisplayedPanelId([], "bots")).toBeNull();
     });
   });
 
   describe("retainDisplayedPrPanel", () => {
     it("retains PRs while the user is looking at them", () => {
       const retained = retainDisplayedPrPanel(
-        railOf(["chats", "pull-requests", "terminals"]),
+        railOf(["bots", "pull-requests", "terminals"]),
         "pull-requests",
         context({}),
       );
@@ -224,13 +224,13 @@ describe("epic left panel registry", () => {
     });
 
     it("retains PRs when they are the panel the body falls back to", () => {
-      // Every panel before Pull Requests is hidden, including Agents, so the
-      // body lands on PRs even though nothing selected it.
+      // Every panel before Pull Requests is hidden, so the body lands on PRs
+      // even though nothing selected it.
       const retained = retainDisplayedPrPanel(
-        railOf(["chats", "pull-requests"]),
+        railOf(["threads", "pull-requests"]),
         "terminals",
         context({
-          visibilityOverrideById: { chats: false, terminals: false },
+          visibilityOverrideById: { threads: false, terminals: false },
         }),
       );
 
@@ -239,8 +239,8 @@ describe("epic left panel registry", () => {
 
     it("does not retain PRs behind a panel the body is actually drawing", () => {
       const retained = retainDisplayedPrPanel(
-        railOf(["chats", "pull-requests"]),
-        "chats",
+        railOf(["bots", "pull-requests"]),
+        "bots",
         context({}),
       );
 
@@ -249,7 +249,7 @@ describe("epic left panel registry", () => {
 
     it("does not bypass an explicit Pull Requests hide", () => {
       const retained = retainDisplayedPrPanel(
-        railOf(["chats", "pull-requests"]),
+        railOf(["bots", "pull-requests"]),
         "pull-requests",
         context({
           visibilityOverrideById: { "pull-requests": false },

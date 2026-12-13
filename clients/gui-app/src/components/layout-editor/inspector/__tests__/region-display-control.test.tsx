@@ -60,9 +60,14 @@ function minimap(): LayoutValues["minimap"] {
   return effectiveLayoutValues(state.basePreset, state.overrides).minimap;
 }
 
-function railAgents(): LayoutValues["railAgents"] {
+function railTerminals(): LayoutValues["railTerminals"] {
   const state = useLayoutStore.getState();
-  return effectiveLayoutValues(state.basePreset, state.overrides).railAgents;
+  return effectiveLayoutValues(state.basePreset, state.overrides).railTerminals;
+}
+
+function railBots(): LayoutValues["railBots"] {
+  const state = useLayoutStore.getState();
+  return effectiveLayoutValues(state.basePreset, state.overrides).railBots;
 }
 
 function optionLabels(): ReadonlyArray<string> {
@@ -169,22 +174,22 @@ describe("the option set a region's own value asks for", () => {
   });
 
   it("gives a rail panel with no presence rule two, not three (G6)", () => {
-    // railAgents has no hint (isAutoRailRegionId is false), so its `shown` is
-    // plain Visibility (L-93 overturned) and the control collapses to
+    // railTerminals has no hint (isAutoRailRegionId is false), so its `shown`
+    // is plain Visibility (L-93 overturned) and the control collapses to
     // Shown/Hidden like any other region.
-    expect(regionFacts("railAgents").hint).toBeNull();
+    expect(regionFacts("railTerminals").hint).toBeNull();
 
-    render(<LiveControl regionId="railAgents" />);
+    render(<LiveControl regionId="railTerminals" />);
 
     expect(optionLabels()).toEqual(["Shown", "Hidden"]);
 
     pick("Hidden");
 
-    expect(railAgents().shown).toBe("hidden");
+    expect(railTerminals().shown).toBe("hidden");
     pick("Shown");
     // Writes the plain literal `shown` - this panel's value can no longer
     // even hold `auto`.
-    expect(railAgents().shown).toBe("shown");
+    expect(railTerminals().shown).toBe("shown");
   });
 
   it("gives a plain region two, and no switch anywhere", () => {
@@ -219,10 +224,9 @@ describe("a region with no `shown` leaf at all (regionHides false)", () => {
   });
 });
 
-describe("the last rail panel shown cannot be switched off (T3)", () => {
+describe("Bots cannot be switched off (T3)", () => {
   const OTHER_PANELS = [
     "railArtifacts",
-    "railBots",
     "railTerminals",
     "railThreads",
     "railSkills",
@@ -232,7 +236,7 @@ describe("the last rail panel shown cannot be switched off (T3)", () => {
     "railSharing",
   ] as const;
 
-  function onlyAgentsShown(): void {
+  function onlyBotsShown(): void {
     for (const panel of OTHER_PANELS) {
       useLayoutStore.getState().setRegionValues(panel, { shown: "hidden" });
     }
@@ -268,52 +272,47 @@ describe("the last rail panel shown cannot be switched off (T3)", () => {
     return within(row).getAllByRole("radio");
   }
 
-  it("leaves only Shown operable on the one panel left Shown, though an auto panel is present", () => {
-    onlyAgentsShown();
-    render(<LiveControl regionId="railAgents" />);
-
-    const options = screen.getAllByRole("radio");
-    expect(
-      options.map((option) => [
-        option.textContent,
-        option.matches(":disabled"),
-      ]),
-    ).toEqual([
-      ["Shown", false],
-      ["Hidden", true],
-    ]);
-
-    pick("Hidden");
-    expect(railAgents().shown).toBe("shown");
-  });
-
-  it("disables Auto as well on a presence-gated panel that is the last one Shown", () => {
-    onlyAgentsShown();
-    useLayoutStore
-      .getState()
-      .setRegionValues("railAgents", { shown: "hidden" });
-    useLayoutStore
-      .getState()
-      .setRegionValues("railPullRequests", { shown: "shown" });
-    render(<LiveControl regionId="railPullRequests" />);
+  it("leaves only Shown operable on Bots, though every other panel is shown", () => {
+    render(<LiveControl regionId="railBots" />);
 
     expect(
       screen
         .getAllByRole("radio")
         .map((option) => [option.textContent, option.matches(":disabled")]),
     ).toEqual([
-      ["Auto", true],
       ["Shown", false],
       ["Hidden", true],
     ]);
+
+    pick("Hidden");
+    expect(railBots().shown).toBe("shown");
   });
 
-  it("offers every option on every panel while two are shown", () => {
-    onlyAgentsShown();
+  it("reads a saved hidden Bots as Shown, with Hidden still off", () => {
+    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
+    expect(railBots().shown).toBe("hidden");
+    render(<LiveControl regionId="railBots" />);
+
+    expect(
+      screen
+        .getAllByRole("radio")
+        .map((option) => [
+          option.textContent,
+          option.getAttribute("aria-checked"),
+          option.matches(":disabled"),
+        ]),
+    ).toEqual([
+      ["Shown", "true", false],
+      ["Hidden", "false", true],
+    ]);
+  });
+
+  it("leaves every option operable on another panel while Bots stands, though it is the only other panel shown", () => {
+    onlyBotsShown();
     useLayoutStore
       .getState()
       .setRegionValues("railFileTree", { shown: "shown" });
-    render(<LiveControl regionId="railAgents" />);
+    render(<LiveControl regionId="railFileTree" />);
 
     expect(
       screen
@@ -322,21 +321,15 @@ describe("the last rail panel shown cannot be switched off (T3)", () => {
     ).toBe(false);
   });
 
-  it("says why in the panel's own row, and in no other panel's", () => {
-    onlyAgentsShown();
+  it("says why in Bots' own row, and in no other panel's", () => {
     render(<SidebarSurface />);
 
-    const agents = document.querySelector('[data-sortable-id="railAgents"]');
-    if (!(agents instanceof HTMLElement)) throw new Error("no Agents row");
-    expect(
-      within(agents).getByText("One panel always stays shown."),
-    ).toBeTruthy();
-    expect(screen.getAllByText("One panel always stays shown.")).toHaveLength(
-      1,
-    );
-    expect(radiosOf("railAgents").some((o) => o.matches(":disabled"))).toBe(
-      true,
-    );
+    const bots = document.querySelector('[data-sortable-id="railBots"]');
+    if (!(bots instanceof HTMLElement)) throw new Error("no Bots row");
+    expect(within(bots).getByText("Bots always stays shown.")).toBeTruthy();
+    expect(screen.getAllByText("Bots always stays shown.")).toHaveLength(1);
+    expect(screen.queryByText("One panel always stays shown.")).toBeNull();
+    expect(radiosOf("railBots").some((o) => o.matches(":disabled"))).toBe(true);
     expect(radiosOf("railArtifacts").some((o) => o.matches(":disabled"))).toBe(
       false,
     );
@@ -348,10 +341,10 @@ describe("a rail panel on a narrow page, where there is no rail", () => {
     const original = window.innerWidth;
     window.innerWidth = 500;
     try {
-      render(<LiveControl regionId="railAgents" />);
+      render(<LiveControl regionId="railTerminals" />);
       expect(optionLabels()).toEqual(["Shown", "In More"]);
       pick("In More");
-      expect(railAgents().shown).toBe("hidden");
+      expect(railTerminals().shown).toBe("hidden");
       cleanup();
       render(<LiveControl regionId="railPullRequests" />);
       expect(optionLabels()).toEqual(["Auto", "Shown", "In More"]);

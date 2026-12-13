@@ -21,7 +21,7 @@ An agent can:
 - rename, stop, archive, fork, or reconfigure an agent
 - claim a role, so other agents can see who owns what, when **Agent roles** is on in [General](/settings/general) settings
 
-The result is still visible in the Task. Workers appear in the [Workers](/panels/agents) panel under the agent that started them, so the lineage is not hidden. An agent created in another Task appears at the top level of that Task's tree instead, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
+The result is still visible in the Task. The agent that created a worker names it in its transcript, and while the worker works it shows in the chips above the message box of the bot or thread it belongs to, so the lineage is not hidden. An agent created in another Task belongs to that Task, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
 
 ```text
 Agent: plan the implementation
@@ -71,7 +71,7 @@ When an agent creates another agent in the same Task, the first is the **parent*
 
 The worker has its own session, model, transcript, and run state. It does not merge into the parent agent. The parent can read the result, continue the conversation, or use the worker's work as context for the next step.
 
-This is why agent-to-agent work shows up as hierarchy in the Agents panel instead of as one flat transcript. Hierarchy is provenance only: any agent can reference any other agent in the Task, not just its own parent or children.
+This is why agent-to-agent work shows up as separate agents instead of as one flat transcript. Hierarchy is provenance only: any agent can reference any other agent in the Task, not just its own parent or children.
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/agents-hierarchy.mp4" label="Open a worker and its delegated brief" />
 
@@ -118,10 +118,7 @@ Plain [Terminals](/panels/terminals) do not take part in any of this. They are s
 
 The **Agent office** shows a Task's agents and the messages between them, across all your hosts.
 
-To open it, either:
-
-- in the [Agents](/panels/agents) panel header, open **More agent actions** (⋯) and choose **Agent office**, or
-- open the pane opener with ⌘T / Ctrl+T, or from an empty pane, and choose **Agent office**.
+To open it, open the pane opener with ⌘T / Ctrl+T, or from an empty pane, and choose **Agent office**.
 
 It opens as a tab. A Task has one Agent office; opening it again brings the existing tab forward.
 

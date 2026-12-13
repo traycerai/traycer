@@ -32,38 +32,25 @@ import type { SortField } from "@/lib/epic-sort";
 import { STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import {
   ArtifactDetailContent,
-  ChatDetailContent,
 } from "./epic-sidebar-view-menu-details";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
   ARTIFACT_DETAIL_LABELS,
   ARTIFACT_READ_OPTIONS,
-  archiveVisibilityLabel,
-  CHAT_DETAIL_LABELS,
-  CHAT_OWNERSHIP_OPTIONS,
   selectedSummary,
   sortSummary,
   viewTriggerLabel,
   type ArtifactViewDetail,
-  type ChatViewDetail,
 } from "./epic-sidebar-view-menu-shared";
 import {
   artifactFilterCount,
-  chatFilterCount,
-  DEFAULT_CHAT_ARCHIVE_VISIBILITY,
   isArtifactFilterActive,
-  isChatFilterActive,
   isSortModeActive,
   useArtifactFilter,
   useArtifactSort,
-  useChatArchiveVisibility,
-  useChatFilter,
-  useChatSort,
   useLeftPanelStore,
   type ArtifactReadFilter,
   type ArtifactStatusFilter,
-  type ChatArchiveVisibility,
-  type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
 import {
@@ -226,137 +213,6 @@ function DrillInHeader(props: {
       </DropdownMenuItem>
       <DropdownMenuSeparator />
     </>
-  );
-}
-
-export function ChatFilterMenu(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly canArchive: boolean;
-}) {
-  const { epicId } = props;
-  const filter = useChatFilter(epicId);
-  const sort = useChatSort(epicId);
-  const archiveVisibility = useChatArchiveVisibility(epicId);
-  const setChatOwnership = useLeftPanelStore((state) => state.setChatOwnership);
-  const setChatArchiveVisibility = useLeftPanelStore(
-    (state) => state.setChatArchiveVisibility,
-  );
-  const setChatSortField = useLeftPanelStore((state) => state.setChatSortField);
-  const toggleChatSortDirection = useLeftPanelStore(
-    (state) => state.toggleChatSortDirection,
-  );
-  const resetChatView = useLeftPanelStore((state) => state.resetChatView);
-  const filterActive = isChatFilterActive(filter);
-  const filterCount = chatFilterCount(filter);
-  const archiveVisibilityChanged =
-    archiveVisibility !== DEFAULT_CHAT_ARCHIVE_VISIBILITY;
-  const active =
-    filterActive || archiveVisibilityChanged || isSortModeActive(sort);
-  const menu = useViewMenuState<ChatViewDetail>(props.tabId, "chats");
-  const placement = useHeaderMenuPlacement();
-
-  const detailProps = {
-    filterOwnership: filter.ownership,
-    sort,
-    archiveVisibility,
-    setChatOwnership: (ownership: ChatOwnershipFilter) =>
-      setChatOwnership(epicId, ownership),
-    setArchiveVisibility: (visibility: ChatArchiveVisibility) =>
-      setChatArchiveVisibility(epicId, visibility),
-    setSortField: (field: SortField) => setChatSortField(epicId, field),
-    toggleSortDirection: () => toggleChatSortDirection(epicId),
-  };
-  const currentOwnership =
-    CHAT_OWNERSHIP_OPTIONS.find((option) => option.value === filter.ownership)
-      ?.label ?? "All";
-  const triggerLabel = viewTriggerLabel({
-    base: "Filter workers",
-    filterCount,
-    sort,
-    // Gated on `canArchive` alongside the Show detail itself: a stored
-    // preference outlives the permission that set it, and announcing a setting
-    // the menu can no longer expose names something the user cannot go change.
-    visibilityLabel:
-      props.canArchive && archiveVisibilityChanged
-        ? archiveVisibilityLabel(archiveVisibility)
-        : null,
-  });
-
-  return (
-    <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
-      <ViewMenuTrigger
-        filterCount={filterCount}
-        label={triggerLabel}
-        setTriggerElement={menu.setTriggerElement}
-      />
-      <DropdownMenuContent
-        side={placement.side}
-        align={placement.align}
-        sideOffset={8}
-        avoidCollisions={placement.avoidCollisions}
-        className={VIEW_MENU_CONTENT_CLASS}
-        style={{ maxHeight: VIEW_MENU_MAX_HEIGHT }}
-        data-testid="epic-sidebar-agent-view-menu"
-      >
-        {menu.drillIn && menu.detail !== null ? (
-          <>
-            <DrillInHeader
-              title={CHAT_DETAIL_LABELS[menu.detail]}
-              onBack={menu.closeDetail}
-            />
-            <ChatDetailContent detail={menu.detail} {...detailProps} />
-          </>
-        ) : (
-          <>
-            <ViewDetailEntry
-              detail="ordering"
-              drillIn={menu.drillIn}
-              label="Ordering"
-              summary={sortSummary(sort)}
-              onOpenDetail={menu.openDetail}
-            >
-              <ChatDetailContent detail="ordering" {...detailProps} />
-            </ViewDetailEntry>
-            {props.canArchive ? (
-              <ViewDetailEntry
-                detail="show"
-                drillIn={menu.drillIn}
-                label="Show"
-                summary={archiveVisibilityLabel(archiveVisibility)}
-                onOpenDetail={menu.openDetail}
-              >
-                <ChatDetailContent detail="show" {...detailProps} />
-              </ViewDetailEntry>
-            ) : null}
-            <DropdownMenuLabel className="mt-1">Filters</DropdownMenuLabel>
-            <ViewDetailEntry
-              detail="ownership"
-              drillIn={menu.drillIn}
-              label="Ownership"
-              summary={currentOwnership}
-              onOpenDetail={menu.openDetail}
-            >
-              <ChatDetailContent detail="ownership" {...detailProps} />
-            </ViewDetailEntry>
-            {active ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    resetChatView(epicId);
-                  }}
-                >
-                  <RotateCcw className="size-4" />
-                  Reset view
-                </DropdownMenuItem>
-              </>
-            ) : null}
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 

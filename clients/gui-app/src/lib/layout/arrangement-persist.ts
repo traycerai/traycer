@@ -534,7 +534,11 @@ function persistedRail(value: unknown): ReadonlyArray<RailEntry> {
   return entries.length === 0 ? DEFAULT_RAIL : entries;
 }
 
-function readRailEntries(
+/**
+ * A stored rail's entries as this build reads them: a panel it does not know
+ * is dropped, and a stack keeps its id for `normalizeRail` to judge.
+ */
+export function readRailEntries(
   value: ReadonlyArray<unknown>,
 ): ReadonlyArray<RailEntry> {
   return value.flatMap((entry): RailEntry[] => {

@@ -24,7 +24,7 @@ import {
   ROOT_CREATE_PANEL_IDS,
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
-import { LEFT_PANEL_IDS, type LeftPanelId } from "@/lib/left-panel-ids";
+import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import type { RailDragCarry } from "@/lib/layout/layout-arrangement";
 import type { NodeFamily } from "@/lib/reparent-rules";
 
@@ -182,7 +182,7 @@ export interface EpicCanvasWorkspaceFolderDragData {
 export interface EpicCanvasLeftPanelRailDragData {
   readonly kind: typeof LEFT_PANEL_RAIL_ITEM_DND_TYPE;
   readonly viewTabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly origin: "rail" | "panel-section";
 }
 
@@ -335,7 +335,7 @@ export type EpicCanvasDropTargetData =
   | {
       readonly kind: "left-panel-rail-item";
       readonly viewTabId?: string;
-      readonly panelId: LeftPanelId;
+      readonly panelId: RailPanelId;
       readonly orientation: LeftPanelRailOrientation;
     }
   | {
@@ -345,7 +345,7 @@ export type EpicCanvasDropTargetData =
   | {
       readonly kind: "left-panel-body";
       readonly viewTabId?: string;
-      readonly panelId: LeftPanelId;
+      readonly panelId: RailPanelId;
     }
   | {
       /**
@@ -372,7 +372,7 @@ type EpicCanvasLeftPanelDropTargetData =
   | {
       readonly kind: "left-panel-rail-item";
       readonly viewTabId?: string;
-      readonly panelId: LeftPanelId;
+      readonly panelId: RailPanelId;
       readonly orientation: LeftPanelRailOrientation;
     }
   | {
@@ -382,7 +382,7 @@ type EpicCanvasLeftPanelDropTargetData =
   | {
       readonly kind: "left-panel-body";
       readonly viewTabId?: string;
-      readonly panelId: LeftPanelId;
+      readonly panelId: RailPanelId;
     };
 
 export type EpicCanvasDropPreview =
@@ -399,7 +399,7 @@ export type EpicCanvasDropPreview =
   | {
       readonly kind: "left-panel-rail";
       readonly viewTabId?: string;
-      readonly panelId: LeftPanelId;
+      readonly panelId: RailPanelId;
       readonly position: LeftPanelRailDropPosition;
     }
   | {
@@ -413,14 +413,14 @@ export type EpicCanvasDropPreview =
        */
       readonly kind: "left-panel-section";
       readonly viewTabId?: string;
-      readonly panelId: LeftPanelId;
+      readonly panelId: RailPanelId;
       readonly position: Exclude<LeftPanelRailDropPosition, "combine">;
     }
   | null;
 
 /** One section of the sidebar body, measured, for a reorder inside it. */
 export interface LeftPanelSectionRect {
-  readonly panelId: LeftPanelId;
+  readonly panelId: RailPanelId;
   readonly rect: RectLike;
 }
 
@@ -597,10 +597,6 @@ export function getSidebarReparentPanelDropId(
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-
-function isLeftPanelId(value: unknown): value is LeftPanelId {
-  return LEFT_PANEL_IDS.some((panelId) => panelId === value);
 }
 
 function isRootCreatePanelId(value: unknown): value is RootCreatePanelId {
@@ -817,7 +813,7 @@ function readLeftPanelRailItemSource(
   value: Record<string, unknown>,
 ): EpicCanvasDragSourceData | null {
   if (!isNonEmptyString(value.viewTabId)) return null;
-  if (!isLeftPanelId(value.panelId)) return null;
+  if (!isRailPanelId(value.panelId)) return null;
   if (!isLeftPanelRailDragOrigin(value.origin)) return null;
   return {
     kind: LEFT_PANEL_RAIL_ITEM_DND_TYPE,
@@ -1004,7 +1000,7 @@ function readLeftPanelDropTargetData(
   if (value.kind === "left-panel-rail-item") {
     if (
       !isNonEmptyString(value.viewTabId) ||
-      !isLeftPanelId(value.panelId) ||
+      !isRailPanelId(value.panelId) ||
       !isLeftPanelRailOrientation(value.orientation)
     ) {
       return null;
@@ -1025,7 +1021,7 @@ function readLeftPanelDropTargetData(
   }
   if (value.kind === "left-panel-body") {
     if (!isNonEmptyString(value.viewTabId)) return null;
-    if (!isLeftPanelId(value.panelId)) return null;
+    if (!isRailPanelId(value.panelId)) return null;
     return {
       kind: "left-panel-body",
       viewTabId: value.viewTabId,

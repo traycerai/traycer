@@ -238,19 +238,19 @@ test.describe("phone drawer rail row on touch, 390 wide", () => {
   test("the shown tab is brought into view when the rail is reordered, and on a remount with it saved", async ({
     page,
   }) => {
-    await openDrawer(page, "&showall=1&panel=chats");
-    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+    await openDrawer(page, "&showall=1&panel=bots");
+    await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
 
     await page.evaluate(() => {
       window.__taskPanelProbe?.reverseRail();
     });
 
-    expect(await rowOrder(page)).toContain("chats");
-    await expect(tab(page, "chats")).toHaveAttribute("aria-selected", "true");
-    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+    expect(await rowOrder(page)).toContain("bots");
+    await expect(tab(page, "bots")).toHaveAttribute("aria-selected", "true");
+    await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
 
-    await openDrawer(page, "&showall=1&panel=chats&rail=reversed");
-    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+    await openDrawer(page, "&showall=1&panel=bots&rail=reversed");
+    await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
   });
 
   test("Browsers is the phone list, and its search field stays usable while typing", async ({

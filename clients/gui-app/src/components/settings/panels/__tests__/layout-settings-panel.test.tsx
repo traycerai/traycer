@@ -638,7 +638,7 @@ describe("Settings - Layout", () => {
       ).toEqual([]);
 
       await user.click(
-        within(row("railAgents")).getByRole("radio", { name: "Hidden" }),
+        within(row("railTerminals")).getByRole("radio", { name: "Hidden" }),
       );
       await user.click(row("railPullRequests"));
 

@@ -59,7 +59,6 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
   // A stack shows as its top member's icon, named for all its members.
   for (const name of [
     /^Bots/,
-    /^Workers$/,
     /^Threads$/,
     /^Skills$/,
     /^Terminals/,
@@ -67,6 +66,9 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
   ]) {
     await expect(rail.getByRole("button", { name })).toBeVisible();
   }
+  // The workers are listed under their bots, so the rail has no icon of its own.
+  await expect(rail.getByRole("button", { name: /^Workers/ })).toHaveCount(0);
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
   await expect(page.getByTestId("epic-sidebar-task-header")).toContainText(
     "Task",
   );
@@ -153,7 +155,6 @@ test.describe("collapsed", () => {
 
   for (const [testId, panelId] of [
     ["epic-rail-bots", "bots"],
-    ["epic-rail-chats", "chats"],
     ["epic-rail-terminals", "terminals"],
     ["epic-rail-git-diff", "git-diff"],
   ] as const) {
@@ -255,7 +256,6 @@ test("the Bots and Artifacts stack draws the bot row over the artifact tree", as
   page,
 }) => {
   await openColumn(page);
-  await page.getByTestId("epic-rail-bots").click();
 
   const bots = page.getByTestId("epic-left-panel-section-bots");
   const artifacts = page.getByTestId("epic-left-panel-section-artifacts");
@@ -271,7 +271,6 @@ test("the Bots section has one heading: its count and add button sit on the titl
   page,
 }) => {
   await openColumn(page);
-  await page.getByTestId("epic-rail-bots").click();
 
   const bots = page.getByTestId("epic-left-panel-section-bots");
   const title = bots.getByRole("button", { name: /^Bots/ });
@@ -313,7 +312,6 @@ test("the Bots search bar leaves the first bot's top edge, and its focus ring, u
   page,
 }) => {
   await openColumn(page);
-  await page.getByTestId("epic-rail-bots").click();
 
   const bots = page.getByTestId("epic-left-panel-section-bots");
   const bar = bots.getByTestId("task-panel-bots-search-bar");
@@ -367,7 +365,6 @@ test("Artifacts: a nested artifact sits inside its parent's group, one level dow
   page,
 }) => {
   await openColumn(page);
-  await page.getByTestId("epic-rail-bots").click();
 
   const tree = page.getByRole("tree", { name: "Task artifacts tree" });
   const plan = tree.getByRole("treeitem").filter({ hasText: "Release plan" });
@@ -383,45 +380,33 @@ test("Artifacts: a nested artifact sits inside its parent's group, one level dow
   expect(childBox.x).toBeGreaterThan(planBox.x);
 });
 
-test("Workers: a child worker is a level-2 row under its parent", async ({
+test("Bots: Show workers lists a child worker under its bot", async ({
   page,
 }) => {
   await openColumn(page);
-  // Workers is the panel a task opens on, and its icon is the one that is lit:
+  // Bots is the panel a task opens on, and its icon is the one that is lit:
   // pressing a lit icon would collapse the column.
-  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
+  await expect(page.getByText("Release reviewer")).toHaveCount(0);
 
-  const parent = page.getByRole("treeitem", { level: 1 }).filter({
-    hasText: "Release helper",
-  });
-  const child = page.getByRole("treeitem", { level: 2 }).filter({
-    hasText: "Release reviewer",
-  });
-  await expect(parent).toBeVisible();
-  await expect(child).toBeVisible();
-  const parentBox = await parent.boundingBox();
-  const childBox = await child.boundingBox();
-  if (parentBox === null || childBox === null) throw new Error("no layout");
-  expect(childBox.y).toBeGreaterThan(parentBox.y);
-});
+  await page.getByTestId("task-panel-bots-filter").first().click();
+  await page.getByRole("menuitemcheckbox", { name: "Show workers" }).click();
+  await page.keyboard.press("Escape");
 
-test("the Workers header's menus open to the right of their buttons", async ({
-  page,
-}) => {
-  await openColumn(page);
-  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
-
-  await expectHeaderMenusBeside(page, [
-    "More worker actions",
-    "Filter workers",
-  ]);
+  const bot = page.getByText("Release helper");
+  const worker = page.getByText("Release reviewer");
+  await expect(worker).toBeVisible();
+  const botBox = await bot.boundingBox();
+  const workerBox = await worker.boundingBox();
+  if (botBox === null || workerBox === null) throw new Error("no layout");
+  expect(workerBox.y).toBeGreaterThan(botBox.y);
+  expect(workerBox.x).toBeGreaterThan(botBox.x);
 });
 
 test("the Artifacts header's menus open to the right of their buttons", async ({
   page,
 }) => {
   await openColumn(page);
-  await page.getByTestId("epic-rail-bots").click();
 
   await expectHeaderMenusBeside(page, [
     "More artifact actions",

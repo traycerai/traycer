@@ -56,12 +56,10 @@ vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/add-node-options", () => ({
-  CHAT_PANEL_EXCLUDED_TYPES: [],
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ChatFilterMenu: () => null,
   ArtifactFilterMenu: () => null,
 }));
 
@@ -285,7 +283,7 @@ vi.mock("@/lib/layout/rail-view", () => ({
   usePanelVisibilityOverrides: () => ({}),
 }));
 vi.mock("@/stores/epics/left-panel-store", () => ({
-  DEFAULT_LEFT_PANEL_ID: "chats",
+  DEFAULT_LEFT_PANEL_ID: "bots",
   isArtifactFilterActive: () => false,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,

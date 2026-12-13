@@ -30,7 +30,6 @@ function footerText(
     case "threads":
       return myThreads ? "Threads you started." : "Every thread in this task.";
     case "bots":
-    case "agents":
     case "artifacts":
     case "changes":
     case "open":

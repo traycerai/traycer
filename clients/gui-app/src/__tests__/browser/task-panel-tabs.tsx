@@ -30,7 +30,7 @@ import {
   railFromPanelIdOrder,
   railRegionForLeftPanelId,
 } from "@/lib/layout/rail";
-import { isLeftPanelId, LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import { isRailPanelId, LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   EpicSessionContext,
@@ -339,7 +339,7 @@ const ARTIFACTS = [
 
 // `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
 // ticket's sub-item) and a title too long for a row, and two bots that each
-// hold a worker, for the drawer's Artifacts and Workers trees.
+// hold a worker, for the drawer's Artifacts and Bots trees.
 const WITH_TREE =
   new URLSearchParams(window.location.search).get("tree") === "1";
 const TREE_ARTIFACTS = [
@@ -485,7 +485,7 @@ if (OPENING_VIEW !== null) {
 }
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
 const OPENING_PANEL = PAGE_PARAMS.get("panel");
-if (OPENING_PANEL !== null && isLeftPanelId(OPENING_PANEL)) {
+if (OPENING_PANEL !== null && isRailPanelId(OPENING_PANEL)) {
   useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, OPENING_PANEL);
 }
 function setRailOrder(order: ReadonlyArray<string>): void {
@@ -500,7 +500,7 @@ if (PAGE_PARAMS.get("rail") === "reversed") {
   setRailOrder([...LEFT_PANEL_IDS].reverse());
 }
 // `?showall=1` shows File Tree too, which the shipped layout leaves off, for
-// the rail's thirteen panels.
+// the rail's twelve panels.
 if (PAGE_PARAMS.get("showall") === "1") {
   useLayoutStore.getState().setRegionValues("railFileTree", {
     shown: "shown",
@@ -556,7 +556,7 @@ if (PAGE_PARAMS.get("rail") === "artifacts-first") {
   });
 }
 for (const panelId of (PAGE_PARAMS.get("hide") ?? "").split(",")) {
-  if (!isLeftPanelId(panelId)) continue;
+  if (!isRailPanelId(panelId)) continue;
   useLayoutStore.getState().setRegionValues(railRegionForLeftPanelId(panelId), {
     shown: "hidden",
   });
@@ -593,7 +593,7 @@ export function Panel(): ReactNode {
         setRailOrder([...LEFT_PANEL_IDS].reverse());
       },
       showPanel: (panelId) => {
-        if (isLeftPanelId(panelId)) {
+        if (isRailPanelId(panelId)) {
           useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, panelId);
         }
       },

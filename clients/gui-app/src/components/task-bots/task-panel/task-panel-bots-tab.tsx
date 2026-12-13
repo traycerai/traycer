@@ -20,8 +20,10 @@ import type {
   ChatTreeBotRef,
   ChatTreeHeading,
 } from "@/components/epic-canvas/sidebar/chat-tree-rows";
-import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
-import type { ChatTreeMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
+import {
+  ChatTreeSurfaceContext,
+  type ChatTreeSurface,
+} from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -106,7 +108,8 @@ import {
 } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
-import { useDrawerChatTreeSurface } from "./use-drawer-chat-tree-surface";
+import { useSwitcherNewChat } from "@/components/epic-canvas/mobile/use-switcher-new-chat";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
@@ -263,8 +266,6 @@ function TaskBotsPlainList(props: {
   );
 }
 
-const NO_MESSAGE_HITS: ChatTreeMessageHits = { state: "absent", node: null };
-
 /**
  * The bots with their workers: the task's chat tree in the Bots layout, each
  * bot drawn as the list draws it, its workers under it as the tree's own
@@ -381,11 +382,7 @@ function TaskBotsTree(props: {
   );
   const tree = (
     <ChatTreeBotsLayoutContext value={layout}>
-      <ChatTreePanelBody
-        epicId={epicId}
-        tabId={tabId}
-        messageHits={NO_MESSAGE_HITS}
-      />
+      <ChatTreePanelBody epicId={epicId} tabId={tabId} />
     </ChatTreeBotsLayoutContext>
   );
   if (!inDrawer) return tree;
@@ -398,20 +395,39 @@ function TaskBotsTree(props: {
 
 /**
  * The tree's surface in the phone's drawer: a tap opens a worker and closes
- * the drawer, and the row's controls are shown on touch.
+ * the drawer, and the row's controls are shown on touch. "New child agent"
+ * makes an empty chat under the row and opens it, as the phone's tab switcher
+ * does, since a phone cold-launched onto a task never draws the desktop's New
+ * Conversation dialog. The Bots search replaces the list, so nothing narrows
+ * the tree.
  */
 function DrawerTreeSurface(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const surface = useDrawerChatTreeSurface(props.epicId, props.tabId, "");
+  const close = useTaskPanelDrawerClose() ?? keepDrawerOpen;
+  const coarsePointer = useCoarsePointer();
+  const newChat = useSwitcherNewChat(props.epicId, props.tabId, close);
+  const { start, unavailable } = newChat;
+  const surface = useMemo<ChatTreeSurface>(
+    () => ({
+      onRowActivated: close,
+      revealRowControls: coarsePointer,
+      searchQuery: "",
+      startNewChat: start,
+      newChatUnavailable: unavailable,
+    }),
+    [close, coarsePointer, start, unavailable],
+  );
   return (
     <ChatTreeSurfaceContext value={surface}>
       {props.children}
     </ChatTreeSurfaceContext>
   );
 }
+
+function keepDrawerOpen(): void {}
 
 /** A group's heading in the Bots list's layout of the tree. */
 function renderBotsHeading(heading: ChatTreeHeading, count: number): ReactNode {

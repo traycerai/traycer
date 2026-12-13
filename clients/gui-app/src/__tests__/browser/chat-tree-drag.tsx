@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   useDndContext,
   useDndMonitor,
@@ -14,9 +21,14 @@ import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transp
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
-import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import {
+  ChatTreeBotsLayoutContext,
+  type ChatTreeBotsLayout,
+} from "@/components/epic-canvas/sidebar/chat-tree-bots-layout";
+import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarContent, SidebarProvider } from "@/components/ui/sidebar";
 import {
   EpicSessionContext,
   handleHostClients,
@@ -36,9 +48,10 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * The REAL chat tree, panel and drag provider: `EpicLeftPanelHost` (the
- * virtualised chat tree inside its panel drop zone) under the real
- * `RootDndProvider`, over a seeded epic session. Driven by
+ * The REAL chat tree and drag provider: the virtualised chat tree in the Bots
+ * panel's layout (no bots, workers shown, the roots under "Without a bot"),
+ * drawn in the panel's scroller, under the real `RootDndProvider`, over a
+ * seeded epic session. Driven by
  * `browser-tests/sidebar-tree-drag.spec.ts` with real pointer input.
  *
  * `?chats=N` sets how many root chats there are (default 300, so most rows
@@ -110,6 +123,8 @@ function seed(): Seed {
       pendingMove: false,
       archivedAt: null,
       settings: null,
+      // A top-level chat with no stated kind is read as a bot; these are workers.
+      chatKind: "agent",
     };
     if (parentId === null) rootIds.push(id);
     else
@@ -775,6 +790,40 @@ function FrameProbe(): null {
   return null;
 }
 
+function renderBotsHeading(heading: string): ReactNode {
+  return <div className="px-2 py-1 text-ui-xs uppercase">{heading}</div>;
+}
+
+const NO_FAILED_IDS: ReadonlySet<string> = new Set();
+
+/** The tree as the Bots panel lays it out, with the fixture's scroller. */
+function BotsTree(): ReactNode {
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const layout = useMemo<ChatTreeBotsLayout>(
+    () => ({
+      bots: [],
+      archivedBots: [],
+      showArchivedBots: false,
+      showWorkers: true,
+      workingOnly: false,
+      failedIds: NO_FAILED_IDS,
+      scrollElement: scroller,
+      renderBot: () => null,
+      renderHeading: renderBotsHeading,
+    }),
+    [scroller],
+  );
+  return (
+    <SidebarContent ref={setScroller}>
+      <EpicViewTabContext value={TAB_ID}>
+        <ChatTreeBotsLayoutContext value={layout}>
+          <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+        </ChatTreeBotsLayoutContext>
+      </EpicViewTabContext>
+    </SidebarContent>
+  );
+}
+
 export function Fixture(): ReactNode {
   useEffect(() => {
     Reflect.set(Reflect.get(window, "__chatTreeDragProbe"), "ready", true);
@@ -787,7 +836,7 @@ export function Fixture(): ReactNode {
         className="flex h-full w-full max-w-80 flex-col border-r border-border bg-background"
       >
         <SidebarProvider className="min-h-0 flex-1">
-          <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          <BotsTree />
         </SidebarProvider>
       </div>
       <main

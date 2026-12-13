@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { RailPanelId } from "@/lib/left-panel-ids";
 
 /**
  * What a control asks the task's panel to show. The desktop column and the
@@ -8,7 +8,6 @@ import type { LeftPanelId } from "@/lib/left-panel-ids";
  */
 export type TaskPanelView =
   | "bots"
-  | "agents"
   | "artifacts"
   | "skills"
   | "threads"
@@ -76,18 +75,17 @@ export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
 
 /**
  * The rail panels that show a panel view on desktop, in order of preference:
- * Changes is Git Diff's stack, Open is Terminals', and Agents is the task's
- * whole chat tree, which also lists the bots and threads when their own
- * panels are switched off.
+ * Changes is Git Diff's stack, Open is Terminals', and Bots, which is always
+ * on the rail, stands in for Threads, with the threads the person follows,
+ * while Threads is switched off.
  */
 const RAIL_PANELS_FOR_VIEW: Readonly<
-  Record<TaskPanelView, readonly [LeftPanelId, ...LeftPanelId[]]>
+  Record<TaskPanelView, readonly [RailPanelId, ...RailPanelId[]]>
 > = {
-  bots: ["bots", "chats"],
-  agents: ["chats"],
+  bots: ["bots"],
   artifacts: ["artifacts"],
   skills: ["skills", "artifacts"],
-  threads: ["threads", "chats"],
+  threads: ["threads", "bots"],
   changes: ["git-diff", "pull-requests"],
   open: ["terminals", "browsers", "simulators"],
   files: ["file-tree"],
@@ -101,8 +99,8 @@ const RAIL_PANELS_FOR_VIEW: Readonly<
  */
 export function railPanelForTaskPanelView(
   view: TaskPanelView,
-  switchedOff: (panelId: LeftPanelId) => boolean,
-): LeftPanelId | null {
+  switchedOff: (panelId: RailPanelId) => boolean,
+): RailPanelId | null {
   return (
     RAIL_PANELS_FOR_VIEW[view].find((panelId) => !switchedOff(panelId)) ?? null
   );
@@ -112,6 +110,6 @@ export function railPanelForTaskPanelView(
  * The panel the phone's drawer shows for `view`. The drawer lists every rail
  * panel, those switched off under its More, so it takes the first.
  */
-export function drawerPanelForTaskPanelView(view: TaskPanelView): LeftPanelId {
+export function drawerPanelForTaskPanelView(view: TaskPanelView): RailPanelId {
   return RAIL_PANELS_FOR_VIEW[view][0];
 }

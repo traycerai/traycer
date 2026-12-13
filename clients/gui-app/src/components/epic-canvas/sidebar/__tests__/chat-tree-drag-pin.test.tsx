@@ -21,7 +21,6 @@ import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import {
   EPIC_ID,
   TAB_ID,
@@ -92,11 +91,7 @@ describe("the chat tree while a drag scrolls it", () => {
       <QueryClientProvider client={new QueryClient()}>
         <EpicSessionContext.Provider value={session}>
           <RootDndProvider>
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
           </RootDndProvider>
         </EpicSessionContext.Provider>
       </QueryClientProvider>,
@@ -158,11 +153,7 @@ describe("the chat tree while a drag scrolls it", () => {
       <QueryClientProvider client={new QueryClient()}>
         <EpicSessionContext.Provider value={session}>
           <RootDndProvider>
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
           </RootDndProvider>
         </EpicSessionContext.Provider>
       </QueryClientProvider>,

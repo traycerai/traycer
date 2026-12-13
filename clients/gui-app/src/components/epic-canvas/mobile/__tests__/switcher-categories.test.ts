@@ -14,9 +14,15 @@ import {
   railStackId,
   visibleRailPanelIds,
 } from "@/lib/layout/rail";
-import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import {
+  LEFT_PANEL_IDS,
+  isRailPanelId,
+  type LeftPanelId,
+} from "@/lib/left-panel-ids";
 
-function ids(categories: SwitcherCategories): {
+const RAIL_PANEL_IDS = LEFT_PANEL_IDS.filter(isRailPanelId);
+
+function ids(categories: SwitcherCategories<LeftPanelId>): {
   bar: ReadonlyArray<string>;
   more: ReadonlyArray<string>;
 } {
@@ -38,11 +44,12 @@ describe("switcherCategories", () => {
     );
     expect(result.bar).toContain("pull-requests");
     expect(result.bar).toContain("comments");
+    expect(result.bar).not.toContain("chats");
     expect(result.more).toEqual([]);
   });
 
   it("follows the user's rail order, not a fixed one", () => {
-    const reversed = [...LEFT_PANEL_IDS].reverse();
+    const reversed = [...RAIL_PANEL_IDS].reverse();
     const result = ids(
       switcherCategories(railFromPanelIdOrder(reversed), {}, listedInSheet),
     );
@@ -74,17 +81,16 @@ describe("switcherCategories", () => {
       { kind: "panel", id: "railTerminals" },
       { kind: "divider", id: railDividerId(1) },
       { kind: "panel", id: "railGitDiff" },
-      { kind: "panel", id: "railAgents" },
+      { kind: "panel", id: "railPullRequests" },
       { kind: "panel", id: "railBrowsers" },
       {
         kind: "stack",
-        id: railStackId(["railGitDiff", "railAgents", "railBrowsers"]),
+        id: railStackId(["railGitDiff", "railPullRequests", "railBrowsers"]),
       },
       // Every other panel named, so normalization inserts none into the stack.
       ...(
         [
           "railArtifacts",
-          "railPullRequests",
           "railFileTree",
           "railSharing",
           "railComments",
@@ -96,29 +102,29 @@ describe("switcherCategories", () => {
     expect(rail.some((entry) => entry.kind === "divider")).toBe(true);
 
     const result = ids(
-      switcherCategories(rail, { chats: false }, listedInSheet),
+      switcherCategories(rail, { "pull-requests": false }, listedInSheet),
     );
     expect(result.bar.slice(0, 3)).toEqual([
       "terminals",
       "git-diff",
       "browsers",
     ]);
-    expect(result.more).toEqual(["chats"]);
+    expect(result.more).toEqual(["pull-requests"]);
     expect([...result.bar, ...result.more]).toHaveLength(
-      LEFT_PANEL_IDS.length - 3,
+      RAIL_PANEL_IDS.length - 3,
     );
   });
 
   it("keeps every panel reachable, as a chip or under More, whatever is turned off", () => {
     const allOff = Object.fromEntries(
-      LEFT_PANEL_IDS.map((panelId) => [panelId, false]),
+      RAIL_PANEL_IDS.map((panelId) => [panelId, false]),
     );
-    for (const overrides of [{}, { chats: false }, allOff]) {
+    for (const overrides of [{}, { terminals: false }, allOff]) {
       const result = ids(
         switcherCategories(DEFAULT_RAIL, overrides, listedInSheet),
       );
       expect([...result.bar, ...result.more].sort()).toEqual(
-        LEFT_PANEL_IDS.filter(
+        RAIL_PANEL_IDS.filter(
           (panelId) => !["bots", "threads", "skills"].includes(panelId),
         ).sort(),
       );
@@ -171,7 +177,7 @@ describe("switcherCategories", () => {
     });
 
     it("answers null for a list with no category at all", () => {
-      expect(shownCategory({ bar: [], more: [] }, "chats")).toBeNull();
+      expect(shownCategory({ bar: [], more: [] }, "comments")).toBeNull();
     });
   });
 });

@@ -69,7 +69,6 @@ import {
 } from "@/components/epic-canvas/sidebar/agent-reach-mark";
 import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   TaskHostReachContext,
@@ -580,13 +579,7 @@ describe("EpicSidebarCloudChatRow: the reach mark comes from reach alone", () =>
 });
 
 function renderLocalPanel(): void {
-  renderUnderSession(
-    <ChatTreePanelBody
-      epicId={EPIC_ID}
-      tabId={TAB_ID}
-      messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-    />,
-  );
+  renderUnderSession(<ChatTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />);
 }
 
 function localRowLabel(nodeId: string): string {

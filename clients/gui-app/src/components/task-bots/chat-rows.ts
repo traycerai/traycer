@@ -60,9 +60,9 @@ export function taskChatRole(
 }
 
 /**
- * The task panel list that has a row for a chat: Bots for a bot, Threads for
- * a thread, Agents for an agent. Any other chat (an artifact's chat, an
- * archived chat) has no row in the panel.
+ * What a chat is to the task panel: a bot, listed in Bots; a thread, listed
+ * in Threads; an agent, which no panel lists. Any other chat (an artifact's
+ * chat, an archived chat) is none of these.
  */
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
@@ -121,12 +121,10 @@ export interface PanelRowRef {
 }
 
 /**
- * Whether the open task's panel has a row for a chat: a bot, a thread or an
- * agent. Outside a task's session there is no panel, so no row.
+ * Whether the open task's panel has a row for a chat: a bot or a thread. No
+ * panel lists a worker. Outside a task's session there is no panel, so no
+ * row.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  return useMaybeEpicStore(
-    (state) => taskPanelChatList(state, row.id) !== null,
-    false,
-  );
+  return useMaybeEpicStore((state) => isTaskBotOrThread(state, row.id), false);
 }

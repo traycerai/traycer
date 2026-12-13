@@ -192,7 +192,7 @@ const CHATS = [
     createdAt: NOW - 120_000,
     updatedAt: NOW - 60_000,
   }),
-  // A worker the bot started: a child row under it in the Workers tree.
+  // A worker the bot started: a child row under it in the Bots panel.
   chatProjection("task-column-agent", {
     title: "Release reviewer",
     hostId: HOST_ID,
@@ -204,7 +204,7 @@ const CHATS = [
   }),
 ];
 
-// The Artifacts and Workers panels' trees read the tree index, which the
+// The Artifacts tree and the Bots panel read the tree index, which the
 // projector derives from the task's documents: the plain artifacts and the
 // chats, each under its parent.
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [

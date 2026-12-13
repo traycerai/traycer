@@ -326,13 +326,13 @@ describe("epic canvas dnd-kit data guards", () => {
       readEpicCanvasDragSourceData({
         kind: "left-panel-rail-item",
         viewTabId: "tab-a",
-        panelId: "chats",
+        panelId: "bots",
         origin: "rail",
       }),
     ).toEqual({
       kind: "left-panel-rail-item",
       viewTabId: "tab-a",
-      panelId: "chats",
+      panelId: "bots",
       origin: "rail",
     });
     expect(
@@ -348,6 +348,32 @@ describe("epic canvas dnd-kit data guards", () => {
       panelId: "artifacts",
       origin: "panel-section",
     });
+  });
+
+  it("rejects the Workers panel as a rail drag source or a rail drop target, which the rail no longer draws", () => {
+    expect(
+      readEpicCanvasDragSourceData({
+        kind: "left-panel-rail-item",
+        viewTabId: "tab-a",
+        panelId: "chats",
+        origin: "rail",
+      }),
+    ).toBeNull();
+    expect(
+      readEpicCanvasDropTargetData({
+        kind: "left-panel-rail-item",
+        viewTabId: "tab-a",
+        panelId: "chats",
+        orientation: "vertical",
+      }),
+    ).toBeNull();
+    expect(
+      readEpicCanvasDropTargetData({
+        kind: "left-panel-body",
+        viewTabId: "tab-a",
+        panelId: "chats",
+      }),
+    ).toBeNull();
   });
 
   it("rejects malformed left panel rail drag source data", () => {
@@ -370,7 +396,7 @@ describe("epic canvas dnd-kit data guards", () => {
     expect(
       readEpicCanvasDragSourceData({
         kind: "left-panel-rail-item",
-        panelId: "chats",
+        panelId: "bots",
       }),
     ).toBeNull();
   });
@@ -456,12 +482,12 @@ describe("epic canvas dnd-kit data guards", () => {
       readEpicCanvasDropTargetData({
         kind: "left-panel-body",
         viewTabId: "tab-a",
-        panelId: "chats",
+        panelId: "bots",
       }),
     ).toEqual({
       kind: "left-panel-body",
       viewTabId: "tab-a",
-      panelId: "chats",
+      panelId: "bots",
     });
   });
 
@@ -528,7 +554,7 @@ describe("epic canvas dnd-kit data guards", () => {
     expect(
       readEpicCanvasDropTargetData({
         kind: "sidebar-reparent-panel",
-        panelId: "chats",
+        panelId: "bots",
       }),
     ).toBeNull();
   });
@@ -775,7 +801,7 @@ describe("getArtifactTabDropIndexFromPoint", () => {
       getArtifactTabDropIndexFromPoint(
         {
           kind: "left-panel-body",
-          panelId: "chats",
+          panelId: "bots",
         },
         rect,
         20,
@@ -881,7 +907,7 @@ describe("getEpicCanvasDropPreview", () => {
       getEpicCanvasDropPreview(
         {
           kind: "left-panel-body",
-          panelId: "chats",
+          panelId: "bots",
         },
         rect,
         { x: 20, y: 50 },
@@ -889,7 +915,7 @@ describe("getEpicCanvasDropPreview", () => {
       ),
     ).toEqual({
       kind: "left-panel-rail",
-      panelId: "chats",
+      panelId: "bots",
       position: "combine",
     });
   });

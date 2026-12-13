@@ -17,9 +17,6 @@ import {
   Pencil,
 } from "lucide-react";
 
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useTaskPanelViewReachable } from "@/components/task-bots/task-panel/task-panel-open";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import {
   useTaskPanelHasRow,
@@ -95,17 +92,9 @@ function RevealRowInSidebarItem(props: {
   readonly row: PanelRowRef;
   readonly onSelect: () => void;
 }): ReactNode {
-  const phone = useIsMobileViewport();
-  const hasRow = useTaskPanelHasRow(props.row);
-  const inTask = useMaybeEpicStore(
-    (state) => Object.hasOwn(state.chats.byId, props.row.id),
-    false,
-  );
-  const agentsShown = useTaskPanelViewReachable("agents");
-  // The desktop column's Agents tree has a row for every chat of the task,
-  // archived ones included.
-  const inAgents = !phone && !props.row.published && inTask && agentsShown;
-  if (!hasRow && !inAgents) return null;
+  // Only bots and threads have rows: no list holds a worker or any other
+  // chat, so there is nothing to reveal on its tab.
+  if (!useTaskPanelHasRow(props.row)) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 
