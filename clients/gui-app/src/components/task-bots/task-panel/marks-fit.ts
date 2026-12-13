@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 /**
  * How much of the marks the space they have holds: everything, everything
@@ -54,6 +54,10 @@ export function useMarksFit(
 ): MarksRead {
   const [read, setRead] = useState<MarksRead>(UNREAD);
   const { boxRef, measureRef, leadRef, slack } = parts;
+  // The fit last drawn, so a neighbour's slack unfolds the marks only with a
+  // pixel to spare: their width and its slack are read on either side of a
+  // rounding, and must not flip between the two at one width.
+  const drawn = useRef<MarksFit>("full");
   useLayoutEffect(() => {
     const box = boxRef.current;
     const measure = measureRef.current;
@@ -78,7 +82,13 @@ export function useMarksFit(
         slack === null || neighbour === null
           ? 0
           : Math.max(0, slack.read(neighbour));
-      const fit = marksFitFor(box.clientWidth + given, full, widths.at(1) ?? 0);
+      const margin = slack !== null && drawn.current !== "full" ? 1 : 0;
+      const fit = marksFitFor(
+        box.clientWidth + given - margin,
+        full,
+        widths.at(1) ?? 0,
+      );
+      drawn.current = fit;
       const minWidth = widths.at(2) ?? null;
       setRead((previous) =>
         previous.fit === fit && previous.minWidth === minWidth
