@@ -23,7 +23,7 @@ const envelope = {
   hasBinaryPayload: false,
   epicId: "epic-1",
   chatId: "chat-1",
-};
+} as const;
 
 function userRow(occurrenceId: string | undefined): Record<string, unknown> {
   return {
