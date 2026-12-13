@@ -1293,15 +1293,21 @@ export function receiveLandingDraftMove(
   };
 }
 
+/** The source row and runtime snapshot main moved, and the late edit's recovery ID. */
+export interface MarkedDraftTransfer {
+  readonly row: LandingDraftTab;
+  readonly runtime: DraftRuntime;
+  readonly snapshot: DraftRuntimeState;
+  readonly accountId: string;
+  readonly recoveryId: string | null;
+  readonly current: () => boolean;
+}
+
 /** Consume exactly the transferred source. A later edit gets its own closed row. */
 export function applyMarkedDraftTransfer(
-  row: LandingDraftTab,
-  runtime: DraftRuntime,
-  snapshot: DraftRuntimeState,
-  accountId: string,
-  recoveryId: string | null,
-  current: () => boolean,
+  transfer: MarkedDraftTransfer,
 ): { readonly recovery: LandingDraftTab | null } | null {
+  const { row, runtime, snapshot, accountId, recoveryId, current } = transfer;
   const bridge = desktopProjectionBridge;
   const history = captureGuardedRecoveryDraftPrune(accountId, landingImagePartition(), row.id);
   const exact = (state: LandingDraftStoreState): boolean =>
@@ -1332,7 +1338,8 @@ export function applyMarkedDraftTransfer(
     ...(row.sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile: row.sandboxSetupFixFile }),
   };
   if (!pruneGuardedRecoveryDraft(history)) return null;
-  let transferred = false;
+  // Set inside the store update, which can decline the transfer.
+  const outcome = { transferred: false };
   stagedProjectionRemovals.add(row);
   try {
     useLandingDraftStore.setState((state) => {
@@ -1340,17 +1347,17 @@ export function applyMarkedDraftTransfer(
       const drafts = state.drafts.filter((item) => item !== row);
       if (recovery !== null) drafts.push(recovery);
       if (!draftRuntimeRegistry.transferSource(runtime, snapshot)) return state;
-      transferred = true;
+      outcome.transferred = true;
       return { drafts, activeDraftId: state.activeDraftId === row.id ? null : state.activeDraftId };
     });
   } finally {
     stagedProjectionRemovals.delete(row);
-    if (transferred) {
+    if (outcome.transferred) {
       try { draftRuntimeRegistry.finishTransfer(runtime); }
       finally { scheduleLandingImageReconcile(); }
     }
   }
-  return transferred ? { recovery } : null;
+  return outcome.transferred ? { recovery } : null;
 }
 
 function applyLandingDraftOwnershipChange(

@@ -4,6 +4,7 @@ import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import {
+  type AccountWriteLifetime,
   accountPreferencesServedByMainProcess,
   accountWriteLifetimeCurrent,
   boundAccountPreferences,
@@ -19,6 +20,7 @@ import { allocateLandingDraftId, desktopLandingSends } from "@/lib/persist/landi
 import type {
   DesktopMarkedDraftMove,
   DesktopMarkedDraftMoveRequest,
+  DesktopOpenDraftInNewWindowResult,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
@@ -59,34 +61,86 @@ function uniqueDraft(draftId: string): LandingDraftTab | null {
   return matches.length === 1 ? matches[0] : null;
 }
 
-/** Allocate through main while the original source and account still own the move. */
-export function beginMarkedDraftMove(draftId: string, windowId: string): MarkedDraftMoveScope | null {
+/** The account and admission a marked move is allocated under. */
+interface MarkedMoveAccount {
+  readonly lifetime: AccountWriteLifetime;
+  readonly owner: string;
+  readonly writeAdmissionId: number;
+  readonly clearRevision: number;
+}
+
+function markedMoveAccount(): MarkedMoveAccount | null {
   if (!accountPreferencesServedByMainProcess() || !desktopLandingSends()) return null;
   const lifetime = captureAccountWriteLifetime();
   const admission = desktopWriteAdmission();
-  const source = uniqueDraft(draftId);
   const owner = lifetime.accountId;
-  if (owner === null || admission === null || source === null || source.closed ||
-      source.intro === undefined ||
-      (source.intro.accountId !== null && source.intro.accountId !== owner)) return null;
+  const clearRevision = lifetime.clearRevision;
+  if (owner === null || admission === null ||
+      !Number.isSafeInteger(clearRevision) || clearRevision < 0) return null;
+  return {
+    lifetime,
+    owner,
+    writeAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
+    clearRevision,
+  };
+}
+
+/** Main still serves the account's preferences under the same admission and Clear. */
+function admissionStillCurrent(account: MarkedMoveAccount): boolean {
+  const current = desktopWriteAdmission();
+  return accountPreferencesServedByMainProcess() && desktopLandingSends() &&
+    accountWriteLifetimeCurrent(account.lifetime) &&
+    current?.accountId === account.owner &&
+    (current.writeAdmissionId ?? current.admissionId) === account.writeAdmissionId &&
+    (current.clearRevision ?? 0) === account.clearRevision;
+}
+
+/** The signed-in account still owns the bound and installed preferences. */
+function accountStillOwns(owner: string): boolean {
+  const auth = useAuthStore.getState();
+  return admitsLocalPlane(auth.status) &&
+    (auth.contextMetadata?.userId ?? null) === owner &&
+    boundAccountPreferences()?.accountId === owner &&
+    installedAccountPreferences() === owner;
+}
+
+/** The open, marked draft `owner` may move, or `null`. */
+function markedMoveSource(draftId: string, owner: string): LandingDraftTab | null {
+  const source = uniqueDraft(draftId);
+  if (source === null || source.closed || source.intro === undefined) return null;
+  return source.intro.accountId === null || source.intro.accountId === owner ? source : null;
+}
+
+/** A fresh recovery ID, allocated while the source is still exactly `source`. */
+function allocateRecoveryDraftId(
+  source: LandingDraftTab,
+  sourceCurrent: () => boolean,
+): string | null {
+  const unchanged = (): boolean => sourceCurrent() && uniqueDraft(source.id) === source;
+  if (!unchanged()) return null;
+  let recoveryDraftId: string;
+  try {
+    recoveryDraftId = allocateLandingDraftId();
+  } catch {
+    return null;
+  }
+  return unchanged() && recoveryDraftId !== source.id &&
+    recoveryDraftId !== (source.runSettingsKey ?? source.id) ? recoveryDraftId : null;
+}
+
+/** Allocate through main while the original source and account still own the move. */
+export function beginMarkedDraftMove(draftId: string, windowId: string): MarkedDraftMoveScope | null {
+  const account = markedMoveAccount();
+  if (account === null || !windowId) return null;
+  const { owner, clearRevision } = account;
+  const source = markedMoveSource(draftId, owner);
+  if (source === null) return null;
   const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
   if (runtime === null) return null;
-  const writeAdmissionId = admission.writeAdmissionId ?? admission.admissionId;
-  const clearRevision = lifetime.clearRevision;
-  if (!Number.isSafeInteger(clearRevision) || clearRevision < 0) return null;
   const ownershipEpoch = source.ownershipEpoch ?? null;
   let active = true;
-  const accountCurrentCheap = (): boolean => {
-    const auth = useAuthStore.getState();
-    const current = desktopWriteAdmission();
-    return active && accountPreferencesServedByMainProcess() && desktopLandingSends() &&
-      accountWriteLifetimeCurrent(lifetime) && admitsLocalPlane(auth.status) &&
-      (auth.contextMetadata?.userId ?? null) === owner &&
-      boundAccountPreferences()?.accountId === owner && installedAccountPreferences() === owner &&
-      current?.accountId === owner &&
-      (current.writeAdmissionId ?? current.admissionId) === writeAdmissionId &&
-      (current.clearRevision ?? 0) === clearRevision;
-  };
+  const accountCurrentCheap = (): boolean =>
+    active && admissionStillCurrent(account) && accountStillOwns(owner);
   const accountCurrent = (): boolean => {
     try {
       if (!accountCurrentCheap() || currentDesktopClearRevision() !== clearRevision) return false;
@@ -102,23 +156,14 @@ export function beginMarkedDraftMove(draftId: string, windowId: string): MarkedD
       (current.intro.accountId === null || current.intro.accountId === owner) &&
       (current.ownershipEpoch ?? null) === ownershipEpoch;
   };
-  if (!sourceCurrent() || uniqueDraft(draftId) !== source) return null;
-  let recoveryDraftId: string;
-  try {
-    recoveryDraftId = allocateLandingDraftId();
-  } catch {
-    return null;
-  }
-  if (!sourceCurrent() || uniqueDraft(draftId) !== source ||
-      recoveryDraftId === draftId || recoveryDraftId === (source.runSettingsKey ?? draftId)) return null;
+  const recoveryDraftId = allocateRecoveryDraftId(source, sourceCurrent);
+  if (recoveryDraftId === null || !sourceCurrent() || !runtime.holdForMove()) return null;
   const request: DesktopMarkedDraftMoveRequest = {
     attemptId: uuidv4(),
     recoveryDraftId,
     ownershipEpoch,
     clearRevision,
   };
-  if (!windowId) return null;
-  if (!sourceCurrent() || !runtime.holdForMove()) return null;
   // An IPC can lose its reply. This ownership ends with the original account,
   // registry or document, independently of the request's promise.
   const generation = draftRuntimeRegistry.operationLifetime();
@@ -147,7 +192,7 @@ export function beginMarkedDraftMove(draftId: string, windowId: string): MarkedD
       request,
       windowId,
       signal: lifetimeEnd.signal,
-      admissionId: writeAdmissionId,
+      admissionId: account.writeAdmissionId,
       runtime,
       accountId: owner,
       accountCurrentCheap,
@@ -198,7 +243,7 @@ async function saveTransferredImages(
         if (!exact()) throw new Error("Draft changed during image import");
         return write.put(bytes);
       },
-      end: write.end,
+      end: () => write.end(),
     });
     if (imported === null) return null;
     try {
@@ -242,8 +287,14 @@ async function settleForwardMove(
   const runSelection = pick === null ? null : {
     settings: { ...pick.settings }, followsDefault: pick.followsDefault,
   };
-  const applied = applyMarkedDraftTransfer(row, runtime, snapshot, scope.accountId,
-    edited ? request.recoveryDraftId : null, scope.accountCurrentCheap);
+  const applied = applyMarkedDraftTransfer({
+    row,
+    runtime,
+    snapshot,
+    accountId: scope.accountId,
+    recoveryId: edited ? request.recoveryDraftId : null,
+    current: scope.accountCurrentCheap,
+  });
   if (applied === null) return false;
   if (applied.recovery === null) return true;
   const recovery = pendingImage
@@ -263,6 +314,76 @@ async function settleForwardMove(
   return saved && exactRecovery();
 }
 
+type RolledBackAnswer = Extract<DesktopOpenDraftInNewWindowResult, { readonly result: "rolled-back" }>;
+
+/** What one marked move has observed. Its notices and answer arrive in either order. */
+interface MarkedMoveProgress {
+  witnessed: string | null;
+  disposed: boolean;
+  restore: { readonly epoch: string; readonly apply: () => void } | null;
+  readonly settled: PromiseWithResolvers<boolean>;
+}
+
+/** Main's pre-transfer refusal, valid only for this request and before any witness. */
+function notTransferredOutcome(
+  request: DesktopMarkedDraftMoveRequest,
+  progress: MarkedMoveProgress,
+  notTransferredAttemptId: string | undefined,
+): "held" | "refused" {
+  if (progress.witnessed !== null || notTransferredAttemptId !== request.attemptId) return "held";
+  // Main already released the unwitnessed attempt. A failed cleanup
+  // round trip must never obscure the affirmative pre-transfer verdict.
+  progress.disposed = true;
+  return "refused";
+}
+
+/** Apply a restore notice that arrived before the forward transfer, only for `epoch`. */
+function applyDelayedRestore(progress: MarkedMoveProgress, draftId: string, epoch: string): boolean {
+  const delayed = progress.restore;
+  if (delayed === null) return true;
+  if (delayed.epoch !== epoch || uniqueDraft(draftId) !== null) return false;
+  delayed.apply();
+  return true;
+}
+
+/** Main undid the forward transfer under a fresh epoch: the forward move must settle first. */
+async function rolledBackOutcome(
+  scope: MarkedDraftMoveScope,
+  progress: MarkedMoveProgress,
+  answer: RolledBackAnswer,
+  receive: (receipt: DesktopMarkedDraftMove) => void,
+): Promise<"held" | "rolled-back"> {
+  const { request, runtime } = scope;
+  if (answer.windowId !== scope.windowId || !answer.ownershipEpoch ||
+      answer.ownershipEpoch === request.ownershipEpoch ||
+      answer.landingDraftMove.attemptId !== request.attemptId ||
+      !scope.accountCurrent()) return "held";
+  receive(answer.landingDraftMove);
+  if (progress.witnessed !== answer.landingDraftMove.witnessId || !runtime.sourceWasTransferred() ||
+      !applyDelayedRestore(progress, runtime.draftId, answer.ownershipEpoch)) return "held";
+  const restored = uniqueDraft(runtime.draftId);
+  if (restored !== null && restored.ownershipEpoch !== answer.ownershipEpoch) return "held";
+  return await untilAborted(progress.settled.promise, scope.signal) ? "rolled-back" : "held";
+}
+
+/** Dispose an unused proof once the request may have reached main. */
+async function releaseMoveProof(
+  scope: MarkedDraftMoveScope,
+  progress: MarkedMoveProgress,
+  finish: FinishMove,
+  requested: boolean,
+): Promise<void> {
+  if (progress.witnessed !== null && !scope.signal.aborted)
+    await untilAborted(progress.settled.promise, scope.signal);
+  if (!requested || progress.disposed || !scope.accountCurrent()) return;
+  try {
+    await untilAborted(finish(scope.request.attemptId, null), scope.signal);
+  } catch {
+    // Disposing an unused proof is independent of the move verdict.
+    if (!scope.signal.aborted) appLogger.warn("Could not release a draft move receipt", {});
+  }
+}
+
 /** `rolledBack` receives the restored epoch only on main's affirmative rollback. */
 export async function requestMarkedDraftMove(
   scope: MarkedDraftMoveScope,
@@ -271,26 +392,27 @@ export async function requestMarkedDraftMove(
   rolledBack: ((ownershipEpoch: string) => void) | null,
 ): Promise<"moved" | "refused" | "held" | "rolled-back"> {
   const { request, runtime } = scope;
-  const resolved = Promise.withResolvers<boolean>();
-  let restore: { epoch: string; apply: () => void } | null = null;
-  const delayedRestore = (): { epoch: string; apply: () => void } | null => restore;
-  let witnessed: string | null = null;
-  let disposed = false;
+  const progress: MarkedMoveProgress = {
+    witnessed: null,
+    disposed: false,
+    restore: null,
+    settled: Promise.withResolvers<boolean>(),
+  };
   const receive = (receipt: DesktopMarkedDraftMove): void => {
-    if (witnessed !== null || receipt.attemptId !== request.attemptId ||
+    if (progress.witnessed !== null || receipt.attemptId !== request.attemptId ||
         scope.signal.aborted) return;
-    witnessed = receipt.witnessId;
+    progress.witnessed = receipt.witnessId;
     void settleForwardMove(scope, receipt, (attemptId, completion) => {
-      disposed = true;
+      progress.disposed = true;
       return finish(attemptId, completion);
-    }).then(resolved.resolve, () => resolved.resolve(false));
+    }).then(progress.settled.resolve, () => progress.settled.resolve(false));
   };
   const stop = receiveLandingDraftMove(runtime.draftId, {
     forward: receive,
     delayRestore: (epoch, apply) => {
       if (runtime.sourceWasTransferred() || !scope.accountCurrentCheap() ||
           !draftRuntimeRegistry.isCurrentRuntime(runtime)) return false;
-      restore = { epoch, apply };
+      progress.restore = { epoch, apply };
       return true;
     },
   });
@@ -304,49 +426,20 @@ export async function requestMarkedDraftMove(
       requestMove(runtime.draftId, scope.admissionId, request),
       scope.signal,
     );
-    if (answer.result === "not-found") {
-      if (witnessed !== null || answer.notTransferredAttemptId !== request.attemptId)
-        return "held";
-      // Main already released the unwitnessed attempt. A failed cleanup
-      // round trip must never obscure the affirmative pre-transfer verdict.
-      disposed = true;
-      return "refused";
-    }
+    if (answer.result === "not-found")
+      return notTransferredOutcome(request, progress, answer.notTransferredAttemptId);
     if (answer.result === "rolled-back") {
-      if (answer.windowId !== scope.windowId || !answer.ownershipEpoch ||
-          answer.ownershipEpoch === request.ownershipEpoch ||
-          answer.landingDraftMove.attemptId !== request.attemptId ||
+      if (await rolledBackOutcome(scope, progress, answer, receive) === "held" ||
           !scope.accountCurrent()) return "held";
-      receive(answer.landingDraftMove);
-      if (witnessed !== answer.landingDraftMove.witnessId || !runtime.sourceWasTransferred())
-        return "held";
-      const delayed = delayedRestore();
-      if (delayed !== null) {
-        if (delayed.epoch !== answer.ownershipEpoch || uniqueDraft(runtime.draftId) !== null)
-          return "held";
-        delayed.apply();
-      }
-      const restored = uniqueDraft(runtime.draftId);
-      if (restored !== null && restored.ownershipEpoch !== answer.ownershipEpoch) return "held";
-      if (!await untilAborted(resolved.promise, scope.signal) || !scope.accountCurrent()) return "held";
       rolledBack?.(answer.ownershipEpoch);
       return "rolled-back";
     }
     if (answer.landingDraftMove !== undefined) receive(answer.landingDraftMove);
-    return witnessed !== null && await untilAborted(resolved.promise, scope.signal) &&
+    return progress.witnessed !== null && await untilAborted(progress.settled.promise, scope.signal) &&
       scope.accountCurrent() ? "moved" : "held";
   } finally {
     scope.signal.removeEventListener("abort", stop);
     stop();
-    if (witnessed !== null && !scope.signal.aborted)
-      await untilAborted(resolved.promise, scope.signal);
-    if (requested && !disposed && scope.accountCurrent()) {
-      try {
-        await untilAborted(finish(request.attemptId, null), scope.signal);
-      } catch {
-        // Disposing an unused proof is independent of the move verdict.
-        if (!scope.signal.aborted) appLogger.warn("Could not release a draft move receipt", {});
-      }
-    }
+    await releaseMoveProof(scope, progress, finish, requested);
   }
 }
