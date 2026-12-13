@@ -121,6 +121,7 @@ const PERSONAL_OPTION: HostSettingsRowOption = {
 
 function hostSettingsOptions(
   hostName: string,
+  localAction: HostSettingsRowOption["action"],
 ): readonly HostSettingsRowOption[] {
   return [
     PERSONAL_OPTION,
@@ -128,7 +129,7 @@ function hostSettingsOptions(
       value: "local",
       label: hostName,
       detail: "its own settings, not in Personal yet",
-      action: "stop_sharing",
+      action: localAction,
     },
   ];
 }
@@ -161,6 +162,12 @@ function sandboxLocalOption(
     detail: SWITCH_TO_LOCAL_OPTION_DETAIL,
     action,
   };
+}
+
+/** The host the row is for: its name, and whether it is a sandbox. */
+export interface HostSettingsRowHost {
+  readonly name: string;
+  readonly isSandbox: boolean;
 }
 
 export type HostSettingsRowModel =
@@ -200,14 +207,16 @@ export type HostSettingsRowModel =
  * A sandbox's switch to Local is the sandbox's status alone: under way while
  * it says `fencing` or `cleanup_pending`, and Local only once it says
  * `local`, which it answers after authn committed the switch. Local is
- * offered only where the sandbox answers `canSwitchToLocal`.
+ * offered only where the sandbox answers `canSwitchToLocal`; a sandbox is
+ * never offered a computer's Stop sharing.
  */
 export function hostSettingsRowModel(
   status: EnvironmentStatusResponseV14 | null,
   binding: EnvironmentHostBinding | null,
-  hostName: string,
+  host: HostSettingsRowHost,
   offer: LocalSwitchOffer | null,
 ): HostSettingsRowModel {
+  const hostName = host.name;
   if (status === null) return { kind: "loading" };
   const underWay = localSwitchUnderWay(status);
   if (underWay !== null) return { kind: "local_switch", state: underWay };
@@ -244,7 +253,7 @@ export function hostSettingsRowModel(
     kind: "select",
     value,
     description: value === "local" ? RUNS_OWN_SETTINGS : RUNS_PERSONAL,
-    options: sourceOptions(status, hostName, value, offer),
+    options: sourceOptions(status, host, value, offer),
     notice: localSwitchNotice(status),
   };
 }
@@ -281,19 +290,23 @@ function localSwitchNotice(
 }
 
 /**
- * A sandbox that offers the switch shows Local as its switch; any other host
- * keeps a computer's choices.
+ * A sandbox that offers the switch shows Local as its switch, and one that
+ * does not offers no way to Local: the host refuses a computer's Stop on a
+ * sandbox. A computer keeps its choices.
  */
 function sourceOptions(
   status: EnvironmentStatusResponseV11,
-  hostName: string,
+  host: HostSettingsRowHost,
   value: HostSettingsRowOption["value"],
   offer: LocalSwitchOffer | null,
 ): readonly HostSettingsRowOption[] {
   if (offeredSharingGeneration(offer) !== null)
-    return [PERSONAL_OPTION, sandboxLocalOption(hostName, "switch_to_local")];
-  const offerStop = planesOfferStopSharing(status.planes);
-  return hostSettingsOptions(hostName).filter(
+    return [PERSONAL_OPTION, sandboxLocalOption(host.name, "switch_to_local")];
+  const offerStop = !host.isSandbox && planesOfferStopSharing(status.planes);
+  return hostSettingsOptions(
+    host.name,
+    host.isSandbox ? "none" : "stop_sharing",
+  ).filter(
     (option) => option.value === value || option.action === "move" || offerStop,
   );
 }

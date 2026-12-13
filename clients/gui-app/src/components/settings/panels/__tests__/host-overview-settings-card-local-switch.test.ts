@@ -42,7 +42,7 @@ describe("hostSettingsRowModel · Switch to Local", () => {
     const model = hostSettingsRowModel(
       statusWith(null),
       PERSONAL_BINDING,
-      "Build box",
+      { name: "Build box", isSandbox: true },
       OFFERED,
     );
     expect(model).toEqual({
@@ -74,18 +74,31 @@ describe("hostSettingsRowModel · Switch to Local", () => {
       { canSwitchToLocal: true, sharingGeneration: null },
     ],
     ["the sandbox predates the offer", null],
-  ] as const)("offers no switch when %s", (_name, offer) => {
+  ] as const)("offers a sandbox only Personal when %s", (_name, offer) => {
     const model = hostSettingsRowModel(
       statusWith(null),
       PERSONAL_BINDING,
-      "Build box",
+      { name: "Build box", isSandbox: true },
       offer,
     );
     expect(model.kind).toBe("select");
     if (model.kind !== "select") return;
-    expect(model.options.map((option) => option.action)).not.toContain(
-      "switch_to_local",
+    expect(model.options.map((option) => option.action)).toEqual(["move"]);
+  });
+
+  it("still offers a computer on the same status its Stop sharing", () => {
+    const model = hostSettingsRowModel(
+      statusWith(null),
+      PERSONAL_BINDING,
+      { name: "Build box", isSandbox: false },
+      null,
     );
+    expect(model.kind).toBe("select");
+    if (model.kind !== "select") return;
+    expect(model.options.map((option) => option.action)).toEqual([
+      "move",
+      "stop_sharing",
+    ]);
   });
 
   it.each([
@@ -101,7 +114,7 @@ describe("hostSettingsRowModel · Switch to Local", () => {
             planes: { records: "local", broker: "local", room: "local" },
           },
           null,
-          "Build box",
+          { name: "Build box", isSandbox: true },
           OFFERED,
         ),
       ).toEqual({ kind: "local_switch", state: expected });
@@ -117,7 +130,7 @@ describe("hostSettingsRowModel · Switch to Local", () => {
           planes: { records: "local", broker: "local", room: "local" },
         },
         null,
-        "Build box",
+        { name: "Build box", isSandbox: true },
         null,
       ),
     ).toEqual({
@@ -146,7 +159,7 @@ describe("hostSettingsRowModel · Switch to Local", () => {
     const model = hostSettingsRowModel(
       statusWith(switchIn("failed", "cleanup_unconfirmed")),
       PERSONAL_BINDING,
-      "Build box",
+      { name: "Build box", isSandbox: true },
       OFFERED,
     );
     expect(model).toMatchObject({
@@ -157,12 +170,25 @@ describe("hostSettingsRowModel · Switch to Local", () => {
     });
   });
 
+  it("says a stale-operation stop without claiming nothing was withdrawn", () => {
+    const model = hostSettingsRowModel(
+      statusWith(switchIn("failed", "operation_stale")),
+      PERSONAL_BINDING,
+      { name: "Build box", isSandbox: true },
+      OFFERED,
+    );
+    expect(model).toMatchObject({
+      kind: "select",
+      notice: "Switching to Local stopped: this sandbox's sharing changed.",
+    });
+  });
+
   it("reads an absent switch as none", () => {
     expect(
       hostSettingsRowModel(
         environmentStatusFixture({}),
         PERSONAL_BINDING,
-        "Build box",
+        { name: "Build box", isSandbox: true },
         null,
       ),
     ).toMatchObject({ kind: "select", value: "personal", notice: null });

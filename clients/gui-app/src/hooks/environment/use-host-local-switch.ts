@@ -13,16 +13,16 @@ import type {
   EnvironmentLocalSwitchRequest,
   EnvironmentLocalSwitchResponse,
 } from "@traycer/protocol/host/environment/move-contracts";
-import { SWITCH_TO_LOCAL_FAILED } from "@/components/settings/move/switch-to-local-copy";
+import {
+  SWITCH_NEEDS_CONNECTION,
+  SWITCH_TO_LOCAL_FAILED,
+} from "@/components/settings/move/switch-to-local-copy";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { STOP_CLEANUP_READS } from "@/lib/environment/delta-fed-reads";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
-import {
-  computerNeedsConnection,
-  STOP_NEEDS_CONNECTION,
-} from "@/lib/environment/computer-needs-connection";
+import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   isUnknownOutcomeTransportFailure,
@@ -103,7 +103,7 @@ export function useHostLocalSwitchMutation(
       toastFromHostError(
         error,
         computerNeedsConnection(error)
-          ? STOP_NEEDS_CONNECTION
+          ? SWITCH_NEEDS_CONNECTION
           : SWITCH_TO_LOCAL_FAILED,
       );
     },

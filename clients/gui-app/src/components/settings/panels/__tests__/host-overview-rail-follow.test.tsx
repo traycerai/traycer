@@ -141,6 +141,7 @@ function mountRail(
       binding={BINDING}
       owner={null}
       isLocalMachine={false}
+      isSandbox={false}
       receipt={NO_RECEIPT}
       railFollowRef={railFollowRef}
     />

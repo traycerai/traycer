@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   stopRowAddress,
@@ -11,7 +17,19 @@ import {
   KEEP_ON_THIS_COMPUTER,
   REMOVE_FROM_THIS_COMPUTER,
 } from "@/components/settings/move/stop-sharing-copy";
-import { StopSharingSheet } from "@/components/settings/move/stop-sharing-sheet";
+import {
+  StopSharingSheet,
+  type StopPreviewStatus,
+} from "@/components/settings/move/stop-sharing-sheet";
+import {
+  SWITCH_CHOICES,
+  SWITCH_MANAGED_EMPTY,
+  SWITCH_NEEDS_CHOICE,
+  SWITCH_NEEDS_CONNECTION,
+  SWITCH_REMOVED,
+  SWITCH_REMOVED_LINE,
+  switchChoiceReasonLine,
+} from "@/components/settings/move/switch-to-local-copy";
 import {
   stopManagedFromPreview,
   stopNeedsChoiceFromPreview,
@@ -408,5 +426,83 @@ describe("StopSharingSheet groups", () => {
     expect(screen.getByTestId("stop-sharing-managed-empty").textContent).toBe(
       "Nothing from Personal is on this computer.",
     );
+  });
+});
+
+describe("StopSharingSheet switching a sandbox to Local", () => {
+  function renderSwitch(
+    previewStatus: StopPreviewStatus,
+    managed: readonly StopManagedRow[],
+    needsChoice: readonly StopNeedsChoiceRow[],
+  ): void {
+    render(
+      <StopSharingSheet
+        switchesToLocal
+        refusal={null}
+        open
+        hostName="Build box"
+        managed={managed}
+        needsChoice={needsChoice}
+        changedRows={null}
+        previewStatus={previewStatus}
+        confirmPending={false}
+        personalAccounts={null}
+        onOpenChange={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+  }
+
+  function expectNoComputerWording(): void {
+    const text = screen.getByTestId("stop-sharing-sheet").textContent;
+    expect(text).not.toContain("this computer");
+    expect(text).not.toContain("when you stop");
+  }
+
+  it("says the sandbox's lines for rows that need a choice and rows that are removed", () => {
+    renderSwitch(
+      "ready",
+      [
+        {
+          kind: "variable",
+          key: "NODE_OPTIONS",
+          label: "NODE_OPTIONS",
+          detail: null,
+        },
+      ],
+      NEEDS,
+    );
+
+    expect(screen.getByText(SWITCH_NEEDS_CHOICE)).toBeTruthy();
+    expect(screen.getByText(SWITCH_REMOVED)).toBeTruthy();
+    expect(screen.getByText(SWITCH_REMOVED_LINE)).toBeTruthy();
+    expect(
+      screen.getByText(switchChoiceReasonLine("depended_on", ["work", "home"])),
+    ).toBeTruthy();
+    const row = screen.getByTestId("stop-sharing-choice-row-variable-EDITOR");
+    for (const action of SWITCH_CHOICES) {
+      expect(
+        within(row).getByRole("button", { name: action.label }),
+      ).toBeTruthy();
+    }
+    expectNoComputerWording();
+  });
+
+  it("says the sandbox has nothing from Personal when both groups are empty", () => {
+    renderSwitch("ready", [], []);
+
+    expect(screen.getByTestId("stop-sharing-managed-empty").textContent).toBe(
+      SWITCH_MANAGED_EMPTY,
+    );
+    expectNoComputerWording();
+  });
+
+  it("says the sandbox could not reach Traycer when the preview needs a connection", () => {
+    renderSwitch("needs_connection", [], []);
+
+    expect(
+      screen.getByTestId("stop-sharing-preview-needs-connection").textContent,
+    ).toBe(SWITCH_NEEDS_CONNECTION);
+    expectNoComputerWording();
   });
 });

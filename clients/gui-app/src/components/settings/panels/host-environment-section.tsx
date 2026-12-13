@@ -65,7 +65,8 @@ export function HostEnvironmentSection(props: {
         hostId={scope.hostId}
         hostName={props.hostName}
         owner={owner}
-        isLocalMachine={scope.host?.isLocalMachine ?? false}
+        isLocalMachine={local}
+        isSandbox={scope.host?.kind === "sandbox"}
         usable={isHostScopeUsable(scope.status) && scope.client !== null}
         receipt={receipt}
         onReturn={onReturn}
