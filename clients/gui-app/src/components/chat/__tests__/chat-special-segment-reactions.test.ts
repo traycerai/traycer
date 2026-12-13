@@ -90,9 +90,9 @@ describe("withholdPersonReactionRows", () => {
     const before = typedRow(1);
     const after = makeMessage(3, "assistant");
 
-    expect(
-      withholdPersonReactionRows([before, reactionRow(2), after]),
-    ).toEqual([before, after]);
+    expect(withholdPersonReactionRows([before, reactionRow(2), after])).toEqual(
+      [before, after],
+    );
   });
 
   it("keeps a reaction-shaped row an agent sent", () => {

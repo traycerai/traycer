@@ -613,10 +613,7 @@ describe("a person's reaction to a bot's message", () => {
       });
       const chat: PresentedChat = {
         ...presented,
-        messages: [
-          ...presented.messages,
-          { ...user, known: fromAgent },
-        ],
+        messages: [...presented.messages, { ...user, known: fromAgent }],
       };
       const before = buildCloudChatTranscript(presented).messages.length;
 

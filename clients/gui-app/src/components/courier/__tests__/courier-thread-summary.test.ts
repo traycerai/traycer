@@ -69,9 +69,7 @@ const REACTION: ChatMessage = {
   createdAt: 30,
 };
 
-function summary(
-  messages: ReadonlyArray<ChatMessage>,
-): CourierThreadSummary {
+function summary(messages: ReadonlyArray<ChatMessage>): CourierThreadSummary {
   return courierThreadSummary(messages, new Set(), true);
 }
 

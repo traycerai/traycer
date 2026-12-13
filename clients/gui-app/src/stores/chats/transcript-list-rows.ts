@@ -1264,7 +1264,13 @@ function invalidatedTranscriptListRows(
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = staleByOrdinal.get(ordinal);
     if (model !== undefined) {
-      rows.push({ kind: "hydrated", key: model.id, ordinal, model, part: null });
+      rows.push({
+        kind: "hydrated",
+        key: model.id,
+        ordinal,
+        model,
+        part: null,
+      });
       continue;
     }
     // A row the skeleton names as a person's reaction is a mark, never a row,

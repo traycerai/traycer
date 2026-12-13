@@ -181,13 +181,17 @@ describe("courierThreadMarks, the time on each bubble", () => {
     const reaction: ChatMessage = {
       ...person(1, START + MINUTE),
       structuredContent: personReactionContent({
-      onMessageId: "record-1",
-      onBlockId: "block-1",
-      emoji: "👍",
-    }),
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      }),
     };
     const marks = courierThreadMarks(
-      [row(person(0, START)), row(reaction), row(person(2, START + 2 * MINUTE))],
+      [
+        row(person(0, START)),
+        row(reaction),
+        row(person(2, START + 2 * MINUTE)),
+      ],
       CONTEXT,
     );
 

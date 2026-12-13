@@ -76,7 +76,10 @@ describe("the edit dialog's count of queued messages", () => {
   it.each([
     ["a reaction", REACTION],
     ["a clear", CLEAR],
-  ] as const)("says nothing of the queue when only %s is queued", async (_name, item) => {
-    expect(await dialogTextWithQueue([item])).not.toContain("queued");
-  });
+  ] as const)(
+    "says nothing of the queue when only %s is queued",
+    async (_name, item) => {
+      expect(await dialogTextWithQueue([item])).not.toContain("queued");
+    },
+  );
 });

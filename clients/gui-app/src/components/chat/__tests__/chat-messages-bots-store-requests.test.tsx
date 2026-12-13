@@ -909,8 +909,7 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
         expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
         expect(asksFor(opened, mark, 2)).toBe(true);
         const request = requestsSince(opened, mark).findLast(
-          (candidate) =>
-            candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+          (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
         );
         if (request === undefined) throw new Error("no request for ordinal 2");
         const stored: ReadonlyArray<readonly [string, Message]> = [

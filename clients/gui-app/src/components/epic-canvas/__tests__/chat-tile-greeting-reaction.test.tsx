@@ -209,9 +209,7 @@ describe("a new bot's greeting, then the person's reaction to it, then a failed 
     async (_name, emoji) => {
       await openWithReaction(emoji, false);
 
-      expect(
-        await screen.findByText("The bot couldn't reply."),
-      ).not.toBeNull();
+      expect(await screen.findByText("The bot couldn't reply.")).not.toBeNull();
       expect(
         document.querySelector(`[data-message-id="${REACTION_ID}"]`),
       ).toBeNull();

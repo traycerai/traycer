@@ -240,10 +240,7 @@ describe("isQueuedPersonReaction", () => {
     profileId: null,
   };
 
-  function queued(
-    content: JsonContent,
-    byAgent: boolean,
-  ): OpenChatQueuedItem {
+  function queued(content: JsonContent, byAgent: boolean): OpenChatQueuedItem {
     return {
       kind: "prompt",
       queueItemId: "queue-1",
