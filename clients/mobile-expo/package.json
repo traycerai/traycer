@@ -1,0 +1,19 @@
+{
+  "name": "@traycer-clients/mobile-expo",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start --localhost",
+    "ios": "expo run:ios",
+    "android": "expo run:android"
+  },
+  "expo": {
+    "autolinking": {
+      "searchPaths": [
+        "../../node_modules",
+        "../../node_modules/.bun/node_modules"
+      ]
+    }
+  }
+}

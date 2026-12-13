@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Traycer Lab",
+    "slug": "traycer-lab",
+    "scheme": "traycer-lab",
+    "version": "0.1.0",
+    "userInterfaceStyle": "automatic",
+    "icon": "../mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png",
+    "ios": {
+      "bundleIdentifier": "ai.traycer.lab",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "ai.traycer.lab",
+      "softwareKeyboardLayoutMode": "resize"
+    },
+    "plugins": ["expo-secure-store", "expo-font"]
+  }
+}

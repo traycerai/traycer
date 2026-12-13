@@ -1,0 +1,12 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@traycer-clients/shared/*": ["../shared/*"],
+      "@traycer/protocol/utils/*": ["../../protocol/utils/*"],
+      "@traycer/protocol/*": ["../../protocol/src/*"]
+    }
+  },
+  "include": ["**/*.ts", "**/*.tsx", "../mobile/src/vite-env.d.ts"]
+}
