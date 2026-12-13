@@ -6,12 +6,17 @@ import {
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
-import { chatSearchV10 } from "@traycer/protocol/host/chat-search/contracts";
+import {
+  chatSearchV10,
+  chatSearchV11,
+} from "@traycer/protocol/host/chat-search/contracts";
 import {
   CHAT_SEARCH_MAX_PAGE_SIZE,
   CHAT_SEARCH_MAX_QUERY_CHARS,
   chatSearchRequestSchema,
+  chatSearchRequestSchemaV10,
   chatSearchResponseSchema,
+  chatSearchResponseSchemaV10,
 } from "@traycer/protocol/host/chat-search/schemas";
 
 const METHOD = "chat.search";
@@ -31,14 +36,18 @@ const baseRequest = {
 };
 
 describe("chat.search is optional, not floor", () => {
-  it("is registered at 1.0 with an unsupported degrade", () => {
+  it("is registered at 1.1, keeps the 1.0 contract, and has an unsupported degrade", () => {
     expect(chatSearchV10.method).toBe(METHOD);
     expect(chatSearchV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(Object.hasOwn(hostRpcRegistry, METHOD)).toBe(true);
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
-    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(0);
+    expect(chatSearchV11.schemaVersion).toEqual({ major: 1, minor: 1 });
+    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(1);
     expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(
       chatSearchV10,
+    );
+    expect(hostRpcRegistry[METHOD][1].versions[1]?.contract).toBe(
+      chatSearchV11,
     );
   });
 
@@ -55,7 +64,7 @@ describe("chat.search is optional, not floor", () => {
     );
     expect(split.optionalManifest[METHOD]).toEqual({
       major: 1,
-      minor: 0,
+      minor: 1,
     });
     expect(split.manifest[METHOD]).toBeUndefined();
   });
@@ -232,5 +241,55 @@ describe("chatSearchResponseSchema", () => {
         indexState: "stale",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("chat.search 1.0 and 1.1 enums", () => {
+  const replyHit = {
+    messageId: "msg-1",
+    tier: "reply" as const,
+    createdAt: 1700000000000,
+    interAgent: false,
+    truncated: false,
+    snippet: { text: "hello world", highlights: [{ start: 0, end: 5 }] },
+  };
+  const replyResponse = {
+    chatMatches: [],
+    chatNextCursor: null,
+    messageMatches: [
+      {
+        epicId: "epic-1",
+        ownerUserId: "user-1",
+        chatId: "chat-2",
+        title: "Chat title 2",
+        lifecycleState: "active" as const,
+        updatedAt: 1700000000000,
+        matchCount: 1,
+        best: replyHit,
+        messages: [replyHit],
+      },
+    ],
+    messageNextCursor: null,
+    indexState: "complete" as const,
+  };
+
+  it("refuses the reply tier and the person role filter on 1.0 and accepts them on 1.1", () => {
+    for (const patch of [
+      { tiers: ["reply" as const] },
+      { roleFilter: "person" as const },
+    ]) {
+      const request = { ...baseRequest, ...patch };
+      expect(chatSearchRequestSchemaV10.safeParse(request).success).toBe(false);
+      expect(chatSearchRequestSchema.safeParse(request).success).toBe(true);
+    }
+  });
+
+  it("refuses a reply hit in a 1.0 response and accepts it in 1.1", () => {
+    expect(chatSearchResponseSchemaV10.safeParse(replyResponse).success).toBe(
+      false,
+    );
+    expect(chatSearchResponseSchema.safeParse(replyResponse).success).toBe(
+      true,
+    );
   });
 });
