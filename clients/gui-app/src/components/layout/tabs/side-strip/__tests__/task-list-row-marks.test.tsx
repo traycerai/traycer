@@ -3,6 +3,10 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
@@ -111,14 +115,36 @@ function controller(): TabStripController {
   };
 }
 
+/** The task tabs' own reading, as the strip's provider answers it. */
+const tabIndicators = vi.hoisted(() => ({ failedEpics: [] as string[] }));
+
 function Mount(): ReactNode {
+  const flags = {
+    unreadFailure: false,
+    pendingApproval: false,
+    pendingInterview: false,
+    pendingFork: false,
+    unreadDone: false,
+    unreadCount: null,
+  };
+  const store = createNotificationIndicatorsStore({
+    epics: Object.fromEntries(
+      tabIndicators.failedEpics.map((id) => [
+        id,
+        { ...flags, unreadFailure: true },
+      ]),
+    ),
+    chats: {},
+  });
   return (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <NotificationFeedModeContext.Provider value="cloud">
-          <StrictMode>
-            <TaskList controller={controller()} edge="left" />
-          </StrictMode>
+          <NotificationIndicatorsContext.Provider value={store}>
+            <StrictMode>
+              <TaskList controller={controller()} edge="left" />
+            </StrictMode>
+          </NotificationIndicatorsContext.Provider>
         </NotificationFeedModeContext.Provider>
       </QueryClientProvider>
     </TestRouterProvider>
@@ -153,6 +179,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   useCloudNotificationsStore.getState().reset();
+  tabIndicators.failedEpics = [];
   coolAllEpics();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -226,6 +253,9 @@ function stage(scenes: ReadonlyArray<Scene>): void {
     }
   }
   __setAgentActivityStateForTests(working, "local", "connected");
+  tabIndicators.failedEpics = scenes
+    .filter((scene) => scene.failed)
+    .map((scene) => scene.task);
   const rows = scenes.flatMap((scene) => [
     ...(scene.needsYou
       ? [
