@@ -10,7 +10,6 @@ import {
   chatRecordSummaryStreamV111Schema,
   CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR,
   hostChatRecordsSubscribeServerFrameSchemaV111,
-  hostChatRecordsSubscribeServerFrameSchemaV110 as frameV110,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeServerFrameSchemaV110,
@@ -49,7 +48,7 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.10, whose chat row
+    // The manifest names the newest installed minor: @1.11, whose chat row
     // adds anchorRemovedAt to @1.10's; @1.6 to @1.10 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
@@ -227,7 +226,7 @@ describe("host.chatRecords.subscribe@1.11", () => {
     const frame = upsert(removed);
     const kept = hostChatRecordsSubscribeServerFrameSchemaV111.parse(frame);
     expect(kept.kind === "upsert" && kept.record.anchorRemovedAt).toBe(9);
-    const stripped = frameV110.parse(frame);
+    const stripped = hostChatRecordsSubscribeServerFrameSchemaV110.parse(frame);
     expect(stripped.kind === "upsert" && stripped.record).not.toHaveProperty(
       "anchorRemovedAt",
     );

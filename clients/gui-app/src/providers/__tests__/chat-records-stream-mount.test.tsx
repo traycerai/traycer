@@ -28,7 +28,10 @@ import type {
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
-import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type {
+  ChatRecordDelta,
+  ChatRecordsStreamCapability,
+} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type {
   StreamCloseReason,
@@ -59,6 +62,7 @@ interface OpenedStream {
   readonly emit: (
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
+    capability: ChatRecordsStreamCapability,
   ) => void;
   readonly emitStatus: (
     status: StreamConnectionStatus,
@@ -99,6 +103,7 @@ vi.mock(
           readonly onDelta: (
             d: ChatRecordDelta,
             listRevision: RecordListRevision,
+            capability: ChatRecordsStreamCapability,
           ) => void;
           readonly onConnectionStatus: (
             status: StreamConnectionStatus,
@@ -235,7 +240,7 @@ function emit(delta: ChatRecordDelta, listRevision: RecordListRevision): void {
   const stream = streamState.opened.at(-1);
   if (stream === undefined) throw new Error("no stream opened");
   act(() => {
-    stream.emit(delta, listRevision);
+    stream.emit(delta, listRevision, { statesAnchorRemoved: false });
   });
 }
 

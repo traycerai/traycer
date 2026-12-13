@@ -9,6 +9,7 @@ import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
 } from "../cloud-chat";
+import type { CloudChatSummaryV13 } from "../cloud-chat-kind";
 
 /**
  * The `chat`/`outcome.status` cross-field invariant is part of the wire
@@ -307,7 +308,7 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
 });
 
 describe("epic.listCloudChats@1.4 anchorRemovedAt", () => {
-  const thread: CloudChatSummary = {
+  const thread: CloudChatSummaryV13 = {
     ...SUMMARY,
     parentChatId: "22222222-2222-4222-8222-222222222223",
     chatKind: "thread",

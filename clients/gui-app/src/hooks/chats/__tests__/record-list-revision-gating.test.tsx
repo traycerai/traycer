@@ -59,7 +59,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type {
+  ChatRecordDelta,
+  ChatRecordsStreamCapability,
+} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -153,6 +156,7 @@ const recordStream: {
     | ((
         delta: ChatRecordDelta,
         listRevision: RecordListRevision | null,
+        capability: ChatRecordsStreamCapability,
       ) => void)
     | null;
 } = vi.hoisted(() => ({ client: null, deliver: null }));
@@ -4266,6 +4270,7 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
             record: { ...streamRow, publicId: "pub-frame" },
           },
           { epoch: "E", revision: 4 },
+          { statesAnchorRemoved: false },
         );
       });
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
