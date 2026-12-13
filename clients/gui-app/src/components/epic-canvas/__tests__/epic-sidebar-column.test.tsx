@@ -947,6 +947,23 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(screen.getByTestId("task-panel-more-menu-stub")).not.toBeNull();
   });
 
+  it("draws the task menu in the header row, between the title and the Close button", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+
+    const menu = screen.getByTestId("task-panel-more-menu-stub");
+    const close = screen.getByTestId("epic-sidebar-close");
+    const title = screen.getByTestId("epic-sidebar-task-header");
+    const follows = (later: HTMLElement, earlier: HTMLElement): boolean =>
+      (earlier.compareDocumentPosition(later) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    expect(follows(menu, title)).toBe(true);
+    expect(follows(close, menu)).toBe(true);
+  });
+
   it("collapses the column from the Close button", () => {
     useEpicCanvasStore
       .getState()
