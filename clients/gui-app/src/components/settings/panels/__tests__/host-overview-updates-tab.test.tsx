@@ -1947,4 +1947,37 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
     ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
   });
+
+  it("shows the waiting notice on Installation for manual parks, but not automatic parks covered by the Updates row", async () => {
+    await renderHeldUpdatesTab({
+      trigger: "automatic",
+      busy: true,
+      busySessionCount: 2,
+      displayName: "Automatic machine",
+    });
+
+    expect(
+      await screen.findByTestId("host-overview-machine-update-row"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
+    await selectHostOverviewTab("installation");
+    expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
+
+    cleanup();
+    await renderHeldUpdatesTab({
+      trigger: "manual",
+      busy: true,
+      busySessionCount: 2,
+      displayName: "Manual machine",
+    });
+    await selectHostOverviewTab("installation");
+
+    const manualWait = await screen.findByText(
+      "Update waits for 2 sessions to finish",
+    );
+    expect(manualWait).toBeTruthy();
+    expect(
+      await screen.findByTestId("host-overview-operation-card"),
+    ).toBeTruthy();
+  });
 });
