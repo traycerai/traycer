@@ -19,32 +19,22 @@ export function valueText(
   return [...labels, ...(value.text === null ? [] : [value.text])].join(", ");
 }
 
-function settledValue(
-  settlement: ChatRequestSettlement,
-  field: RequestField,
-): ChatRequestFieldValue | null {
-  return (
-    settlement.answers.find((answer) => answer.fieldId === field.fieldId)
-      ?.value ?? null
-  );
-}
-
 /** The card's title: the request's own, or its one field's label. */
 export function requestTitle(input: ChatRequestInput): string | null {
   if (input.title !== null) return input.title;
   return input.fields.length === 1 ? input.fields[0].label : null;
 }
 
-/**
- * What a settled question shows chosen for `field`: the person's answer, or,
- * for a skipped question, the pick the agent kept.
- */
+/** What a settled question shows chosen for `field`: the person's answer. */
 export function settledFieldValue(
   settlement: ChatRequestSettlement,
   field: RequestField,
 ): ChatRequestFieldValue | null {
-  if (settlement.outcome === "answered") return settledValue(settlement, field);
-  return settlement.outcome === "skipped" ? field.pick : null;
+  if (settlement.outcome !== "answered") return null;
+  return (
+    settlement.answers.find((answer) => answer.fieldId === field.fieldId)
+      ?.value ?? null
+  );
 }
 
 /**
