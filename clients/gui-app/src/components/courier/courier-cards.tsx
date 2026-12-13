@@ -111,15 +111,18 @@ export function CourierBotBubble(props: {
     <div
       ref={ref}
       data-courier-bubble=""
+      data-courier-bubble-box={focusable ? "" : undefined}
       tabIndex={focusable ? -1 : undefined}
       className={cn(
         "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
         COURIER_BOT_BUBBLE,
-        // The outline brightens while the bubble's actions show.
+        // The outline brightens while the bubble's actions show, as
+        // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
         focusable &&
           cn(
-            "transition-colors pointer-fine:group-hover/courier-bubble:border-foreground/25 pointer-fine:group-has-[:focus-visible]/courier-bubble:border-foreground/25",
+            "transition-colors pointer-fine:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
+            "pointer-fine:group-has-[[data-courier-line]:hover]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_:focus-visible:not([data-pointer-return])]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",
             COURIER_TAP_RING,
           ),
       )}

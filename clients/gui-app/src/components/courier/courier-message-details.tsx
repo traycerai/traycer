@@ -18,6 +18,13 @@ import { cn } from "@/lib/utils";
 
 const LABEL = "Message details";
 
+/**
+ * On the button while it holds the focus a card the pointer opened handed
+ * back to it as it closed: that focus shows no actions
+ * (`SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx).
+ */
+const POINTER_RETURN = "data-pointer-return";
+
 /** Room kept between the card and the screen's edge, inside the device insets. */
 const EDGE_GUTTER_PX = 8;
 
@@ -61,6 +68,9 @@ export function CourierMessageDetailsButton(props: {
 }): ReactNode {
   const { size, tooltipBoundary } = useCourierActionLine();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // Whether the pointer opened the card, so the focus it hands back to the
+  // button as it closes keeps no actions showing once the pointer has gone.
+  const openedByPointer = useRef(false);
   // A person's bubble sits at the right edge and a phone is narrow, so the
   // card is shifted to fit: it keeps a gutter there rather than touching it.
   const insets = useSafeAreaCollisionPadding();
@@ -105,6 +115,16 @@ export function CourierMessageDetailsButton(props: {
             variant="ghost"
             size={size}
             aria-label={LABEL}
+            onPointerDown={() => {
+              openedByPointer.current = true;
+            }}
+            onKeyDown={(event) => {
+              openedByPointer.current = false;
+              event.currentTarget.removeAttribute(POINTER_RETURN);
+            }}
+            onBlur={(event) => {
+              event.currentTarget.removeAttribute(POINTER_RETURN);
+            }}
           >
             <Info className="size-3.5" aria-hidden />
           </Button>
@@ -117,6 +137,14 @@ export function CourierMessageDetailsButton(props: {
         collisionPadding={collisionPadding}
         aria-label={LABEL}
         data-testid="courier-message-details"
+        onCloseAutoFocus={() => {
+          // Focus still goes back to the button, which a key can use as
+          // before; only the actions' showing ignores it.
+          if (openedByPointer.current) {
+            buttonRef.current?.setAttribute(POINTER_RETURN, "");
+          }
+          openedByPointer.current = false;
+        }}
       >
         <CourierMessageDetailsCard
           details={props.details}

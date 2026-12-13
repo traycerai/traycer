@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   Check,
   Copy,
@@ -50,17 +51,22 @@ const OPEN_ON_POINT =
   "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100";
 
 /**
- * Off a touch screen: shown while the pointer is over the message, while a
- * key's focus is on the message or on one of its actions, and while a menu
- * opened from one of them is open. A click leaves nothing that shows them:
- * the bubble takes focus from a click, and only a key's focus
- * (`:focus-visible`) counts. They fade in over 150ms and out over 100ms, and
- * stop taking the pointer at once.
+ * Off a touch screen: shown while the pointer is over the bubble
+ * (`data-courier-bubble-box`) or over the strip and the 8px between them,
+ * while a key's focus is on the bubble or on one of its actions, and while a
+ * menu opened from one of them is open; not over the rest of the row, the
+ * thread's chip or the cards under the bubble. A click leaves nothing that
+ * shows them: the bubble takes focus from a click, and only a key's focus
+ * (`:focus-visible`) counts, not the focus a card opened by the pointer hands
+ * back to its button as it closes (`data-pointer-return`). They fade in over
+ * 150ms and out over 100ms, and stop taking the pointer at once.
  */
 const SHOWN_WHILE_POINTED = [
   "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
-  "group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-hover/courier-bubble:duration-150 group-hover/courier-bubble:ease-out",
-  "group-has-[:focus-visible]/courier-bubble:pointer-events-auto group-has-[:focus-visible]/courier-bubble:opacity-100 group-has-[:focus-visible]/courier-bubble:duration-150 group-has-[:focus-visible]/courier-bubble:ease-out",
+  "group-has-[[data-courier-bubble-box]:hover]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-out",
+  "hover:pointer-events-auto hover:opacity-100 hover:duration-150 hover:ease-out",
+  "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-out",
+  "has-[:focus-visible:not([data-pointer-return])]:pointer-events-auto has-[:focus-visible:not([data-pointer-return])]:opacity-100 has-[:focus-visible:not([data-pointer-return])]:duration-150 has-[:focus-visible:not([data-pointer-return])]:ease-out",
   "has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-150 has-data-[state=open]:ease-out",
 ].join(" ");
 
@@ -82,8 +88,12 @@ const LINE =
  * The strip beside the bubble: 28px buttons with no gap, transparent, quiet
  * until pointed at, foreground with the ring under a key's focus.
  */
-const BESIDE =
-  "absolute z-10 flex -translate-y-1/2 items-center text-muted-foreground [&_button:focus-visible]:text-foreground";
+const BESIDE = cn(
+  "absolute z-10 flex -translate-y-1/2 items-center text-muted-foreground [&_button:focus-visible]:text-foreground",
+  // The 8px between the bubble and the strip is the strip's to the pointer,
+  // so the pointer crosses from one to the other without the strip going.
+  "before:absolute before:inset-y-0 before:w-2",
+);
 
 /**
  * The float on the bubble's bottom edge, where there is no room beside it:
@@ -97,8 +107,11 @@ const ON_THE_EDGE = cn(
   "[&_button:is(:hover,:focus-visible)]:bg-foreground/9 [&_button:is(:hover,:focus-visible)]:text-foreground [&_button:focus-visible]:border-transparent [&_button:focus-visible]:ring-[1.5px] [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-inset",
 );
 
-/** The element a bubble and its actions are one hover group in. */
+/** The element a bubble and its actions are one group in. */
 const BUBBLE_GROUP = "[data-courier-bubble-group]";
+
+/** The bubble's own box, the part of the group the pointer shows them from. */
+const BUBBLE_BOX = "[data-courier-bubble-box]";
 
 /** Where a bubble's actions stand off a touch screen. */
 type EdgePlacement = "beside" | "edge";
@@ -186,48 +199,74 @@ function CourierBubbleEdgeLine(props: {
     if (line === null || bubble === null || column === null) return;
     setPane(line.closest(COURIER_CHAT_TILE_SELECTOR));
     let scroller: HTMLElement | null = null;
+    let current: EdgePlacement = "beside";
     // Measured, never read from the window's width: the strip stands beside
     // the bubble wherever the room the bubble leaves fits it, whatever is
-    // showing now.
-    const place = (): void => {
-      const beside =
-        roomBeside(bubble, column, end) >= stripWidthBeside(line) - 0.5;
-      setPlacement(beside ? "beside" : "edge");
-      if (beside) placeBeside(line, bubble, end, scroller);
+    // showing now. A change of place is drawn whole: React commits the new
+    // place's classes and sizes (`flushSync` outside a commit) before its
+    // offsets are set, so no frame paints one place's classes at the other's
+    // offsets.
+    const place = (inCommit: boolean): void => {
+      const next: EdgePlacement =
+        roomBeside(bubble, column, end) >= stripWidthBeside(line) - 0.5
+          ? "beside"
+          : "edge";
+      if (next !== current) {
+        current = next;
+        if (inCommit) setPlacement(next);
+        else flushSync(() => setPlacement(next));
+      }
+      if (next === "beside") placeBeside(line, bubble, end, scroller);
       else clearPlace(line);
     };
-    place();
-    const observer = new ResizeObserver(place);
+    const placeNow = (): void => {
+      place(false);
+    };
+    place(true);
+    const observer = new ResizeObserver(placeNow);
     observer.observe(bubble);
     observer.observe(column);
     // Its buttons change with what the message offers (Edit comes and goes).
     observer.observe(line);
     // While it shows, a tall bubble's strip keeps to the part of the bubble
-    // in view as the list scrolls.
+    // in view as the list scrolls, resizes or changes the message box over
+    // its foot (`--transcript-end-inset` on the list).
     const group = line.closest(BUBBLE_GROUP);
-    let following = false;
-    const follow = (): void => {
-      if (scroller !== null && !showing(group, line)) {
-        scroller.removeEventListener("scroll", follow);
-        following = false;
-        return;
-      }
-      place();
-    };
+    const box = group?.querySelector(BUBBLE_BOX) ?? null;
+    let view: ResizeObserver | null = null;
+    let inset: MutationObserver | null = null;
+    // Declared, so `follow` (hoisted, as `stop` needs it) keeps it non-null.
+    const strip: HTMLElement = line;
+    function follow(): void {
+      if (showing(group, strip)) placeNow();
+      else stop();
+    }
+    function stop(): void {
+      scroller?.removeEventListener("scroll", follow);
+      view?.disconnect();
+      inset?.disconnect();
+      view = null;
+      inset = null;
+    }
     const begin = (): void => {
       scroller ??= scrollParent(line);
-      place();
-      if (scroller === null || following) return;
+      placeNow();
+      if (scroller === null || view !== null) return;
       scroller.addEventListener("scroll", follow, { passive: true });
-      following = true;
+      view = new ResizeObserver(follow);
+      view.observe(scroller);
+      inset = new MutationObserver(follow);
+      inset.observe(scroller, { attributes: true, attributeFilter: ["style"] });
     };
-    group?.addEventListener("pointerenter", begin);
-    group?.addEventListener("focusin", begin);
+    box?.addEventListener("pointerenter", begin);
+    box?.addEventListener("focusin", begin);
+    line.addEventListener("focusin", begin);
     return () => {
       observer.disconnect();
-      group?.removeEventListener("pointerenter", begin);
-      group?.removeEventListener("focusin", begin);
-      scroller?.removeEventListener("scroll", follow);
+      box?.removeEventListener("pointerenter", begin);
+      box?.removeEventListener("focusin", begin);
+      line.removeEventListener("focusin", begin);
+      stop();
     };
   }, [bubble, column, end]);
   const line = useMemo(
@@ -242,10 +281,11 @@ function CourierBubbleEdgeLine(props: {
       <div
         ref={lineRef}
         data-testid="courier-bubble-line"
+        data-courier-line=""
         data-placement={placement}
         className={cn(
           placement === "beside"
-            ? BESIDE
+            ? cn(BESIDE, end ? "before:left-full" : "before:right-full")
             : cn(ON_THE_EDGE, end ? "right-5" : "left-5"),
           SHOWN_WHILE_POINTED,
         )}
@@ -322,9 +362,17 @@ function placeBeside(
   if (scroller !== null) {
     const view = visibleTranscript(scroller);
     const half = (rem * 1.75 * scale) / 2;
-    const low = Math.max(b.top, view.top) + half;
-    const high = Math.min(b.bottom, view.bottom) - half;
-    if (low <= high) centre = Math.min(Math.max(centre, low), high);
+    const top = Math.max(b.top, view.top);
+    const bottom = Math.min(b.bottom, view.bottom);
+    if (bottom > top) {
+      // Within the part of the bubble in view, and wholly in view even where
+      // that part is shorter than the strip.
+      centre =
+        bottom - top >= 2 * half
+          ? Math.min(Math.max(centre, top + half), bottom - half)
+          : (top + bottom) / 2;
+      centre = Math.min(Math.max(centre, view.top + half), view.bottom - half);
+    }
   }
   line.style.top = `${(centre - h.top) / scale}px`;
 }
@@ -358,10 +406,11 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 
 /** Whether the actions show now, as {@link SHOWN_WHILE_POINTED} decides. */
 function showing(group: Element | null, line: HTMLElement): boolean {
-  if (group === null) return false;
+  const box = group?.querySelector(BUBBLE_BOX) ?? null;
   return (
-    group.matches(":hover") ||
-    group.querySelector(":focus-visible") !== null ||
+    box?.matches(":hover, :focus-visible") === true ||
+    line.matches(":hover") ||
+    line.querySelector(":focus-visible:not([data-pointer-return])") !== null ||
     line.querySelector("[data-state=open]") !== null
   );
 }

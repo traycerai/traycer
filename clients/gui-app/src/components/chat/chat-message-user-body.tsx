@@ -866,6 +866,7 @@ function UserMessageDisplayView({
         // it answers. The ground, not a tint over the fill, keeps its text
         // 4.5:1 in every preset.
         ref={setBubble}
+        data-courier-bubble-box=""
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, !touch)}
