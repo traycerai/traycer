@@ -54,12 +54,20 @@ async function lefts(page: Page, selector: string): Promise<number[]> {
 /** A bot row of a group chat. */
 const BOT_COLUMN = '[data-courier-author="bot"]';
 const ACTIONS = '[data-testid="courier-bubble-actions"]';
+const TOUCH_LAYER = '[data-testid="courier-touch-layer"]';
 
-/** Opens a bubble's action line: by pointing at it, or by focus where there is no hover. */
+/** Opens a bubble's action line: by pointing at it, or by a tap where there is no hover. */
 async function openActions(row: Locator, touch: boolean): Promise<void> {
   const bubble = row.locator(PERSON_BUBBLE);
-  if (touch) await bubble.focus();
+  if (touch) await bubble.tap({ position: { x: 24, y: 12 } });
   else await bubble.hover();
+}
+
+/** A row's actions: in the row beside a mouse, in the conversation's layer for a tap. */
+function actionsOf(row: Locator, touch: boolean): Locator {
+  return touch
+    ? row.page().locator(TOUCH_LAYER).locator(ACTIONS)
+    : row.locator(ACTIONS);
 }
 
 async function edges(
@@ -125,7 +133,7 @@ for (const layout of LAYOUTS) {
       );
       const viewer = page.locator(`${SCROLLER} [data-message-id="message-8"]`);
       await openActions(teammate, layout.touch);
-      const teammateActions = teammate.locator(ACTIONS);
+      const teammateActions = actionsOf(teammate, layout.touch);
       const teammateBubble = teammate.locator(PERSON_BUBBLE);
       for (const name of [
         "Reply",
@@ -140,55 +148,55 @@ for (const layout of LAYOUTS) {
       await expect(
         teammateActions.getByRole("button", { name: "Edit" }),
       ).toHaveCount(0);
-      // The buttons sit the same way in from their bubble's edge as the bot's
-      // do from its own, and the viewer's mirror them at the right.
-      const bot = page.locator(`${SCROLLER} [data-message-id="message-6"]`);
-      await bot.locator(BOT_BUBBLE).hover();
-      // A touch line stands in from its bubble's edge; beside a bubble the
-      // strip stands off its side. Either way the teammate's and the bot's
-      // sit alike, and the viewer's mirror them.
-      const botIn = layout.touch
-        ? (await edges(bot.locator(ACTIONS))).left -
-          (await edges(bot.locator(BOT_BUBBLE))).left
-        : (await edges(bot.locator(ACTIONS))).left -
+      // Beside a mouse the buttons stand off their bubble's side as the bot's
+      // do, and the viewer's mirror them. On a phone the strip is drawn over
+      // the list, placed by the room each bubble leaves, so only what each
+      // bubble offers is read there.
+      if (!layout.touch) {
+        const bot = page.locator(`${SCROLLER} [data-message-id="message-6"]`);
+        await bot.locator(BOT_BUBBLE).hover();
+        const botIn =
+          (await edges(bot.locator(ACTIONS))).left -
           (await edges(bot.locator(BOT_BUBBLE))).right;
-      const teammateIn = layout.touch
-        ? (await edges(teammateActions)).left -
-          (await edges(teammateBubble)).left
-        : (await edges(teammateActions)).left -
+        const teammateIn =
+          (await edges(teammateActions)).left -
           (await edges(teammateBubble)).right;
-      expect(
-        teammateIn,
-        "teammate buttons in from their bubble",
-      ).toBeGreaterThanOrEqual(0);
-      expect(
-        Math.abs(teammateIn - botIn),
-        "teammate against bot",
-      ).toBeLessThanOrEqual(1);
+        expect(
+          teammateIn,
+          "teammate buttons off their bubble",
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          Math.abs(teammateIn - botIn),
+          "teammate against bot",
+        ).toBeLessThanOrEqual(1);
 
-      await openActions(viewer, layout.touch);
-      const viewerActions = viewer.locator(ACTIONS);
-      await expect(
-        viewerActions.getByRole("button", { name: "Edit" }),
-      ).toBeVisible();
-      const viewerIn = layout.touch
-        ? (await edges(viewer.locator(PERSON_BUBBLE))).right -
-          (await edges(viewerActions)).right
-        : (await edges(viewer.locator(PERSON_BUBBLE))).left -
+        await openActions(viewer, layout.touch);
+        const viewerActions = actionsOf(viewer, layout.touch);
+        await expect(
+          viewerActions.getByRole("button", { name: "Edit" }),
+        ).toBeVisible();
+        const viewerIn =
+          (await edges(viewer.locator(PERSON_BUBBLE))).left -
           (await edges(viewerActions)).right;
-      expect(
-        Math.abs(viewerIn - teammateIn),
-        "viewer against teammate",
-      ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(viewerIn - teammateIn),
+          "viewer against teammate",
+        ).toBeLessThanOrEqual(1);
+      } else {
+        await openActions(viewer, layout.touch);
+        await expect(
+          actionsOf(viewer, layout.touch).getByRole("button", { name: "Edit" }),
+        ).toBeVisible();
+      }
 
       // The viewer's earlier message has the teammate's below it.
       const earlier = page.locator(`${SCROLLER} [data-message-id="message-5"]`);
       await openActions(earlier, layout.touch);
       await expect(
-        earlier.locator(ACTIONS).getByRole("button", { name: "Reply" }),
+        actionsOf(earlier, layout.touch).getByRole("button", { name: "Reply" }),
       ).toBeVisible();
       await expect(
-        earlier.locator(ACTIONS).getByRole("button", { name: "Edit" }),
+        actionsOf(earlier, layout.touch).getByRole("button", { name: "Edit" }),
       ).toHaveCount(0);
     });
 
