@@ -4,10 +4,6 @@ import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import {
-  CourierThreadEye,
-  THREAD_HEADER_CONTAINER,
-} from "@/components/courier/courier-detailed-view-toggle";
-import {
   hasThreadHeader,
   type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
@@ -19,7 +15,6 @@ import {
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import { displayTitle } from "@/lib/display-title";
-import { cn } from "@/lib/utils";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -35,9 +30,9 @@ interface ThreadHeaderFacts {
 }
 
 /**
- * The line over a thread: its bot, which opens the bot's chat, the thread's
- * title, and at its right end the thread's Detailed view eye, where the
- * thread offers it. Nothing for any other chat.
+ * The line over a thread: its bot, which opens the bot's chat, and the
+ * thread's title. Nothing for any other chat. The thread's Detailed view eye
+ * is under its composer, as every chat's is.
  */
 export function CourierThreadHeader(props: {
   readonly taskId: string;
@@ -46,7 +41,6 @@ export function CourierThreadHeader(props: {
   readonly sessionHostId: string;
   /** Whose chat the tile shows: a record of anyone else's is another chat. */
   readonly owner: TileChatOwner;
-  readonly hasMessages: boolean;
 }): ReactNode {
   const { taskId, chatId, sessionHostId, owner } = props;
   const facts = useEpicStore(
@@ -64,10 +58,7 @@ export function CourierThreadHeader(props: {
       data-testid="courier-thread-header"
       // On touch its buttons, 28px tall, get a finger-sized hit area.
       data-mobile-shell-touch-scope=""
-      className={cn(
-        THREAD_HEADER_CONTAINER,
-        "flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm",
-      )}
+      className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
     >
       <Button
         type="button"
@@ -75,8 +66,7 @@ export function CourierThreadHeader(props: {
         size="sm"
         aria-label={`Open ${facts.botName}`}
         // `shrink` undoes the button's own `shrink-0` and the cap leaves the
-        // thread's title room, so a long bot name truncates rather than
-        // pushing the eye out of the row.
+        // thread's title room, so a long bot name truncates.
         className="min-w-0 max-w-1/2 shrink"
         onClick={() => {
           openBotChat(taskId, facts.botChatId);
@@ -90,12 +80,9 @@ export function CourierThreadHeader(props: {
         aria-hidden
       />
       <ThreadMark className="size-3.5" />
-      {/* The title keeps a floor, so on a phone the wider Detailed view pill
-       * takes its room from the bot's name, which truncates further. */}
       <b className="min-w-16 flex-1 truncate font-semibold text-foreground">
         {threadDisplayTitle(facts.title, anchorText)}
       </b>
-      <CourierThreadEye chatId={chatId} hasMessages={props.hasMessages} />
     </div>
   );
 }

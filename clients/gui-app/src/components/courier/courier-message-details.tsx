@@ -71,10 +71,10 @@ export function CourierMessageDetailsButton(props: {
     left: insets.left + EDGE_GUTTER_PX,
   };
   const open = props.details.openInDetailedView;
-  // The switch unmounts this button, so focus would fall to the page. Where
-  // the tile draws its view switch it goes there: it names the view the
-  // person is now in and is the way back. A phone's tile has none (the task's
-  // panel drawer holds the switch), and focus is left alone.
+  // The switch unmounts this button, so focus would fall to the page. It goes
+  // to the tile's view eye, under the composer: it names the view the person
+  // is now in and is the way back. Where the tile draws none, focus is left
+  // alone.
   const openInDetailedView =
     open === null
       ? null

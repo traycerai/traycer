@@ -1,3 +1,8 @@
+import {
+  CourierViewEyeScopeContext,
+  useCourierViewEyeScope,
+  type ViewEyeScope,
+} from "@/components/courier/courier-view-eye-scope";
 import { ComposerCompositionContext } from "./composer-composition";
 import {
   use,
@@ -93,6 +98,8 @@ interface ComposerSlotContexts {
   readonly surfaceActive: boolean;
   readonly titleKind: ChatTitleKind;
   readonly tombstonedProfile: TombstonedProfileResolver;
+  /** The chat's view eye scope, so the footer row's eye is the tile's. */
+  readonly viewEye: ViewEyeScope | null;
 }
 
 function useComposerSlotContexts(): ComposerSlotContexts {
@@ -115,6 +122,7 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     surfaceActive: use(SurfaceActivityContext),
     titleKind: use(ChatTitleKindContext),
     tombstonedProfile: use(TombstonedProfileContext),
+    viewEye: useCourierViewEyeScope(),
   };
 }
 
@@ -384,9 +392,13 @@ export function RestoredChatComposerOwner(
                                                         contexts.opencodeLineHeld
                                                       }
                                                     >
-                                                      <ChatComposer
-                                                        {...input}
-                                                      />
+                                                      <CourierViewEyeScopeContext
+                                                        value={contexts.viewEye}
+                                                      >
+                                                        <ChatComposer
+                                                          {...input}
+                                                        />
+                                                      </CourierViewEyeScopeContext>
                                                     </ChatOpencodeLineHeldContext>
                                                   </ChatOpencodeLineContext>
                                                 </QueuedMessageStagesContext>

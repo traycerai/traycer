@@ -5,7 +5,6 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -154,14 +153,14 @@ export function useIsUnwrittenBot(
 }
 
 /**
- * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
- * is offered and the chat holds messages or is a bot nothing has been written
- * in yet, and always while it is in Detailed view, which the pill is the way
- * out of. Not in the tile the phone's header is for, whose panel drawer holds
- * the switch. A tile that heads its chat with the thread's header
- * (`useHasThreadHeader`) draws none: the header row holds the switch.
+ * Whether the eye under this chat's composer is drawn (`CourierRowEye`, or
+ * `CourierBareEyeRow` where no footer row draws it): where the switch is
+ * offered, once the chat is loaded, and the chat holds messages or is a bot
+ * nothing has been written in yet, and always while it is in Detailed view,
+ * which the eye is the way out of. The same on a phone, the chat its header
+ * is for included: the drawer's menu holds the switch as well.
  */
-export function useCourierDetailedViewToggleShown(
+export function useCourierViewEyeShown(
   chatId: string,
   loaded: boolean,
   hasMessages: boolean,
@@ -169,10 +168,7 @@ export function useCourierDetailedViewToggleShown(
   const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
-  const headerSwitches = useMobileHeaderChatId() === chatId;
-  return (
-    offered && (hasMessages || detailed || unwrittenBot) && !headerSwitches
-  );
+  return offered && loaded && (hasMessages || detailed || unwrittenBot);
 }
 
 /**
@@ -190,7 +186,7 @@ export interface TileChatOwner {
  * holds the chat with the bot it is a thread of, and that record is the
  * tile's chat. A record of another computer or another person with the same
  * id is another chat; an owner either side does not know does not tell them
- * apart. That header carries the chat's eye, so no eye floats over the chat.
+ * apart.
  */
 export function hasThreadHeader(
   s: Pick<OpenEpicState, "chats">,
@@ -208,42 +204,6 @@ export function hasThreadHeader(
 
 function sameOrUnknown(held: string | null, expected: string | null): boolean {
   return held === null || expected === null || held === expected;
-}
-
-export function useHasThreadHeader(
-  chatId: string,
-  owner: TileChatOwner,
-): boolean {
-  return useMaybeEpicStore((s) => hasThreadHeader(s, chatId, owner), false);
-}
-
-/**
- * Whether the thread's header row draws the eye: where the switch is offered
- * and the thread holds messages, and always while it is in Detailed view. On
- * a phone too, in the tile the header is for: the row is not over the
- * person's bubbles, as a floating eye would be.
- */
-export function useCourierThreadEyeShown(
-  chatId: string,
-  hasMessages: boolean,
-): boolean {
-  const offered = useCourierViewSwitchOffered(chatId);
-  const detailed = useCourierDetailedView(chatId);
-  return offered && (hasMessages || detailed);
-}
-
-/**
- * The top inset a chat's pane keeps while `CourierDetailedViewToggle` floats
- * over it, so no message slides under the toggle; empty otherwise.
- */
-export function useCourierDetailedViewToggleInset(
-  chatId: string,
-  loaded: boolean,
-  hasMessages: boolean,
-): string {
-  return useCourierDetailedViewToggleShown(chatId, loaded, hasMessages)
-    ? "pt-12"
-    : "";
 }
 
 /**

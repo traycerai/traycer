@@ -80,16 +80,16 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: null, height: 32 },
   },
   {
-    name: "the thread header's eye",
+    name: "the view eye under the composer",
     kind: "hit",
     open: async (page) => {
-      await page.goto(`${fixture("courier-thread-header")}?name=short`);
+      await page.goto(fixture("courier-detailed-view-eye"));
       await expect(
         page.getByTestId("courier-detailed-view-toggle"),
       ).toBeVisible();
     },
     target: (page) => page.getByTestId("courier-detailed-view-toggle"),
-    desktop: { width: 30, height: 30 },
+    desktop: { width: null, height: 24 },
   },
   {
     name: "the migration row's Try again",
