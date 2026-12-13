@@ -16,6 +16,8 @@ export interface SidebarNodeRevealRequest {
    * id). Only the chat tree draws both kinds of row.
    */
   readonly localChat: boolean;
+  /** A chat reveal stays with its chosen panel until that panel serves it. */
+  readonly destination?: "bots" | "threads";
 }
 
 interface SidebarNodeRevealState {
@@ -38,7 +40,7 @@ export function requestSidebarNodeReveal(
   viewTabId: string,
   nodeId: string,
 ): void {
-  writeRevealRequest(viewTabId, nodeId, false);
+  writeRevealRequest(viewTabId, nodeId, false, null);
 }
 
 /** {@link requestSidebarNodeReveal} of the task's own chat row with this id. */
@@ -46,13 +48,22 @@ export function requestLocalChatReveal(
   viewTabId: string,
   chatId: string,
 ): void {
-  writeRevealRequest(viewTabId, chatId, true);
+  writeRevealRequest(viewTabId, chatId, true, null);
+}
+
+export function requestPanelChatReveal(
+  viewTabId: string,
+  chatId: string,
+  destination: "bots" | "threads",
+): void {
+  writeRevealRequest(viewTabId, chatId, true, destination);
 }
 
 function writeRevealRequest(
   viewTabId: string,
   nodeId: string,
   localChat: boolean,
+  destination: "bots" | "threads" | null,
 ): void {
   useSidebarNodeRevealStore.setState((state) => {
     const previous =
@@ -62,7 +73,10 @@ function writeRevealRequest(
     return {
       requestsByViewTabId: {
         ...state.requestsByViewTabId,
-        [viewTabId]: { nodeId, nonce, localChat },
+        [viewTabId]:
+          destination === null
+            ? { nodeId, nonce, localChat }
+            : { nodeId, nonce, localChat, destination },
       },
     };
   });

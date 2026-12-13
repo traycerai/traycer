@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A teammate's bot and thread in the task panel. The fixture is the real
@@ -95,4 +95,43 @@ test("their thread is under All threads, and not under My threads", async () => 
   await expect(row).toContainText(
     "Opens read-only from the last published copy.",
   );
+});
+
+test("the archived-thread summary gutter scales with root font size", async () => {
+  const page = getPage();
+  const summary = page.getByTestId("task-panel-archived-threads-row");
+  const nextThread = page.getByTestId("task-panel-archived-thread-row");
+  const nextBot = theirBotRow(page);
+
+  try {
+    for (const rootSize of [16, 15]) {
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${String(size)}px`;
+      }, rootSize);
+      await nextFrames(page, 2);
+      const summaryBox = await summary.boundingBox();
+      const nextThreadBox = await nextThread.boundingBox();
+      const nextBotBox = await nextBot.boundingBox();
+      if (
+        summaryBox === null ||
+        nextThreadBox === null ||
+        nextBotBox === null
+      ) {
+        throw new Error(
+          "an archived-thread summary or following thread has no box",
+        );
+      }
+      expect(nextThreadBox.y - (summaryBox.y + summaryBox.height)).toBeCloseTo(
+        rootSize / 4,
+        2,
+      );
+      expect(
+        nextBotBox.y - (nextThreadBox.y + nextThreadBox.height),
+      ).toBeCloseTo(rootSize / 4 + 1, 2);
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty("font-size");
+    });
+  }
 });

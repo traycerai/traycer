@@ -1,4 +1,11 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
@@ -10,6 +17,7 @@ import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
+  type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -75,9 +83,11 @@ export function BotSettingsDialogMount(props: {
   }
   return (
     <BotSettingsDialog
+      key={target.instanceId}
       epicId={props.epicId}
       viewTabId={viewTabId}
       botChatId={target.botChatId}
+      anchor={target.anchor}
     />
   );
 }
@@ -86,6 +96,7 @@ function BotSettingsDialog(props: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
+  readonly anchor: BotSettingsAnchorLease;
 }): ReactNode {
   const { viewTabId } = props;
   const sessionHostId = useEpicSessionHostId();
@@ -96,9 +107,6 @@ function BotSettingsDialog(props: {
   if (chat === null) return null;
   const hostId = chat.hostId ?? sessionHostId;
   if (hostId === null) return null;
-  const onOpenChange = (open: boolean) => {
-    if (!open) closeBotSettings();
-  };
   // Every write here goes to the host that owns the chat.
   const form = (
     <BotSettingsForm
@@ -110,16 +118,48 @@ function BotSettingsDialog(props: {
       boxes={sheet ? SHEET_FORM_BOXES : DIALOG_FORM_BOXES}
     />
   );
-  if (sheet) {
+  return (
+    <BotSettingsSurface
+      key={sheet ? "sheet" : "dialog"}
+      sheet={sheet}
+      anchor={props.anchor}
+      form={form}
+    />
+  );
+}
+
+/** One presented surface owns one independent hold through its focus return. */
+function BotSettingsSurface(props: {
+  readonly sheet: boolean;
+  readonly anchor: BotSettingsAnchorLease;
+  readonly form: ReactNode;
+}): ReactNode {
+  const completion = useRef<(() => void) | null>(null);
+  const markPresented = useCallback(
+    (node: HTMLElement | null): void => {
+      if (node !== null && completion.current === null)
+        completion.current = props.anchor.present();
+    },
+    [props.anchor],
+  );
+  const completeFocusReturn = useCallback((): void => {
+    completion.current?.();
+    completion.current = null;
+  }, []);
+  const onOpenChange = (open: boolean): void => {
+    if (!open) closeBotSettings();
+  };
+  if (props.sheet) {
     return (
       <Sheet open onOpenChange={onOpenChange}>
         <SheetContent
+          ref={markPresented}
+          onFocusReturnComplete={completeFocusReturn}
           side="bottom"
           className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
           aria-describedby={undefined}
         >
-          {/* The dialog's padded box, so its header and footer band read the same. */}
-          <div className="flex min-h-0 flex-col gap-4 p-4">{form}</div>
+          <div className="flex min-h-0 flex-col gap-4 p-4">{props.form}</div>
         </SheetContent>
       </Sheet>
     );
@@ -127,11 +167,13 @@ function BotSettingsDialog(props: {
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
+        ref={markPresented}
+        onFocusReturnComplete={completeFocusReturn}
         layout="padded"
         className="sm:max-w-130"
         aria-describedby={undefined}
       >
-        {form}
+        {props.form}
       </DialogContent>
     </Dialog>
   );

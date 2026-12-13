@@ -12,6 +12,34 @@ export const OverlayAnchorHoldContext = createContext<
   (() => () => void) | null
 >(null);
 
+/** Virtual rows register their DOM anchor for dialogs opened outside their React tree. */
+const anchorHolds = new WeakMap<Element, () => () => void>();
+
+export function registerOverlayAnchor(
+  element: Element,
+  hold: () => () => void,
+): () => void {
+  anchorHolds.set(element, hold);
+  return () => {
+    anchorHolds.delete(element);
+  };
+}
+
+/** Holds the nearest registered ancestor until the overlay's focus return finishes. */
+export function holdOverlayAnchor(
+  element: Element | null,
+): (() => void) | null {
+  for (
+    let current = element;
+    current !== null;
+    current = current.parentElement
+  ) {
+    const hold = anchorHolds.get(current);
+    if (hold !== undefined) return hold();
+  }
+  return null;
+}
+
 /** Holds the surrounding anchor while `open`. */
 export function useOverlayAnchorHold(open: boolean): void {
   const hold = use(OverlayAnchorHoldContext);
