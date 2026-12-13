@@ -111,19 +111,6 @@ function stillHoldsMovedDeviceOnlyDraft(
   );
 }
 
-/**
- * Move a landing DRAFT into its own window - the epic move flow minus what a
- * draft does not have (no ownership registry, no cloud sync, so no
- * unsynced-edits dialog). A draft's substance is per-window local state, so
- * the move is: flush that state so the main process's snapshot is current,
- * wait out any attachment mid-ingest, stage the image bytes for
- * cross-partition handoff, relocate the per-window record via the move IPC,
- * then remove the local copy.
- *
- * `requestOpenDraftInNewWindow` is capability-probed: an older desktop shell
- * without the IPC silently no-ops, the same degradation contract as
- * `perWindowState.clear`.
- */
 type RequestMove = NonNullable<DesktopWindowsBridge["requestOpenDraftInNewWindow"]>;
 type FinishMove = NonNullable<DesktopWindowsBridge["finishMarkedDraftMove"]>;
 
@@ -320,6 +307,19 @@ async function moveUnmarkedDraft(
   }
 }
 
+/**
+ * Move a landing DRAFT into its own window - the epic move flow minus what a
+ * draft does not have (no ownership registry, no cloud sync, so no
+ * unsynced-edits dialog). A draft's substance is per-window local state, so
+ * the move is: flush that state so the main process's snapshot is current,
+ * wait out any attachment mid-ingest, stage the image bytes for
+ * cross-partition handoff, relocate the per-window record via the move IPC,
+ * then remove the local copy.
+ *
+ * `requestOpenDraftInNewWindow` is capability-probed: an older desktop shell
+ * without the IPC silently no-ops, the same degradation contract as
+ * `perWindowState.clear`.
+ */
 export function useDraftOpenInNewWindowFlow(
   bridge: DesktopWindowsBridge | null,
 ): DraftNewWindowFlow {
