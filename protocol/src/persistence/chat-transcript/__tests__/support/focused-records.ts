@@ -1,9 +1,42 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  chatEventSchema,
+  type ChatEvent,
+} from "@traycer/protocol/persistence/epic/chat-events";
 import { contentBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import {
+  messageSchema,
+  type Message,
+} from "@traycer/protocol/persistence/epic/messages";
+import type {
+  OpenChatEvent,
+  OpenContentBlock,
+  OpenMessage,
+} from "@traycer/protocol/persistence/epic/open-harness-records";
 
 /** Real records for the focused-view tests, built through the schemas. */
 
 export type Block = Record<string, unknown>;
+
+export const AGENT_SENDER = {
+  type: "agent",
+  harnessId: "claude",
+  agentId: "agent-1",
+  displayName: null,
+  reply: { expectsReply: false },
+  inReplyTo: null,
+};
+
+export const SYSTEM_AGENT_SENDER = {
+  type: "agent",
+  harnessId: "claude",
+  agentId: "traycer:system",
+  displayName: null,
+  reply: { expectsReply: false },
+  inReplyTo: null,
+};
+
+export const PERSON_SENDER = { type: "user", userId: "u-1" };
 
 export const REACTION_STAMP = { messageId: "m-1", emoji: "\u{1F44D}" };
 
@@ -178,3 +211,84 @@ export const planBlock = (extra: Block): Block =>
     metadata: null,
     ...extra,
   });
+
+export function assistantTurn(
+  blocks: readonly Block[],
+  turnId: string,
+): Message {
+  return messageSchema.parse({
+    role: "assistant",
+    messageId: `m-${turnId}`,
+    sender: AGENT_SENDER,
+    blocks,
+    startedAt: 1,
+    timestamp: 10,
+    turnId,
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    imageResolutions: [],
+  });
+}
+
+export function userMessage(
+  messageId: string,
+  sender: unknown,
+  content: JsonContent,
+): Message {
+  return messageSchema.parse({
+    role: "user",
+    messageId,
+    sender,
+    message:
+      typeof sender === "object" &&
+      sender !== null &&
+      "type" in sender &&
+      sender.type === "agent"
+        ? {
+            kind: "agent",
+            content,
+            fromAgentId:
+              "agentId" in sender && typeof sender.agentId === "string"
+                ? sender.agentId
+                : "agent-1",
+            senderTitle: null,
+            senderHarnessId: null,
+            reply: { expectsReply: false },
+          }
+        : { kind: "user", content },
+    timestamp: 1,
+    sessionAnchor: null,
+  });
+}
+
+export function eventOf(type: string, fields: Block): ChatEvent {
+  return chatEventSchema.parse({
+    eventId: "e-1",
+    type,
+    timestamp: 5,
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId: null,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info",
+    metadata: null,
+    ...fields,
+  });
+}
+
+export function chat(
+  messages: readonly OpenMessage[],
+  events: readonly OpenChatEvent[],
+): {
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+  readonly activeTurnId: null;
+  readonly chatId: string;
+} {
+  return { messages, events, activeTurnId: null, chatId: "chat-1" };
+}
