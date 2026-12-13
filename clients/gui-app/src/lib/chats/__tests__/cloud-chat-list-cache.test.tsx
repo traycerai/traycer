@@ -1,12 +1,17 @@
 import { createElement, type ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { manifestOf } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
@@ -148,6 +153,7 @@ function readIds(harness: Harness): ReadonlySet<string> | null {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -181,6 +187,50 @@ describe("readCloudKnownChatIds", () => {
         }),
       ),
     ).toEqual({ chats: [row("mine", true, LOCAL_HOST)] });
+  });
+
+  it("moves to a new slot when the version the list is asked at moves, which the builder follows", async () => {
+    const asked = { rows: [row("old", true, LOCAL_HOST)] };
+    const harness = createHarness(() => asked.rows);
+    recordNegotiatedHostManifest(
+      LOCAL_HOST,
+      manifestOf(["epic.listCloudChats"], {
+        "epic.listCloudChats": { major: 1, minor: 3 },
+      }),
+    );
+    await mountList(harness);
+    const slotAt = (): readonly unknown[] =>
+      cloudChatListQueryKey({
+        hostId: LOCAL_HOST,
+        viewerUserId: VIEWER,
+        taskId: TASK_ID,
+      });
+    const slotAt13 = slotAt();
+    expect(harness.queryClient.getQueryData(slotAt13)).toEqual({
+      chats: [row("old", true, LOCAL_HOST)],
+    });
+
+    asked.rows = [row("new", true, LOCAL_HOST)];
+    act(() => {
+      recordNegotiatedHostManifest(
+        LOCAL_HOST,
+        manifestOf(["epic.listCloudChats"], {
+          "epic.listCloudChats": { major: 1, minor: 4 },
+        }),
+      );
+    });
+    const slotAt14 = slotAt();
+
+    expect(slotAt14).not.toEqual(slotAt13);
+    await waitFor(() => {
+      expect(harness.queryClient.getQueryData(slotAt14)).toEqual({
+        chats: [row("new", true, LOCAL_HOST)],
+      });
+    });
+    // The answer asked at 1.3 stays where it was asked, and is no stand-in.
+    expect(harness.queryClient.getQueryData(slotAt13)).toEqual({
+      chats: [row("old", true, LOCAL_HOST)],
+    });
   });
 
   it("refuses to answer before anything has asked", () => {

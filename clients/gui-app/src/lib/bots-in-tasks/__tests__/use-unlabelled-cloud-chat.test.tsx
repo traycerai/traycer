@@ -364,14 +364,18 @@ describe("useUnlabelledCloudChat", () => {
       clock = 4001;
       await flushMicrotasks();
 
-      // The re-enabled list fetches itself once...
-      expect(listRequests).toBe(3);
-      await refuseOne();
-      // ...and the hook asks once more.
+      // The list is keyed by the version it is asked at: each move reads its
+      // own slot once, the lower version's and then the first one's again.
       expect(listRequests).toBe(4);
+      expect(pendingRefusals).toHaveLength(2);
+      await refuseOne();
+      expect(listRequests).toBe(4);
+      await refuseOne();
+      // The hook asks once more.
+      expect(listRequests).toBe(5);
       await refuseOne();
 
-      expect(listRequests).toBe(4);
+      expect(listRequests).toBe(5);
       expect(pendingRefusals).toHaveLength(0);
       expect(unlabelled.result.current).toBe(false);
     });
