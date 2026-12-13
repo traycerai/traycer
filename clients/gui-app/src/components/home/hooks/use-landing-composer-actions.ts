@@ -126,7 +126,10 @@ import {
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
-import { landingImagePartition, sessionImageBytes } from "@/lib/composer/landing-image-store";
+import {
+  landingImagePartition,
+  sessionImageBytes,
+} from "@/lib/composer/landing-image-store";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   captureGuardedRecoveryDraftPrune,
@@ -170,7 +173,12 @@ import {
   createOutcomeIsDecidable,
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
-import { decideAtDeadline, rememberTaskEnvironment, startLandingSendDeadline, type LandingSendDeadline } from "@/lib/epics/held-landing-sends";
+import {
+  decideAtDeadline,
+  rememberTaskEnvironment,
+  startLandingSendDeadline,
+  type LandingSendDeadline,
+} from "@/lib/epics/held-landing-sends";
 import {
   desktopLandingSends,
   recordConfirmedLandingDraftDelivery,
@@ -377,7 +385,10 @@ export interface LandingComposerActions {
 }
 
 /** A desktop handoff opens its tab before the create and confirmation settle. */
-export type LandingStagedSandboxResult = LandingPlacementRefusal | null | Promise<void>;
+export type LandingStagedSandboxResult =
+  | LandingPlacementRefusal
+  | null
+  | Promise<void>;
 
 export interface LandingPlacementRefusal {
   readonly message: string;
@@ -800,17 +811,25 @@ export function useLandingComposerActions(
         ),
         chat: input.chat,
         ...(input.deadline === null ? {} : { deadline: input.deadline }),
-        ...(input.deadlineOwnsOutcome ? { deadlineOwnsOutcome: true as const } : {}),
+        ...(input.deadlineOwnsOutcome
+          ? { deadlineOwnsOutcome: true as const }
+          : {}),
         ...(input.repairSignal === null
           ? {}
           : { repairSignal: input.repairSignal }),
-        ...(issueCurrent === undefined ? {} : {
-          // mutateAsync can point at a later render after the projection save.
-          issueCurrent: (executing: HostClient<HostRpcRegistry> | null): boolean =>
-            executing !== null && executing === submitClient &&
-            executing.getActiveHostId() === hostId && issueCurrent() &&
-            executing.getActiveHostId() === hostId,
-        }),
+        ...(issueCurrent === undefined
+          ? {}
+          : {
+              // mutateAsync can point at a later render after the projection save.
+              issueCurrent: (
+                executing: HostClient<HostRpcRegistry> | null,
+              ): boolean =>
+                executing !== null &&
+                executing === submitClient &&
+                executing.getActiveHostId() === hostId &&
+                issueCurrent() &&
+                executing.getActiveHostId() === hostId,
+            }),
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.
         owner,
@@ -999,13 +1018,23 @@ export function useLandingComposerActions(
 
         let confirmedSource: ConfirmedLandingDraftSource | null = null;
         const ownsSubmittedRow = (): boolean => {
-          if (args.originalEpoch === undefined || !sameSendingAccount() ||
-              !accountWriteLifetimeCurrent(workspaceContext.lifetime) ||
-              !draftRuntimeRegistry.isCurrentRuntime(runtime) || !runtime.ownsAttempt(attempt) ||
-              runtime.store.getState().contentRevision !== attempt.contentRevision) return false;
-          const row = useLandingDraftStore.getState().drafts.find((entry) => entry.id === attempt.draftId);
-          return row !== undefined && (row.ownershipEpoch ?? null) === args.originalEpoch &&
-            introDraftMarkedAs(attempt.draftId, introAtSend);
+          if (
+            args.originalEpoch === undefined ||
+            !sameSendingAccount() ||
+            !accountWriteLifetimeCurrent(workspaceContext.lifetime) ||
+            !draftRuntimeRegistry.isCurrentRuntime(runtime) ||
+            !runtime.ownsAttempt(attempt) ||
+            runtime.store.getState().contentRevision !== attempt.contentRevision
+          )
+            return false;
+          const row = useLandingDraftStore
+            .getState()
+            .drafts.find((entry) => entry.id === attempt.draftId);
+          return (
+            row !== undefined &&
+            (row.ownershipEpoch ?? null) === args.originalEpoch &&
+            introDraftMarkedAs(attempt.draftId, introAtSend)
+          );
         };
 
         const tabId = uuidv4();
@@ -1033,7 +1062,12 @@ export function useLandingComposerActions(
         const placeLandedEpic = (
           settlement: DraftSubmissionSettlement,
         ): void => {
-          rememberTaskEnvironment(userId, epicId, activeHostId, taskEnvironmentAtDispatch);
+          rememberTaskEnvironment(
+            userId,
+            epicId,
+            activeHostId,
+            taskEnvironmentAtDispatch,
+          );
           // The draft goes with the epic only while it holds what was sent,
           // its text and its marker: one marked anew since is still a new
           // task or factory, and stays a draft with its newer marker. A draft
@@ -1059,29 +1093,60 @@ export function useLandingComposerActions(
             chatId,
             hostId: activeHostId,
           });
-          if (confirmedAccountId !== null && (asSent || settlement.kind === "closed")) {
+          if (
+            confirmedAccountId !== null &&
+            (asSent || settlement.kind === "closed")
+          ) {
             const source = confirmedSource;
-            const row = useLandingDraftStore.getState().drafts.find((draft) => draft.id === attempt.draftId);
-            if (source === null || row === undefined || !ownsSubmittedRow()) return;
-            const witness: { state: "pre" | "consumed" | "uncertain" } = { state: "pre" };
-            const current = (): boolean => ownsSubmittedRow() &&
+            const row = useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === attempt.draftId);
+            if (source === null || row === undefined || !ownsSubmittedRow())
+              return;
+            const witness: { state: "pre" | "consumed" | "uncertain" } = {
+              state: "pre",
+            };
+            const current = (): boolean =>
+              ownsSubmittedRow() &&
               draftRuntimeRegistry.settlement(attempt).kind === settlement.kind;
-            const consumed = (): boolean => witness.state === "consumed" &&
-              sameSendingAccount() && accountWriteLifetimeCurrent(workspaceContext.lifetime) &&
+            const consumed = (): boolean =>
+              witness.state === "consumed" &&
+              sameSendingAccount() &&
+              accountWriteLifetimeCurrent(workspaceContext.lifetime) &&
               !draftRuntimeRegistry.hasRuntime(attempt.draftId) &&
-              !useLandingDraftStore.getState().drafts.some((draft) => draft.id === attempt.draftId);
-            const consume = () => consumeConfirmedLandingDraft({
-              row, runtime, attempt, accountId: confirmedAccountId, source, current, witness,
-            });
+              !useLandingDraftStore
+                .getState()
+                .drafts.some((draft) => draft.id === attempt.draftId);
+            const consume = () =>
+              consumeConfirmedLandingDraft({
+                row,
+                runtime,
+                attempt,
+                accountId: confirmedAccountId,
+                source,
+                current,
+                witness,
+              });
             const publish = (): void => {
               markUntitledEpicTitlePending(epicId, epicTitle);
               scheduleLandingImageReconcile();
             };
-            const placed = settlement.kind === "closed" ? { kind: "missing" as const } :
-              tabCommandCoordinator.replaceDraftWithEpicGuarded(
-                { draftId: attempt.draftId, epicId, epicTabId: tabId, epicName: epicTitle },
-                current, consumed, consume, () => witness.state, publish,
-              );
+            const placed =
+              settlement.kind === "closed"
+                ? { kind: "missing" as const }
+                : tabCommandCoordinator.replaceDraftWithEpicGuarded(
+                    {
+                      draftId: attempt.draftId,
+                      epicId,
+                      epicTabId: tabId,
+                      epicName: epicTitle,
+                    },
+                    current,
+                    consumed,
+                    consume,
+                    () => witness.state,
+                    publish,
+                  );
             if (placed.kind === "veto" || placed.kind === "uncertain") return;
             if (placed.kind === "missing") {
               if (consume() !== "consumed" || !consumed()) return;
@@ -1089,8 +1154,13 @@ export function useLandingComposerActions(
             }
             if (!consumed()) return;
             args.onCreated?.(epicId);
-            if (placed.kind === "replaced" && placed.activate && consumed() &&
-                placementOwnedFocusedRoute(attempt.placement)) activateCreatedEpic();
+            if (
+              placed.kind === "replaced" &&
+              placed.activate &&
+              consumed() &&
+              placementOwnedFocusedRoute(attempt.placement)
+            )
+              activateCreatedEpic();
             return;
           }
           args.onCreated?.(epicId);
@@ -1133,22 +1203,37 @@ export function useLandingComposerActions(
         };
         const recordConfirmedDelivery = (): void => {
           const source = confirmedSource;
-          if (runtime.sourceWasTransferred() || source === null || confirmedAccountId === null || !sameSendingAccount() ||
-              !clearPassed() || runtime.store.getState().contentRevision !== attempt.contentRevision ||
-              useLandingDraftStore.getState().drafts.some((draft) => draft.id === attempt.draftId))
+          if (
+            runtime.sourceWasTransferred() ||
+            source === null ||
+            confirmedAccountId === null ||
+            !sameSendingAccount() ||
+            !clearPassed() ||
+            runtime.store.getState().contentRevision !==
+              attempt.contentRevision ||
+            useLandingDraftStore
+              .getState()
+              .drafts.some((draft) => draft.id === attempt.draftId)
+          )
             return;
           recordConfirmedLandingDraftDelivery(
             attempt.draftId,
-            dispatchedOwner === null ? null : { hostId: dispatchedOwner, accountId: confirmedAccountId },
+            dispatchedOwner === null
+              ? null
+              : { hostId: dispatchedOwner, accountId: confirmedAccountId },
             confirmedAccountId,
             { ...source, kind: "after-clear" },
           );
         };
 
         const ownsDeadline = landingSendHasDeadline(initialMessage !== null);
-        const deadline = args.deadline ?? (ownsDeadline ? startLandingSendDeadline(now) : null);
-        const desktopClearRequired = desktopLandingSends() || accountPreferencesServedByMainProcess();
-        const repairSignal = deadline === null ? null : draftMirrorAttemptSignal(deadline.signal);
+        const deadline =
+          args.deadline ??
+          (ownsDeadline ? startLandingSendDeadline(now) : null);
+        const desktopClearRequired =
+          desktopLandingSends() || accountPreferencesServedByMainProcess();
+        const repairSignal =
+          deadline === null ? null : draftMirrorAttemptSignal(deadline.signal);
         let finished = false;
         const finish = (): boolean => {
           if (finished) return false;
@@ -1224,11 +1309,16 @@ export function useLandingComposerActions(
         };
         // Capturing main's source can synchronously publish a Clear or end the press.
         const dispatchExpired = (): boolean =>
-          finished || deadline?.signal.aborted === true || deadline?.pastDeadline() === true;
+          finished ||
+          deadline?.signal.aborted === true ||
+          deadline?.pastDeadline() === true;
         const canStartOwnedCreate = (): boolean => {
           if (finished) return false;
-          if (deadline?.signal.aborted === true || deadline?.pastDeadline() === true) {
-            if (ownsDeadline) deadline?.expire();
+          if (
+            deadline?.signal.aborted === true ||
+            deadline?.pastDeadline() === true
+          ) {
+            if (ownsDeadline) deadline.expire();
             else stopBeforeDispatch();
             return false;
           }
@@ -1243,6 +1333,60 @@ export function useLandingComposerActions(
           }
           return true;
         };
+        // A message this device did not save is not sent; the draft stays, and
+        // nothing is remembered for an epic that is never created.
+        const savedInitialChatHandoff = (
+          taskEnvironment: TaskSyncTarget | undefined,
+        ): boolean => {
+          if (
+            saveInitialChatHandoff({
+              hostId: activeHostId,
+              userId,
+              epicId,
+              chatId,
+              content: handoffContent,
+              settings,
+              worktreeIntent: workspaceContext.worktreeIntent,
+              placement: null,
+              opensNewTask: true,
+              ...(taskEnvironment === undefined ? {} : { taskEnvironment }),
+              messageId,
+              clientActionId,
+              createdAt: now,
+            })
+          )
+            return true;
+          finish();
+          if (!writePressEnded(input.press) && stagedSubmissionCurrent(args))
+            reportMessageNotSaved();
+          draftRuntimeRegistry.complete(attempt);
+          return false;
+        };
+        const createNoLongerStartable = (): boolean =>
+          dispatchExpired() ||
+          writePressEnded(input.press) ||
+          !stagedSubmissionCurrent(args) ||
+          !runtime.canStartCreate(attempt);
+        /** The revision main's confirmed source was captured under, else the live one. */
+        const clearRevisionAtDispatch = (): number | null =>
+          confirmedSource?.clearRevision ?? currentDesktopClearRevision();
+        const confirmedSourceLost = (): boolean =>
+          confirmedSource !== null &&
+          (!ownsSubmittedRow() ||
+            !runtime.canStartCreate(attempt) ||
+            writePressEnded(input.press) ||
+            clearPassed());
+        /** A retired attempt whose rejection leaves nothing for this Send to settle. */
+        const retiredWithoutOutcome = (
+          error: unknown,
+          leftToDeadline: boolean,
+        ): boolean =>
+          draftRuntimeRegistry.settlement(attempt).kind === "retired" &&
+          (!clearPassed() ||
+            !sameSendingAccount() ||
+            (!leftToDeadline &&
+              (!(error instanceof HostRpcError) ||
+                !createOutcomeIsDecidable(error))));
         const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
           try {
             if (!canStartOwnedCreate()) return;
@@ -1253,31 +1397,7 @@ export function useLandingComposerActions(
               activeHostId,
             );
             taskEnvironmentAtDispatch = taskEnvironment;
-
-            // A message this device did not save is not sent; the draft stays, and
-            // nothing is remembered for an epic that is never created.
-            if (
-              !saveInitialChatHandoff({
-                hostId: activeHostId,
-                userId,
-                epicId,
-                chatId,
-                content: handoffContent,
-                settings,
-                worktreeIntent: workspaceContext.worktreeIntent,
-                placement: null,
-                opensNewTask: true,
-                ...(taskEnvironment === undefined ? {} : { taskEnvironment }),
-                messageId,
-                clientActionId,
-                createdAt: now,
-              })
-            ) {
-              finish();
-              if (!writePressEnded(input.press) && stagedSubmissionCurrent(args)) reportMessageNotSaved();
-              draftRuntimeRegistry.complete(attempt);
-              return;
-            }
+            if (!savedInitialChatHandoff(taskEnvironment)) return;
             const stopUnissued = (notify: (() => void) | null): void => {
               const ownsOutcome = finish();
               try {
@@ -1285,10 +1405,14 @@ export function useLandingComposerActions(
               } finally {
                 try {
                   failPendingInitialChatHandoffByAction(
-                    { hostId: activeHostId, userId, epicId }, chatId, clientActionId,
+                    { hostId: activeHostId, userId, epicId },
+                    chatId,
+                    clientActionId,
                     "Couldn't create the task.",
                   );
-                } catch { /* preserve the draft if the handoff cannot be updated */ }
+                } catch {
+                  /* preserve the draft if the handoff cannot be updated */
+                }
                 discardRetiredLandingEpic({ epicId, chatId });
                 draftRuntimeRegistry.complete(attempt);
               }
@@ -1330,27 +1454,40 @@ export function useLandingComposerActions(
               markUntitledChatTitlePending(chatId, chatTitle);
             }
 
-            if (dispatchExpired() || writePressEnded(input.press) || !stagedSubmissionCurrent(args) ||
-                !runtime.canStartCreate(attempt)) {
+            if (createNoLongerStartable()) {
               stopUnissued(null);
               return;
             }
-            if ((args.desktopAtPress || desktopClearRequired) && initialMessage !== null) {
-              const row = useLandingDraftStore.getState().drafts.find((draft) => draft.id === attempt.draftId);
-              if (confirmedAccountId === null || row === undefined) {
-                stopUnissued(null);
-                return;
-              }
+            /** False when a confirmed desktop Send cannot capture main's exact source. */
+            const captureDispatchSource = (): boolean => {
+              if (
+                (!args.desktopAtPress && !desktopClearRequired) ||
+                initialMessage === null
+              )
+                return true;
+              const row = useLandingDraftStore
+                .getState()
+                .drafts.find((draft) => draft.id === attempt.draftId);
+              if (confirmedAccountId === null || row === undefined)
+                return false;
               confirmedSource = captureConfirmedLandingSource({
-                row, runtime, accountId: confirmedAccountId, lifetime: workspaceContext.lifetime,
-                current: () => ownsSubmittedRow() && runtime.canStartCreate(attempt) &&
-                  !writePressEnded(input.press) && stagedSubmissionCurrent(args),
+                row,
+                runtime,
+                accountId: confirmedAccountId,
+                lifetime: workspaceContext.lifetime,
+                current: () =>
+                  ownsSubmittedRow() &&
+                  runtime.canStartCreate(attempt) &&
+                  !writePressEnded(input.press) &&
+                  stagedSubmissionCurrent(args),
               });
-              if (confirmedSource === null) {
-                stopUnissued(null);
-                return;
-              }
+              if (confirmedSource === null) return false;
               dispatchedOwner = landingDraftOwner(attempt.draftId);
+              return true;
+            };
+            if (!captureDispatchSource()) {
+              stopUnissued(null);
+              return;
             }
             if (dispatchExpired()) {
               stopUnissued(null);
@@ -1361,9 +1498,8 @@ export function useLandingComposerActions(
               stopUnissued(null);
               return;
             }
-            dispatchClearRevision = confirmedSource?.clearRevision ?? currentDesktopClearRevision();
-            if (confirmedSource !== null && (!ownsSubmittedRow() || !runtime.canStartCreate(attempt) ||
-                writePressEnded(input.press) || clearPassed())) {
+            dispatchClearRevision = clearRevisionAtDispatch();
+            if (confirmedSourceLost()) {
               stopUnissued(null);
               return;
             }
@@ -1388,15 +1524,26 @@ export function useLandingComposerActions(
             });
 
             const currentStagedIssue = (): boolean =>
-              stagedIssueCurrentAtDispatch(workspaceContext.lifetime, desktopClearRequired, () =>
-                args.stagedIssueCurrent?.() === true && deadline?.signal.aborted !== true &&
-                deadline?.pastDeadline() !== true && !writePressEnded(input.press) &&
-                !attemptAborted(attempt) && runtime.ownsAttempt(attempt),
+              stagedIssueCurrentAtDispatch(
+                workspaceContext.lifetime,
+                desktopClearRequired,
+                () =>
+                  args.stagedIssueCurrent?.() === true &&
+                  deadline?.signal.aborted !== true &&
+                  deadline?.pastDeadline() !== true &&
+                  !writePressEnded(input.press) &&
+                  !attemptAborted(attempt) &&
+                  runtime.ownsAttempt(attempt),
               );
             const currentStagedPresentation = (): boolean =>
-              stagedIssueCurrentAtDispatch(workspaceContext.lifetime, desktopClearRequired, () =>
-                args.stagedIssueCurrent?.() === true && !writePressEnded(input.press) &&
-                !attemptAborted(attempt) && runtime.ownsAttempt(attempt),
+              stagedIssueCurrentAtDispatch(
+                workspaceContext.lifetime,
+                desktopClearRequired,
+                () =>
+                  args.stagedIssueCurrent?.() === true &&
+                  !writePressEnded(input.press) &&
+                  !attemptAborted(attempt) &&
+                  runtime.ownsAttempt(attempt),
               );
             const created = createLandingEpic({
               epicId,
@@ -1410,7 +1557,10 @@ export function useLandingComposerActions(
               deadline,
               deadlineOwnsOutcome: ownsDeadline,
               repairSignal,
-              issueCurrent: args.stagedIssueCurrent === undefined ? undefined : currentStagedIssue,
+              issueCurrent:
+                args.stagedIssueCurrent === undefined
+                  ? undefined
+                  : currentStagedIssue,
               captureSeedRecovery: (recover) => {
                 seedRecovery.run = recover;
               },
@@ -1521,10 +1671,17 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
-                if (args.stagedIssueCurrent !== undefined && error instanceof HostRpcError &&
-                    hostWriteFailureOutcome(error, activeHostId) === "not-sent") {
+                if (
+                  args.stagedIssueCurrent !== undefined &&
+                  error instanceof HostRpcError &&
+                  hostWriteFailureOutcome(error, activeHostId) === "not-sent"
+                ) {
                   stopUnissued(() => {
-                    if (ownsDeadline && createLeftNoAnswer(error) && currentStagedPresentation())
+                    if (
+                      ownsDeadline &&
+                      createLeftNoAnswer(error) &&
+                      currentStagedPresentation()
+                    )
                       toastFromHostError(error, "Couldn't create task.");
                   });
                   return;
@@ -1535,14 +1692,7 @@ export function useLandingComposerActions(
                 // the id-scoped leftovers still have to go, but `markFailed` must
                 // not - it would mark the outgoing identity's handoff as failed
                 // after its attempt was retired.
-                if (
-                  draftRuntimeRegistry.settlement(attempt).kind === "retired" &&
-                  (!clearPassed() ||
-                    !sameSendingAccount() ||
-                    (!leftToDeadline &&
-                      (!(error instanceof HostRpcError) ||
-                        !createOutcomeIsDecidable(error))))
-                ) {
+                if (retiredWithoutOutcome(error, leftToDeadline)) {
                   finish();
                   discardRetiredLandingEpic({ epicId, chatId });
                   draftRuntimeRegistry.complete(attempt);
@@ -1724,7 +1874,10 @@ export function useLandingComposerActions(
       // made as one account is never sent as the next: it ends here unsent,
       // its text still in the draft.
       const finalize = (): void => {
-        if (!writePressEnded(input.press) && stagedSubmissionCurrent(input.args))
+        if (
+          !writePressEnded(input.press) &&
+          stagedSubmissionCurrent(input.args)
+        )
           finalizePreparedSubmission(input);
         else draftRuntimeRegistry.complete(input.attempt);
       };
@@ -1900,7 +2053,8 @@ export function useLandingComposerActions(
       };
       void confirmAttachmentsByHash({
         hostId,
-        client: input.args.stagedCurrent === undefined ? pressClient : stagedClient,
+        client:
+          input.args.stagedCurrent === undefined ? pressClient : stagedClient,
         plan,
         ownerUserId: currentDraftBlobOwnerId(),
         writeSignal: draftMirrorAttemptSignal(attempt.abortController.signal),
@@ -1937,13 +2091,10 @@ export function useLandingComposerActions(
           // during which a counter that reads as finished is the stall this
           // notice exists to remove.
           setAttachmentUpload({ completed: 0, total: 0 });
-          const bytesByHash = await resolveBase64ByHash(
-            confirmed.inline,
-            {
-              ...draftImageByteTargetForHost(hostId),
-              waitSignal: attempt.abortController.signal,
-            },
-          );
+          const bytesByHash = await resolveBase64ByHash(confirmed.inline, {
+            ...draftImageByteTargetForHost(hostId),
+            waitSignal: attempt.abortController.signal,
+          });
           if (attemptAborted(attempt)) return;
           if (writePressEnded(press) || !stagedSubmissionCurrent(input.args)) {
             draftRuntimeRegistry.complete(attempt);
@@ -2067,9 +2218,13 @@ export function useLandingComposerActions(
       const deadline = args.deadline;
       let stopWatchingDeadline = (): void => {};
       let releaseAttemptUpload = (): void => {};
-      const desktopAtPress = desktopLandingSends() || accountPreferencesServedByMainProcess();
-      const original = useLandingDraftStore.getState().drafts.find((entry) => entry.id === draftId);
-      const originalEpoch = original === undefined ? undefined : original.ownershipEpoch ?? null;
+      const desktopAtPress =
+        desktopLandingSends() || accountPreferencesServedByMainProcess();
+      const original = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId);
+      const originalEpoch =
+        original === undefined ? undefined : (original.ownershipEpoch ?? null);
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
         (dispatched) => {
@@ -2374,9 +2529,13 @@ export function useLandingComposerActions(
       const epicId = uuidv4();
       const desktopAtPress = args.stagedDesktop === true;
       const desktopNow = (): boolean =>
-        desktopLandingSends() && desktopUndeliveredSends() && accountPreferencesServedByMainProcess();
+        desktopLandingSends() &&
+        desktopUndeliveredSends() &&
+        accountPreferencesServedByMainProcess();
       const anyDesktop = (): boolean =>
-        desktopLandingSends() || desktopUndeliveredSends() || accountPreferencesServedByMainProcess();
+        desktopLandingSends() ||
+        desktopUndeliveredSends() ||
+        accountPreferencesServedByMainProcess();
       if (desktopAtPress ? !desktopNow() : anyDesktop()) return null;
       const browser = desktopAtPress ? null : args.hand(epicId);
       if (!desktopAtPress && browser === null) return null;
@@ -2386,32 +2545,54 @@ export function useLandingComposerActions(
       const sameAccount = (): boolean =>
         pressedSignInCurrent(operation, dispatchUserId);
       const originCurrent = (): boolean =>
-        desktopNow() && dispatchUserId !== null && lifetime.accountId === dispatchUserId &&
-        sameAccount() && accountWriteLifetimeCurrent(lifetime) &&
+        desktopNow() &&
+        dispatchUserId !== null &&
+        lifetime.accountId === dispatchUserId &&
+        sameAccount() &&
+        accountWriteLifetimeCurrent(lifetime) &&
         placement.client.getActiveHostId() === hostId &&
         args.stagedIssueCurrent?.() === true;
       const tabId = uuidv4();
       const epicTitle = introDraftNames(args.draftId, args.text).task;
       const intro = introDraftMarker(args.draftId);
-      const environment = taskEnvironmentForCreate(dispatchUserId, intro, args.owner, hostId);
-      if (desktopAtPress && (args.draftId === null || args.onTransferStopped === undefined ||
-          args.stagedRecoveryCurrent === undefined || args.stagedConsumeCurrent === undefined ||
+      const environment = taskEnvironmentForCreate(
+        dispatchUserId,
+        intro,
+        args.owner,
+        hostId,
+      );
+      if (
+        desktopAtPress &&
+        (args.draftId === null ||
+          args.onTransferStopped === undefined ||
+          args.stagedRecoveryCurrent === undefined ||
+          args.stagedConsumeCurrent === undefined ||
           !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent) ||
-          args.stagedCurrent?.() !== true)) return null;
+          args.stagedCurrent?.() !== true)
+      )
+        return null;
       const handed = desktopAtPress ? args.hand(epicId) : browser;
       if (handed === null) return null;
       const desktop = handed.desktop;
       let ownsTaskSync = (): boolean => false;
       const publish = (): void => {
         markEpicCreatedThisSession(epicId, hostId);
-        if (desktop !== undefined && (!originCurrent() || !desktop.postConsumeCurrent())) return;
+        if (
+          desktop !== undefined &&
+          (!originCurrent() || !desktop.postConsumeCurrent())
+        )
+          return;
         rememberTaskEnvironment(dispatchUserId, epicId, hostId, environment);
         if (desktop !== undefined) {
-          const sync = useHostLocalTasksStore.getState().syncingTasks.get(epicId);
+          const sync = useHostLocalTasksStore
+            .getState()
+            .syncingTasks.get(epicId);
           ownsTaskSync = () => {
             const live = useHostLocalTasksStore.getState();
-            return live.syncingTasks.get(epicId) === sync &&
-              !Object.hasOwn(live.cloudTaskIds, epicId);
+            return (
+              live.syncingTasks.get(epicId) === sync &&
+              !Object.hasOwn(live.cloudTaskIds, epicId)
+            );
           };
         }
       };
@@ -2424,19 +2605,33 @@ export function useLandingComposerActions(
       let discardUnissued: (() => boolean) | null = null;
       if (desktopAtPress || desktop !== undefined) {
         try {
-          if (!desktopAtPress || desktop === undefined || desktop.draftId !== args.draftId ||
-              dispatchUserId === null || !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent))
+          if (
+            !desktopAtPress ||
+            desktop === undefined ||
+            desktop.draftId !== args.draftId ||
+            dispatchUserId === null ||
+            !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent)
+          )
             return null;
           discardUnissued = placeStagedDesktopTask({
-            desktop, navigate, epicId, tabId, epicTitle, accountId: dispatchUserId,
-            current: () => originCurrent() && args.stagedConsumeCurrent?.() === true,
+            desktop,
+            navigate,
+            epicId,
+            tabId,
+            epicTitle,
+            accountId: dispatchUserId,
+            current: () =>
+              originCurrent() && args.stagedConsumeCurrent?.() === true,
             originCurrent,
             publish,
           });
           if (discardUnissued === null) return null;
         } finally {
           if (discardUnissued === null) {
-            if (desktop?.consumptionState() === "pre" && desktop.unwindBeforeConsume())
+            if (
+              desktop?.consumptionState() === "pre" &&
+              desktop.unwindBeforeConsume()
+            )
               args.onTransferStopped?.();
             else reportHeld();
           }
@@ -2445,18 +2640,28 @@ export function useLandingComposerActions(
         if (anyDesktop()) return null;
         publish();
         finishLaunch = openEpicBeforeCreate(navigate, {
-          epicId, tabId, epicTitle, draftId: args.draftId,
+          epicId,
+          tabId,
+          epicTitle,
+          draftId: args.draftId,
         });
       }
       const sourceStillGone = (): boolean =>
-        desktop !== undefined && desktop.consumptionState() === "consumed" &&
+        desktop !== undefined &&
+        desktop.consumptionState() === "consumed" &&
         !draftRuntimeRegistry.hasRuntime(desktop.draftId) &&
-        !useLandingDraftStore.getState().drafts.some((row) => row.id === desktop.draftId);
+        !useLandingDraftStore
+          .getState()
+          .drafts.some((row) => row.id === desktop.draftId);
       // issueCurrent rechecks the granted reservation, main Clear and the
       // exact pending and source records. Keep both outer checks local.
       const currentDesktopIssue = (): boolean =>
-        desktop !== undefined && originCurrent() && sourceStillGone() &&
-        desktop.issueCurrent() && originCurrent() && sourceStillGone();
+        desktop !== undefined &&
+        originCurrent() &&
+        sourceStillGone() &&
+        desktop.issueCurrent() &&
+        originCurrent() &&
+        sourceStillGone();
       // Browser refusals return the message to the composer or Drafts. An
       // attachment refused because the task is still reaching the cloud then
       // deletes it, unless an agent was started in it meanwhile: the next Send
@@ -2512,7 +2717,12 @@ export function useLandingComposerActions(
         if (!authorized()) return;
         try {
           // A moved or edited tab keeps its session and placement metadata.
-          if (ownsTaskSync() && discardUnissued?.() && originCurrent() && ownsTaskSync())
+          if (
+            ownsTaskSync() &&
+            discardUnissued?.() &&
+            originCurrent() &&
+            ownsTaskSync()
+          )
             forgetCreate();
         } finally {
           if (authorized()) toast(returnedSandboxMessageLine(true));
@@ -2522,11 +2732,21 @@ export function useLandingComposerActions(
         if (desktop !== undefined) {
           let ready = false;
           try {
-            if (!originCurrent() || !sourceStillGone() || !desktop.postConsumeCurrent()) return;
+            if (
+              !originCurrent() ||
+              !sourceStillGone() ||
+              !desktop.postConsumeCurrent()
+            )
+              return;
             await flushLandingDraftProjection();
             // Grant-time hydration may replace equivalent stage objects while
             // we wait. removeSource validates them under the original reservation.
-            if (!authorized() || !sourceStillGone() || !(await desktop.removeSource())) return;
+            if (
+              !authorized() ||
+              !sourceStillGone() ||
+              !(await desktop.removeSource())
+            )
+              return;
             ready = currentDesktopIssue();
             if (!ready) return;
           } finally {
@@ -2553,8 +2773,8 @@ export function useLandingComposerActions(
           captureSeedRecovery: () => undefined,
           chat: null,
           owner: args.owner,
-        })
-          .then(async (response) => {
+        }).then(
+          async (response) => {
             if (!sameAccount()) return;
             if (response.refusal !== undefined) {
               // A reply crossed the wire. It cannot authorize an unissued return.
@@ -2563,7 +2783,12 @@ export function useLandingComposerActions(
             }
             if (desktop !== undefined && !currentDesktopIssue()) return;
             markEpicCreatedThisSession(epicId, hostId);
-            if (desktop === undefined ? !handed.isCurrent() : !currentDesktopIssue()) return;
+            if (
+              desktop === undefined
+                ? !handed.isCurrent()
+                : !currentDesktopIssue()
+            )
+              return;
             // The task stays on its placement, with its chosen owner. Its team
             // sandbox may serve it only after this personal-host attachment.
             const createdOwner = response.createdOwner;
@@ -2584,7 +2809,10 @@ export function useLandingComposerActions(
                 if (!isAttachEnvironmentUnsupported(error)) {
                   if (desktop === undefined) attachRefused(error);
                   else if (currentDesktopIssue()) {
-                    const line = landingAttachRefusalLine(classifySendRefusal(error), null);
+                    const line = landingAttachRefusalLine(
+                      classifySendRefusal(error),
+                      null,
+                    );
                     if (line !== null) toastSendRefusal(error, line);
                   }
                   return;
@@ -2601,35 +2829,46 @@ export function useLandingComposerActions(
               if (!currentDesktopIssue()) return;
               landIntroDraftWithoutChat({ intro, epicId, hostId });
               if (currentDesktopIssue()) args.onCreated?.(epicId);
-            } else if (finishLaunch !== null && sameAccount() && handed.isCurrent()) {
+            } else if (
+              finishLaunch !== null &&
+              sameAccount() &&
+              handed.isCurrent()
+            ) {
               landIntroDraftWithoutChat({ intro, epicId, hostId });
               handed.confirm();
               finishLaunch();
               args.onCreated?.(epicId);
             }
-          }, async (error: unknown) => {
+          },
+          async (error: unknown) => {
             if (desktop === undefined) {
               refused();
               return;
             }
             // This arm receives only create failures, never a later attachment,
             // confirmation or delivery failure. Lost replies keep their pending row.
-            if (!(error instanceof HostRpcError) ||
-                hostWriteFailureOutcome(error, hostId) !== "not-sent" ||
-                args.stagedRecoveryCurrent?.() !== true || !currentDesktopIssue()) return;
+            if (
+              !(error instanceof HostRpcError) ||
+              hostWriteFailureOutcome(error, hostId) !== "not-sent" ||
+              args.stagedRecoveryCurrent?.() !== true ||
+              !currentDesktopIssue()
+            )
+              return;
             let saved = false;
             try {
               saved = await desktop.recoverUnissued();
             } finally {
-              if (args.stagedRecoveryCurrent?.() === true) {
+              if (args.stagedRecoveryCurrent?.()) {
                 if (saved) presentReturn();
                 else reportHeld();
               }
             }
-          });
+          },
+        );
       };
       // The source proof outlives placement but belongs to this create only.
-      if (desktop !== undefined) return launch().finally(desktop.finishConfirmation);
+      if (desktop !== undefined)
+        return launch().finally(desktop.finishConfirmation);
       void launch().catch(() => undefined);
       return null;
     },
@@ -2727,14 +2966,24 @@ function placeStagedDesktopTask(input: {
   const { desktop, accountId, epicId, tabId, epicTitle, navigate } = input;
   const { draftId } = desktop;
   const current = (): boolean =>
-    desktop.consumptionState() === "pre" && input.current() && desktop.current();
+    desktop.consumptionState() === "pre" &&
+    input.current() &&
+    desktop.current();
   if (!current()) return null;
-  const history = captureGuardedRecoveryDraftPrune(accountId, landingImagePartition(), draftId);
+  const history = captureGuardedRecoveryDraftPrune(
+    accountId,
+    landingImagePartition(),
+    draftId,
+  );
   if (history === null || !current()) return null;
   const owned = (): boolean =>
-    desktop.consumptionState() === "consumed" && input.originCurrent() &&
-    desktop.postConsumeCurrent() && !draftRuntimeRegistry.hasRuntime(draftId) &&
-    !useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId);
+    desktop.consumptionState() === "consumed" &&
+    input.originCurrent() &&
+    desktop.postConsumeCurrent() &&
+    !draftRuntimeRegistry.hasRuntime(draftId) &&
+    !useLandingDraftStore
+      .getState()
+      .drafts.some((draft) => draft.id === draftId);
   const placed = tabCommandCoordinator.replaceDraftWithEpicGuarded(
     { draftId, epicId, epicTabId: tabId, epicName: epicTitle },
     current,
@@ -2743,7 +2992,8 @@ function placeStagedDesktopTask(input: {
       const result = desktop.consume();
       if (result !== "consumed") return result;
       return owned() && pruneGuardedRecoveryDraft(history) && owned()
-        ? "consumed" : "uncertain";
+        ? "consumed"
+        : "uncertain";
     },
     () => desktop.consumptionState(),
     input.publish,
@@ -3271,17 +3521,27 @@ function stagedIssueCurrentAtDispatch(
   desktopClearRequired: boolean,
   current: () => boolean,
 ): boolean {
-  const cheapCurrent = (): boolean => current() && accountWriteLifetimeCurrent(lifetime);
+  const cheapCurrent = (): boolean =>
+    current() && accountWriteLifetimeCurrent(lifetime);
   if (!cheapCurrent()) return false;
-  if (desktopClearRequired || desktopLandingSends() || accountPreferencesServedByMainProcess()) {
+  if (
+    desktopClearRequired ||
+    desktopLandingSends() ||
+    accountPreferencesServedByMainProcess()
+  ) {
     let accepted: number | null;
     try {
       accepted = currentDesktopClearRevision();
     } catch {
       return false;
     }
-    if (accepted === null || !Number.isSafeInteger(accepted) || accepted < 0 ||
-        accepted !== lifetime.clearRevision) return false;
+    if (
+      accepted === null ||
+      !Number.isSafeInteger(accepted) ||
+      accepted < 0 ||
+      accepted !== lifetime.clearRevision
+    )
+      return false;
   }
   return cheapCurrent();
 }
