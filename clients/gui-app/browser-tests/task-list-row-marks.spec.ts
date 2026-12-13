@@ -116,27 +116,97 @@ interface Reading {
 }
 
 function read(row: Locator): Promise<Reading> {
+  // Self-contained: it runs in the page, so its helpers sit inside it.
   return row.evaluate((rowElement) => {
-    const marks = rowElement.querySelector('[data-testid="task-row-marks"]');
     const drawn = (root: Element, selector: string): HTMLElement[] =>
       Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
         (part) => part.closest("[inert]") === null,
       );
-    const rowBox = rowElement.getBoundingClientRect();
-    const name = rowElement.querySelector<HTMLElement>(
-      '[data-testid="task-list-row-name"]',
-    );
-    const nameText = name?.querySelector<HTMLElement>(".header-tab-title-text");
-    const base = {
-      nameWidth: name?.getBoundingClientRect().width ?? 0,
-      nameNatural: nameText?.scrollWidth ?? 0,
-      nameRight: name?.getBoundingClientRect().right ?? 0,
-      marksLeft:
-        marks instanceof HTMLElement
-          ? marks.getBoundingClientRect().left
-          : null,
-      hasTime: /\b\d+[smhd]\b|\bnow\b/.test(rowElement.textContent),
+    const pxOf = (value: string): number => Number.parseFloat(value);
+    const nameReading = (marks: Element | null) => {
+      const name = rowElement.querySelector<HTMLElement>(
+        '[data-testid="task-list-row-name"]',
+      );
+      const text = name?.querySelector<HTMLElement>(".header-tab-title-text");
+      return {
+        nameWidth: name?.getBoundingClientRect().width ?? 0,
+        nameNatural: text?.scrollWidth ?? 0,
+        nameRight: name?.getBoundingClientRect().right ?? 0,
+        marksLeft: marks?.getBoundingClientRect().left ?? null,
+        hasTime: /\b\d+[smhd]\b|\bnow\b/.test(rowElement.textContent),
+      };
     };
+    const fullMarksOf = (marks: Element): number => {
+      const meter = drawn(marks, '[data-testid="side-tab-meter"]').at(0);
+      const line = marks.querySelector("[inert]")?.firstElementChild;
+      return (
+        (meter === undefined ? 0 : meter.offsetWidth + 6) +
+        (line instanceof HTMLElement ? line.offsetWidth : 0)
+      );
+    };
+    const gapAllowance = (): number => {
+      const frame = rowElement.querySelector('[role="tab"]') ?? rowElement;
+      const opener =
+        rowElement.querySelector('[data-testid="task-list-row-card-opener"]') ??
+        rowElement;
+      return (
+        pxOf(getComputedStyle(frame).columnGap) +
+        pxOf(getComputedStyle(opener).paddingLeft)
+      );
+    };
+    const outside = (box: DOMRect, ...bounds: DOMRect[]): boolean =>
+      bounds.some(
+        (bound) => box.left < bound.left - 0.5 || box.right > bound.right + 0.5,
+      );
+    const partsReading = (marks: HTMLElement) => {
+      const tags: Array<[string, string]> = [
+        ["meter", '[data-testid="side-tab-meter"]'],
+        ["needs-you", '[data-testid="task-row-needs-you-label"]'],
+        ["failed", '[data-testid="side-tab-failed-chip"]'],
+        ["failed", '[data-testid="task-row-failed-glyph"]'],
+      ];
+      const markBox = marks.getBoundingClientRect();
+      const rowBox = rowElement.getBoundingClientRect();
+      const found: Array<{ readonly name: string; readonly left: number }> = [];
+      const clipped: string[] = [];
+      let right = Number.NEGATIVE_INFINITY;
+      for (const [label, selector] of tags) {
+        for (const part of drawn(marks, selector)) {
+          const box = part.getBoundingClientRect();
+          found.push({ name: label, left: box.left });
+          right = Math.max(right, box.right);
+          if (outside(box, markBox, rowBox)) clipped.push(label);
+        }
+      }
+      found.sort((a, b) => a.left - b.left);
+      return {
+        parts: found.map((part) => part.name),
+        partsLeft: found.at(0)?.left ?? null,
+        partsRight: found.length === 0 ? null : right,
+        clipped,
+      };
+    };
+    const wordsKept = (marks: HTMLElement): boolean => {
+      if (marks.getAttribute("data-marks-fit") !== "glyphs") return true;
+      const needs = drawn(marks, '[data-testid="task-row-needs-you-label"]').at(
+        0,
+      );
+      const glyph = drawn(marks, '[data-testid="task-row-failed-glyph"]').at(0);
+      const needsKept =
+        needs === undefined ||
+        (needs.textContent.includes("Needs you") &&
+          Array.from(needs.querySelectorAll("span")).every(
+            (part) =>
+              part.textContent !== "Needs you" ||
+              part.classList.contains("sr-only"),
+          ));
+      return (
+        needsKept &&
+        (glyph === undefined || glyph.textContent.includes("Failed"))
+      );
+    };
+    const marks = rowElement.querySelector('[data-testid="task-row-marks"]');
+    const base = nameReading(marks);
     if (!(marks instanceof HTMLElement)) {
       return {
         ...base,
@@ -158,76 +228,13 @@ function read(row: Locator): Promise<Reading> {
       };
     }
     const markBox = marks.getBoundingClientRect();
-    const meter = drawn(marks, '[data-testid="side-tab-meter"]').at(0);
-    const measureLine = marks.querySelector("[inert]")?.firstElementChild;
-    const fullMarks =
-      (meter === undefined ? 0 : meter.offsetWidth + 6) +
-      (measureLine instanceof HTMLElement ? measureLine.offsetWidth : 0);
-    const tags: Array<[string, string]> = [
-      ["meter", '[data-testid="side-tab-meter"]'],
-      ["needs-you", '[data-testid="task-row-needs-you-label"]'],
-      ["failed", '[data-testid="side-tab-failed-chip"]'],
-      ["failed", '[data-testid="task-row-failed-glyph"]'],
-    ];
-    const found: Array<{ readonly name: string; readonly left: number }> = [];
-    const clipped: string[] = [];
-    let partsRight = Number.NEGATIVE_INFINITY;
-    for (const [label, selector] of tags) {
-      for (const part of drawn(marks, selector)) {
-        const box = part.getBoundingClientRect();
-        found.push({ name: label, left: box.left });
-        partsRight = Math.max(partsRight, box.right);
-        if (
-          box.left < markBox.left - 0.5 ||
-          box.right > markBox.right + 0.5 ||
-          box.left < rowBox.left - 0.5 ||
-          box.right > rowBox.right + 0.5
-        ) {
-          clipped.push(label);
-        }
-      }
-    }
-    found.sort((a, b) => a.left - b.left);
-    const needs = drawn(marks, '[data-testid="task-row-needs-you-label"]').at(
-      0,
-    );
-    const failedGlyph = drawn(
-      marks,
-      '[data-testid="task-row-failed-glyph"]',
-    ).at(0);
-    const folded = marks.getAttribute("data-marks-fit") === "glyphs";
-    const wordsKept =
-      !folded ||
-      ((needs === undefined ||
-        (needs.textContent.includes("Needs you") &&
-          Array.from(needs.querySelectorAll("span")).every(
-            (part) =>
-              part.textContent !== "Needs you" ||
-              part.classList.contains("sr-only"),
-          ))) &&
-        (failedGlyph === undefined ||
-          failedGlyph.textContent.includes("Failed")));
     return {
       ...base,
-      parts: found.map((part) => part.name),
-      partsRight: found.length === 0 ? null : partsRight,
+      ...partsReading(marks),
       markRight: markBox.right,
-      partsLeft: found.length === 0 ? null : (found[0]?.left ?? null),
       markLeft: markBox.left,
-      fullMarks,
-      gapAllowance:
-        Number.parseFloat(
-          getComputedStyle(
-            rowElement.querySelector('[role="tab"]') ?? rowElement,
-          ).columnGap,
-        ) +
-        Number.parseFloat(
-          getComputedStyle(
-            rowElement.querySelector(
-              '[data-testid="task-list-row-card-opener"]',
-            ) ?? rowElement,
-          ).paddingLeft,
-        ),
+      fullMarks: fullMarksOf(marks),
+      gapAllowance: gapAllowance(),
       pips: drawn(marks, "[data-pip]").map(
         (pip) => pip.getAttribute("data-pip") ?? "",
       ),
@@ -235,9 +242,8 @@ function read(row: Locator): Promise<Reading> {
         drawn(marks, '[data-testid="side-tab-meter-more"]').at(0)
           ?.textContent ?? null,
       fit: marks.getAttribute("data-marks-fit"),
-      clipped,
       markBoxCut: marks.scrollWidth > marks.clientWidth + 1,
-      foldedWordsKept: wordsKept,
+      foldedWordsKept: wordsKept(marks),
       chips: drawn(marks, '[data-testid="side-tab-failed-chip"]').length,
       glyphs: drawn(marks, '[data-testid="task-row-failed-glyph"]').length,
     };

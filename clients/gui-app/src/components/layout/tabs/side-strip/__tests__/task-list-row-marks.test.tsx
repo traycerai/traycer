@@ -143,7 +143,7 @@ function Mount(): ReactNode {
           rows,
           TABS.map((tab) => tab.epicId),
           Object.values(rows).flatMap((row) =>
-            row?.entry.chatId == null ? [] : [row.entry.chatId],
+            row?.entry.chatId ? [row.entry.chatId] : [],
           ),
         )
       : {
