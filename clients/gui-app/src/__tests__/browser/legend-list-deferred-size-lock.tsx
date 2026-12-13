@@ -72,6 +72,7 @@ type Release =
   | "after-deferred-frame"
   | "two-reports"
   | "own-write-first"
+  | "queued-zero-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -128,6 +129,7 @@ declare global {
     __applyOrdinarySizeDelta?: (delta: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
     __arm?: (plan: ArmPlan) => void;
+    __zeroReportTrusted?: boolean;
     /** Scrolls the scroller up by `delta`; resolves on its next scroll event. */
     __readerScroll?: (delta: number) => Promise<void>;
     /** The lock and the deferred frame now; null when the list is gone. */
@@ -430,6 +432,22 @@ function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
       return true;
     case "own-write-first":
       scrollAfterOwnReport(node, armed.readerDelta);
+      return true;
+    case "queued-zero-report":
+      // Queue a browser scroll report whose final offset is unchanged. Deliver
+      // the reader's movement after the list has taken that report.
+      node.addEventListener(
+        "scroll",
+        (event) => {
+          window.__zeroReportTrusted = event.isTrusted;
+          node.scrollTop -= armed.readerDelta;
+          node.dispatchEvent(new Event("scroll"));
+          window.__released = true;
+        },
+        { once: true },
+      );
+      node.scrollTop += 1;
+      node.scrollTop -= 1;
       return true;
     default:
       return false;
