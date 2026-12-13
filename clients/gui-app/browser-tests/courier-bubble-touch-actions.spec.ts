@@ -110,12 +110,14 @@ async function visibleTranscript(page: Page): Promise<Visible> {
 
 /**
  * The strip stands docked: 8px above the foot of the part of the list in view
- * (the message box's top, or the keyboard's), 16px in from the sender's side.
+ * (the message box's top, or the keyboard's), 1rem (`inset` px) in from the
+ * sender's side.
  */
 async function expectDocked(
   page: Page,
   strip: Locator,
   side: "start" | "end",
+  inset: number,
 ): Promise<Box> {
   await expect(strip).toHaveAttribute("data-placement", "docked");
   const box = await boxOf(strip);
@@ -124,9 +126,8 @@ async function expectDocked(
   const pane = await boxOf(page.locator(PANE));
   expect(box.left).toBeGreaterThanOrEqual(pane.left - 0.5);
   expect(box.right).toBeLessThanOrEqual(pane.right + 0.5);
-  const inset =
-    side === "start" ? box.left - pane.left : pane.right - box.right;
-  expect(Math.abs(inset - 16)).toBeLessThanOrEqual(1);
+  const from = side === "start" ? box.left - pane.left : pane.right - box.right;
+  expect(Math.abs(from - inset)).toBeLessThanOrEqual(1);
   return box;
 }
 
@@ -144,6 +145,7 @@ for (const phone of PHONES) {
     }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Bot one:");
+      await nextFrames(page, 30);
       const before = await layoutOf(page);
 
       const strip = await showStrip(page, subject);
@@ -888,7 +890,7 @@ for (const phone of PHONES) {
       await showStrip(page, subject);
       const strip = strips(page);
       await expect(strip.getByRole("button")).toHaveCount(1);
-      await expectDocked(page, strip, "end");
+      await expectDocked(page, strip, "end", 16);
       await expectTargetsHit(strip);
 
       for (const [mode, count] of [
@@ -907,7 +909,7 @@ for (const phone of PHONES) {
         );
         await expect(strip).toHaveCount(1);
         expect(await boxOf(subject.bubble)).toEqual(bubbleBefore);
-        await expectDocked(page, strip, "end");
+        await expectDocked(page, strip, "end", 16);
         await expectTargetsHit(strip);
       }
     });
@@ -931,7 +933,7 @@ for (const phone of PHONES) {
 
       const strip = await showStrip(page, subject);
 
-      await expectDocked(page, strip, "start");
+      await expectDocked(page, strip, "start", 16);
       await expectTargetsHit(strip);
     });
 
@@ -943,7 +945,7 @@ for (const phone of PHONES) {
 
       const strip = await showStrip(page, subject);
 
-      await expectDocked(page, strip, "end");
+      await expectDocked(page, strip, "end", 16);
       await expectTargetsHit(strip);
     });
 
@@ -955,7 +957,7 @@ for (const phone of PHONES) {
 
       const strip = await showStrip(page, subject);
 
-      await expectDocked(page, strip, "start");
+      await expectDocked(page, strip, "start", 16);
       await expectTargetsHit(strip);
     });
 
@@ -970,7 +972,7 @@ for (const phone of PHONES) {
 
       const strip = strips(page);
       await expect(strip).toHaveCount(1);
-      await expectDocked(page, strip, "start");
+      await expectDocked(page, strip, "start", 16);
       await expectTargetsHit(strip);
       await strip.getByRole("button", { name: "Reply" }).tap();
       await expect
@@ -1001,7 +1003,7 @@ for (const phone of PHONES) {
       await expect
         .poll(() => strip.evaluate((el) => getComputedStyle(el).opacity))
         .toBe("1");
-      await expectDocked(page, strip, "end");
+      await expectDocked(page, strip, "end", 16);
     });
 
     test("the strip stays above the 'Jump to latest' pill's place: the pill stands over it", async ({
@@ -1035,7 +1037,7 @@ for (const phone of PHONES) {
       await nextFrames(page, 12);
 
       await expect(strip).toHaveCount(1);
-      const after = await expectDocked(page, strip, "start");
+      const after = await expectDocked(page, strip, "start", 16);
       expect(Math.abs(before.bottom - after.bottom - 150)).toBeLessThanOrEqual(
         1.5,
       );
@@ -1056,7 +1058,7 @@ for (const phone of PHONES) {
       await nextFrames(page, 12);
 
       await expect(strip).toHaveCount(1);
-      await expectDocked(page, strip, "start");
+      await expectDocked(page, strip, "start", 16);
       await expectTargetsHit(strip);
     });
 
@@ -1072,7 +1074,7 @@ for (const phone of PHONES) {
 
       const strip = await showStrip(page, subject);
 
-      await expectDocked(page, strip, "start");
+      await expectDocked(page, strip, "start", 20);
       const view = await visibleTranscript(page);
       const buttons = strip.getByRole("button");
       for (let i = 0; i < (await buttons.count()); i += 1) {
