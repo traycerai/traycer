@@ -145,7 +145,7 @@ function read(row: Locator): Promise<Reading> {
         markRight: null,
         partsLeft: null,
         markLeft: null,
-        fullMarks: fullMarks,
+        fullMarks: null,
         gapAllowance: 0,
         pips: [],
         more: null,
@@ -214,15 +214,7 @@ function read(row: Locator): Promise<Reading> {
       markRight: markBox.right,
       partsLeft: found.length === 0 ? null : (found[0]?.left ?? null),
       markLeft: markBox.left,
-      fullMarks:
-        (drawn(marks, '[data-testid="side-tab-meter"]')[0] === undefined
-          ? 0
-          : (drawn(marks, '[data-testid="side-tab-meter"]')[0]?.offsetWidth ??
-              0) + 6) +
-        ((
-          marks.querySelector("[inert]")
-            ?.firstElementChild as HTMLElement | null
-        )?.offsetWidth ?? 0),
+      fullMarks,
       gapAllowance:
         Number.parseFloat(
           getComputedStyle(
