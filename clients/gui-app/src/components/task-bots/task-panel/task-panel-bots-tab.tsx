@@ -85,6 +85,7 @@ import {
 import {
   botActivityParts,
   needsYouAsk,
+  type BotActivityParts,
   inMyThreads,
   threadUnread,
   newestStartedFirst,
@@ -607,13 +608,7 @@ function TaskBotBlock(props: {
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
   // With no hover in the phone's drawer, the gear and + are always drawn.
   const revealed = useTaskPanelDrawerClose() !== null;
-  const { word, detail } = botActivityParts(
-    bot.state,
-    bot.chat,
-    readState,
-    now,
-  );
-  const activity = detail === null ? word : `${word} · ${detail}`;
+  const activity = botActivityParts(bot.state, bot.chat, readState, now);
   const threadInFront = useInFrontOnCanvas(
     threads.map((thread) => thread.chat.id),
   );
@@ -687,7 +682,7 @@ function TaskBotRow(props: {
   /** Whether the row draws the in-front fill itself, outside a filled block. */
   readonly filled: boolean;
   /** The words of what the bot is doing, or of its rest. */
-  readonly activity: string;
+  readonly activity: BotActivityParts;
   readonly startsThreads: boolean;
   readonly revealed: boolean;
 }): ReactNode {
@@ -1008,7 +1003,7 @@ const THREAD_ROW_CLASS =
  */
 function TaskBotRowLine(props: {
   readonly bot: TaskBotSummary;
-  readonly activity: string;
+  readonly activity: BotActivityParts;
   readonly powers: ChatPowers;
 }): ReactNode {
   const { bot, powers } = props;
@@ -1035,20 +1030,30 @@ function needsYouLabel(state: TaskBotState, powers: ChatPowers): string | null {
  * Always mounted, held closed while there is nothing to say, so the name is
  * never remounted (and never loses focus) when the bot starts or stops
  * waiting on the person.
+ *
+ * It opens only from a hover or a focus that comes while the bot asks
+ * something. A request to open made while there was nothing to say is
+ * dropped, and so is an open one when the ask goes: the trigger has already
+ * been told it is closed then, so leaving it later sends no close, and a
+ * remembered request would open the tooltip on a row the person has left.
  */
 function NeedsYouRowTooltip(props: {
   readonly label: string | null;
   readonly children: ReactNode;
 }): ReactNode {
+  const { label } = props;
   const [open, setOpen] = useState(false);
+  if (label === null && open) setOpen(false);
   return (
     <TooltipWrapper
-      label={props.label ?? "Needs you"}
+      label={label ?? "Needs you"}
       side="top"
       sideOffset={undefined}
       align="start"
-      open={props.label !== null && open}
-      onOpenChange={setOpen}
+      open={label !== null && open}
+      onOpenChange={(next) => {
+        setOpen(next && label !== null);
+      }}
     >
       {props.children}
     </TooltipWrapper>

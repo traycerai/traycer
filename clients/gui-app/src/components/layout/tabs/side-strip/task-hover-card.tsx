@@ -42,7 +42,8 @@ import {
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import {
-  botStateWord,
+  botCardActivityParts,
+  type BotActivityParts,
   startedByViewer,
 } from "@/components/task-bots/task-panel/task-thread-state";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -477,7 +478,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             // be true: a team computer never sorts its chats, and its open
             // Bots tab shows them open. A reason known without one keeps it.
             reason={cardReasonLine(powers, props.migrationResult)}
-            word={botStateWord(bot.state, bot.chat, readState, now)}
+            activity={botCardActivityParts(bot.state, bot.chat, readState, now)}
             // An action on a task that is not open waits for the task to open
             // and the bot's row to arrive, then runs on the session's own view
             // of the bot, with the bot's own computer.
@@ -551,7 +552,7 @@ function CardBotRow(props: {
   readonly startsThreads: boolean;
   /** Why the bot is read-only or set aside, shown in place of `word`. */
   readonly reason: string | null;
-  readonly word: string;
+  readonly activity: BotActivityParts;
   readonly onOpen: () => void;
   readonly onStartThread: () => void;
 }): ReactNode {
@@ -578,7 +579,14 @@ function CardBotRow(props: {
           appearance={bot.chat.appearance ?? null}
           size="xs"
         />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span
+          className={cn(
+            "flex items-center gap-1.5",
+            // Beside the marks the name keeps a readable floor and gives the
+            // rest of the line to them; they fold before it narrows.
+            props.reason === null ? "min-w-24 shrink" : "min-w-0 flex-1",
+          )}
+        >
           <span className="min-w-0 truncate text-ui-sm text-foreground">
             {displayTitle(bot.chat.title, "bot")}
           </span>
@@ -591,8 +599,8 @@ function CardBotRow(props: {
         ) : (
           <BotStateMarks
             state={bot.state}
-            activity={props.word}
-            className="shrink-0"
+            activity={props.activity}
+            className="flex-1 justify-end"
           />
         )}
       </button>

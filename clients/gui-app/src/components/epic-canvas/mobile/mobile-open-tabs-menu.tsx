@@ -25,9 +25,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
-  useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
-import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -133,7 +131,6 @@ function OpenTabsListBody(props: {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
   const bots = useOpenTaskBots(epicId);
-  const failures = useTaskChatFailures(epicId, useOpenTaskChatRows());
   // A bot's or a thread's chat, by tile; `null` for every other tile. A
   // tile is that chat only on the host that serves it: another host's chat
   // of the same id is another chat.
@@ -184,7 +181,7 @@ function OpenTabsListBody(props: {
                 key={tile.instanceId}
                 epicId={epicId}
                 tile={tile}
-                state={tabState(bots, chatId, hostId, failures)}
+                state={tabState(bots, chatId, hostId)}
                 onClose={close}
               />
             ))}
@@ -248,7 +245,19 @@ function TaskTabRow(props: {
             className="min-w-0 flex-1 gap-2"
           >
             {label.icon}
-            <span className="min-w-0 flex-1 truncate">{label.title}</span>
+            <span
+              className={cn(
+                "truncate",
+                // Beside a bot's marks the name keeps a readable floor and
+                // gives the rest of the line to them; they fold before it
+                // narrows.
+                props.state?.kind === "bot"
+                  ? "min-w-24 shrink"
+                  : "min-w-0 flex-1",
+              )}
+            >
+              {label.title}
+            </span>
             <TaskTabState state={props.state} />
           </DropdownMenuRadioItem>
           <Button
@@ -280,17 +289,11 @@ function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
   const { state } = props;
   if (state === null) return null;
   if (state.kind === "bot") {
-    const { word, detail } = botActivityParts(
-      state.state,
-      state.bot,
-      { byChatId },
-      now,
-    );
     return (
       <BotStateMarks
         state={state.state}
-        activity={detail === null ? word : `${word} · ${detail}`}
-        className="shrink-0"
+        activity={botActivityParts(state.state, state.bot, { byChatId }, now)}
+        className="flex-1 justify-end"
       />
     );
   }
@@ -343,24 +346,16 @@ type TabState =
 /**
  * A bot's state as a tile on `hostId` shows it: Failed only for a failure
  * filed under that host, of the bot's own chat when it is served there or of
- * a thread served there, whatever the bot is doing. A chat whose host is not
- * known adds no failure to a tile whose host is.
+ * a thread served there, whatever the bot is doing. Read from the same
+ * summary the panel reads, over every thread the bot counts, written in or
+ * not. A chat whose host is not known adds no failure to a tile whose host
+ * is.
  */
-function stateOnHost(
-  bot: TaskBotSummary,
-  hostId: string | null,
-  failures: ReadonlyMap<string, boolean>,
-): TaskBotState {
+function stateOnHost(bot: TaskBotSummary, hostId: string | null): TaskBotState {
   if (!bot.state.failed || hostId === null) return bot.state;
-  const failedHere = [
-    bot.chat,
-    ...bot.threads.map((thread) => thread.chat),
-  ].some(
-    (chat) =>
-      chat.hostId === hostId &&
-      failures.get(chatFailureKey(hostId, chat.id)) === true,
-  );
-  return failedHere ? bot.state : { ...bot.state, failed: false };
+  return bot.failedHostIds.includes(hostId)
+    ? bot.state
+    : { ...bot.state, failed: false };
 }
 
 /**
@@ -378,13 +373,12 @@ function tabState(
   bots: ReadonlyArray<TaskBotSummary>,
   chatId: string,
   hostId: string | null,
-  failures: ReadonlyMap<string, boolean>,
 ): TabState | null {
   for (const bot of bots) {
     if (bot.chat.id === chatId && servedBy(bot.chat.hostId, hostId)) {
       return {
         kind: "bot",
-        state: stateOnHost(bot, hostId, failures),
+        state: stateOnHost(bot, hostId),
         bot: bot.chat,
       };
     }

@@ -128,6 +128,13 @@ export interface TaskBotSummary {
   readonly threads: ReadonlyArray<TaskThreadSummary>;
   /** The bot's archived threads that were used, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
+  /**
+   * The hosts of the bot's own chat and its threads that show the failure
+   * behind `state.failed`, read over every thread it counts, before the
+   * threads nobody has written in are left out of `threads`. A surface
+   * bound to one host shows Failed only for a failure under that host.
+   */
+  readonly failedHostIds: ReadonlyArray<string>;
 }
 
 /**
@@ -276,6 +283,14 @@ export function summarizeTaskBots(input: {
       ),
       threads: threads.map((thread) => thread.summary),
       archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
+      failedHostIds: [
+        ...new Set(
+          [chat, ...threads.map((thread) => thread.summary.chat)].flatMap(
+            (run) =>
+              run.hostId !== null && failedIds.has(run.id) ? [run.hostId] : [],
+          ),
+        ),
+      ],
     });
   }
   return summaries;

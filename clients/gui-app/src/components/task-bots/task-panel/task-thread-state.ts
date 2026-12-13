@@ -85,6 +85,12 @@ export function needsYouAsk(reason: NeedsYouReason): string {
   return NEEDS_YOU_ASK[reason];
 }
 
+/** An activity's word, and when it was, where it says when. */
+export interface BotActivityParts {
+  readonly word: string;
+  readonly detail: string | null;
+}
+
 /**
  * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
  * or anything under it works, else its resting word, "Replied" or "Idle",
@@ -95,7 +101,7 @@ export function botActivityParts(
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
-): { readonly word: string; readonly detail: string | null } {
+): BotActivityParts {
   if (state.activity === "working") return { word: "Working", detail: null };
   if (state.activity === "waiting") return { word: "Waiting", detail: null };
   return {
@@ -136,19 +142,31 @@ export function agentCountWords(count: number): string {
 }
 
 /**
- * The hover card's activity word for a bot: "Working" or "Waiting", else
- * "Idle", or "Replied" with when. Its Needs you and Failed labels follow it.
+ * The hover card's activity for a bot, in two parts: "Working" or "Waiting",
+ * else "Idle", or "Replied" with when. Its Needs you and Failed labels follow
+ * it.
  */
+export function botCardActivityParts(
+  state: TaskBotState,
+  bot: TaskChatRow,
+  readState: ReadState,
+  now: number,
+): BotActivityParts {
+  if (state.activity === "working") return { word: "Working", detail: null };
+  if (state.activity === "waiting") return { word: "Waiting", detail: null };
+  if (!botReplied(readState, bot)) return { word: "Idle", detail: null };
+  return { word: "Replied", detail: panelTimeLabel(bot.updatedAt, now) };
+}
+
+/** {@link botCardActivityParts} as one string: "Replied · 3:42 PM". */
 export function botStateWord(
   state: TaskBotState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
 ): string {
-  if (state.activity === "working") return "Working";
-  if (state.activity === "waiting") return "Waiting";
-  if (!botReplied(readState, bot)) return "Idle";
-  return `Replied · ${panelTimeLabel(bot.updatedAt, now)}`;
+  const { word, detail } = botCardActivityParts(state, bot, readState, now);
+  return detail === null ? word : `${word} · ${detail}`;
 }
 
 /**
