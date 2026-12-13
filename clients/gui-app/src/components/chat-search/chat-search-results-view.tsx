@@ -267,7 +267,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             })
           }
         >
-          <span className="flex max-w-full min-w-0 items-center gap-1.5 font-medium text-foreground">
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
             <OpenTaskChatMark
               epicId={match.epicId}
               chat={{
@@ -277,9 +277,10 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
                 hostId: null,
               }}
               className="size-3.5"
+              mascotSize={14}
               fallback={null}
             />
-            <span className="min-w-0 truncate">
+            <span className="min-w-0 truncate font-medium">
               <ChatSearchHighlightedText
                 text={title}
                 ranges={title === match.title ? match.titleHighlights : []}
@@ -382,12 +383,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             })
           }
         >
-          <span
-            className={cn(
-              "flex max-w-full min-w-0 items-center gap-1.5 text-foreground",
-              variant === "full" ? "font-semibold" : "font-medium",
-            )}
-          >
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
             <OpenTaskChatMark
               epicId={match.epicId}
               chat={{
@@ -397,9 +393,15 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
                 hostId: null,
               }}
               className="size-3.5"
+              mascotSize={14}
               fallback={null}
             />
-            <span className="min-w-0 truncate">
+            <span
+              className={cn(
+                "min-w-0 truncate",
+                variant === "full" ? "font-semibold" : "font-medium",
+              )}
+            >
               {displayChatTitle(match.title, match.epicId, match.chatId)}
             </span>
           </span>

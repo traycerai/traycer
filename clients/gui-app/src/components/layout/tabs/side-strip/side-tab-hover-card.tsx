@@ -210,6 +210,7 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
               hostId: agent.hostId ?? null,
             }}
             className="size-3.5"
+            mascotSize={14}
             fallback={null}
           />
           {/* Fades at the edge, as the strip's titles do. */}

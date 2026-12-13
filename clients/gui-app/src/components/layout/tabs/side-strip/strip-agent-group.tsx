@@ -132,6 +132,7 @@ function GroupRow(props: {
               notification.chatSender ?? null,
             )}
             className="size-3.5"
+            mascotSize={14}
             badge={null}
             fallback={null}
           />
@@ -227,6 +228,7 @@ function OpenAgentRow(props: {
             hostId: live?.hostId ?? null,
           }}
           className="size-3.5"
+          mascotSize={14}
           fallback={null}
         />
       }

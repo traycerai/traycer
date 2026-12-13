@@ -160,6 +160,7 @@ function AgentStopRow(props: {
               hostId: agent.hostId,
             }}
             className="size-3.5"
+            mascotSize={14}
             fallback={null}
           />
           <span

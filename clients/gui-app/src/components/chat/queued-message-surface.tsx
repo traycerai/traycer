@@ -1932,7 +1932,8 @@ function ReceivedAgentBadge(props: {
             ownerUserId: null,
             hostId: null,
           }}
-          className="size-3.5"
+          className="size-3"
+          mascotSize={12}
           fallback={null}
         />
         <span className="min-w-0 max-w-[8rem] truncate">{name}</span>

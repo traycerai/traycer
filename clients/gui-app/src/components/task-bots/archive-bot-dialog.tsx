@@ -254,6 +254,7 @@ export function ArchiveBotDialog(props: {
                       hostId: entry.hostId,
                     }}
                     className="size-3.5"
+                    mascotSize={14}
                     fallback={null}
                   />
                   <span className="min-w-0 truncate text-foreground">

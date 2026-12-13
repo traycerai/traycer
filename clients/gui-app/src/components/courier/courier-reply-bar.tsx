@@ -79,6 +79,7 @@ export function CourierReplyBar(props: {
             <TaskChatMark
               chat={{ chatId: botChatId, ownerUserId: null, hostId: null }}
               className="size-3.5"
+              mascotSize={14}
               fallback={null}
             />
           ) : null}
