@@ -1,0 +1,473 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  type RenderResult,
+} from "@testing-library/react";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  CourierBotReactionCallLine,
+  CourierBotReactionMark,
+  CourierPersonReactionMarks,
+  CourierPersonMessageReaction,
+  CourierPersonReactionLines,
+  CourierSendReactions,
+} from "@/components/courier/courier-reaction-marks";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { ChatRowSendRecordContext } from "@/components/chat/chat-row-turn-context";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import {
+  CourierReactionsContext,
+  type CourierReactionsValue,
+} from "@/components/courier/courier-reactions-context";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+
+/**
+ * The reaction marks under a bubble. Every mark is a picture whose name is in
+ * the page for a screen reader; nothing here sends a reaction.
+ */
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("CourierBotReactionMark", () => {
+  it("names the bot's reaction for a screen reader", () => {
+    render(<CourierBotReactionMark emoji="👍" botName="Release helper" />);
+
+    const mark = screen.getByRole("img", {
+      name: "Release helper reacted with thumbs up",
+    });
+    expect(mark.textContent).toBe("👍");
+  });
+
+  it("draws nothing, and takes no room, without a reaction", () => {
+    const { container } = render(
+      <CourierBotReactionMark emoji={null} botName="Release helper" />,
+    );
+
+    expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("CourierBotReactionCallLine", () => {
+  it("says what the bot reacted with, and that it took a reaction back", () => {
+    const { rerender } = render(
+      <CourierBotReactionCallLine messageId="person-1" emoji="👍" />,
+    );
+    expect(screen.getByTestId("courier-reaction-line").textContent).toContain(
+      "Reacted to a message with",
+    );
+
+    rerender(<CourierBotReactionCallLine messageId="person-1" emoji={null} />);
+    expect(screen.getByTestId("courier-reaction-line").textContent).toBe(
+      "Took back its reaction to a message",
+    );
+  });
+
+  it("draws nothing for an emoji outside the six, and names it nowhere", () => {
+    const { container } = render(
+      <CourierBotReactionCallLine messageId="person-1" emoji="🦄" />,
+    );
+
+    expect(container.firstChild).toBeNull();
+    expect(document.body.textContent).not.toContain("🦄");
+  });
+});
+
+function renderMarks(
+  props: Parameters<typeof CourierPersonReactionMarks>[0],
+): RenderResult {
+  return render(
+    <TooltipProvider>
+      <CourierPersonReactionMarks {...props} />
+    </TooltipProvider>,
+  );
+}
+
+describe("CourierPersonReactionMarks", () => {
+  it("draws the person's own reaction as a picture, not a control", () => {
+    renderMarks({ own: "❤️", ownPending: false, others: [] });
+
+    const mark = screen.getByRole("img", { name: "You reacted with heart" });
+    expect(mark.getAttribute("data-testid")).toBe("courier-person-reaction");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says sending, and fades the mark, until the host stores the person's own", () => {
+    const { rerender } = renderMarks({
+      own: "❤️",
+      ownPending: false,
+      others: [],
+    });
+    const stored = screen.getByRole("img", { name: "You reacted with heart" });
+    const storedLook = stored.className;
+
+    rerender(
+      <TooltipProvider>
+        <CourierPersonReactionMarks own="❤️" ownPending others={[]} />
+      </TooltipProvider>,
+    );
+
+    const sending = screen.getByRole("img", {
+      name: "You reacted with heart, sending",
+    });
+    expect(sending.className).not.toBe(storedLook);
+    expect(sending.className).toContain("opacity-60");
+    expect(storedLook).not.toContain("opacity-60");
+  });
+
+  it("names everyone else's reaction for who left it, in a picture each", () => {
+    renderMarks({
+      own: null,
+      ownPending: false,
+      others: [
+        { userId: "ada", name: "Ada", emoji: "👀" },
+        { userId: "grace", name: "Grace", emoji: "🎉" },
+      ],
+    });
+
+    const pictures = screen.getAllByRole("img");
+    expect(pictures.map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Ada reacted with eyes",
+      "Grace reacted with party popper",
+    ]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says Someone for a reaction whose rows name no one", () => {
+    renderMarks({
+      own: null,
+      ownPending: false,
+      others: [{ userId: "ada", name: null, emoji: "❤️" }],
+    });
+
+    expect(
+      screen.getByRole("img", { name: "Someone reacted with heart" }),
+    ).not.toBeNull();
+  });
+
+  it("names who reacted in a hover as well", () => {
+    renderMarks({
+      own: null,
+      ownPending: false,
+      others: [{ userId: "ada", name: "Ada", emoji: "❤️" }],
+    });
+
+    // Focus, not hover: Radix honours it at once, where hover waits out a delay.
+    fireEvent.focus(screen.getByTestId("courier-other-reaction"));
+
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Ada reacted with heart",
+    );
+  });
+
+  it("puts the person's own first, then the others'", () => {
+    renderMarks({
+      own: "✅",
+      ownPending: false,
+      others: [{ userId: "grace", name: "Grace", emoji: "😄" }],
+    });
+
+    const group = screen.getByTestId("courier-person-reactions");
+    expect(
+      Array.from(group.children).map((child) =>
+        child.getAttribute("aria-label"),
+      ),
+    ).toEqual(["You reacted with check mark", "Grace reacted with smile"]);
+  });
+
+  it("draws nothing, and takes no room, without a reaction", () => {
+    const { container } = renderMarks({
+      own: null,
+      ownPending: false,
+      others: [],
+    });
+
+    expect(container.firstChild).toBeNull();
+  });
+});
+
+function toolSegment(id: string, extra: Partial<ToolSegment>): ToolSegment {
+  return {
+    id,
+    kind: "tool",
+    toolName: "mcp__traycer_a2a__traycer_react",
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: null,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    startedAt: 1,
+    durationMs: null,
+    parentId: null,
+    ...extra,
+  };
+}
+
+function valueFor(rows: ReadonlyArray<ChatMessage>): CourierReactionsValue {
+  return { reactions: pairCourierReactions(rows), viewerUserId: "viewer" };
+}
+
+const SEND_ROWS: ReadonlyArray<ChatMessage> = [
+  {
+    ...makeMessage(1, "assistant"),
+    persistentMessageId: "record-1",
+    segments: [
+      toolSegment("block-1", {
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: "Hello",
+          responseId: null,
+          expectReply: false,
+        },
+      }),
+    ],
+  },
+];
+
+const ON_SEND = { onMessageId: "record-1", onBlockId: "block-1" } as const;
+
+function reactionRow(
+  index: number,
+  emoji: "❤️" | "🎉" | null,
+  senderUserId: string | null,
+  extra: Partial<ChatMessage>,
+): ChatMessage {
+  return {
+    ...makeMessage(index, "user"),
+    structuredContent: personReactionContent({ ...ON_SEND, emoji }),
+    ...(senderUserId === null ? {} : { senderUserId }),
+    ...extra,
+  };
+}
+
+describe("the marks under a bot's bubble, from the chat's reactions", () => {
+  function renderBubble(
+    reactionRows: ReadonlyArray<ChatMessage>,
+    record: string,
+  ): void {
+    render(
+      <TooltipProvider>
+        <CourierReactionsContext
+          value={valueFor([...SEND_ROWS, ...reactionRows])}
+        >
+          <ChatRowSendRecordContext value={() => record}>
+            <CourierSendReactions blockId="block-1" />
+          </ChatRowSendRecordContext>
+        </CourierReactionsContext>
+      </TooltipProvider>,
+    );
+  }
+
+  it("draws the viewer's own first, sending while its row says Sending, then another person's by name", () => {
+    renderBubble(
+      [
+        reactionRow(2, "🎉", "ada", { senderLabel: "Ada" }),
+        reactionRow(3, "❤️", null, { statusLabel: "Sending" }),
+      ],
+      "record-1",
+    );
+
+    expect(
+      Array.from(screen.getByTestId("courier-person-reactions").children).map(
+        (child) => child.getAttribute("aria-label"),
+      ),
+    ).toEqual([
+      "You reacted with heart, sending",
+      "Ada reacted with party popper",
+    ]);
+  });
+
+  it("draws the viewer's own as stored once its row no longer says Sending", () => {
+    renderBubble(
+      [reactionRow(2, "❤️", null, { statusLabel: null })],
+      "record-1",
+    );
+
+    expect(
+      screen.getByRole("img", { name: "You reacted with heart" }),
+    ).not.toBeNull();
+  });
+
+  it("takes a reaction a person cleared away", () => {
+    renderBubble(
+      [reactionRow(2, "❤️", null, {}), reactionRow(3, null, null, {})],
+      "record-1",
+    );
+
+    expect(screen.queryByTestId("courier-person-reactions")).toBeNull();
+  });
+
+  it("draws nothing under a bubble of another record", () => {
+    renderBubble([reactionRow(2, "❤️", null, {})], "record-2");
+
+    expect(screen.queryByTestId("courier-person-reactions")).toBeNull();
+  });
+});
+
+describe("CourierPersonMessageReaction", () => {
+  const scope: CourierChatScope = {
+    taskId: "task-1",
+    chatId: "chat-1",
+    hostId: null,
+    botChatId: "chat-1",
+    botName: "Release helper",
+    botTitle: null,
+    canCreateThread: false,
+  };
+  const rows: ReadonlyArray<ChatMessage> = [
+    { ...makeMessage(1, "user"), id: "person-1" },
+    {
+      ...makeMessage(2, "assistant"),
+      segments: [
+        toolSegment("react-1", {
+          personReaction: { messageId: "person-1", emoji: "👍" },
+        }),
+      ],
+    },
+  ];
+
+  function renderUnder(skin: boolean, messageId: string): void {
+    render(
+      <CourierSkinContext value={skin}>
+        <CourierChatScopeContext value={scope}>
+          <CourierReactionsContext value={valueFor(rows)}>
+            <CourierPersonMessageReaction messageId={messageId} />
+          </CourierReactionsContext>
+        </CourierChatScopeContext>
+      </CourierSkinContext>,
+    );
+  }
+
+  it("draws the bot's emoji under the message it reacted to", () => {
+    renderUnder(true, "person-1");
+
+    expect(
+      screen.getByRole("img", {
+        name: "Release helper reacted with thumbs up",
+      }),
+    ).not.toBeNull();
+  });
+
+  it("draws nothing under a message it did not react to, or outside a bot's conversation", () => {
+    renderUnder(true, "person-2");
+    expect(screen.queryByTestId("courier-bot-reactions")).toBeNull();
+    cleanup();
+
+    renderUnder(false, "person-1");
+    expect(screen.queryByTestId("courier-bot-reactions")).toBeNull();
+  });
+});
+
+describe("CourierPersonReactionLines", () => {
+  it("says each person's reaction on a line of its own, the viewer's first", () => {
+    render(
+      <CourierPersonReactionLines
+        own="❤️"
+        others={[{ userId: "ada", name: "Ada", emoji: "🎉" }]}
+      />,
+    );
+
+    expect(
+      screen.getAllByTestId("courier-reaction-line").map((l) => l.textContent),
+    ).toEqual(["You reacted with❤️", "Ada reacted with🎉"]);
+  });
+
+  it("draws nothing without a reaction", () => {
+    const { container } = render(
+      <CourierPersonReactionLines own={null} others={[]} />,
+    );
+
+    expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("CourierBotReactionCallLine: whose message", () => {
+  function user(
+    id: string,
+    senderUserId: string | null,
+    senderLabel: string | null,
+  ): ChatMessage {
+    return {
+      ...makeMessage(1, "user"),
+      id,
+      senderLabel,
+      ...(senderUserId === null ? {} : { senderUserId }),
+    };
+  }
+
+  const rows: ReadonlyArray<ChatMessage> = [
+    user("viewer-message", null, "You"),
+    user("ada-message", "ada", "Ada"),
+    user("nameless-message", "grace", null),
+    user("blank-message", "bob", ""),
+    {
+      ...makeMessage(9, "assistant"),
+      segments: [
+        "viewer-message",
+        "ada-message",
+        "nameless-message",
+        "blank-message",
+        "not-loaded-message",
+      ].map((messageId, call) =>
+        toolSegment(`react-${String(call)}`, {
+          personReaction: { messageId, emoji: "👍" },
+        }),
+      ),
+    },
+  ];
+
+  function lineFor(messageId: string, emoji: "👍" | null): string {
+    render(
+      <CourierReactionsContext value={valueFor(rows)}>
+        <CourierBotReactionCallLine messageId={messageId} emoji={emoji} />
+      </CourierReactionsContext>,
+    );
+    return screen.getByTestId("courier-reaction-line").textContent;
+  }
+
+  it.each([
+    ["viewer-message", "Reacted to your message with👍"],
+    ["ada-message", "Reacted to Ada's message with👍"],
+    ["nameless-message", "Reacted to a teammate's message with👍"],
+    ["blank-message", "Reacted to a teammate's message with👍"],
+    ["not-loaded-message", "Reacted to a message with👍"],
+  ])("says %s: %s", (messageId, said) => {
+    expect(lineFor(messageId, "👍")).toBe(said);
+  });
+
+  it.each([
+    ["viewer-message", "Took back its reaction to your message"],
+    ["ada-message", "Took back its reaction to Ada's message"],
+    ["nameless-message", "Took back its reaction to a teammate's message"],
+    ["not-loaded-message", "Took back its reaction to a message"],
+  ])("says it took back its reaction to %s: %s", (messageId, said) => {
+    expect(lineFor(messageId, null)).toBe(said);
+  });
+});
