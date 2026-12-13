@@ -68,14 +68,14 @@ function isOpen(): boolean {
 
 /** Answers `:focus-visible` as a browser does after a key press, or a click. */
 function focusIsVisible(visible: boolean): void {
-  const matches = Element.prototype.matches;
+  const matches: unknown = Reflect.get(Element.prototype, "matches");
+  if (typeof matches !== "function") throw new Error("no Element.matches");
   vi.spyOn(Element.prototype, "matches").mockImplementation(function (
     this: Element,
     selector: string,
   ) {
-    return selector === ":focus-visible"
-      ? visible
-      : matches.call(this, selector);
+    if (selector === ":focus-visible") return visible;
+    return Reflect.apply(matches, this, [selector]) === true;
   });
 }
 
