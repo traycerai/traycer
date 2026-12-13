@@ -11,21 +11,23 @@ import {
   type MentionNameLookup,
 } from "@/lib/composer/mentions/mention-names-in-text";
 
+const CHAT_TITLES = new Map([
+  ["c1", "Release helper"],
+  ["c2.", "Second helper"],
+  ["c3", "release_helper"],
+  ["c9_", "Ends_in_underscore"],
+]);
+const TASK_TITLES = new Map([
+  ["e1", "Launch"],
+  ["t1", "Task one"],
+]);
+
 const LOOKUP: MentionNameLookup = {
   chatTitle: (epicId, chatId) =>
-    epicId === "e1" && chatId === "c1"
-      ? "Release helper"
-      : epicId === "e1" && chatId === "c2."
-        ? "Second helper"
-        : epicId === "e1" && chatId === "c3"
-          ? "release_helper"
-          : epicId === "e1" && chatId === "c9_"
-            ? "Ends_in_underscore"
-            : null,
+    epicId === "e1" ? (CHAT_TITLES.get(chatId) ?? null) : null,
   artifactTitle: (epicId, artifactId) =>
     epicId === "e1" && artifactId === "a1" ? "Launch spec" : null,
-  taskTitle: (epicId) =>
-    epicId === "e1" ? "Launch" : epicId === "t1" ? "Task one" : null,
+  taskTitle: (epicId) => TASK_TITLES.get(epicId) ?? null,
 };
 
 describe("mentionNamesInText", () => {
@@ -250,14 +252,10 @@ describe("mentionNamesInText: a regression set", () => {
   it.each(REGRESSION.cases.map((row) => [row.input, row] as const))(
     "reads %j",
     (_input, row) => {
-      if (row.kept !== null) {
-        expect(mentionNamesInText(row.input, lookup, "kept")).toBe(row.kept);
-      }
-      if (row.dropped !== null) {
-        expect(mentionNamesInText(row.input, lookup, "dropped")).toBe(
-          row.dropped,
-        );
-      }
+      expect(mentionNamesInText(row.input, lookup, "kept")).toBe(row.kept);
+      expect(mentionNamesInText(row.input, lookup, "dropped")).toBe(
+        row.dropped,
+      );
     },
   );
 });
@@ -266,12 +264,11 @@ describe("mentionNamesInText: long lines and caps", () => {
   const LONG_ID = "a".repeat(128);
   const LONG_BRANCH = "b".repeat(256);
   const lookup: MentionNameLookup = {
-    chatTitle: (epicId, chatId) =>
-      epicId === "t" && chatId === "b"
-        ? "Ada"
-        : epicId === "t" && chatId === LONG_ID
-          ? "Long"
-          : null,
+    chatTitle: (epicId, chatId) => {
+      if (epicId !== "t") return null;
+      if (chatId === "b") return "Ada";
+      return chatId === LONG_ID ? "Long" : null;
+    },
     artifactTitle: () => null,
     taskTitle: () => null,
   };
@@ -348,6 +345,11 @@ describe("mentionNamesInText: the tasks a line is read from", () => {
     };
   }
 
+  function underscoreTaskTitle(epicId: string): string | null {
+    if (epicId === "t_") return "Under";
+    return epicId === "x" ? "Ex" : null;
+  }
+
   const LOOKUPS: ReadonlyArray<
     readonly [string, (epicId: string, askedBefore: number) => string | null]
   > = [
@@ -356,10 +358,7 @@ describe("mentionNamesInText: the tasks a line is read from", () => {
       "finds only the first task asked",
       (_epicId, askedBefore) => (askedBefore === 0 ? "First" : null),
     ],
-    [
-      "finds t_ and x",
-      (epicId) => (epicId === "t_" ? "Under" : epicId === "x" ? "Ex" : null),
-    ],
+    ["finds t_ and x", underscoreTaskTitle],
   ];
 
   it.each(
@@ -384,9 +383,7 @@ describe("mentionNamesInText: the tasks a line is read from", () => {
 
   it("reads the second task after one that resolves with a closing underscore", () => {
     const input = "_@epic:t_ and @epic:x_";
-    const { lookup, asked } = recordingLookup((epicId) =>
-      epicId === "t_" ? "Under" : epicId === "x" ? "Ex" : null,
-    );
+    const { lookup, asked } = recordingLookup(underscoreTaskTitle);
 
     expect(mentionNamesInText(input, lookup, "kept")).toBe("_@Under and @Ex_");
     expect(mentionNamesInText(input, lookup, "dropped")).toBe("@Under and @Ex");

@@ -43,7 +43,7 @@ declare global {
 }
 
 const ROW_IDS = ["n-bot", "n-worker", "n-thread", "n-unknown"] as const;
-const MARK_TEST_ID: Record<string, string> = {
+const MARK_TEST_ID: Readonly<Partial<Record<string, string>>> = {
   "n-bot": "bot-mascot-bot",
   "n-worker": "worker-mark",
   "n-thread": "thread-mark",
