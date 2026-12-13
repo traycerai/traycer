@@ -59,6 +59,14 @@ interface ReturnEvidence {
   readonly pendingId: string;
 }
 
+/** The give-back's own recovery draft exists or was retired: only the record's tombstone is owed. */
+interface GivenEvidence {
+  readonly kind: "given";
+  readonly admission: Admission;
+  readonly pendingId: string;
+  readonly raw: string;
+}
+
 interface SourceEvidence {
   readonly kind: "source";
   readonly admission: Admission;
@@ -89,7 +97,7 @@ interface DriverEvidence {
   readonly unissued: boolean;
 }
 
-type Evidence = ReturnEvidence | DriverEvidence | SourceEvidence;
+type Evidence = ReturnEvidence | GivenEvidence | DriverEvidence | SourceEvidence;
 
 /** A pending send's Retry mailbox register, as the undelivered store keeps it. */
 const DISPATCH_RETRY_PREFIX = "retry-request:";
@@ -102,8 +110,8 @@ const CLAIMED_OR_UNISSUED = (evidence: DriverEvidence): boolean => CLAIMED_ONLY(
 /** What main reads of each desktop service. */
 type ReturnAccounts = Pick<DesktopStateAdmissions, "canWrite" | "current" | "windowLifetime">;
 type ReturnWindows = Pick<PerWindowState, "checkPendingLandingReturn" | "insertPendingLandingReturn" |
-  "landingMoveLifetime" | "removeStagedLandingDraft" | "restorePendingLandingReturn" | "retireStagedLandingSource" |
-  "stagedLandingSourceAbsent" | "stagedLandingSourceRetired" | "stagedSourceRemovalInstalled">;
+  "landingMoveLifetime" | "pendingLandingReturnDraftExists" | "removeStagedLandingDraft" | "restorePendingLandingReturn" |
+  "retireStagedLandingSource" | "stagedLandingSourceAbsent" | "stagedLandingSourceRetired" | "stagedSourceRemovalInstalled">;
 type ReturnPreferences = Pick<DesktopStateService, "checkPendingLandingRunPick" | "ensurePendingLandingRunPick">;
 type ReturnImages = Pick<DraftImageStore, "get">;
 
@@ -837,10 +845,18 @@ export class PendingLandingReturnMain {
       let inserted = false;
       if (snapshot === null) {
         const draftId = pendingSandboxRecoveryDraftId(request.pendingId);
+        if (!sourceCurrent()) return null;
+        if (this.windows.checkPendingLandingReturn(windowId, admission.accountId,
+          admission.clearRevision, draftId, () => false).kind !== "absent") {
+          if (!this.windows.pendingLandingReturnDraftExists(windowId, admission.accountId,
+            admission.clearRevision, draftId) || !sourceCurrent()) return null;
+          const token = slot.publish({ kind: "given", admission, pendingId: request.pendingId, raw: source.raw });
+          if (token === null) return null;
+          published = true;
+          return { token };
+        }
         const proposal = pendingLandingReturnProposal(source.record, draftId, Date.now());
-        if (proposal === null || !sourceCurrent() ||
-            this.windows.checkPendingLandingReturn(windowId, admission.accountId,
-              admission.clearRevision, draftId, () => false).kind !== "absent") return null;
+        if (proposal === null) return null;
         if (proposal.row.images.length > 0) {
           const roots = undeliveredSendImageHashes(new Map([[source.key, source.raw]]));
           if (proposal.row.images.some((image) => !roots.has(image.hash))) return null;
@@ -882,26 +898,36 @@ export class PendingLandingReturnMain {
       this.windowFor(document) === windowId;
     if (!current()) return "held";
     const proof = this.slots.take(document, frame, pendingId, token);
-    if (proof === null || proof.kind !== "return" || proof.pendingId !== pendingId || proof.admission.windowId !== windowId) return "held";
-    return this.commit(proof, current);
+    if (proof === null || (proof.kind !== "return" && proof.kind !== "given") || proof.pendingId !== pendingId ||
+        proof.admission.windowId !== windowId) return "held";
+    const { admission } = proof;
+    if (proof.kind === "given") {
+      const draftId = pendingSandboxRecoveryDraftId(pendingId);
+      return this.commit(admission, pendingId, proof.raw, () => current() && this.admitted(admission) &&
+        this.source(admission, pendingId)?.raw === proof.raw &&
+        this.windows.pendingLandingReturnDraftExists(windowId, admission.accountId, admission.clearRevision, draftId) &&
+        current());
+    }
+    return this.commit(admission, pendingId, proof.snapshot.raw, () => current() &&
+      this.same(admission, pendingId, proof.snapshot) && this.settings(admission, proof.snapshot) &&
+      this.admitted(admission) && current());
   }
 
-  private commit(proof: ReturnEvidence, current: () => boolean): PendingLandingReturnFinish {
-    const pendingId = proof.pendingId;
+  private commit(admission: Admission, pendingId: string, expected: string,
+    current: () => boolean): PendingLandingReturnFinish {
     let notify: (answer: UndeliveredSendsAnswer) => void;
-    try { notify = this.captureNotify(proof.admission.windowId); } catch { return "held"; }
-    if (!current() || !this.same(proof.admission, pendingId, proof.snapshot) ||
-        !this.settings(proof.admission, proof.snapshot) || !this.admitted(proof.admission) || !current()) return "held";
+    try { notify = this.captureNotify(admission.windowId); } catch { return "held"; }
+    if (!current()) return "held";
     let answer: UndeliveredSendsAnswer;
     try {
       const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], pendingId);
-      answer = this.sends.call({ kind: "write", clearRevision: proof.admission.clearRevision,
-        writes: [{ kind: "put", key, expected: proof.snapshot.raw, value: UNDELIVERED_SEND_TOMBSTONE }] },
-        { windowId: proof.admission.windowId });
+      answer = this.sends.call({ kind: "write", clearRevision: admission.clearRevision,
+        writes: [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }] },
+        { windowId: admission.windowId });
     } catch { return "uncertain"; }
     let notified = true;
     try { notify(answer); } catch { notified = false; }
-    if (answer.response.kind === "written" && answer.response.revision === proof.admission.clearRevision &&
+    if (answer.response.kind === "written" && answer.response.revision === admission.clearRevision &&
         answer.response.outcomes[0] === "written") return notified ? "committed" : "committed-notify-failed";
     return answer.response.kind === "undecided" || !notified ? "uncertain" : "held";
   }

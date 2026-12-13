@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
+import { PENDING_SEND_SURFACE_PREFIX, pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
   UNDELIVERED_SEND_TOMBSTONE,
@@ -37,6 +37,8 @@ function notReached(): never {
 let directory = "";
 let store: UndeliveredSendsStore;
 let main: PendingLandingReturnMain;
+/** Whether the give-back's recovery draft is saved, in whatever content the person left it. */
+let recoveryDraftSaved = false;
 const document = new Document(1);
 
 beforeEach(async () => {
@@ -57,6 +59,7 @@ beforeEach(async () => {
     },
   });
   store.load();
+  recoveryDraftSaved = false;
   const lifetime = Symbol(WINDOW);
   main = new PendingLandingReturnMain(
     {
@@ -72,7 +75,10 @@ beforeEach(async () => {
       // Its task is confirmed, so its landing source was retired.
       stagedLandingSourceRetired: () => true,
       stagedLandingSourceAbsent: () => false,
-      checkPendingLandingReturn: notReached,
+      // A saved draft that no longer matches the give-back is held, never absent.
+      checkPendingLandingReturn: () => ({ kind: "held" }),
+      pendingLandingReturnDraftExists: (_windowId, _accountId, _clearRevision, draftId) =>
+        recoveryDraftSaved && draftId === pendingSandboxRecoveryDraftId(id),
       insertPendingLandingReturn: notReached,
       removeStagedLandingDraft: notReached,
       restorePendingLandingReturn: notReached,
@@ -233,5 +239,20 @@ describe("marked driver writes against the real main and undelivered store", () 
     expect(JSON.parse(retriedRaw)).toEqual(
       { ...pending, dispatch, observationRequestedAt: 10_001, retryHandledId: "retry-1" });
     expect(retry(proved(retriedRaw, stageRaw, false))).toBe("held");
+  });
+
+  it("tombstones a give-back once its recovery draft exists, whatever the person did to it", async () => {
+    const returnedRaw = returned(pending, null);
+    put(pendingKey, returnedRaw, null);
+    const request = { pendingId: id, accountId, clearRevision: CLEAR_REVISION, expectedRaw: returnedRaw };
+
+    expect(await main.prepare(document, document.mainFrame, WINDOW, request)).toBeNull();
+    expect(served(pendingKey)).toBe(returnedRaw);
+
+    recoveryDraftSaved = true;
+    const prepared = await main.prepare(document, document.mainFrame, WINDOW, request);
+    if (prepared === null) throw new Error("main did not prove the give-back");
+    expect(main.finish(document, document.mainFrame, WINDOW, id, prepared.token)).toBe("committed");
+    expect(served(pendingKey)).toBe(UNDELIVERED_SEND_TOMBSTONE);
   });
 });
