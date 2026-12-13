@@ -883,9 +883,12 @@ for them (`CHAT_SUBSCRIBE_OCCURRENCE_MINOR`).
 (`thread.anchorOccurrence`): a person's row by `occurrenceId`, or a bot block
 by the id of the bot message that holds it. The upgrade from 1.6 fills
 `null`, which names none. A 1.6 host strips the key and binds by message id
-alone, so a client names an appearance only to a 1.7 host. A stale
-appearance is refused with the existing invalid-argument refusal; no error
-code is added. (A greeting minor took 1.7 before any release and was
+alone, so a client names an appearance only to a 1.7 host. A request
+naming an appearance that is no longer live (removed, or replaced by a
+reinsert under the same id) is refused with the new code
+`E_THREAD_ANCHOR_REMOVED`. A peer that does not know the code narrows it to
+`RPC_ERROR`, keeping the status and message. A request without an appearance
+keeps the refusals it had at 1.6. (A greeting minor took 1.7 before any release and was
 withdrawn, so no released peer speaks 1.7.) Coupled to the host PR in the
 root repository that writes and reads these. Do not advance the root pin
 across this commit without it.

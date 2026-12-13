@@ -2880,8 +2880,8 @@ export const EPIC_CREATE_CHAT_ANCHOR_OCCURRENCE_MINOR = 7;
 /**
  * `@1.7`: the thread's `anchorOccurrence`. The upgrade parses through the
  * `@1.7` schema and fills `null` on a thread, which is what every `@1.6`
- * request means. The response is unchanged; a stale appearance is refused
- * with the existing invalid-argument refusal.
+ * request means. The response is unchanged; a request naming an appearance
+ * that is no longer live is refused with `E_THREAD_ANCHOR_REMOVED`.
  */
 export const epicCreateChatV17 = defineRpcContract({
   method: "epic.createChat",

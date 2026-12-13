@@ -145,6 +145,12 @@ export const RPC_ERROR_CODES = [
   // same request may be sent again. The app draws its own line, so no message
   // text is contract. Same additive degrade as E_INVALID_ARGUMENT.
   "E_WRITE_NOT_APPLIED",
+  // `epic.createChat@1.7` refused a thread whose `anchorOccurrence` is no
+  // longer in the bot's chat: the message was removed, or replaced by a
+  // reinsert under the same id. Nothing was created. Sent with a 4xx status,
+  // as E_INVALID_ARGUMENT is. Additive and degrade-safe: old peers narrow the
+  // unknown code to RPC_ERROR, keeping status and message.
+  "E_THREAD_ANCHOR_REMOVED",
   // A keyed unary was refused before resolver dispatch because the bounded
   // replay cache had no safe slot. The command definitely did not run and may
   // retry with the SAME key once capacity returns. This meaning is part of the

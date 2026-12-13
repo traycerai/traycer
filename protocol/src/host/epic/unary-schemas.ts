@@ -3711,8 +3711,12 @@ export type CreateChatRequestV16 = z.infer<typeof createChatRequestSchemaV16>;
  * The one appearance of a message a thread starts on, as the person clicked
  * it: a person's row by its `occurrenceId` (`chat.subscribe@1.57`), or a bot
  * block by the id of the bot message that holds it. The host binds the
- * thread to that appearance only while it is still in the bot chat, and
- * refuses the create otherwise with its ordinary invalid-argument refusal.
+ * thread to that appearance only while it is still in the bot chat.
+ *
+ * A request naming an appearance that is no longer live there (the message
+ * was removed, or replaced by a reinsert under the same id) is refused with
+ * `E_THREAD_ANCHOR_REMOVED`, and nothing is created. A request without
+ * `anchorOccurrence` keeps the refusals it had at `@1.6`.
  */
 export const createChatThreadAnchorOccurrenceSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
