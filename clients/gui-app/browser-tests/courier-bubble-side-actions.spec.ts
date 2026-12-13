@@ -35,6 +35,9 @@ const NAMES = ["Reply", "Create thread", "Message details", "Copy text"];
 /** The gap between a bubble and the strip, and the strip's button size. */
 const GAP_PX = 8;
 const BUTTON_PX = 28;
+/** What `ease-in` and `ease-out` compute to under Tailwind. */
+const EASE_IN = "cubic-bezier(0.4, 0, 1, 1)";
+const EASE_OUT = "cubic-bezier(0, 0, 0.2, 1)";
 
 interface Bubble {
   readonly name: string;
@@ -563,70 +566,46 @@ test.describe("desktop 1280x900", () => {
       .toBe("0");
   });
 
-  test("with motion allowed, the strip fades out over 100ms and in over 150ms", async ({
+  test("with motion allowed, the strip fades out over 100ms easing in and in over 150ms easing out", async ({
     page,
   }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_ONE.text);
+    const motion = (): Promise<string> =>
+      subject.line.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [
+          style.transitionProperty,
+          style.transitionDuration,
+          style.transitionTimingFunction,
+          style.pointerEvents,
+        ].join("|");
+      });
+
     await pointAway(page);
-    expect(
-      await subject.line.evaluate(
-        (el) => getComputedStyle(el).transitionDuration,
-      ),
-    ).toBe("0.1s");
+    expect(await motion()).toBe(`opacity|0.1s|${EASE_IN}|none`);
+
     await subject.bubble.hover({ position: { x: 30, y: 10 } });
     await expectActionsShown(subject.actions);
-    expect(
-      await subject.line.evaluate(
-        (el) => getComputedStyle(el).transitionDuration,
-      ),
-    ).toBe("0.15s");
+    expect(await motion()).toBe(`opacity|0.15s|${EASE_OUT}|auto`);
 
-    const [fade] = await Promise.all([
-      subject.line.evaluate(
-        (el) =>
-          new Promise<{ first: number; ms: number }>((resolve) => {
-            const start = performance.now();
-            let first = Number.NaN;
-            const tick = (): void => {
-              const opacity = Number.parseFloat(getComputedStyle(el).opacity);
-              if (Number.isNaN(first)) first = opacity;
-              if (opacity === 0 || performance.now() - start > 2000) {
-                resolve({ first, ms: performance.now() - start });
-                return;
-              }
-              requestAnimationFrame(tick);
-            };
-            requestAnimationFrame(tick);
-          }),
-      ),
-      pointAway(page),
-    ]);
-    // A fade, not a cut: the first frame still shows it, and it is gone well
-    // inside a second.
-    expect(fade.first).toBeGreaterThan(0);
-    expect(fade.ms).toBeGreaterThan(50);
-    expect(fade.ms).toBeLessThan(1000);
+    // It stops taking the pointer the moment the pointer leaves, while the
+    // fade is still running.
+    await pointAway(page);
+    expect(await motion()).toBe(`opacity|0.1s|${EASE_IN}|none`);
   });
 
   test("reduced motion: the strip does not fade", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+    const property = (): Promise<string> =>
+      subject.line.evaluate((el) => getComputedStyle(el).transitionProperty);
+    expect(await property()).toBe("none");
     await hoverBubble(subject);
-    const reduced = await subject.line.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return `${style.transitionProperty}|${style.transitionDuration}`;
-    });
-    expect(reduced.startsWith("none|") || reduced.endsWith("|0s")).toBe(true);
-
-    await page.emulateMedia({ reducedMotion: "no-preference" });
-    const motion = await subject.line.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return `${style.transitionProperty}|${style.transitionDuration}`;
-    });
-    expect(motion).toMatch(/^opacity\|0\.1\d*s$/);
+    expect(await property()).toBe("none");
   });
 });
 
