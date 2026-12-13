@@ -169,9 +169,7 @@ describe("the view eye on the landing surface", () => {
     const block = screen.getByTestId("update-banner").parentElement;
     expect(block?.className).not.toContain("pt-11");
     expect(
-      block?.parentElement?.contains(
-        screen.getAllByTestId("courier-detailed-view-toggle")[0],
-      ),
+      block?.contains(screen.getByTestId("courier-detailed-view-toggle")),
     ).toBe(false);
   });
 });

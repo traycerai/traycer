@@ -29,6 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   setNewBotsDetailedView(false);
   useThemeLibraryStore.setState({ panelAnimations: true });
@@ -65,6 +66,19 @@ function isOpen(): boolean {
   );
 }
 
+/** Answers `:focus-visible` as a browser does after a key press, or a click. */
+function focusIsVisible(visible: boolean): void {
+  const matches = Element.prototype.matches;
+  vi.spyOn(Element.prototype, "matches").mockImplementation(function (
+    this: Element,
+    selector: string,
+  ) {
+    return selector === ":focus-visible"
+      ? visible
+      : matches.call(this, selector);
+  });
+}
+
 function pass(ms: number): void {
   act(() => {
     vi.advanceTimersByTime(ms);
@@ -99,8 +113,9 @@ describe("the view eye", () => {
     expect(isOpen()).toBe(false);
   });
 
-  it("opens with keyboard focus and closes when the focus leaves", () => {
+  it("opens with visible keyboard focus and closes when the focus leaves", () => {
     mount();
+    focusIsVisible(true);
 
     act(() => {
       eye().focus();
@@ -110,6 +125,17 @@ describe("the view eye", () => {
     act(() => {
       eye().blur();
     });
+    expect(isOpen()).toBe(false);
+  });
+
+  it("does not open for focus that is not visible, as after a mouse press", () => {
+    mount();
+    focusIsVisible(false);
+
+    act(() => {
+      eye().focus();
+    });
+
     expect(isOpen()).toBe(false);
   });
 
