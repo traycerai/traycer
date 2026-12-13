@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { use, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
@@ -13,7 +13,6 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
@@ -99,7 +98,7 @@ export function OpenTaskChatMark(props: {
   readonly className: string;
   readonly fallback: ReactNode;
 }): ReactNode {
-  const current = useMaybeOpenEpicHandle();
+  const current = use(EpicSessionContext);
   const sameCurrent =
     props.epicId !== null &&
     current !== null &&
