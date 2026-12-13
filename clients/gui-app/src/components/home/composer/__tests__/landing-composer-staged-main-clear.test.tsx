@@ -9,8 +9,6 @@ import { UndeliveredSendsTestMain, ManualSendsClock } from "@/lib/persist/__test
 import { nodeUndeliveredSendsFs } from "../../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import type { HostDirectoryFixture } from "./landing-composer-real-actions-harness-core";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-import type { LandingSendsRequest, LandingSendsResponse, LandingSendSettlement } from "@traycer-clients/shared/landing-send-operations";
-import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import type { StagedSandbox, StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import type { LandingSendDeadline } from "@/lib/epics/held-landing-sends";
@@ -83,12 +81,16 @@ describe("a staged create queued across another window's Clear", () => {
     const disposeSync = (): void => {
       const releaseHeldNotices = releaseNotices;
       releaseNotices = () => undefined;
+      // The projection is detached before the held notices are released: the
+      // window then hears the Clear, and its removal of the kept draft would
+      // go out under the admission the Clear ended, which main refuses. The
+      // app moves the projection to the new admission with that snapshot.
       for (const stop of [
         () => view?.unmount(),
         () => stopDriver?.(),
         () => queue?.requester.dispose(),
-        () => releaseHeldNotices(),
         () => detachProjection(),
+        () => releaseHeldNotices(),
       ]) {
         try { stop(); } catch (error: unknown) { cleanupError ??= error; }
       }
@@ -186,7 +188,7 @@ describe("a staged create queued across another window's Clear", () => {
       // Its mocks register before it imports the real composer and stores.
       const harness = await acquire(import("./landing-composer-real-actions-harness-core"),
         () => undefined, () => undefined);
-      const { LANDING_SURFACE: SURFACE, HOST_ID, EMPTY_TERMINAL, TYPED, sharedComposerMocks, mountComposerWithHostBinding, typeComposerContent } = harness;
+      const { LANDING_SURFACE: SURFACE, HOST_ID, EMPTY_TERMINAL, TYPED, sharedComposerMocks, mountComposerWithDraftShell, typeComposerContent } = harness;
       const hostMessenger = await load(import("@traycer-clients/shared/host-transport/host-messenger"));
       const hostOutcome = await load(import("@/lib/host/host-write-outcome"));
       const hostFixtures = await load(import("@traycer-clients/shared/host-client/mock/mock-host-directory"));
@@ -274,16 +276,7 @@ describe("a staged create queued across another window's Clear", () => {
         admissionSpy.mockRestore();
       };
       const window = ledger.openWindow("window-1");
-      const landingObservers = new Set<(request: LandingSendsRequest, answer: LandingSendsResponse) => void>();
-      const recordingBridge: LandingSendsBridge = {
-        ...window.landingSends,
-        call: (request) => {
-          const answer = window.landingSends.call(request);
-          for (const observer of landingObservers) observer(request, answer);
-          return answer;
-        },
-      };
-      installDesktopLandingSends(recordingBridge);
+      installDesktopLandingSends(window.landingSends);
       await wait(openDesktopPreferences(preferenceBridge));
       const accountInstalled = Promise.withResolvers<void>();
       const unlisten = subscribeAccountPreferences(() => {
@@ -413,25 +406,15 @@ describe("a staged create queued across another window's Clear", () => {
           }
         });
         stopObservations.push(stopRuntime);
-        let stamped: { readonly epicId: string; readonly sentAt: number } | null = null;
-        const readStamp = (): { readonly epicId: string; readonly sentAt: number } | null => stamped;
-        const settlement = Promise.withResolvers<{ readonly kind: "settled" | "stale"; readonly outcome: LandingSendSettlement }>();
-        landingObservers.add((request, answer) => {
-          if (request.kind === "stamp" && request.draftId === draftId && answer.kind === "stamped") {
-            if (cleanupPromise !== null) duplicateActivity = true;
-            if (stamped !== null) { duplicate = true; duplicateActivity = true; }
-            else {
-              stamped = { epicId: request.stamp.epicId, sentAt: request.stamp.sentAt };
-              // A main stamp requires both its matching terminal answer and
-              // the owning runtime's idle transition before teardown can pass.
-              unfinished.push(settlement.promise, runtimeIdle.promise);
-            }
-          }
-          if (request.kind === "settle" && request.draftId === draftId && stamped !== null &&
-              request.epicId === stamped.epicId && request.sentAt === stamped.sentAt &&
-              (answer.kind === "settled" || answer.kind === "stale"))
-            settlement.resolve({ kind: answer.kind, outcome: request.outcome });
-        });
+        // Main's custody of this send is the initial handoff it saved: the
+        // one new handoff of this scenario names the send's task.
+        const handoffKeysBefore = new Set(Object.keys(useInitialChatHandoffStore.getState().handoffs));
+        const sentHandoff = () => {
+          const added = Object.values(useInitialChatHandoffStore.getState().handoffs)
+            .filter((handoff) => !handoffKeysBefore.has(handoff.key));
+          if (added.length !== 1) throw new Error(`expected one new initial handoff, found ${String(added.length)}`);
+          return added[0];
+        };
         host.hostlessSource = true;
         useSurfaceHostSelectionStore.getState().setSelection(SURFACE, null);
         await wait(flushLandingDraftProjection());
@@ -456,7 +439,9 @@ describe("a staged create queued across another window's Clear", () => {
             launch.resolve(current.chatLaunch);
         });
         stopObservations.push(unsubscribe);
-        const mountedView = mountComposerWithHostBinding(draftId, null, binding);
+        // Mounted as the start page mounts a draft: seeded with the draft's
+        // own run selection, so the staged launch captures its Claude pick.
+        const mountedView = mountComposerWithDraftShell(draftId, null, binding);
         view = mountedView;
         requestQuery = host.composerQueryClient;
         typeComposerContent();
@@ -497,6 +482,8 @@ describe("a staged create queued across another window's Clear", () => {
         }));
         expect(readStagedSandbox(SURFACE)?.chatLaunch).toBe(capturedLaunch);
         expect(await wait(transferred.promise)).toBe(true);
+        // The owning runtime's idle transition must land before teardown.
+        unfinished.push(runtimeIdle.promise);
         const deadline = await wait(capturedDeadline.promise);
         const create = await wait(requester.nextRequest("epic.create"));
         const socket = await wait(requester.nextSocket());
@@ -509,10 +496,9 @@ describe("a staged create queued across another window's Clear", () => {
         );
         await wait(writeOpen(socket));
         expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
-        const acceptedStamp = readStamp();
-        if (acceptedStamp === null) throw new Error("the exact send stamp was not accepted");
-        expect(activeLedger.stamps()[draftId]).toMatchObject(acceptedStamp);
-        const handoffKey = initialChatHandoffKey({ hostId, userId: "user-a", epicId: acceptedStamp.epicId });
+        const sent = sentHandoff();
+        expect(sent).toMatchObject({ hostId, userId: "user-a", content: TYPED });
+        const handoffKey = initialChatHandoffKey({ hostId, userId: "user-a", epicId: sent.epicId });
         const memoryHandoff = useInitialChatHandoffStore.getState().handoffs[handoffKey];
         if (memoryHandoff === undefined) throw new Error("the initial handoff is absent from memory");
         const handoffRaw = activeSends.read(recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), handoffKey));
@@ -573,20 +559,17 @@ describe("a staged create queued across another window's Clear", () => {
             throw new Error("the live create did not reach the host");
           const frame = outcome.frame;
           expect(frame.method).toBe("epic.create");
-          expect(frame.params).toMatchObject({ epic: { id: acceptedStamp.epicId, initialUserPrompt: "hello" } });
+          expect(frame.params).toMatchObject({ epic: { id: sent.epicId, initialUserPrompt: "hello" } });
           socket.fireMessage({ kind: "response", requestId: frame.requestId, method: frame.method, schemaVersion: frame.schemaVersion, result: { roomInfo: null, task: null, initialTurnStarted: true }, error: null });
           expect((await wait(completion)).kind).toBe("resolved");
         }
-        const terminal = await wait(settlement.promise);
         await wait(runtimeIdle.promise);
         if (duplicate || requester.requestCompletions().filter((request) => request.method === "epic.create").length !== 1)
           throw new Error("the sending attempt repeated during observation");
         if (scenario === "main-clear") {
-          expect(terminal.outcome).toBe("given-up");
           expect(draftById(draftId)?.content).toEqual(TYPED);
           expect(requester.sockets().flatMap((s) => s.sentFrames).filter((frame) => frame.kind === "request" && frame.method === "epic.create")).toEqual([]);
         } else {
-          expect(terminal).toEqual({ kind: "settled", outcome: "landed" });
           await wait(removed.promise);
           expect(draftById(draftId)).toBeUndefined();
         }
