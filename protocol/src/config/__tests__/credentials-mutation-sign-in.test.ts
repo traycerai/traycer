@@ -243,7 +243,10 @@ describe("credentials mutation store", () => {
         }
         writeFileSync(stagePath, stageContents);
 
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeStoreWaiting(
+          refreshStub(rotateOk).fn,
+          PRODUCTION_LOCK_WAIT_MS,
+        );
         await expect(
           runInitGate({
             paths: { credentialsPath, metaPath },
