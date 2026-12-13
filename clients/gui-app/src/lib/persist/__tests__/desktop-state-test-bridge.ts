@@ -447,7 +447,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   private readonly admissionWaiters: Array<() => void> = [];
   private readonly service: DesktopStateService;
   private readonly admissions: DesktopStateAdmissions;
-  private readonly windowId: string;
+  readonly windowId: string;
   private readonly enforceAdmissions: boolean;
   /** Main's window state, which judges a staging release as the IPC layer does. */
   landingWindows: PerWindowState | null = null;

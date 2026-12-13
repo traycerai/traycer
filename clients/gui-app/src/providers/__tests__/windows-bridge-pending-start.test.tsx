@@ -96,6 +96,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { clear, createStore } from "idb-keyval";
 import { worktreeStagingKeyString } from "@/stores/worktree/worktree-intent-staging-store";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { tabItemId } from "@/stores/tabs/layout";
 import type {
   DesktopAuthSessionSnapshot,
@@ -556,11 +557,11 @@ async function mountVerifiedPendingStart(options: {
     expect(pendingProjection.landingAdmissionId).toBe(writeAdmissionId);
     if (options.initiallyReadable === true) {
       expect(pendingProjection.landingRoutePending).not.toBe(true);
-      expect(pendingProjection.landingDrafts).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: legacyDraftId, content }),
-        ]),
-      );
+      expect(
+        pendingProjection.landingDrafts.find(
+          (draft) => draft.id === legacyDraftId,
+        )?.content,
+      ).toEqual(content);
       expect(pendingProjection.activeLandingDraftId).toBe(legacyDraftId);
       expect(pendingProjection.activeRoute).toBe(`/draft/${legacyDraftId}`);
     } else {
@@ -634,6 +635,8 @@ async function mountVerifiedPendingStart(options: {
       },
     };
     const rootRoute = createRootRouteWithContext<AppRouterContext>()({
+      validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
+      beforeLoad: (_match) => {},
       component: () => (
         <>
           <TabNavigationRouteBridge />
@@ -747,11 +750,11 @@ async function mountVerifiedPendingStart(options: {
         expect(desktopLandingRoutePending()).toBe(!options.initiallyReadable);
         if (options.initiallyReadable === true) {
           expect(projection.landingRoutePending).not.toBe(true);
-          expect(projection.landingDrafts).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ id: legacyDraftId, content }),
-            ]),
-          );
+          expect(
+            projection.landingDrafts.find(
+              (draft) => draft.id === legacyDraftId,
+            )?.content,
+          ).toEqual(content);
           expect(projection.activeLandingDraftId).toBe(legacyDraftId);
           expect(
             useLandingDraftStore.getState().drafts.map(({ id }) => id),
@@ -1408,15 +1411,20 @@ describe("<WindowsBridgeProvider />", () => {
         }
         pending.setHoldProjectionNotices(false);
         expect(
-          pending.deliveredProjectionNotices.slice(noticeStartIndex),
-        ).toContainEqual(
-          expect.objectContaining({
-            revision: persistedSettingsSnapshot.revision,
-            landingAdmissionId: pending.writeAdmissionId,
-            activeRoute: "/settings",
-            tabStripLayout: persistedSettingsSnapshot.tabStripLayout,
-          }),
-        );
+          pending.deliveredProjectionNotices
+            .slice(noticeStartIndex)
+            .map((notice) => ({
+              revision: notice.revision,
+              landingAdmissionId: notice.landingAdmissionId,
+              activeRoute: notice.activeRoute,
+              tabStripLayout: notice.tabStripLayout,
+            })),
+        ).toContainEqual({
+          revision: persistedSettingsSnapshot.revision,
+          landingAdmissionId: pending.writeAdmissionId,
+          activeRoute: "/settings",
+          tabStripLayout: persistedSettingsSnapshot.tabStripLayout,
+        });
         expect(preferenceStorage.installedAccountPreferences()).toBeNull();
 
         await waitFor(() => {

@@ -232,7 +232,7 @@ export function useNamedTestPlacementTarget(
 export function holdRecordingDraftBlobClient(
   args: Omit<AcquireDraftMirrorArgs, "client">,
 ): () => void {
-  const request = ((method: string, params: unknown) => {
+  const recordRequest = (method: string, params: unknown): Promise<unknown> => {
     landingMocks.draftBlobRequests.push({
       hostId: args.hostId,
       method,
@@ -247,12 +247,13 @@ export function holdRecordingDraftBlobClient(
       });
     }
     return landingMocks.draftBlobRequest(args.hostId, method, params);
-  }) as HostRequester<HostRpcRegistry>["request"];
+  };
+  const request = recordRequest as HostRequester<HostRpcRegistry>["request"];
   const requestWithOptions = ((
     method: string,
     params: unknown,
     _options: unknown,
-  ) => request(method, params)) as HostRequester<HostRpcRegistry>["requestWithOptions"];
+  ) => recordRequest(method, params)) as HostRequester<HostRpcRegistry>["requestWithOptions"];
   return holdDraftMirrorSession({
     ...args,
     client: withDraftTestRequestMethods({ request, requestWithOptions }) as never,
