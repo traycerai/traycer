@@ -378,7 +378,11 @@ class FakeMain {
         return "claimed";
       }
       case "observe-driver":
-        return this.observe(request.pendingId, request.token);
+        return this.observe(
+          request.pendingId,
+          request.token,
+          request.strict === true,
+        );
       case "record-driver-receipt":
         return this.writeClaimed(
           request.kind,
@@ -561,12 +565,25 @@ class FakeMain {
   private observe(
     pendingId: string,
     token: string,
+    strict: boolean,
   ): PendingLandingDriverObservationResult {
     const slot = this.live(pendingId, token);
-    if (slot === null || slot.state !== "claimed") return "held";
+    if (slot === null) return "held";
+    // A strict boundary may also be taken on an unissued, unclaimed proof.
+    if (strict ? slot.state === "claimed" && slot.unissued : slot.state !== "claimed" || slot.unissued)
+      return "held";
     this.slots.delete(pendingId);
     const original = recordOf(slot.pendingRaw);
     const prior = original.observationRequestedAt;
+    if (strict) {
+      // Real main holds a clock that has not passed the last boundary; this
+      // one always passes it, so a test never races the millisecond.
+      const at =
+        typeof prior === "number" ? Math.max(Date.now(), prior + 1) : Date.now();
+      const raw = JSON.stringify({ ...original, observationRequestedAt: at });
+      this.entries.set(pendingKeyOf(pendingId), raw);
+      return { kind: "observed", raw };
+    }
     if (typeof prior !== "number") return "held";
     const raw = JSON.stringify({
       ...original,
@@ -741,7 +758,6 @@ export const {
   deferred,
   mocks,
   mount,
-  openTask,
   seed,
   waitForCreateChats,
 } = fixture;
