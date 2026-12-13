@@ -5,18 +5,24 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   useCourierDetailedViewToggleShown,
   useCourierThreadEyeShown,
+  useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
+  setNewBotsDetailedView,
+  setUnwrittenBotDetailedView,
   useCourierDetailedView,
+  useNewBotsDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
 /**
- * The eye at the top right of a bot's chat, once it holds messages: it
- * switches that chat between its conversation and Detailed view, the full
- * transcript, and is remembered for the chat on this device, so two chats
- * side by side each carry their own. In Detailed view it is a labelled pill,
+ * The eye at the top right of a bot's chat, once it holds messages, and of a
+ * bot nothing has been written in yet: it switches that chat between its
+ * conversation and Detailed view, the full transcript, and is remembered for
+ * the chat on this device, so two chats side by side each carry their own. In
+ * a bot nothing has been written in, the pick is also the view the bots made
+ * after it start in. In Detailed view it is a labelled pill,
  * so the person can see which view they are in and how to leave it, drawn
  * whether or not the chat holds messages yet. A child agent's chat has no
  * conversation, so no eye, and an old chat nothing has been sent in since the
@@ -28,18 +34,29 @@ import {
  */
 export function CourierDetailedViewToggle(props: {
   readonly chatId: string;
+  readonly loaded: boolean;
   readonly hasMessages: boolean;
 }) {
   const { chatId } = props;
-  const shown = useCourierDetailedViewToggleShown(chatId, props.hasMessages);
+  const shown = useCourierDetailedViewToggleShown(
+    chatId,
+    props.loaded,
+    props.hasMessages,
+  );
   const detailed = useCourierDetailedView(chatId);
+  const unwrittenBot = useIsUnwrittenBot(
+    chatId,
+    props.loaded,
+    props.hasMessages,
+  );
   if (!shown) return null;
   return (
     <DetailedViewEye
       detailed={detailed}
       placement="corner"
       onSwitch={(next) => {
-        setCourierDetailedView(chatId, next);
+        if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
+        else setCourierDetailedView(chatId, next);
       }}
     />
   );
@@ -70,14 +87,31 @@ export function CourierThreadEye(props: {
 }
 
 /**
- * Where the eye sits: floating at the top right corner of the chat, or in
- * the flow of a thread's header row (`THREAD_HEADER_CONTAINER`), where it
- * gives back a pixel above and below so the row keeps the height of its
- * other 28px buttons.
+ * The same eye on the New task screen, before any bot exists: it picks the
+ * view the task's first bot, and every bot made after it, starts in on this
+ * device. A chat that already exists keeps its own view. The page places it.
+ */
+export function NewBotsDetailedViewToggle() {
+  const detailed = useNewBotsDetailedView();
+  return (
+    <DetailedViewEye
+      detailed={detailed}
+      placement="in-flow"
+      onSwitch={setNewBotsDetailedView}
+    />
+  );
+}
+
+/**
+ * Where the eye sits: floating at the top right corner of the chat, in the
+ * flow of a thread's header row (`THREAD_HEADER_CONTAINER`), where it gives
+ * back a pixel above and below so the row keeps the height of its other 28px
+ * buttons, or wherever its parent puts it.
  */
 const EYE_LAYOUT = {
   corner: "absolute top-3 right-4 z-10",
   row: "-my-px",
+  "in-flow": "",
 } as const;
 
 /**

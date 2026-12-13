@@ -1,4 +1,10 @@
 import "./start-thread-stubs";
+import { renderHook } from "@testing-library/react";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  refuseChatViewStorage,
+  refuseViewStorage,
+} from "@/stores/courier/__tests__/refuse-view-storage";
 import { describe, expect, it, vi } from "vitest";
 import {
   BOT_ID,
@@ -177,6 +183,160 @@ describe("createTaskBot (Add a bot)", () => {
     await settle();
     expect(app.createChatRequests).toHaveLength(1);
     expect(app.greetingMode(request.chatId)).toBe("none");
+  });
+
+  /**
+   * Add a bot while new bots default to `detailed`, with the host's answer
+   * held: the view it reads as at the press, and once the answer has come.
+   */
+  async function viewOfAddedBot(
+    detailed: boolean,
+  ): Promise<{ readonly atPress: boolean; readonly afterAnswer: boolean }> {
+    const app = await boot("held");
+    const { setNewBotsDetailedView, useCourierDetailedView } =
+      await import("@/stores/courier/courier-detailed-view-store");
+    const viewOf = (chatId: string): boolean =>
+      renderHook(() => useCourierDetailedView(chatId)).result.current;
+    setNewBotsDetailedView(detailed);
+    app.createTaskBot();
+    await settle();
+    const chatId = app.createChatRequests[0].chatId;
+    const atPress = viewOf(chatId);
+    app.answerCreates();
+    await settle();
+    return { atPress, afterAnswer: viewOf(chatId) };
+  }
+
+  it("starts the new bot in Detailed view from the press, when new bots default to it", async () => {
+    expect(await viewOfAddedBot(true)).toEqual({
+      atPress: true,
+      afterAnswer: true,
+    });
+  });
+
+  it("leaves the new bot in the conversation when new bots default to Focused", async () => {
+    expect(await viewOfAddedBot(false)).toEqual({
+      atPress: false,
+      afterAnswer: false,
+    });
+  });
+
+  describe("a bot that opens before the host's answer comes", () => {
+    /** The saved choice for `chatId`: what this device's record holds. */
+    function savedChoice(chatId: string): "detailed" | "conversation" | null {
+      const raw = localStorage.getItem(
+        persistKey(STORE_KEYS.courierDetailedView),
+      );
+      if (raw === null) return null;
+      const state: unknown = Reflect.get(JSON.parse(raw), "state");
+      if (typeof state !== "object" || state === null) return null;
+      const detailed: unknown = Reflect.get(state, "detailedChatIds");
+      const conversation: unknown = Reflect.get(state, "conversationChatIds");
+      if (typeof detailed === "object" && detailed !== null) {
+        if (Object.hasOwn(detailed, chatId)) return "detailed";
+      }
+      if (typeof conversation === "object" && conversation !== null) {
+        if (Object.hasOwn(conversation, chatId)) return "conversation";
+      }
+      return null;
+    }
+
+    /**
+     * Add a bot while new bots default to `detailed`, publish its row so the
+     * watcher opens it, the host's answer held. The store is the one the
+     * booted app loaded.
+     */
+    async function openedBeforeAnswer(detailed: boolean): Promise<{
+      readonly app: App;
+      readonly chatId: string;
+      readonly store: typeof import("@/stores/courier/courier-detailed-view-store");
+    }> {
+      const app = await boot("held");
+      const store =
+        await import("@/stores/courier/courier-detailed-view-store");
+      store.setNewBotsDetailedView(detailed);
+      app.createTaskBot();
+      await settle();
+      const chatId = app.createChatRequests[0].chatId;
+      app.putRows([(hostId) => chatRow(chatId, {}, hostId)]);
+      app.markChatListAnswered();
+      app.mountWatcher();
+      await settle();
+      expect(app.botsPaneFrontChatId()).toBe(chatId);
+      return { app, chatId, store };
+    }
+
+    it("keeps its Focused start when the default turns Detailed before the answer is released", async () => {
+      const { app, chatId, store } = await openedBeforeAnswer(false);
+
+      store.setNewBotsDetailedView(true);
+      app.answerCreates();
+      await settle();
+
+      expect(savedChoice(chatId)).toBeNull();
+    });
+
+    it("keeps the person's own Focused choice when the default turns back to Detailed before the answer is released", async () => {
+      const { app, chatId, store } = await openedBeforeAnswer(true);
+      expect(savedChoice(chatId)).toBe("detailed");
+
+      store.setUnwrittenBotDetailedView(chatId, false);
+      store.setNewBotsDetailedView(true);
+      app.answerCreates();
+      await settle();
+
+      expect(savedChoice(chatId)).toBe("conversation");
+    });
+  });
+
+  describe("a chat's Detailed pick that storage refused, when a bot is added after it", () => {
+    it("keeps the chat in Detailed view", async () => {
+      const app = await boot("held");
+      const store =
+        await import("@/stores/courier/courier-detailed-view-store");
+      store.setNewBotsDetailedView(true);
+      const viewOf = (chatId: string): boolean =>
+        renderHook(() => store.useCourierDetailedView(chatId)).result.current;
+      // Only a write that makes the stored record longer is refused: this
+      // chat's first pick, and the new bot's.
+      const allowWrites = refuseChatViewStorage(
+        (current, next) => current !== null && next.length > current.length,
+      );
+      try {
+        store.setCourierDetailedView("earlier-chat", true);
+        expect(viewOf("earlier-chat")).toBe(true);
+
+        app.createTaskBot();
+        await settle();
+        app.answerCreates();
+        await settle();
+      } finally {
+        allowWrites();
+      }
+
+      expect(viewOf("earlier-chat")).toBe(true);
+      expect(viewOf(app.createChatRequests[0].chatId)).toBe(true);
+    });
+  });
+
+  describe("when this device's storage refuses the view's records", () => {
+    it("still opens the accepted bot", async () => {
+      const app = await boot("held");
+      const { setNewBotsDetailedView } =
+        await import("@/stores/courier/courier-detailed-view-store");
+      setNewBotsDetailedView(true);
+      const allowWrites = refuseViewStorage();
+      try {
+        app.createTaskBot();
+        await settle();
+        app.answerCreates();
+        await settle();
+      } finally {
+        allowWrites();
+      }
+
+      expect(app.botsPaneFrontChatId()).toBe(app.createChatRequests[0].chatId);
+    });
   });
 
   it("keeps the new bot in the bots pane, as its active tab, with the task left open", async () => {

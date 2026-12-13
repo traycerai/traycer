@@ -27,6 +27,7 @@ test.use({
 
 const OLD_ROW = "Thanks. Summarise what we did.";
 const NEW_ROW = "Now add a tag to it";
+const CHAT_ID = "chat-old-chat-eye";
 
 async function openOldChat(
   page: Page,
@@ -176,19 +177,95 @@ test.describe("the task menu's Detailed view row, read from the tile's own sessi
   const item = (page: Page, name: string) =>
     page.getByRole("menuitem", { name });
 
-  test("a new bot with nothing in it offers no way in, and the first message brings it", async ({
+  /** What this device's storage holds: the chat's own choice and the new-bots default. */
+  async function stored(page: Page): Promise<{
+    readonly chat: "detailed" | "conversation" | null;
+    readonly newBotsDetailed: boolean | null;
+  }> {
+    const raw = await page.evaluate(() => {
+      const read = (leaf: string): string | null => {
+        const key = Object.keys(localStorage).find((name) =>
+          name.endsWith(leaf),
+        );
+        return key === undefined ? null : localStorage.getItem(key);
+      };
+      return {
+        record: read("courier-detailed-view"),
+        defaults: read("courier-new-bots-view"),
+      };
+    });
+    const state = (json: string | null): unknown => {
+      if (json === null) return null;
+      const parsed: unknown = JSON.parse(json);
+      return typeof parsed === "object" && parsed !== null
+        ? Reflect.get(parsed, "state")
+        : null;
+    };
+    const chatIn = (record: unknown, field: string): boolean => {
+      if (typeof record !== "object" || record === null) return false;
+      const ids: unknown = Reflect.get(record, field);
+      return (
+        typeof ids === "object" && ids !== null && Object.hasOwn(ids, CHAT_ID)
+      );
+    };
+    const record = state(raw.record);
+    const defaults = state(raw.defaults);
+    let chat: "detailed" | "conversation" | null = null;
+    if (chatIn(record, "detailedChatIds")) chat = "detailed";
+    if (chatIn(record, "conversationChatIds")) chat = "conversation";
+    const detailed: unknown =
+      typeof defaults === "object" && defaults !== null
+        ? Reflect.get(defaults, "detailed")
+        : null;
+    return {
+      chat,
+      newBotsDetailed: typeof detailed === "boolean" ? detailed : null,
+    };
+  }
+
+  /** Chooses the row from the keyboard, as a person without a pointer does. */
+  async function chooseByKeyboard(page: Page, name: string): Promise<void> {
+    await item(page, name).focus();
+    await page.keyboard.press("Enter");
+  }
+
+  test("a new bot with nothing in it offers the Detailed view row: choosing it sets the chat and the default, and once it has a message the row switches only the chat", async ({
     page,
   }, testInfo) => {
     await openOldChat(page, "folded", null, MENU);
     await expect(page.getByTestId("chat-tile")).toBeVisible();
-    await expect(item(page, "Detailed view")).toHaveCount(0);
+    await expect(item(page, "Detailed view")).toBeVisible();
+    await expect
+      .poll(() => stored(page))
+      .toEqual({
+        chat: null,
+        newBotsDetailed: null,
+      });
     await shot(page, testInfo, "menu-empty-bot");
+
+    await chooseByKeyboard(page, "Detailed view");
+
+    await expect(item(page, "Leave detailed view")).toBeVisible();
+    await expect
+      .poll(() => stored(page))
+      .toEqual({
+        chat: "detailed",
+        newBotsDetailed: true,
+      });
 
     await page.evaluate(() =>
       window.__eyeProbe?.hostRecordsSend("Now add a tag to it"),
     );
+    await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
+    await chooseByKeyboard(page, "Leave detailed view");
 
     await expect(item(page, "Detailed view")).toBeVisible();
+    await expect
+      .poll(() => stored(page))
+      .toEqual({
+        chat: "conversation",
+        newBotsDetailed: true,
+      });
   });
 
   test("a new bot kept in Detailed view still offers the way out", async ({

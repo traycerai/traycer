@@ -70,9 +70,11 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
+  setUnwrittenBotDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
+import { isUnwritten } from "@/lib/bots-in-tasks/unused-chat";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
@@ -727,10 +729,11 @@ function TaskPaneMoreMenu(props: {
  * Switches the bot's chat or the thread in front between its conversation and
  * Detailed view, as the eye in the chat does; none for any other chat, nor
  * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
- * bot or a new thread nothing has been written in yet. `onSwitched` runs
- * after the switch, for a menu drawn over the chat that should get out of
- * its way. `separatorBefore` heads it with a separator, drawn only with the
- * item, for a menu where it opens a group.
+ * thread nothing has been written in yet. In a bot nothing has been written
+ * in, the pick is also the view the bots made after it start in.
+ * `onSwitched` runs after the switch, for a menu drawn over the chat that
+ * should get out of its way. `separatorBefore` heads it with a separator,
+ * drawn only with the item, for a menu where it opens a group.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
@@ -743,13 +746,14 @@ export function DetailedViewMenuItem(props: {
   const blankThread = useIsBlankNewThread(props.chat);
   const emptyBot = useIsEmptyBotChat(props.chat);
   // Nothing to show yet is a reason not to go in, never one to stay.
-  if (!offered || ((blankThread || emptyBot) && !detailed)) return null;
+  if (!offered || (blankThread && !detailed)) return null;
   return (
     <>
       {props.separatorBefore ? <DropdownMenuSeparator /> : null}
       <DropdownMenuItem
         onSelect={() => {
-          setCourierDetailedView(chatId, !detailed);
+          if (emptyBot) setUnwrittenBotDetailedView(chatId, !detailed);
+          else setCourierDetailedView(chatId, !detailed);
           props.onSwitched?.();
         }}
       >
@@ -785,8 +789,9 @@ const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
 
 /**
  * Whether the chat is a bot's, not a thread, and the session its tile
- * instance selected has loaded a transcript with no row in it: the rule the
- * eye draws by. `false` while nothing is loaded, and before the tile has
+ * instance selected has loaded with nothing in it and nothing of this
+ * window's on its way (`isUnwritten`): a first message still sending is
+ * not empty. `false` while nothing is loaded, and before the tile has
  * selected a session: what is not known here is not empty.
  */
 function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
@@ -807,12 +812,7 @@ function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
     handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
     () => {
       if (handle === null) return false;
-      const session = handle.store.getState();
-      return (
-        session.snapshotLoaded &&
-        session.messages.length === 0 &&
-        session.transcriptWindow.rowCount === 0
-      );
+      return isUnwritten(handle.store.getState());
     },
   );
 }

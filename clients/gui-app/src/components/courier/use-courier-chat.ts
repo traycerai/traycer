@@ -138,21 +138,41 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
 }
 
 /**
+ * Whether this is a bot's chat that, as loaded here, holds nothing yet: a
+ * view picked in it is also the view the bots made after it start in.
+ */
+export function useIsUnwrittenBot(
+  chatId: string,
+  loaded: boolean,
+  hasMessages: boolean,
+): boolean {
+  const bot = useMaybeEpicStore(
+    (s) => taskChatRole(s, chatId) === "bot",
+    false,
+  );
+  return bot && loaded && !hasMessages;
+}
+
+/**
  * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
- * is offered and the chat holds messages, and always while it is in Detailed
- * view, which the pill is the way out of. Not in the tile the phone's header
- * is for, whose panel drawer holds the switch. A tile that heads its chat
- * with the thread's header (`useHasThreadHeader`) draws none: the header row
- * holds the switch.
+ * is offered and the chat holds messages or is a bot nothing has been written
+ * in yet, and always while it is in Detailed view, which the pill is the way
+ * out of. Not in the tile the phone's header is for, whose panel drawer holds
+ * the switch. A tile that heads its chat with the thread's header
+ * (`useHasThreadHeader`) draws none: the header row holds the switch.
  */
 export function useCourierDetailedViewToggleShown(
   chatId: string,
+  loaded: boolean,
   hasMessages: boolean,
 ): boolean {
   const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
+  const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
   const headerSwitches = useMobileHeaderChatId() === chatId;
-  return offered && (hasMessages || detailed) && !headerSwitches;
+  return (
+    offered && (hasMessages || detailed || unwrittenBot) && !headerSwitches
+  );
 }
 
 /**
@@ -218,9 +238,12 @@ export function useCourierThreadEyeShown(
  */
 export function useCourierDetailedViewToggleInset(
   chatId: string,
+  loaded: boolean,
   hasMessages: boolean,
 ): string {
-  return useCourierDetailedViewToggleShown(chatId, hasMessages) ? "pt-12" : "";
+  return useCourierDetailedViewToggleShown(chatId, loaded, hasMessages)
+    ? "pt-12"
+    : "";
 }
 
 /**

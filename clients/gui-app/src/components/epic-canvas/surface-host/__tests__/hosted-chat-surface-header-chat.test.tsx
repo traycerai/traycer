@@ -78,10 +78,10 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
   renderTile: (): ReactNode => (
     <>
       <span data-chat={INSTANCE_ID}>
-        <CourierDetailedViewToggle chatId={INSTANCE_ID} hasMessages />
+        <CourierDetailedViewToggle chatId={INSTANCE_ID} loaded hasMessages />
       </span>
       <span data-chat="another-chat">
-        <CourierDetailedViewToggle chatId="another-chat" hasMessages />
+        <CourierDetailedViewToggle chatId="another-chat" loaded hasMessages />
       </span>
     </>
   ),

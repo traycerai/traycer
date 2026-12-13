@@ -61,7 +61,7 @@ function viewOf(
       {part === "probe" ? (
         <Probe chatId={chatId} />
       ) : (
-        <CourierDetailedViewToggle chatId={chatId} hasMessages />
+        <CourierDetailedViewToggle chatId={chatId} loaded hasMessages />
       )}
     </EpicSessionContext>,
   );
