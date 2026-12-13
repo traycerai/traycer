@@ -15749,10 +15749,27 @@ describe("<ChatTile />", () => {
       targetTurnId: null,
     });
 
-    const waitingStamps = (): HTMLElement[] =>
-      screen
-        .queryAllByTestId("courier-bubble-stamp")
-        .filter((stamp) => stamp.textContent === "Waiting");
+    /**
+     * What a waiting message of hers draws on its bubble: the thin bar of a
+     * message the host has, over a bubble that is not faded. No bubble reads
+     * "Sent · waiting for" the bot as text; only the row's hidden live region
+     * does.
+     */
+    const waitingBars = (): HTMLElement[] => {
+      expect(
+        screen
+          .queryAllByText(/^Sent · waiting for /u)
+          .filter((line) => line.closest(".sr-only") === null),
+      ).toHaveLength(0);
+      return screen
+        .queryAllByTestId("courier-sending-bar")
+        .filter(
+          (bar) =>
+            bar.parentElement?.querySelector(
+              "[data-courier-stamp-body].opacity-55",
+            ) === null,
+        );
+    };
 
     async function openWith(items: ChatQueuedItem[]): Promise<void> {
       chatHarness.teardown();
@@ -15766,7 +15783,7 @@ describe("<ChatTile />", () => {
 
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(waitingStamps()).toHaveLength(2);
+      expect(waitingBars()).toHaveLength(2);
       expect(screen.getAllByText("Queued prompt").length).toBeGreaterThan(0);
       // A message the host downgraded to run next says only that it waits.
       expect(screen.queryByText(REASON)).toBeNull();
@@ -15821,7 +15838,7 @@ describe("<ChatTile />", () => {
       };
 
       await waitFor(() => {
-        expect(waitingStamps()).toHaveLength(1);
+        expect(waitingBars()).toHaveLength(1);
       });
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
       expect(shown()).toBe(1);
@@ -15848,7 +15865,7 @@ describe("<ChatTile />", () => {
 
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
-      expect(waitingStamps()).toHaveLength(0);
+      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
     it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {
@@ -15856,7 +15873,7 @@ describe("<ChatTile />", () => {
 
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
-      expect(waitingStamps()).toHaveLength(0);
+      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
     it("lists an agent's waiting message as one queue row in the Detailed view, with no Sending", async () => {
@@ -15873,7 +15890,7 @@ describe("<ChatTile />", () => {
 
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
-      expect(waitingStamps()).toHaveLength(0);
+      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
     it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
@@ -15892,7 +15909,7 @@ describe("<ChatTile />", () => {
       ).toBeNull();
       expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
-      expect(waitingStamps()).toHaveLength(2);
+      expect(waitingBars()).toHaveLength(2);
     });
 
     function shellOutput(
@@ -16113,7 +16130,7 @@ describe("<ChatTile />", () => {
       await openWith([NEXT_TURN_WAITING, shellOutput("shell-a", {})]);
 
       await waitFor(() => {
-        expect(waitingStamps()).toHaveLength(1);
+        expect(waitingBars()).toHaveLength(1);
       });
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);

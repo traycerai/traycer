@@ -13,6 +13,7 @@ const BOT_NAME_FALLBACK = "Bot";
 interface BotFacts {
   readonly botChatId: string;
   readonly botName: string;
+  readonly botTitle: string | null;
   readonly botHostId: string | null;
   /**
    * The chat is itself a bot, and one whose reading rests on no parent the
@@ -49,6 +50,7 @@ export function useCourierChatScopeValue(
       hostId: sessionHostId,
       botChatId: facts.botChatId,
       botName: facts.botName,
+      botTitle: facts.botTitle,
       // Only a bot's own conversation starts a thread (a thread's chat is no
       // settled bot), and only while a person may write to the bot: its
       // message box's answer, where its computer's own word wins. Its
@@ -78,6 +80,7 @@ function botFactsOf(
   return {
     botChatId,
     botName: botTitle ?? BOT_NAME_FALLBACK,
+    botTitle,
     botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:
       chat.threadOf === undefined &&
