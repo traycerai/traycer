@@ -70,6 +70,9 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
 
+/** A clock label as the app writes it: "9:25 AM" or "09:25". */
+const CLOCK = /^\d{1,2}:\d{2}(\s?[AP]M)?$/u;
+
 const SHORT_BOT = "Deploy bot";
 const LONG_BOT =
   "Quarterly infrastructure reliability and cost review assistant for every regional platform team and their on-call rotations worldwide";
@@ -106,7 +109,6 @@ for (const { name, shot, use } of VIEWPORTS) {
         "take this next",
       );
       await expect(stampOf(page, id).locator("time")).toHaveCount(1);
-      const time = await stampOf(page, id).textContent();
       await expect(statusText(page)).toHaveCount(0);
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBeLessThan(1);
@@ -115,7 +117,8 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(liveRegionOf(page, "take this next")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
-      await expect(stampOf(page, id)).toHaveText(time ?? "");
+      // The host's stored time may replace the device's: a clock either way.
+      await expect(stampOf(page, id)).toHaveText(CLOCK);
       await expect(statusText(page)).toHaveCount(0);
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBe(1);
@@ -266,6 +269,10 @@ for (const { name, shot, use } of VIEWPORTS) {
               height: number;
               time: number;
               bar: number;
+              clock: string;
+              room: string;
+              fonts: string;
+              faded: boolean;
             }[] = [];
             const target = window as unknown as {
               __bubbleFrames: typeof frames;
@@ -287,6 +294,15 @@ for (const { name, shot, use } of VIEWPORTS) {
                   bar: last.querySelectorAll(
                     '[data-testid="courier-sending-bar"]',
                   ).length,
+                  clock: last.querySelector("time")?.textContent ?? "",
+                  room:
+                    last
+                      .querySelector<HTMLElement>("[data-courier-stamp-frame]")
+                      ?.style.getPropertyValue("--courier-stamp") ?? "",
+                  fonts: document.fonts.status,
+                  faded:
+                    last.querySelector("[data-courier-stamp-body].opacity-55") !==
+                    null,
                 });
               }
               if (!target.__stopFrames) requestAnimationFrame(look);
@@ -344,6 +360,10 @@ for (const { name, shot, use } of VIEWPORTS) {
                 height: number;
                 time: number;
                 bar: number;
+                clock: string;
+                room: string;
+                fonts: string;
+                faded: boolean;
               }[];
               __stopFrames: boolean;
             };
@@ -351,10 +371,16 @@ for (const { name, shot, use } of VIEWPORTS) {
             return target.__bubbleFrames;
           });
           expect(frames.length).toBeGreaterThan(20);
-          const sizes = new Set(
-            frames.map((frame) => `${frame.width}x${frame.height}`),
-          );
-          expect([...sizes]).toHaveLength(1);
+          // Where a frame's box differs from the one before it, with what the
+          // bubble held then.
+          const changes = frames.flatMap((frame, index) => {
+            const before = frames[index - 1];
+            return before === undefined ||
+              (before.width === frame.width && before.height === frame.height)
+              ? []
+              : [{ index, before, after: frame }];
+          });
+          expect(changes).toEqual([]);
           // The time is there on every frame the bubble is, the bar until taken.
           expect(frames.every((frame) => frame.time === 1)).toBe(true);
           expect(frames[0]?.bar).toBe(1);
