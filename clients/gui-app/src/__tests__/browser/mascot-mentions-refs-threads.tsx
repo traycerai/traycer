@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
@@ -40,7 +43,6 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
-  createFixtureRunnerHost,
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
@@ -242,7 +244,47 @@ recordNegotiatedHostMethods(HOST_ID, [
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-const runnerHost = createFixtureRunnerHost();
+const localHost = {
+  hostId: HOST_ID,
+  websocketUrl: "ws://127.0.0.1:9/rpc",
+  version: "2.0.0",
+  pid: 4343,
+  systemHostName: "mascot-refs-fixture",
+  displayName: "mascot-refs-fixture",
+  availability: "available",
+} as const;
+
+const SIGN_IN_TOKEN = "mascot-refs-token";
+const baseUser = createAuthenticatedUserFixture(undefined);
+const fixtureUser = createAuthenticatedUserFixture({
+  user: { ...baseUser.user, id: VIEWER_ID },
+});
+
+/** A signed-in window: its host requests carry a bearer the runner accepts. */
+class SignedInRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(bearer: string) {
+    return Promise.resolve(
+      bearer === SIGN_IN_TOKEN
+        ? { kind: "valid" as const, user: fixtureUser }
+        : { kind: "rejected" as const },
+    );
+  }
+}
+
+const runnerHost = new SignedInRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+
+await runnerHost.tokenStore.signIn(
+  { token: SIGN_IN_TOKEN, refreshToken: "mascot-refs-refresh" },
+  credentialsIdentityFromAuthenticatedUser(fixtureUser),
+);
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "mascot-mentions-refs-threads",
   extra: {
