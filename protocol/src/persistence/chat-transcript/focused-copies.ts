@@ -17,7 +17,15 @@ import type {
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
-import { approvalCardText } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  approvalCardText,
+  nameIsWholeInput,
+} from "@traycer/protocol/host/agent/gui/approval-text";
+import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
+import {
+  leafOf,
+  relativeTo,
+} from "@traycer/protocol/host/agent/gui/path-display";
 import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
@@ -524,9 +532,14 @@ function permissionSubject(block: ApprovalBlock): ApprovalSubject {
     block.description ?? "",
     detail,
   );
+  // The card draws a call named by its whole input as that name alone
+  // (`nameIsWholeInput`), and otherwise heads with the description only when
+  // `approvalCardText` makes it the headline.
+  const descriptionDrawn =
+    !nameIsWholeInput(block.toolName, detail) && text.headline !== null;
   return {
     toolName: block.toolName,
-    description: text.headline === null ? null : block.description,
+    description: descriptionDrawn ? block.description : null,
     inputSummary: block.inputSummary,
     inputDetail: detail === null ? null : toolInputDetailCopy(detail),
   };
@@ -679,18 +692,13 @@ function fileEditStub(
   return copy;
 }
 
-/** A path as the card can show it without carrying more of it (see above). */
+/**
+ * A path as the card can show it without carrying more of it (see above),
+ * by the card's own path rules (`path-display.ts`).
+ */
 function displayablePath(path: string, roots: readonly string[]): string {
-  for (const root of roots) {
-    const separator = root.includes("\\") && !root.startsWith("/") ? "\\" : "/";
-    const prefix = root.endsWith(separator) ? root : root + separator;
-    if (path.startsWith(prefix) && path.length > prefix.length) return path;
-  }
-  const leaf = path
-    .split(/[\\/]/)
-    .filter((part) => part !== "")
-    .at(-1);
-  return `/${leaf ?? ""}`;
+  if (roots.some((root) => relativeTo(path, root) !== null)) return path;
+  return `/${leafOf(path)}`;
 }
 
 /**
@@ -712,7 +720,17 @@ function displayablePath(path: string, roots: readonly string[]): string {
  */
 export function interviewCopy(block: InterviewBlock): InterviewBlock {
   if (block.status === "streaming") {
-    return interviewStub(block, block.questions.map(openQuestionCopy), []);
+    // A single pick-one question with no free answer is drawn as the
+    // conversation's own card (`courierAsksSimply`), which can never open the
+    // full card: then no header or preview is drawn.
+    const simpleOnly =
+      courierAsksSimply(block.questions) &&
+      block.questions[0]?.allowsCustomAnswer !== true;
+    return interviewStub(
+      block,
+      block.questions.map((question) => openQuestionCopy(question, simpleOnly)),
+      [],
+    );
   }
   if (block.outcome === "answered") {
     return answeredInterviewCopy(block);
@@ -751,17 +769,23 @@ function interviewStub(
   return copy;
 }
 
-/** An open question, whole: the composer's card can show all of it. */
-function openQuestionCopy(question: InterviewQuestion): InterviewQuestion {
+/**
+ * An open question as the composer's card can show it: whole for the full
+ * card, without its header and option previews for the simple one.
+ */
+function openQuestionCopy(
+  question: InterviewQuestion,
+  simpleOnly: boolean,
+): InterviewQuestion {
   const copy: Every<InterviewQuestion> = {
     questionId: question.questionId,
     question: question.question,
-    header: question.header,
+    header: simpleOnly ? null : question.header,
     options: question.options.map((option) => {
       const optionCopy: Every<InterviewQuestionOption> = {
         label: option.label,
         description: option.description,
-        preview: option.preview,
+        preview: simpleOnly ? null : option.preview,
       };
       return optionCopy;
     }),
