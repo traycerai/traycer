@@ -2,7 +2,10 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -15,7 +18,10 @@ import { useNewConversationTargets } from "@/components/task-bots/intro-draft-li
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
-import { TaskListSectionHeading } from "./task-list-section-heading";
+import {
+  TaskListLoneSectionHostWord,
+  TaskListSectionHeading,
+} from "./task-list-section-heading";
 import { TaskListSectionNew } from "./task-list-section-new";
 import { useTaskListLoneSectionStore } from "./task-list-lone-section";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
@@ -227,12 +233,14 @@ export function TaskList(props: {
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
   }, [activeEpicId, activeTabId, columnDrawn, panelShown]);
   const handlers = useSideStripHandlers(controller);
+  const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
     activeItemId: controller.activeItemId,
     itemCount: controller.headerItemIds.length,
-    extraRef: null,
+    extraRef: setListNode,
   });
+  useSectionFocusKept(listNode, drawn);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
   const context: RowContext = {
     controller,
@@ -348,7 +356,9 @@ function useLoneSectionPublished(drawn: readonly DrawnSection[]): void {
   const heading = lone?.heading ?? null;
   const bucket = lone?.bucket ?? null;
   const hostId = lone?.hostId ?? null;
-  useEffect(() => {
+  // In a layout effect, so the switcher's row draws the "+" (or drops it) in
+  // the same frame as the list draws or drops the heading.
+  useLayoutEffect(() => {
     const section =
       key === null || heading === null || bucket === null
         ? null
@@ -360,6 +370,109 @@ function useLoneSectionPublished(drawn: readonly DrawnSection[]): void {
       }
     };
   }, [bucket, heading, hostId, key]);
+}
+
+/** A control of the list's sections that had focus: a "+", a fold, or a row. */
+interface FocusedSectionControl {
+  readonly element: HTMLElement;
+  readonly kind: "new" | "fold" | "row";
+  /** The section it belongs to. */
+  readonly key: string;
+}
+
+/**
+ * Keeps keyboard focus in the list's controls as its sections come and go.
+ * With one section its "+" is beside the switcher and it has no fold; with
+ * two, each has both under its heading; and a fold that applies again can
+ * hide a row. When the control that had focus goes with such a change, focus
+ * moves to its section's nearest control that is drawn: the "+" for a "+" or
+ * a fold, the fold for a row, else the switcher. Focus anywhere else, or
+ * still on a drawn control, is left alone.
+ */
+function useSectionFocusKept(
+  list: HTMLElement | null,
+  drawn: readonly DrawnSection[],
+): void {
+  const last = useRef<FocusedSectionControl | null>(null);
+  useEffect(() => {
+    if (list === null) return;
+    const root = focusRootOf(list);
+    const onFocusIn = (event: FocusEvent): void => {
+      last.current =
+        event.target instanceof HTMLElement
+          ? focusedSectionControlOf(event.target)
+          : null;
+    };
+    root.addEventListener("focusin", onFocusIn);
+    return () => {
+      root.removeEventListener("focusin", onFocusIn);
+    };
+  }, [list]);
+  useLayoutEffect(() => {
+    if (list === null) return;
+    // After the switcher's row has drawn this change too: it reads the only
+    // section from a store the list sets in a layout effect, which React
+    // renders before the task ends.
+    queueMicrotask(() => {
+      const control = last.current;
+      if (control === null || control.element.isConnected) return;
+      const active = list.ownerDocument.activeElement;
+      if (active !== null && active !== list.ownerDocument.body) return;
+      last.current = null;
+      replacementOf(focusRootOf(list), control)?.focus();
+    });
+  }, [list, drawn]);
+}
+
+/** What holds the list and the switcher's row: the strip, or the phone's drawer. */
+function focusRootOf(list: HTMLElement): HTMLElement {
+  return (
+    list.closest<HTMLElement>(
+      '[data-testid="side-tab-strip"], [data-testid="mobile-task-list"]',
+    ) ?? list.ownerDocument.body
+  );
+}
+
+function focusedSectionControlOf(
+  element: HTMLElement,
+): FocusedSectionControl | null {
+  const add = element.closest<HTMLElement>("[data-section-new]");
+  if (add?.dataset.sectionNew !== undefined) {
+    return { element, kind: "new", key: add.dataset.sectionNew };
+  }
+  const fold = element.closest<HTMLElement>("[data-section-fold]");
+  if (fold?.dataset.sectionFold !== undefined) {
+    return { element, kind: "fold", key: fold.dataset.sectionFold };
+  }
+  const section = element.closest<HTMLElement>("[data-task-list-section]");
+  if (section?.dataset.taskListSection !== undefined) {
+    return { element, kind: "row", key: section.dataset.taskListSection };
+  }
+  return null;
+}
+
+function replacementOf(
+  root: HTMLElement,
+  control: FocusedSectionControl,
+): HTMLElement | null {
+  const ofSection = (attribute: "sectionNew" | "sectionFold") =>
+    Array.from(
+      root.querySelectorAll<HTMLElement>(
+        attribute === "sectionNew"
+          ? "[data-section-new]"
+          : "[data-section-fold]",
+      ),
+    ).find((element) => element.dataset[attribute] === control.key) ?? null;
+  const order =
+    control.kind === "row"
+      ? [ofSection("sectionFold"), ofSection("sectionNew")]
+      : [ofSection("sectionNew"), ofSection("sectionFold")];
+  return (
+    order.find((element) => element !== null) ??
+    root.querySelector<HTMLElement>(
+      '[data-testid="task-list-environment-switcher"]',
+    )
+  );
 }
 
 /** The drawn tabs' keys in order, and the tabs drawn before each item. */
@@ -402,7 +515,9 @@ function TaskListSectionBlock(props: {
     >
       {props.headed ? (
         <TaskListSectionHeader section={section} context={context} />
-      ) : null}
+      ) : (
+        <TaskListLoneSectionHostWord hostId={section.hostId} />
+      )}
       <TaskListLaneRows
         rows={section.factories}
         lane={`${section.key}:factory`}
@@ -447,6 +562,7 @@ function TaskListSectionHeader(props: {
         className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={!section.folded}
         aria-describedby={marked ? markId : undefined}
+        data-section-fold={section.key}
         onClick={() => {
           useSideTabStripStore
             .getState()

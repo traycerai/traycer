@@ -58,6 +58,7 @@ export function TaskListSectionNew(props: {
       type="button"
       className={cn(SECTION_HEADER_ICON_BUTTON_CLASS, props.buttonClassName)}
       aria-label={label}
+      data-section-new={section.key}
       onClick={onClick}
     >
       <Plus className="size-3.5" aria-hidden />
@@ -125,7 +126,10 @@ export function TaskListLoneSectionNew(props: {
       className="flex shrink-0 empty:hidden in-data-[switcher-alone]:ms-auto"
     >
       {section === null ? null : (
+        // Keyed by the section, so a menu opened for one environment closes
+        // rather than acting on another that takes the list's only place.
         <TaskListSectionNew
+          key={section.key}
           section={section}
           buttonClassName={props.buttonClassName}
         />
