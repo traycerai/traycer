@@ -16,17 +16,18 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 /**
  * The read a tab body is mounted on. Each tab asks about its OWN method:
  * `autoJudge.get` and `autoPolicy.get` are negotiated independently, so one
- * answering is not evidence about the other, and `autoJudge.listRecent` is a
- * later method still.
+ * answering is not evidence about the other, and `autoJudge.listRecent` and
+ * `permissionAllows.list` are later methods still.
  */
 type AutoModeTabMethod =
   | "autoJudge.get"
   | "autoPolicy.get"
-  | "autoJudge.listRecent";
+  | "autoJudge.listRecent"
+  | "permissionAllows.list";
 
 /**
- * What the Judge, Rules and Activity tabs sit behind INSIDE `HostScopeGate`:
- * the scoped host's binding, the capability verdict for the tab's own read,
+ * What the Judge, Rules, Activity and Allowed tabs sit behind INSIDE
+ * `HostScopeGate`: the scoped host's binding, the capability verdict for the tab's own read,
  * and the key that discards a tab's state when the viewer or the host changes.
  *
  * `HostScopeGate` owns the copy for a scope that is connecting, unreachable or

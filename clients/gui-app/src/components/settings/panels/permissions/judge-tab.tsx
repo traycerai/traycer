@@ -26,6 +26,7 @@ import type {
 } from "@traycer/protocol/host/auto-mode/contracts";
 import { effectiveJudgeReasoningEffort } from "@traycer/protocol/host/agent/gui/reasoning-effort-order";
 import { SettingsGroup } from "@/components/settings/settings-group";
+import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -270,36 +271,6 @@ function useShownPickModels(
 }
 
 /**
- * Re-reads this machine's judge whenever the window gains focus, even while
- * the cached answer is fresh, so an open tab follows a change made in another
- * window or on another device. The window's own `focus` event, not TanStack's
- * focus manager: that one follows `visibilitychange`, which never fires when
- * focus moves between two visible windows.
- *
- * A plain refetch, never an invalidation: the verdict reader withholds an
- * invalidated answer, and this one is only being re-asked - its line stays up
- * until the new answer replaces it. A pick made on this card still wins until
- * its save settles: the tiles present the draft over the record, and the save
- * cancels any read in flight before it writes its echo.
- *
- * Scoped to this tab. The composer's readers keep re-reading on mount only.
- */
-function useRefetchOnWindowFocus(refetch: () => Promise<unknown>): void {
-  const onFocus = useEffectEvent(() => {
-    void refetch();
-  });
-  useEffect(() => {
-    const listener = (): void => {
-      onFocus();
-    };
-    window.addEventListener("focus", listener);
-    return () => {
-      window.removeEventListener("focus", listener);
-    };
-  }, []);
-}
-
-/**
  * The Auto mode judge card: a lead line, the lines about what could not be
  * read, and the two tiles.
  */
@@ -311,6 +282,9 @@ function AutoJudgeCard(props: { readonly hostId: string | null }): ReactNode {
   // accounts.
   const query = useAutoJudgeQuery();
   const verdict = useAutoJudgeVerdict();
+  // A pick made on this card still wins over a focus re-read until its save
+  // settles: the tiles present the draft over the record, and the save cancels
+  // any read in flight before it writes its echo.
   useRefetchOnWindowFocus(query.refetch);
   const hostCanWrite = useHostSupportsMethod(props.hostId, "autoJudge.set");
   const canEditConfiguration = useCanEditConfiguration();

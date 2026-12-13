@@ -35,6 +35,7 @@ import { ModesTab } from "@/components/settings/panels/permissions/modes-tab";
 import { JudgeTab } from "@/components/settings/panels/permissions/judge-tab";
 import { RulesTab } from "@/components/settings/panels/permissions/rules-tab";
 import { ActivityTab } from "@/components/settings/panels/permissions/activity-tab";
+import { AllowedTab } from "@/components/settings/panels/permissions/allowed-tab";
 import { useRulesEdit } from "@/components/settings/panels/permissions/rules-edit-store";
 import {
   useEnvironmentPick,
@@ -71,11 +72,12 @@ import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 /**
  * Settings ▸ Permissions: which mode, who reviews, what rules, what happened,
- * and whether agents get the in-app browser - one tab per question, in that
- * order.
+ * what is allowed in a conversation, and whether agents get the in-app
+ * browser - one tab per question, in that order.
  *
  * Modes is app-scoped. A selected environment's Rules and Browser use its
- * service values; Judge appears only on a reachable matching computer. Local
+ * service values; Judge and Allowed appear only on a reachable matching
+ * computer. Local
  * retains the host's account Rules and Activity. A matching Personal computer
  * retains those account-scoped paths as well. HostScopeGate wraps host bodies,
  * never the page or its tab triggers.
@@ -482,7 +484,7 @@ function permissionTabs(
       environmentComputer === null ||
       ((value !== "activity" || accountRules) &&
         (value !== "rules" || accountRules || teamPolicy) &&
-        (value !== "judge" || environmentComputer)),
+        ((value !== "judge" && value !== "allowed") || environmentComputer)),
   );
   return { tabs, shownTab: tabs.includes(tab) ? tab : "modes" };
 }
@@ -670,6 +672,13 @@ function HostPermissionsSettingsPanel(props: {
                 />,
               )
             : null}
+        </TabsContent>
+        <TabsContent
+          value="allowed"
+          className="pt-5"
+          {...contentLabel("allowed")}
+        >
+          {props.environmentComputer !== false ? gated(<AllowedTab />) : null}
         </TabsContent>
         <TabsContent
           value="browser"
