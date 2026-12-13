@@ -377,13 +377,31 @@ describe("the bots view during a void", () => {
       null,
     );
     expect(oldSend(replacing)).toEqual([["hydrated", null]]);
-    const placed = applySkeletonChunk(replacing, {
+    const first = skelUser("u-prev", 1000, "Owner previous sent bubble", 128);
+    const partial = applySkeletonChunk(replacing, {
       epoch: 2,
       fromOrdinal: 0,
-      entries: [
-        skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
-        skelUser("u-new", 2000, "Newest message", 128),
-      ],
+      entries: [first],
+      isFinal: false,
+    });
+    const interrupted = reindexedAt(partial, 3, 2);
+    expect(oldSend(interrupted)).toEqual([["hydrated", null]]);
+    const resumed = applyWindowedSnapshot(
+      interrupted,
+      {
+        epoch: 3,
+        rowCount: 2,
+        indexRevision: null,
+        tail: { fromOrdinal: 2, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(oldSend(resumed)).toEqual([["hydrated", null]]);
+    const placed = applySkeletonChunk(resumed, {
+      epoch: 3,
+      fromOrdinal: 0,
+      entries: [first, skelUser("u-new", 2000, "Newest message", 128)],
       isFinal: true,
     });
     expect(oldSend(placed)).toEqual([["hydrated", 1]]);

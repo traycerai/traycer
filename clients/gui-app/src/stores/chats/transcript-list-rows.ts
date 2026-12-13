@@ -971,7 +971,10 @@ function carriedSendOrdinal(
 ): number | undefined {
   if (model.role !== "user" || window.skeletonComplete || window.rowCount === 0)
     return undefined;
-  return skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id);
+  return (
+    skeletonOrdinalByRowId(window.carriedSkeleton).get(model.id) ??
+    window.interruptedSendOrdinals?.get(model.id)
+  );
 }
 
 function isDisplacedSend(
@@ -1292,16 +1295,17 @@ function invalidatedTranscriptListRows(
     suppressedOrdinals: new Set<number>(),
     excludedRowIds: EMPTY_ROW_IDS,
   });
-  const unplacedRendered = rendered.filter((model) => {
-    if (staleSeatedRowIds.has(model.id)) return false;
-    return (
-      !retainedSpanRowIds.has(model.id) &&
-      (isDisplacedSend(window, model) || isLiveBacked(model))
-    );
-  });
-  // Decided before the ordinal loop so a placeholder can yield its key to the
-  // hydrated copy - see `placeholderRowsFor`.
-  const tailRowIds = new Set(unplacedRendered.map((model) => model.id));
+  const displaced: ChatMessageModel[] = [];
+  const live: ChatMessageModel[] = [];
+  const tailRowIds = new Set<string>();
+  for (const model of rendered) {
+    if (staleSeatedRowIds.has(model.id) || retainedSpanRowIds.has(model.id))
+      continue;
+    if (isDisplacedSend(window, model)) displaced.push(model);
+    else if (isLiveBacked(model)) live.push(model);
+    else continue;
+    tailRowIds.add(model.id);
+  }
   const placeholderAt = placeholderRowsFor(
     window,
     (rowId) => staleSeatedRowIds.has(rowId) || tailRowIds.has(rowId),
@@ -1315,15 +1319,7 @@ function invalidatedTranscriptListRows(
         : { kind: "hydrated", key: model.id, ordinal, model, part: null },
     );
   }
-  for (const model of unplacedRendered) {
-    rows.push({
-      kind: "hydrated",
-      key: model.id,
-      ordinal: null,
-      model,
-      part: null,
-    });
-  }
+  appendRowsWithoutOrdinals(rows, displaced, live);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
@@ -1791,6 +1787,14 @@ function appendUnplacedRenderedRows(
       mergedIndex += 1;
     }
   }
+  appendRowsWithoutOrdinals(rows, tail.displaced, tail.unplaced);
+}
+
+function appendRowsWithoutOrdinals(
+  rows: TranscriptListRow[],
+  displaced: readonly ChatMessageModel[],
+  live: readonly ChatMessageModel[],
+): void {
   const appendWithoutOrdinal = (model: ChatMessageModel): void => {
     rows.push({
       kind: "hydrated",
@@ -1802,24 +1806,23 @@ function appendUnplacedRenderedRows(
   };
   // A replacement can already have supplied a newer suffix. Keep an
   // older displaced send before it, without assigning a hydration ordinal.
-  if (tail.displaced.length > 0) {
+  if (displaced.length > 0) {
     const seated = rows.splice(0);
     let next = 0;
     for (const row of seated) {
       if (row.kind === "hydrated") {
         while (
-          next < tail.displaced.length &&
-          tail.displaced[next].createdAt < row.model.createdAt
+          next < displaced.length &&
+          displaced[next].createdAt < row.model.createdAt
         ) {
-          appendWithoutOrdinal(tail.displaced[next++]);
+          appendWithoutOrdinal(displaced[next++]);
         }
       }
       rows.push(row);
     }
-    while (next < tail.displaced.length)
-      appendWithoutOrdinal(tail.displaced[next++]);
+    while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
-  for (const model of tail.unplaced) appendWithoutOrdinal(model);
+  for (const model of live) appendWithoutOrdinal(model);
 }
 
 /**

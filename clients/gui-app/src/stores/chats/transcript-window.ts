@@ -339,6 +339,8 @@ export interface TranscriptWindow {
    * Retired by authority: the moment `skeletonComplete` becomes true.
    */
   readonly carriedSkeleton: readonly (RowSkeletonEntry | undefined)[];
+  /** Display seats of held sends absent from an interrupted replacement prefix. */
+  readonly interruptedSendOrdinals: ReadonlyMap<string, number> | null;
   /**
    * Records the client holds that the INDEX has not placed yet.
    *
@@ -579,6 +581,7 @@ export function emptyTranscriptWindow(): TranscriptWindow {
     spans: [],
     staleSpans: [],
     carriedSkeleton: [],
+    interruptedSendOrdinals: null,
     liveMessages: [],
     liveEvents: [],
     snapshotProvisionalMessageIds: [],
@@ -2608,9 +2611,10 @@ export function applyWindowedSnapshot(
           staleSpans: carriedStaleSpans,
           // The row identities stay displayable the same way. See
           // {@link TranscriptWindow.carriedSkeleton}.
-          carriedSkeleton: carriedSkeletonAcrossVoid(
+          ...displayCarryAcrossVoid(
             reconciledWindow,
             input.rowCount,
+            carriedLedger,
           ),
           records: carriedLedger,
           unsettledByteMessageIds:
@@ -3187,7 +3191,7 @@ export function applySkeletonChunk(
  */
 function retireCarriedSkeleton(window: TranscriptWindow): TranscriptWindow {
   return window.skeletonComplete && window.carriedSkeleton.length > 0
-    ? { ...window, carriedSkeleton: [] }
+    ? { ...window, carriedSkeleton: [], interruptedSendOrdinals: null }
     : window;
 }
 
@@ -4188,7 +4192,7 @@ function voidedTranscriptWindow(
     // included - see {@link retainLedgerForSpans}.
     staleSpans: carriedStaleSpans,
     // The row identities stay displayable the same way - see the field.
-    carriedSkeleton: carriedSkeletonAcrossVoid(window, input.rowCount),
+    ...displayCarryAcrossVoid(window, input.rowCount, records),
     records,
     unsettledByteMessageIds: window.unsettledByteMessageIds.filter((id) =>
       records.messages.has(id),
@@ -4213,14 +4217,35 @@ function voidedTranscriptWindow(
  * {@link applyWindowedSnapshot} - because the host's frames for one epoch bump
  * can land in either order, and the second must not lose what the first kept.
  */
-function carriedSkeletonAcrossVoid(
+function displayCarryAcrossVoid(
   window: TranscriptWindow,
   rowCount: number,
-): readonly (RowSkeletonEntry | undefined)[] {
-  if (rowCount === 0) return [];
-  return window.skeleton.some((entry) => entry !== undefined)
-    ? window.skeleton
-    : window.carriedSkeleton;
+  records: RecordLedger,
+): Pick<TranscriptWindow, "carriedSkeleton" | "interruptedSendOrdinals"> {
+  if (rowCount === 0)
+    return { carriedSkeleton: [], interruptedSendOrdinals: null };
+  if (!window.skeleton.some((entry) => entry !== undefined)) {
+    return {
+      carriedSkeleton: window.carriedSkeleton,
+      interruptedSendOrdinals: window.interruptedSendOrdinals,
+    };
+  }
+  // Use the new prefix for placeholders. A second reset can interrupt
+  // that prefix before it reaches a known send. Preserve just its last
+  // display position while the body survives, never another index.
+  let interruptedSendOrdinals: Map<string, number> | null = null;
+  if (window.carriedSkeleton.length > 0 && records.messages.size > 0) {
+    const old = skeletonOrdinalByRowId(window.carriedSkeleton);
+    const current = skeletonOrdinalByRowId(window.skeleton);
+    for (const [id, held] of records.messages) {
+      if (held.record.role !== "user" || current.has(id)) continue;
+      const seat = old.get(id) ?? window.interruptedSendOrdinals?.get(id);
+      if (seat === undefined) continue;
+      interruptedSendOrdinals ??= new Map();
+      interruptedSendOrdinals.set(id, seat);
+    }
+  }
+  return { carriedSkeleton: window.skeleton, interruptedSendOrdinals };
 }
 
 /**
