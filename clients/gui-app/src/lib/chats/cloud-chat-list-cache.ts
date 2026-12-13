@@ -11,6 +11,7 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 /**
  * The `epic.listCloudChats` answer, read WITHOUT a React observer.
@@ -34,7 +35,9 @@ const LIST_CLOUD_CHATS_METHOD = "epic.listCloudChats" as const;
 const EMPTY_CHAT_ID_SET: ReadonlySet<string> = new Set<string>();
 
 /**
- * The `cacheKeyIdentity` `useCloudChatList` declares, as its ONE owner.
+ * The viewer component of the cloud-chat reads' `cacheKeyIdentity`, as its
+ * ONE owner; the task chat list's slot adds its version to it
+ * ({@link cloudChatListSlotIdentity}).
  *
  * `useHostQuery` appends this to its own base key, and `cloudChatListQueryKey`
  * below appends it to the same base rebuilt imperatively - so the identity
@@ -49,6 +52,33 @@ export function cloudChatListCacheKeyIdentity(
   viewerUserId: string,
 ): ReadonlyArray<string> {
   return [viewerUserId];
+}
+
+/**
+ * The `epic.listCloudChats` version `hostId` negotiated, as a key component:
+ * the task chat list's slot changes with it, so an answer asked at one
+ * version is never read as an answer at another, a read still in flight
+ * included. Every reader of the slot reads again once when it moves.
+ */
+export function cloudChatListVersionKey(hostId: string | null): string {
+  const version =
+    hostId === null
+      ? null
+      : getNegotiatedHostMethodVersion(hostId, LIST_CLOUD_CHATS_METHOD);
+  return version === null
+    ? "unnegotiated"
+    : `${String(version.major)}.${String(version.minor)}`;
+}
+
+/**
+ * The `cacheKeyIdentity` of the task chat list's own slot: the viewer, and
+ * the version the list is asked at ({@link cloudChatListVersionKey}).
+ */
+export function cloudChatListSlotIdentity(
+  viewerUserId: string,
+  listVersion: string,
+): ReadonlyArray<string> {
+  return [...cloudChatListCacheKeyIdentity(viewerUserId), listVersion];
 }
 
 /**
@@ -75,7 +105,10 @@ export function cloudChatListQueryKey(args: {
       LIST_CLOUD_CHATS_METHOD,
       { taskId: args.taskId },
     ),
-    ...cloudChatListCacheKeyIdentity(args.viewerUserId),
+    ...cloudChatListSlotIdentity(
+      args.viewerUserId,
+      cloudChatListVersionKey(args.hostId),
+    ),
   ];
 }
 

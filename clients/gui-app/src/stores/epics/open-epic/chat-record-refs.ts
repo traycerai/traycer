@@ -41,13 +41,6 @@ export interface ChatRecordRefs {
   readonly byKey: Readonly<Record<string, ChatRecordRef>>;
   /** The counter at each chat's last stream removal, while a snapshot asked before it may still land. */
   readonly removedAt: Readonly<Record<string, number>>;
-  /**
-   * The entries this plane held for this viewer and has since dropped (a
-   * removal, or a snapshot that no longer lists them), by key, until a row
-   * brings them back. Another source must not speak for a chat this viewer
-   * has lost here.
-   */
-  readonly lost: Readonly<Record<string, true>>;
   /** Advanced by every delta write. */
   readonly seq: number;
   /**
@@ -70,7 +63,6 @@ export interface ChatRecordRefRow {
 export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
   byKey: Object.freeze({}),
   removedAt: Object.freeze({}),
-  lost: Object.freeze({}),
   seq: 0,
   viewerGeneration: 0,
 });
@@ -95,32 +87,6 @@ function refOf(
     ),
     deltaSeq,
   };
-}
-
-/** `held`'s lost keys, plus every key it held that `byKey` no longer has, less those `byKey` holds. */
-function lostAfter(
-  held: ChatRecordRefs,
-  byKey: Readonly<Record<string, ChatRecordRef>>,
-): Readonly<Record<string, true>> {
-  const lost: Record<string, true> = {};
-  for (const key of Object.keys(held.lost)) {
-    if (!Object.hasOwn(byKey, key)) lost[key] = true;
-  }
-  for (const key of Object.keys(held.byKey)) {
-    if (!Object.hasOwn(byKey, key)) lost[key] = true;
-  }
-  return lost;
-}
-
-function sameKeys(
-  a: Readonly<Record<string, unknown>>,
-  b: Readonly<Record<string, unknown>>,
-): boolean {
-  const aKeys = Object.keys(a);
-  return (
-    aKeys.length === Object.keys(b).length &&
-    aKeys.every((key) => Object.hasOwn(b, key))
-  );
 }
 
 function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
@@ -175,7 +141,6 @@ export function chatRecordRefsFromSnapshot(
   const next: ChatRecordRefs = {
     byKey,
     removedAt,
-    lost: lostAfter(held, byKey),
     seq: held.seq,
     viewerGeneration: held.viewerGeneration,
   };
@@ -194,14 +159,12 @@ export function applyChatRecordRefUpsert(
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp, and every
   // other row the snapshot holds under the id stays withdrawn.
-  const byKey = {
-    ...held.byKey,
-    [key]: refOf(row, publicIdStated, heldRef, seq),
-  };
   return {
-    byKey,
+    byKey: {
+      ...held.byKey,
+      [key]: refOf(row, publicIdStated, heldRef, seq),
+    },
     removedAt: held.removedAt,
-    lost: Object.hasOwn(held.lost, key) ? lostAfter(held, byKey) : held.lost,
     seq,
     viewerGeneration: held.viewerGeneration,
   };
@@ -218,7 +181,6 @@ export function chatRecordRefsForNewViewer(
   return {
     byKey: {},
     removedAt: {},
-    lost: {},
     seq: held.seq + 1,
     viewerGeneration: held.viewerGeneration + 1,
   };
@@ -237,7 +199,6 @@ export function applyChatRecordRefRemoval(
   return {
     byKey,
     removedAt: { ...held.removedAt, [chatId]: seq },
-    lost: lostAfter(held, byKey),
     seq,
     viewerGeneration: held.viewerGeneration,
   };
@@ -255,7 +216,6 @@ function sameRefs(a: ChatRecordRefs, b: ChatRecordRefs): boolean {
       return false;
     }
   }
-  if (!sameKeys(a.lost, b.lost)) return false;
   const aRemoved = Object.keys(a.removedAt);
   const bRemoved = Object.keys(b.removedAt);
   return (

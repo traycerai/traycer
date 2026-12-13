@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   queryOptions,
   useQuery,
@@ -33,7 +39,11 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { uniteTaskChats } from "@/lib/chats/compose-task-chat-list";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  cloudChatListSlotIdentity,
+  cloudChatListVersionKey,
+} from "@/lib/chats/cloud-chat-list-cache";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   cloudChatReadRefusedWithoutVerdict,
@@ -151,12 +161,24 @@ export function useCloudChatList(
     },
     [armChats, deletions],
   );
+  // The version the list is asked at is part of its slot, read live so a
+  // change re-keys it (see `cloudChatListVersionKey`).
+  const hostId = args.client?.getActiveHostId() ?? null;
+  const readListVersion = useCallback(
+    () => cloudChatListVersionKey(hostId),
+    [hostId],
+  );
+  const listVersion = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readListVersion,
+    readListVersion,
+  );
   const viewerList = useHostQuery<HostRpcRegistry, "epic.listCloudChats">({
-    // The one shared spelling of this key's viewer component -
+    // The one shared spelling of this slot's identity -
     // `cloudChatListQueryKey` (the imperative reader's builder) appends the
     // same call to the same base, which is what keeps the two sides of that
     // seam from drifting.
-    cacheKeyIdentity: cloudChatListCacheKeyIdentity(viewerUserId),
+    cacheKeyIdentity: cloudChatListSlotIdentity(viewerUserId, listVersion),
     client: args.client,
     method: "epic.listCloudChats",
     params,
